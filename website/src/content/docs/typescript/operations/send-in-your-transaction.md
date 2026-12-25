@@ -248,7 +248,7 @@ Keep the wait shorter than the retention of the run. After that time retention c
 
 A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `horsies/sets`. The entry `horsies` does not export these names.
 
-<!-- check: skip partial -- shows the imports of a larger program -->
+<!-- ts-check: skip partial -- shows the imports of a larger program -->
 ```ts
 import type { HeldKeyedSendAnswer, TxKeyedSendOutcome, TxKeyedSendReason } from "horsies/sets";
 ```

@@ -348,6 +348,7 @@ core/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	1_000	no
 core/src/core/defaults.rs	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
 core/src/core/defaults.rs	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	GIVE_UP_AFTER_MAXIMUM_MICROSECONDS	u64	u64::MAX	yes
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
 core/src/core/defaults.rs	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no

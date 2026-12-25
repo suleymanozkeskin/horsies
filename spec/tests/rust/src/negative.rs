@@ -780,6 +780,17 @@ pub mod wait_first_without_a_timeout_arm {
     }
 }
 
+#[cfg(feature = "wait_first_list_and_stop_others_is_gone")]
+pub mod wait_first_list_and_stop_others_is_gone {
+    use crate::fixtures::*;
+    use horsies::WorkflowContext;
+    use std::time::Duration;
+    /// The option of a list wait is `ctx.unfinished(Unfinished::Stop).wait_first_list(..)`; no method of its own has it (E0599).
+    pub async fn case(ctx: WorkflowContext) {
+        let _ = ctx.wait_first_list_and_stop_others(vec![NUDGE.arrival()], Duration::from_secs(1)).await;
+    }
+}
+
 #[cfg(feature = "task_call_as_wait_member")]
 pub mod task_call_as_wait_member {
     use crate::fixtures::*;

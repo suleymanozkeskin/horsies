@@ -76,6 +76,7 @@ function appOf(inTransaction: object, answer: object = {}) {
     configFindings: () => ({ kind: "value", value: [] }),
     serve: () => Promise.reject(new Error("the stand-in core serves no worker")),
     close: () => Promise.resolve({ kind: "value", value: "" }),
+    withGiveUpAfter: () => ({ kind: "value", value: core }),
   };
 
   return createHorsiesApp(core, DEFINITIONS, {});

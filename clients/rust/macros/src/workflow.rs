@@ -341,7 +341,7 @@ fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
 }
 
 /// The type path `X` of a call of `X` at the start of `tokens`: `X::call(..)`, `X::step_call(..)`, `X::inline_call(..)`,
-/// `X::node_call(..)` or `X::child_call(..)`. Options of the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
+/// `X::node_call(..)` or `X::child_call(..)`. Options of the call can follow (`X::step_call(..).start_by(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     type_path_of(tokens, &CALL_FUNCTIONS)
 }
@@ -2161,7 +2161,7 @@ mod tests {
     #[test]
     fn the_options_of_a_call_keep_its_target() {
         let (tasks, children, unresolved) = targets(
-            "{ let call = Charge::step_call(i).priority(3); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::child_call(i); if b { child = child.deadline(d); } ctx.run_child(child.priority(3)).await; let other = child; }",
+            "{ let call = Charge::step_call(i).priority(3); let call = call.start_by(d); ctx.run_step(call).await; let mut child = Settle::child_call(i); if b { child = child.deadline(d); } ctx.run_child(child.priority(3)).await; let other = child; }",
         );
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);

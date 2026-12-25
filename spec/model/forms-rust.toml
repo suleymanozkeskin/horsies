@@ -305,9 +305,9 @@ source = "the Rust projection form of this call, as its kind and text state"
 call = "workflow_context.wait_first_list"
 kind = "input_method"
 input = "unfinished"
-names = ["wait_first_list", "wait_first_list_and_stop_others"]
+names = ["wait_first_list", "unfinished"]
 answers = { First = "FirstOfList" }
-text = "wait_first_list is Unfinished.LET_RUN, wait_first_list_and_stop_others is Unfinished.STOP; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
+text = "ctx.wait_first_list(members, until) is Unfinished.LET_RUN, ctx.unfinished(Unfinished::Stop).wait_first_list(members, until) states the option; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
