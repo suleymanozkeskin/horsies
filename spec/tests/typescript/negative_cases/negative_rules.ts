@@ -20,7 +20,6 @@ import {
   type AttemptFacts,
   type CallerConnection,
   type DurableRunRef,
-  type GraphBuilder,
   type GraphRunRef,
   type KeyedRun,
   type OnStopRequest,
