@@ -1,4 +1,4 @@
-//! The health report: the facts of the workers and nine checks.
+//! The health report: the facts of the workers and the checks.
 //!
 //! Each check is a pure decision over a fact type of this module
 //! (`decide_*`); a decision names no clock and reads nothing. The reads that
@@ -81,9 +81,24 @@ pub const OPEN_RUN_SCAN_MAXIMUM: usize = 100_000;
 /// The most names one check detail lists (the rest are counted).
 pub const DETAIL_NAMES_MAXIMUM: usize = 5;
 
-/// The check names, in the order of the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HealthCheckName {
+/// Writes the check names and the list of all of them from one list, so that a
+/// new check is in both.
+macro_rules! health_check_names {
+    ($($name:ident),+ $(,)?) => {
+        /// The check names, in the order of the report.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum HealthCheckName {
+            $($name),+
+        }
+
+        impl HealthCheckName {
+            /// Every check, in the order of the report.
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+        }
+    };
+}
+
+health_check_names! {
     Schema,
     FutureIdRanges,
     FeedReaderLag,
@@ -112,7 +127,7 @@ pub struct HealthCheck {
 }
 
 /// The health report: the worker facts, how the child processes of the
-/// workers ended, and the nine checks.
+/// workers ended, and the checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub workers: WorkerFactsRead,
@@ -641,7 +656,7 @@ pub struct HealthReadSettings<'watch> {
 
 /// Reads the facts of the schema, the workers, the child process exits, the
 /// ending runs, the due work, the event feed and the retention ranges, and decides the
-/// nine checks. Writes nothing.
+/// checks. Writes nothing.
 ///
 /// A first read of a `sequencer_watch` sees a pending group for the first
 /// time, so its waiting time is 0: the sequencer check fails only after a

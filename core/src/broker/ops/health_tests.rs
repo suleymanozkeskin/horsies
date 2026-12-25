@@ -329,20 +329,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
         inputs: passing_inputs(),
     });
     let names: Vec<HealthCheckName> = report.checks.iter().map(|check| check.name).collect();
-    assert_eq!(
-        names,
-        [
-            HealthCheckName::Schema,
-            HealthCheckName::FutureIdRanges,
-            HealthCheckName::FeedReaderLag,
-            HealthCheckName::TaskBodyMissing,
-            HealthCheckName::FeedSequencerLag,
-            HealthCheckName::PinnedRanges,
-            HealthCheckName::EndingRuns,
-            HealthCheckName::UnservedRoutes,
-            HealthCheckName::AppDatabaseRelays,
-        ]
-    );
+    assert_eq!(names, HealthCheckName::ALL);
     assert!(report
         .checks
         .iter()
@@ -575,7 +562,7 @@ async fn health_and_database_time() {
         .await
         .expect("read the health");
     let after = chrono::Utc::now();
-    assert_eq!(report.checks.len(), 9);
+    assert_eq!(report.checks.len(), HealthCheckName::ALL.len());
     assert!(
         report
             .checks
