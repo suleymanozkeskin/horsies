@@ -77,6 +77,10 @@ pub enum InvalidDurableCall {
     /// The deadline of a step is not after the due time of the step.
     #[error("the step deadline is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
+    /// The deadline of a step or of a child run is later than the latest time
+    /// that every client reads.
+    #[error("the step deadline {deadline} is later than the latest time that every client reads")]
+    StepDeadlineOverMaximum { deadline: DateTime<Utc> },
     /// The value of a publish is above the stored value limit.
     #[error(
         "{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH}: the published value of {actual} bytes is above \
@@ -194,6 +198,9 @@ impl InvalidDurableCall {
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
             ),
+            Self::StepDeadlineOverMaximum { .. } => {
+                coded(InvalidCallCode::DueTimeOverMaximum, CallField::Deadline)
+            }
             Self::PublishedValueNotDeclared { .. } => coded(
                 InvalidCallCode::PublishedValueNotDeclared,
                 CallField::Published,
@@ -380,6 +387,12 @@ mod tests {
                     limit: 1,
                 },
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value),
+            ),
+            (
+                InvalidDurableCall::StepDeadlineOverMaximum {
+                    deadline: DateTime::UNIX_EPOCH,
+                },
+                coded(InvalidCallCode::DueTimeOverMaximum, CallField::Deadline),
             ),
             (
                 InvalidDurableCall::StepDeadlineNotAfterDueTime {

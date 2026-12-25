@@ -20,6 +20,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crate::broker::registries::WorkflowRunDeadline;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
+use crate::operations::wire::scalars::every_client_reads;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use crate::workflow_engine::start::ChildRunDeadline;
 
@@ -56,6 +57,45 @@ pub(crate) enum NoTimeToBegin {
     /// The call names a length that gives no instant after the due time
     /// `due_at`: zero, or one past the time range. It is so at each time.
     LengthGivesNoLaterTime { due_at: DateTime<Utc> },
+    /// The call names a length that ends at `deadline`, later than the latest
+    /// time that every client reads.
+    LaterThanReadable { deadline: DateTime<Utc> },
+}
+
+impl NoTimeToBegin {
+    /// The refusal of a call whose length gives no deadline, or none for a
+    /// deadline that passed: there the step ends and the call is no mistake.
+    /// Pure.
+    pub(crate) fn refusal(self) -> Option<InvalidDurableCall> {
+        match self {
+            Self::DeadlinePassed { .. } => None,
+            Self::LengthGivesNoLaterTime { due_at } => {
+                Some(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at })
+            }
+            Self::LaterThanReadable { deadline } => {
+                Some(InvalidDurableCall::StepDeadlineOverMaximum { deadline })
+            }
+        }
+    }
+}
+
+/// The time `length` after `due_at`.
+///
+/// Errors: [`NoTimeToBegin::LengthGivesNoLaterTime`] and
+/// [`NoTimeToBegin::LaterThanReadable`]. Pure.
+fn instant_after_due(
+    due_at: DateTime<Utc>,
+    length: std::time::Duration,
+) -> Result<DateTime<Utc>, NoTimeToBegin> {
+    let instant = ChronoDuration::from_std(length)
+        .ok()
+        .and_then(|length| due_at.checked_add_signed(length))
+        .filter(|instant| *instant > due_at)
+        .ok_or(NoTimeToBegin::LengthGivesNoLaterTime { due_at })?;
+    match every_client_reads(instant) {
+        true => Ok(instant),
+        false => Err(NoTimeToBegin::LaterThanReadable { deadline: instant }),
+    }
 }
 
 /// The deadline of a step due at `due_at`. Errors: a deadline that is not
@@ -70,35 +110,38 @@ pub(crate) fn resolve_step_deadline(
             true => Ok(ResolvedStepDeadline::At { instant, scope }),
             false => Err(NoTimeToBegin::DeadlinePassed { deadline: instant }),
         },
-        Some(TaskSendDeadline::AfterDue { duration, scope }) => ChronoDuration::from_std(duration)
-            .ok()
-            .and_then(|length| due_at.checked_add_signed(length))
-            .filter(|instant| *instant > due_at)
-            .map(|instant| ResolvedStepDeadline::At { instant, scope })
-            .ok_or(NoTimeToBegin::LengthGivesNoLaterTime { due_at }),
+        Some(TaskSendDeadline::AfterDue { duration, scope }) => instant_after_due(due_at, duration)
+            .map(|instant| ResolvedStepDeadline::At { instant, scope }),
     }
 }
 
 /// The run deadline of a child workflow due at `due_at`. A named deadline on
 /// the call replaces the child version's run deadline (earlier or later); with
 /// `OfVersion`, the child takes the version's run deadline; with `NoDeadline`,
-/// it has none. Errors: a length of zero, or one past the time range
-/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
+/// it has none. Errors: a length of zero or one past the time range, and a
+/// deadline of the call or of the version that is later than every client
+/// reads ([`NoTimeToBegin::refusal`]). Pure.
 pub(crate) fn resolve_child_deadline(
     deadline: ChildRunDeadline,
     version_deadline: WorkflowRunDeadline,
     due_at: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, InvalidDurableCall> {
-    match deadline {
-        ChildRunDeadline::OfVersion => Ok(version_deadline.instant_after(due_at)),
-        ChildRunDeadline::NoDeadline => Ok(None),
-        ChildRunDeadline::AfterDue(duration) => ChronoDuration::from_std(duration)
-            .ok()
-            .and_then(|length| due_at.checked_add_signed(length))
-            .filter(|instant| *instant > due_at)
-            .map(Some)
-            .ok_or(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
-    }
+    let refused = match deadline {
+        ChildRunDeadline::OfVersion => match version_deadline.instant_after(due_at) {
+            Some(instant) if !every_client_reads(instant) => {
+                NoTimeToBegin::LaterThanReadable { deadline: instant }
+            }
+            readable => return Ok(readable),
+        },
+        ChildRunDeadline::NoDeadline => return Ok(None),
+        ChildRunDeadline::AfterDue(duration) => match instant_after_due(due_at, duration) {
+            Ok(instant) => return Ok(Some(instant)),
+            Err(refused) => refused,
+        },
+    };
+    Err(refused
+        .refusal()
+        .expect("a length is refused, and no length names a deadline that passed"))
 }
 
 /// The due time and the deadline of a step's task run whose deadline
@@ -154,6 +197,47 @@ mod tests {
 
     fn utc(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("a time in range")
+    }
+
+    /// 300 years: from each time of these tests the end is after the latest
+    /// readable time, in the year 2255.
+    const TOO_LONG: Duration = Duration::from_secs(300 * 365 * 86_400);
+
+    #[test]
+    fn a_length_that_ends_after_the_latest_readable_time_is_refused_as_a_time_over_the_maximum() {
+        let due = utc(1_000);
+        let step = resolve_step_deadline(
+            Some(TaskSendDeadline::AfterDue {
+                duration: TOO_LONG,
+                scope: DeadlineScope::BeforeEveryAttempt,
+            }),
+            due,
+        )
+        .expect_err("no client reads this deadline");
+        let refused = step.refusal().expect("a length is refused");
+        assert!(matches!(
+            refused,
+            InvalidDurableCall::StepDeadlineOverMaximum { .. }
+        ));
+        for (call, version) in [
+            (
+                ChildRunDeadline::AfterDue(TOO_LONG),
+                WorkflowRunDeadline::NoDeadline,
+            ),
+            (
+                ChildRunDeadline::OfVersion,
+                WorkflowRunDeadline::AfterDue(Duration::from_secs(284 * 365 * 86_400)),
+            ),
+        ] {
+            let late = match call {
+                ChildRunDeadline::OfVersion => utc(60 * 365 * 86_400),
+                ChildRunDeadline::NoDeadline | ChildRunDeadline::AfterDue(_) => due,
+            };
+            assert!(matches!(
+                resolve_child_deadline(call, version, late),
+                Err(InvalidDurableCall::StepDeadlineOverMaximum { .. })
+            ));
+        }
     }
 
     #[test]

@@ -338,15 +338,6 @@ pub(super) fn resolve_timings(
         let called_at = db_now.counts_from();
         let due_at = due_of(index, item, called_at)?;
         let deadline = deadline_of(index, item, due_at)?;
-        if let TimingDeadline::At(instant) = deadline {
-            if !every_client_reads(instant) {
-                return Err(StartWorkflowError::DeadlineOverMaximum {
-                    item_index: index,
-                    deadline: instant,
-                    latest: latest_readable_time(),
-                });
-            }
-        }
         timings.push(ResolvedTiming {
             started_at: db_now.transaction_start,
             due_at,
@@ -579,7 +570,8 @@ fn limit_of(
 /// The items resolved against their registered versions.
 ///
 /// Errors: [`StartWorkflowError::WorkflowVersionNotRegistered`],
-/// [`StartWorkflowError::WakeUpRouteNotRegistered`] and
+/// [`StartWorkflowError::WakeUpRouteNotRegistered`],
+/// [`StartWorkflowError::DeadlineOverMaximum`] and
 /// [`StartWorkflowError::RunLimitOfDefinitionDiffers`] for the first item that
 /// fails.
 pub(super) fn resolve_items(
@@ -611,13 +603,21 @@ pub(super) fn resolve_items(
                 version: meta.version,
             });
         };
+        let deadline = run_deadline_of(timing.deadline, meta.run_deadline, timing.due_at);
+        if let Some(late) = deadline.filter(|instant| !every_client_reads(*instant)) {
+            return Err(StartWorkflowError::DeadlineOverMaximum {
+                item_index: index,
+                deadline: late,
+                latest: latest_readable_time(),
+            });
+        }
         let (run_limit_id, run_limit_name, limit_key_digest) = limit_of(index, item, meta)?;
         resolved.push(ResolvedWorkflowItem {
             index,
             started_at: timing.started_at,
             due_at: timing.due_at,
             is_delayed: timing.is_delayed,
-            deadline: run_deadline_of(timing.deadline, meta.run_deadline, timing.due_at),
+            deadline,
             workflow_version_id: meta.workflow_version_id,
             version: meta.version,
             form: meta.form,
