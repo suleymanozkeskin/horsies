@@ -208,7 +208,7 @@ async fn run_wake_up<F>(
     body: F,
 ) -> WakeUpResult
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let pool = Arc::new(core_pool_for_test_url(url));
     let request = ClaimWakeUpsRequest {
