@@ -28,6 +28,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+use crate::broker::core_rows::{query_unnamed_on, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
@@ -35,9 +36,9 @@ use crate::process_runtime::process_runtime;
 use crate::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
     ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, MaskedUrl,
-    ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity, SocketSettings,
-    StatementFailure, SubscribeError, Transience, TypedStatement, UrlError, WakeEvent,
-    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity, SocketSettings,
+    StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
+    WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
@@ -591,11 +592,41 @@ fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
         .map_err(ListenerPlanError::Plan)
 }
 
-static SESSION_CHECK_NOTIFY: TypedStatement = TypedStatement::new(
-    "process_listener_session_check_notify",
-    "SELECT pg_notify($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
-);
+/// The statement name of the NOTIFY of the probe.
+const SESSION_CHECK_NOTIFY: &str = "process_listener_session_check_notify";
+
+/// Sends the NOTIFY of the probe on `main_pool` as an unnamed statement: a main
+/// URL that goes through a transaction pooler by mistake gives a server
+/// connection that other processes share, and a prepared name can exist there
+/// already (SQLSTATE 42P05).
+///
+/// Errors: [`StatementFailure`] of the checkout or of the statement.
+async fn notify_unnamed(
+    main_pool: &CorePool,
+    channel_name: &str,
+    token: &str,
+    timeout: Duration,
+) -> Result<(), StatementFailure> {
+    let deadline = WorkDeadline::caller_work(timeout.max(Duration::from_secs(1)));
+    let mut connection = main_pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| StatementFailure::NotSent {
+            statement: SESSION_CHECK_NOTIFY,
+            cause: NotSentCause::Checkout(cause),
+        })?;
+    let _notified = query_unnamed_on(
+        &mut connection,
+        StatementLog::Off,
+        SESSION_CHECK_NOTIFY,
+        "SELECT pg_notify($1, $2)",
+        &[ParameterType::Text, ParameterType::Text],
+        &[&channel_name, &token],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
 
 /// Verifies that `listener` maintains persistent session state (`LISTEN`) on
 /// the same PostgreSQL database reached by `main_pool` by subscribing to a
@@ -626,17 +657,7 @@ pub async fn probe_session_listen_capability(
         .await
         .map_err(ListenProbeFailure::Subscribe)?;
 
-    let stmt = SESSION_CHECK_NOTIFY
-        .bind()
-        .value(&channel_name)
-        .value(&token)
-        .finish();
-    let _notified = main_pool
-        .query(
-            CheckoutClass::Batch,
-            &stmt,
-            WorkDeadline::caller_work(timeout.max(Duration::from_secs(1))),
-        )
+    notify_unnamed(main_pool, &channel_name, &token, timeout)
         .await
         .map_err(ListenProbeFailure::Notify)?;
 
