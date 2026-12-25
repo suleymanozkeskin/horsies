@@ -53,8 +53,7 @@ before you upgrade a 0.8 deployment.
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
-  call was applied. A `signal_or_start` with no dedup key cannot be
-  repaired: give it a dedup key.
+  call was applied (`SAME_CALL_READS_THE_STATE`).
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
@@ -112,6 +111,10 @@ before you upgrade a 0.8 deployment.
   place of the exception classes of the core. Migration: match the outcomes.
   The TypeScript lint rule `horsies/no-dropped-result` flags a dropped
   outcome. In Python, set pyright `reportUnusedCallResult = "error"`.
+- **A wait goes on while a workflow run is paused.** `app.wait(run)` gives
+  `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
+  0.8.2 `handle.get()` on a paused workflow answered at once, with
+  `WORKFLOW_PAUSED`. Migration: read a pause with `app.state(run)`.
 - **New definitions of tasks and workflows.** Python has `@horsies.task`,
   `@horsies.graph` and `@horsies.durable_function`. TypeScript has
   `defineTask`, `defineGraph`, `defineDurableFunction` and `implement`. Rust
@@ -156,11 +159,14 @@ before you upgrade a 0.8 deployment.
   A body in a shared child process that does not stop after its timeout ends
   with `TASK_STUCK`, in place of `TASK_TIMEOUT`. A stored input that cannot
   be read ends with `STORED_INPUT_UNREADABLE`, in place of
-  `WORKER_SERIALIZATION_ERROR`. An old code in a retry policy passes
-  `horsies check` and never starts a retry. Migration: name
-  `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and `PROCESS_LOSS_CODES` in the retry
-  policy of a task that may run again after a crash, and replace the other
-  old codes.
+  `WORKER_SERIALIZATION_ERROR`. `BuiltInCode` holds only the codes that 0.9.0
+  writes, so a type checker reports an old code in a retry policy.
+  Migration: name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and
+  `PROCESS_LOSS_CODES` in the retry policy of a task that may run again after
+  a crash. Replace `TASK_TIMEOUT` with `TIMEOUT_CODES`, which holds
+  `TASK_STUCK` too: a policy with `TASK_TIMEOUT` alone does not run again
+  after a body that did not stop. Replace the other old codes. The migration
+  page has tables of the old codes.
 - **A retry policy counts attempts.** `Retry.fixed` and `Retry.exponential`
   take `max_attempts`, which counts the first attempt too, from 2 to 32,767.
   `max_retries` of 0.8.2 counted the retries. `jitter_pct`, from 0 to 100,
@@ -212,8 +218,9 @@ before you upgrade a 0.8 deployment.
   after 100 tasks for each seat. Migration: set `recycle_after_count` or
   `recycle_above_memory_bytes` on the group of a task that leaks memory.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
-  thresholds and the liveness lock. With the defaults, the running work of a
-  dead worker is recovered after 185 s. Set
+  thresholds and the liveness lock. With the defaults, a lost worker is
+  declared dead after 185 s, and its running work is recovered within 310 s.
+  Set
   `idle_in_transaction_session_timeout` on the server above 0 and below the
   wake-up time limit (60 s by default): a frozen worker holds its locks until
   the server ends its session. `horsies check --live` reports
@@ -221,7 +228,7 @@ before you upgrade a 0.8 deployment.
   `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. Migration: replace
   `RecoveryConfig` with the settings of `Worker`.
 - **One size limit for stored values.** `stored_value_limit_bytes` of
-  `Cluster` (8 MiB by default, 1 KiB to 256 MiB) replaces `PayloadPolicy`,
+  `Definitions(cluster=Cluster(...))` (8 MiB by default, 1 KiB to 256 MiB) replaces `PayloadPolicy`,
   which had no limit by default. A call with a larger value is refused with
   `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with
   `RESULT_TOO_LARGE`. Migration: set the limit when a stored value is larger
@@ -254,12 +261,13 @@ before you upgrade a 0.8 deployment.
   `catch_up` are required; `catch_up` is the number of missed fires that run
   after a downtime. `enabled`, `catch_up_missed` and `max_catch_up_runs` are
   removed. A schedule fires a task, a graph or a durable function, and a
-  workflow target runs the version that the schedule names. The scheduler
-  runs in the worker (`scheduler=Scheduler()`). A worker that starts deletes
-  each code schedule of the database that its own `Definitions` does not
-  list; 0.8.2 deleted none. Migration: move each schedule to
-  `Definitions(schedules=...)`, and give every worker of one database the
-  same list.
+  workflow target runs the version that the schedule names. The code
+  schedules are a named set, `Definitions(schedules=ScheduleSet("billing",
+  (...)))`. A worker whose definitions have a schedule runs the scheduler. A
+  worker that starts deletes each schedule of its own set that its list does
+  not name; 0.8.2 deleted none. Migration: move the schedules to a
+  `ScheduleSet`, give all workers of one service the same set, and give each
+  service on one database a set name of its own.
 - **Removed commands and flags.** `horsies scheduler`, `horsies web`,
   `horsies metrics`, `--profile`, `--log-level` and `--metrics-listen` are
   removed in the three clients. A TypeScript worker starts with
@@ -281,23 +289,30 @@ before you upgrade a 0.8 deployment.
   child processes that cannot start, at the start or while the worker runs,
   4 database unreachable at startup, 5 the
   worker stopped itself before its lease expired, 6 a module failed to
-  import, and 64 a wrong command line. The codes 77 and 79 are removed.
+  import, 64 a wrong command line, and 70 a defect. The codes 77 and 79 are
+  removed.
   Migration: a supervisor must not restart after 1, 2, 3, 6 and 64 until the
   configuration, the code, the schema or the build changes. A restart can
-  help after 4 and 5, and after 3 when the output names a cause of the child
+  help after 4, 5 and 70, and after 3 when the output names a cause of the child
   processes, such as `CHILD_START_HOOK_FAILED`.
-- **Exit codes of `horsies check`.** 0 clean, 1 findings only, 2 problems, or
-  a live check that the deployment refused, 3 a transient failure, 5 the
-  import of the app raised, and 64 a wrong command line. Migration: update a
-  script that reads these codes.
+- **Exit codes of `horsies check`.** 0 nothing found, 7 findings only, 8 at
+  least one problem, 3 a live check that the deployment refused, 4 a
+  transient failure, 6 the import of the app raised, 64 a wrong command line,
+  and 70 a defect of the check. It never ends with 1, the code of an error
+  that nobody caught. A number means the same for every command. Migration:
+  update a script that reads these codes; a CI job that accepts findings
+  accepts 7.
 - **Python: a child process runs the command line of its worker again.** It
   has the interpreter, the runtime flags, the script and the arguments of the
   worker. `serve()` refuses an entry that cannot run again
   (`WORKER_ENTRY_NOT_RERUNNABLE`): `python -c`, a script from standard input
-  or an interactive interpreter. TypeScript has the same rule. The setting
-  `preload` of a worker profile is removed. Migration: start the worker from
-  a script file, a module or the command `horsies worker`, and put no side
-  effect before `serve()`.
+  or an interactive interpreter. TypeScript has the same rule. Migration:
+  start the worker from a script file, a module or the command
+  `horsies worker`, and put no side effect before `serve()`.
+- **Python: `preload` of a worker profile is `Worker(child_preload=)`.** It
+  takes `ChildPreload.LIBRARY` (the default), `ChildPreload.APP` or
+  `ChildPreload.NO_PRELOAD`. `serve()` refuses an app that the child
+  processes cannot share (`APP_PRELOAD_REFUSED`).
 - **Child process start hook.** `Worker(child_process_start=
   ChildProcessStart(function, max_duration=))` replaces the hooks
   `on_child_start` and `onChildStart` of the app. Migration: pass the hook to
@@ -360,9 +375,9 @@ before you upgrade a 0.8 deployment.
   removed. The state labels use the 0.9.0 states (`WAITING` in place of
   `PENDING`). `horsies.task.attempts` and `horsies.task.run.duration` have no
   queue label. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
-  `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR` or
-  `TRANSIENT_ERROR`. Migration: take the dashboard and the alert rules of
-  this release from `deploy/`.
+  `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`,
+  `TRANSIENT_ERROR` or `ATTEMPT_LOST_CLAIM`. Migration: take the dashboard
+  and the alert rules of this release from `deploy/`.
 - **Rust: Cargo features.** `cli`, `web` and `otel` are removed. The features
   are `tokio-postgres` and `sqlx`, and none is on by default. Migration:
   remove the old names from `Cargo.toml`.
@@ -381,8 +396,10 @@ before you upgrade a 0.8 deployment.
   named (`WAIT_TARGETS_NOT_DECLARED`). `check` scans each durable body for
   calls that a replay cannot repeat.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
-  with a buffer, a match key, a dedup key and an optional reply.
-  `app.signal_or_start` signals the open run of a key or starts it. A signal
+  with a buffer, a dedup key and an optional reply. A signal declares whether
+  its sends and waits give a match key (`MatchKey.REQUIRED`).
+  `app.signal_or_start` signals the open run of a key or starts it, and needs
+  a dedup key. A signal
   to an ended run is refused with `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
@@ -412,15 +429,17 @@ before you upgrade a 0.8 deployment.
   target is refused at `check` and `create` (`SCHEDULE_LIMIT_KEY_INVALID`).
 - **Caller transactions.** `app.transaction(connection)` (TypeScript
   `app.inTransaction(connection, body)`) joins calls to a transaction of
-  yours. On the horsies database, an unkeyed send, send batch and rerun are
-  written in that transaction: the run exists if and only if you commit
-  (`SentOnCommit`). Every other call is held and applied after the commit
-  (`...Held`), and `app.call_answer` reads its answer. A failed call answers
+  yours. `tx.now` writes an unkeyed send, send batch or rerun in that
+  transaction: the run exists if and only if you commit (`SentOnCommit`).
+  `tx.after_commit` (TypeScript `tx.afterCommit`) holds every other call and
+  applies it after the commit (`...Held`), and `app.call_answer` reads its
+  answer. A failed call answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).
 - **An outbox for a separate application database.** `AppDatabase(name, url=,
-  relay_wake=)` names the database. A caller transaction on it writes outbox
-  rows, and a worker relays them in order after the commit.
+  relay_wake=)` names the database. A caller transaction on it has only
+  `tx.after_commit`: it writes outbox rows, and a worker relays them in order
+  after the commit.
   `app.ops.install_outbox(name)` installs the table. A worker refuses to
   start when the application database is the horsies database
   (`APP_DATABASE_IS_HORSIES_DATABASE`), or when a LISTEN goes through a
@@ -448,7 +467,9 @@ before you upgrade a 0.8 deployment.
 - **`horsies check --live` checks the deployment.** Beside the connection, it
   reads the settings of the server, the workers that disagree, waiting work
   that no worker serves, the outbox schemas, and the newest stored results
-  against the types of this build (`STORED_OUTCOME_TYPE_CHANGED`).
+  against the types of this build (`STORED_OUTCOME_TYPE_CHANGED`). It prints
+  the oldest open transaction of the server: an old one makes the claims
+  slower until it ends.
 - **The installation id.** The database records one installation id, and
   `horsies check --live` prints it. After a restore from a dump of another
   horsies database, run `horsies installation reset <app> --current <id>`

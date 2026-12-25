@@ -115,9 +115,9 @@ pub const IDLE_PING_BOUND: Duration = Duration::from_secs(5);
 /// open count with [`KeptOpen`].
 pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The planner settings of the core, each set by `$set` (`SET`, `SET LOCAL`).
+/// The planner settings and the search path of the core, each set by `$set` (`SET`, `SET LOCAL`).
 /// The reasons are at [`KEPT_SESSION_SETUP_SQL`].
-macro_rules! core_planner_settings {
+macro_rules! core_statement_settings {
     ($set:literal) => {
         concat!(
             $set,
@@ -127,22 +127,26 @@ macro_rules! core_planner_settings {
             $set,
             " enable_seqscan = off; ",
             $set,
-            " enable_bitmapscan = off"
+            " enable_bitmapscan = off; ",
+            $set,
+            " search_path = ",
+            $crate::db::horsies_search_path!()
         )
     };
 }
-pub(crate) use core_planner_settings;
+pub(crate) use core_statement_settings;
 
-/// The settings of [`core_planner_settings`] with the values of the server up
+/// The settings of [`core_statement_settings`] with the values of the server up
 /// to the end of the transaction: of its configuration, the database, the role
 /// and the connection URL. For statements that are not the core's.
-macro_rules! server_planner_settings {
+macro_rules! server_statement_settings {
     () => {
         "SET LOCAL jit TO DEFAULT; SET LOCAL plan_cache_mode TO DEFAULT; \
-         SET LOCAL enable_seqscan TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT"
+         SET LOCAL enable_seqscan TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT; \
+         SET LOCAL search_path TO DEFAULT"
     };
 }
-pub(crate) use server_planner_settings;
+pub(crate) use server_statement_settings;
 
 /// The session settings of every connection that keeps its session (direct
 /// and PgBouncer session pooling):
@@ -177,6 +181,13 @@ pub(crate) use server_planner_settings;
 ///   ended row again, and the index scan costs more: 10 waiting entries and 15,000
 ///   ended ones took 5.0 to 6.7 ms and 13,260 pages, with a bitmap scan 3.5 ms and
 ///   2,107 pages. After it ends, the next index scan marks them.
+/// - `search_path`: the path that the baseline functions bind ([`HORSIES_SEARCH_PATH`]).
+///   PostgreSQL keeps a plan for one search path. A function that binds none (a rule of a
+///   row, the note of an owed notice) takes the path of its caller, so with two paths on one
+///   session its plans are made again at each change. Measured: a function of six statements,
+///   one call from the session and one from inside a function that binds the path, PostgreSQL
+///   18.2: 46 us with the default path of the session, 9 us with this one. Each statement of
+///   the core names its objects with their schema, so no answer depends on it.
 /// - `default_transaction_isolation = 'read committed'`: a statement that the core
 ///   sends alone runs at the level that the core's own `BEGIN` names, whatever
 ///   default the server, the database or the role has.
@@ -185,7 +196,7 @@ pub(crate) use server_planner_settings;
 /// sessions are shared, so a session `SET` would reach other clients. There a
 /// statement that the core sends alone runs at the default level of the server.
 pub const KEPT_SESSION_SETUP_SQL: &str = concat!(
-    core_planner_settings!("SET"),
+    core_statement_settings!("SET"),
     "; SET default_transaction_isolation = 'read committed'"
 );
 
@@ -897,6 +908,10 @@ pub struct CorePool {
     /// that pin the round trips of a path.
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    /// The same statements by name, for the tests of a pool that other work
+    /// uses beside the measured path.
+    #[cfg(test)]
+    sent_by_name: sent_statements::SentOfPool,
     /// The leaf statements that the connections of this pool prepared, by
     /// the name of the statement, for the tests that pin one prepare of a
     /// statement for a connection.
@@ -1045,6 +1060,8 @@ impl CorePool {
             #[cfg(test)]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
+            sent_by_name: sent_statements::SentOfPool::default(),
+            #[cfg(test)]
             leaf_statements_prepared: LeafPrepares::default(),
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
@@ -1097,6 +1114,12 @@ impl CorePool {
     pub(crate) fn statements_sent(&self) -> u64 {
         self.statements_sent
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How often this pool sent each statement, by its name.
+    #[cfg(test)]
+    pub(crate) fn sent_by_name(&self) -> &sent_statements::SentOfPool {
+        &self.sent_by_name
     }
 
     /// The leaf statements that the connections of this pool prepared so
@@ -1253,6 +1276,8 @@ impl CorePool {
             claim_of_call: super::claim_of_call::claim_of_running_call(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
+            #[cfg(test)]
+            sent_by_name: self.sent_by_name.clone(),
             #[cfg(test)]
             leaf_statements_prepared: Arc::clone(&self.leaf_statements_prepared),
             #[cfg(test)]
@@ -1476,6 +1501,8 @@ pub struct PooledConnection {
     pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    sent_by_name: sent_statements::SentOfPool,
     #[cfg(test)]
     leaf_statements_prepared: LeafPrepares,
     /// The server process id that the step gate of this checkout read
@@ -1810,7 +1837,10 @@ impl PooledConnection {
             }
             (Disposition::Reusable, false) => {
                 #[cfg(test)]
-                sent_statements::record(statement);
+                {
+                    sent_statements::record(statement);
+                    self.sent_by_name.record(statement);
+                }
                 Ok(())
             }
         }
