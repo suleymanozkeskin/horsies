@@ -155,6 +155,8 @@ A body returns `horsies.Ok(value)`, `horsies.Err(error)` with an error that this
 
 Pass the decorated function to a call (`app.send(greet, ...)`), and list the same function in `Definitions`: it is the definition and the body in one. The sender and the worker use the same `Definitions`. The type annotations of the function are the schemas of its stored values.
 
+`async def` code uses the `Async...` classes (`AsyncHorsies`, `AsyncAttempt`, `AsyncWorkflowContext`). Plain `def` code uses the class of the same name without `Async` (`Horsies`, `Attempt`, `WorkflowContext`). The blocking classes are generated from the async ones, so both have the same calls and the same outcomes. A process may use both, each in its own kind of code: a blocking call on a thread that runs an event loop is a defect.
+
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operation_key` as its idempotency key: it is the same in every attempt.
