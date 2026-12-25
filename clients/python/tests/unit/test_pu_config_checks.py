@@ -37,7 +37,7 @@ def _create(
     cluster: horsies.Cluster | None = None,
     **kwargs: Any,
 ) -> horsies.Ok[Any] | horsies.Err[horsies.InvalidConfig]:
-    definitions = DEFINITIONS if cluster is None else horsies.Definitions(tasks=DEFINITIONS._tasks, cluster=cluster)
+    definitions = DEFINITIONS if cluster is None else horsies.Definitions(tasks=DEFINITIONS._tasks, cluster=cluster)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     return horsies.AsyncHorsies.create(
         definitions, database=database or horsies.Database(url=URL), worker=worker, **kwargs
     )

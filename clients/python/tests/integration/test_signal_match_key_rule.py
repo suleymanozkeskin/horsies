@@ -10,6 +10,7 @@ from typing import Never
 
 import psycopg
 import pytest
+from psycopg.rows import TupleRow
 
 import horsies
 from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle, run_state_of
@@ -48,13 +49,16 @@ async def target(ctx: horsies.AsyncWorkflowContext, key: str) -> horsies.Workflo
     match await ctx.wait_first(Keyed.arrival(match_key=key), until=timedelta(minutes=30)):
         case horsies.First(horsies.SignalReceived(payload=Keyed(n=keyed))):
             pass
-        case horsies.First() | horsies.TimeReached():
+        case horsies.TimeReached():
             return horsies.Ok('no keyed signal')
     match await ctx.wait_first(Plain.arrival(), until=timedelta(minutes=30)):
         case horsies.First(horsies.SignalReceived(payload=Plain(n=plain))):
             return horsies.Ok(f'{keyed} {plain}')
-        case horsies.First() | horsies.TimeReached():
+        case horsies.TimeReached():
             return horsies.Ok('no plain signal')
+
+
+type _Transaction = horsies.AsyncCallerTransaction[psycopg.AsyncConnection[TupleRow]]
 
 
 def _refusal(outcome: horsies.AnyOutcome) -> tuple[horsies.InvalidCallCode, str | None]:
@@ -102,7 +106,7 @@ async def test_a_caller_transaction_refuses_a_signal_of_the_wrong_form(db_url: s
     async with runtime:
         run = await _open_target(runtime, 'o-1')
         key = horsies.Once('rule', keep=HOUR)
-        calls: list[tuple[Callable[[horsies.AsyncCallerTransaction], Awaitable[horsies.AnyOutcome]], horsies.InvalidCallCode]] = [
+        calls: list[tuple[Callable[[_Transaction], Awaitable[horsies.AnyOutcome]], horsies.InvalidCallCode]] = [
             (lambda tx: tx.after_commit.signal(run, Keyed(n=1)), MISSING),
             (lambda tx: tx.after_commit.signal(run, Plain(n=1), match_key='o-1'), NOT_TAKEN),
             (lambda tx: tx.after_commit.signal_or_start(target, 'o-2', Keyed(n=1), key=key), MISSING),
