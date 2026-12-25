@@ -107,7 +107,7 @@ async function approve(
 ): Promise<WorkflowResult<string, never>> {
   await ctx.publish(STAGE, "BUILDING");
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
-  if (built.kind !== "COMPLETED") return ok("not built");
+  if (built.kind !== "COMPLETED") return built;
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
   const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");

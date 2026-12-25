@@ -86,22 +86,18 @@ def send[In, T, E: Error](
 
     A lost reply is repaired with `app.repeat`, which keeps the run id.
     """
-    match app.send(task, input, deadline=deadline, delay=delay):
+    outcome = app.send(task, input, deadline=deadline, delay=delay)
+    if isinstance(outcome, MaybeSent):
+        outcome = app.repeat(outcome)
+    match outcome:
         case Sent(run):
             return run.id.to_text()
         case NotSent(reason):
             say(f'send refused: {reason.code}')
             return None
-        case MaybeSent() as maybe:
-            match app.repeat(maybe):
-                case Sent(run):
-                    return run.id.to_text()
-                case NotSent(reason):
-                    say(f'send refused: {reason.code}')
-                    return None
-                case MaybeSent(reason):
-                    say(f'send reply lost twice: {reason.code}')
-                    return None
+        case MaybeSent(reason):
+            say(f'send reply lost twice: {reason.code}')
+            return None
 
 
 def start[In, T, E: Error](
@@ -112,11 +108,7 @@ def start[In, T, E: Error](
 
     Returns its id, or None after it printed why not.
     """
-    match workflow:
-        case Graph():
-            return _started_id(app.start(workflow, input))
-        case DurableFunction():
-            return _started_id(app.start(workflow, input))
+    return _started_id(app.start(workflow, input))
 
 
 def _started_id[R: AnyWorkflowRunRef](outcome: StartOutcome[R]) -> str | None:
