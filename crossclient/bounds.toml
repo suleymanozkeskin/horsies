@@ -13,14 +13,7 @@
 # status = "reasoned": `reason` states the constraint and `reason_source` names where it is written.
 # status = "open": `question` states what the quantity limits and what happens at the limit; the maintainers decide.
 # A bound that two places hold with two values has `conflict`: the places and their values.
-# [[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/option_keys.ts"
-scopes = ["WAIT_PUBLISHED_KEYS", "STEP_KEYS", "INLINE_STEP_KEYS", "CHILD_KEYS", "START_CHILD_KEYS", "NODE_TASK_KEYS", "NODE_CHILD_KEYS", "NODE_SIGNAL_KEYS", "NODE_SLEEP_KEYS"]
-values = [2, 3]
-reason = "The position of an option object in the parameters of a call, as an index of `Parameters<...>` in the type of its key list."
-
-[[structural]] lists the numbers of the library code that are not bounds: unit factors, bit layouts, codes of closed
+# [[structural]] lists the numbers of the library code that are not bounds: unit factors, bit layouts, codes of closed
 # sets, positions. Each has a reason.
 #
 # A `value` above the largest TOML integer is written as a decimal string.
@@ -1121,6 +1114,13 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/option_keys.ts"
+scopes = ["WAIT_PUBLISHED_KEYS", "STEP_KEYS", "INLINE_STEP_KEYS", "CHILD_KEYS", "START_CHILD_KEYS", "NODE_TASK_KEYS", "NODE_CHILD_KEYS", "NODE_SIGNAL_KEYS", "NODE_SLEEP_KEYS"]
+values = [2, 3]
+reason = "The position of an option object in the parameters of a call, as an index of `Parameters<...>` in the type of its key list."
 
 [[structural]]
 language = "python"
