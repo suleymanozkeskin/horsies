@@ -134,6 +134,7 @@ fn admitted_run(task: u128) -> AdmittedRun {
         attempt: QueuedAttempt {
             fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
             tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
+            output_limit: crate::core::task::OutputLimit::Unlimited,
         },
         step: LoggedStep::Step {
             workflow_run_id: Uuid::from_u128(task + 2000),

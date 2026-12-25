@@ -174,6 +174,15 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
     ExecutionKind::SharedThread,
 ];
 
+/// How much live output one attempt of a task stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputLimit {
+    /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
+    AtMost(u64),
+    /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
+    Unlimited,
+}
+
 /// What an isolated task body does at a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OnStopRequest {
@@ -1535,6 +1544,12 @@ impl<D: Task> TaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(mut self, limit: OutputLimit) -> TaskSpec<D> {
+        self.draft.output_limit = Some(limit);
+        self
+    }
     /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
     /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
@@ -1586,6 +1601,12 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
     pub fn cancel_grace(mut self, grace: Duration) -> BlockingTaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
+        self
+    }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(mut self, limit: OutputLimit) -> BlockingTaskSpec<D> {
+        self.draft.output_limit = Some(limit);
         self
     }
     /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
@@ -2699,6 +2720,7 @@ pub(crate) struct TaskDraft {
     cancel_grace: Option<Duration>,
     on_stop_request: OnStopRequest,
     on_stop_request_set: bool,
+    output_limit: Option<OutputLimit>,
     published: Vec<&'static str>,
     run_limit: Option<RunLimitData>,
 }
@@ -2720,6 +2742,7 @@ impl TaskDraft {
             cancel_grace: None,
             on_stop_request: OnStopRequest::KillAfterGrace,
             on_stop_request_set: false,
+            output_limit: None,
             published: Vec::new(),
             run_limit: None,
         }
@@ -2762,6 +2785,7 @@ impl TaskDraft {
                 retry: self.retry,
                 retry_set: self.retry_set,
                 retention,
+                output_limit: self.output_limit,
                 published: self.published,
                 run_limit: self.run_limit,
             },

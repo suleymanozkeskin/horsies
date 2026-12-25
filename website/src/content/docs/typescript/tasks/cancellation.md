@@ -279,6 +279,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] queue (task quick): default (priority 50)
 [DEFAULT] retry (task quick): none (at most one attempt)
 [DEFAULT] cancel_grace (task quick): 5 s
+[DEFAULT] output_limit (task quick): 1 GiB
 waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
 running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING
 running run, STOP_IF_RUNNING: APPLIED | again: ALREADY_IN_TARGET_STATE -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR

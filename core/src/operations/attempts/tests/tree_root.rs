@@ -78,6 +78,7 @@ async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
         CallOrigin::Attempt(QueuedAttempt {
             fence: attempt.fence,
             tree_root: tree_root(),
+            output_limit: crate::core::task::OutputLimit::Unlimited,
         }),
         connected,
         FaultSeam::Production,

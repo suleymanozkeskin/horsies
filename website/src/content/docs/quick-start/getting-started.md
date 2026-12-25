@@ -114,6 +114,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task greet): none (at most one attempt)
 [DEFAULT] retention (task greet): 7 days
 [DEFAULT] cancel_grace (task greet): 5 s
+[DEFAULT] output_limit (task greet): 1 GiB
 ```
 
 `horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 2 until a worker has installed the schema.

@@ -14,7 +14,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::broker::error::BrokerError;
-use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError, OutputChunkKind};
+use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError};
 use crate::broker::published_values::{PublishTaskValueOutcome, PublishedValueError};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::value_codec::{
@@ -55,43 +55,26 @@ fn contract(what: ContractDefect) -> DefectCause {
     DefectCause::ContractBroken { what }
 }
 
-fn written(kind: OutputChunkKind) -> (i32, chrono::DateTime<Utc>, i64, OutputChunkKind) {
-    (1, Utc::now(), 1, kind)
-}
-
 #[test]
 fn an_appended_chunk_is_success() {
-    let (seq, written_at, bytes_through, kind) = written(OutputChunkKind::Chunk);
     let appended = AppendOutputOutcome::Appended {
-        seq,
-        written_at,
-        bytes_through,
-        kind,
+        seq: 1,
+        written_at: Utc::now(),
+        bytes_through: 1,
     };
     assert!(output_answer(appended, CallName::WriteOutput).is_ok());
 }
 
+/// The chunk that would pass the limit, and each chunk after the end marker.
 #[test]
-fn an_append_after_the_end_marker_is_output_after_limit() {
-    let failure = output_answer(AppendOutputOutcome::OutputEnded, CallName::WriteOutput)
-        .expect_err("the output ended");
-    assert_eq!(refused_kind(failure), RefusalKind::OutputAfterLimit);
-}
-
-#[test]
-fn an_append_of_a_chunk_that_answers_an_end_marker_row_is_a_defect() {
-    let (seq, written_at, bytes_through, kind) = written(OutputChunkKind::EndMarker);
-    let appended = AppendOutputOutcome::Appended {
-        seq,
-        written_at,
-        bytes_through,
-        kind,
-    };
-    let failure = output_answer(appended, CallName::WriteOutput).expect_err("a broken contract");
-    assert_eq!(
-        defect_cause(failure),
-        contract(ContractDefect::OutputAppendContract)
-    );
+fn a_chunk_that_the_output_limit_does_not_take_is_output_after_limit() {
+    for outcome in [
+        AppendOutputOutcome::CutHere { seq: 2 },
+        AppendOutputOutcome::OutputEnded,
+    ] {
+        let failure = output_answer(outcome, CallName::WriteOutput).expect_err("the output is cut");
+        assert_eq!(refused_kind(failure), RefusalKind::OutputAfterLimit);
+    }
 }
 
 #[test]

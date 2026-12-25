@@ -104,6 +104,7 @@ horsies worker app.ts
 check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task build_report): none (at most one attempt)
 [DEFAULT] cancel_grace (task build_report): 5 s
+[DEFAULT] output_limit (task build_report): 1 GiB
 ```
 
 - `Definitions` is the registry of the program. It lists each body with `implement(...)`. The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database). A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.

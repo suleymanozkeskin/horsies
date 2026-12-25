@@ -30,8 +30,8 @@ use crate::broker::history_reads::{
     read_task_run_detail, read_task_run_end, read_task_run_for_key, KeyedTaskRunRead,
 };
 use crate::broker::output_chunks::{
-    append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
-    AppendOutputEndRequest, OutputChunkData, ReadOutputChunksRequest,
+    append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
+    ReadOutputChunksRequest,
 };
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -2065,21 +2065,15 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
                 retention_class_id: class_id,
                 data: b"chunk-one".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: crate::core::task::OutputLimit::Unlimited,
             },
             None,
         )
         .await
         .expect("append chunk 1");
-        let _ = append_output_end_marker(
-            &writer_pool,
-            StatementLog::Off,
-            &AppendOutputEndRequest {
-                fence,
-                retention_class_id: class_id,
-            },
-        )
-        .await
-        .expect("append end marker");
+        let _ = cut_output_for_test(&writer_pool, fence, class_id)
+            .await
+            .expect("append end marker");
         writer_pool.close();
     });
 

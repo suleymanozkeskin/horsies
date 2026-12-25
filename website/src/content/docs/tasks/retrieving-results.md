@@ -201,6 +201,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task copy_files): none (at most one attempt)
 [DEFAULT] retention (task copy_files): 7 days
 [DEFAULT] cancel_grace (task copy_files): 5 s
+[DEFAULT] output_limit (task copy_files): 1 GiB
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -248,6 +249,13 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 `await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. Writes that a body starts at once are appended one after the other.
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
+
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `output_limit=OutputLimit.at_most(bytes)`, or none with `OutputLimit.UNLIMITED`.
+
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the refused chunk with the code `OUTPUT_AFTER_LIMIT`.
+- The limit is for each attempt. A retry starts its own output from chunk 1.
+- `OutputCut(position)` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
+- With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
 
 ## Input and Attempts
 

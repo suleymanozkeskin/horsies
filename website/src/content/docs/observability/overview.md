@@ -172,10 +172,12 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
 [DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
 [DEFAULT] queue (task explode): default (priority 50)
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[DEFAULT] output_limit (task explode): 1 GiB
 charge 1: completed with 1
 charge 2: completed with 2
 explode: not completed (UNHANDLED_EXCEPTION)

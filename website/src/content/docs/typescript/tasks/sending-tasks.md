@@ -198,9 +198,11 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] queue (task echo): default (priority 50)
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
 [DEFAULT] queue (task single_flight): default (priority 50)
 [DEFAULT] retry (task single_flight): none (at most one attempt)
 [DEFAULT] cancel_grace (task single_flight): 5 s
+[DEFAULT] output_limit (task single_flight): 1 GiB
 sent echo
 delayed run completed: later
 keyed: first send

@@ -18,12 +18,12 @@ use horsies_core::check::{
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
-    DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
-    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
-    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
-    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
@@ -226,6 +226,16 @@ pub struct RunLimitBindingDto {
     pub scope: String,
 }
 
+/// How much live output one attempt may store.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum OutputLimitDto {
+    #[serde(rename = "AT_MOST")]
+    AtMost { bytes: WideNumber },
+    #[serde(rename = "UNLIMITED")]
+    Unlimited,
+}
+
 /// Where a task runs. `null` / `NOT_SET` options are filled by the core check.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -238,6 +248,8 @@ pub enum TaskPlacementDto {
         cancel_grace_micros: Option<WideNumber>,
         #[serde(default)]
         on_stop_request: Option<String>,
+        #[serde(default)]
+        output_limit: Option<OutputLimitDto>,
         retention: Option<RetentionDto>,
     },
     #[serde(rename = "DATABASE_STEP")]
@@ -770,6 +782,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
             run_limit,
             cancel_grace_micros,
             on_stop_request,
+            output_limit,
             retention,
         } => DeclaredTaskPlacement::Queued {
             queue_name,
@@ -780,6 +793,13 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
                 None => DeclaredCancelGrace::NotSet,
             },
             on_stop_request: parse_on_stop_request(on_stop_request.as_deref())?,
+            output_limit: match output_limit {
+                None => DeclaredOutputLimit::NotSet,
+                Some(OutputLimitDto::AtMost { bytes }) => {
+                    DeclaredOutputLimit::AtMost(bytes.declared())
+                }
+                Some(OutputLimitDto::Unlimited) => DeclaredOutputLimit::Unlimited,
+            },
             retention: retention.map(convert_retention),
         },
         TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,

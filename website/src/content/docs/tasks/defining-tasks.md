@@ -212,6 +212,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] retry (task add): none (at most one attempt)
 [DEFAULT] retention (task add): 7 days
 [DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] output_limit (task add): 1 GiB
 [DEFAULT] queue (task slugify): default (priority 50)
 [DEFAULT] retry (task slugify): none (at most one attempt)
 [DEFAULT] retention (task slugify): 7 days
@@ -220,10 +221,12 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] retry (task divide): none (at most one attempt)
 [DEFAULT] retention (task divide): 7 days
 [DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] output_limit (task divide): 1 GiB
 [DEFAULT] queue (task explode): default (priority 50)
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[DEFAULT] output_limit (task explode): 1 GiB
 add: Completed(value=5)
 slugify: Completed(value='hello-world')
 render_report: Completed(value='report:q4:attempt-1')
@@ -245,6 +248,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
 | `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
 | `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
+| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 

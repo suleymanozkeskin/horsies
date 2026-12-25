@@ -28,8 +28,9 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
-    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputPosition,
+    RunEndKind, RunRef, Seen, TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId,
+    WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 
@@ -1151,15 +1152,19 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// 4 MiB per read), the place where the output of the attempt was cut, no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
+#[must_use = "an output wait answers OutputRead, OutputCut, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
+    },
+    /// The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    /// Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run.
+    OutputCut {
+        position: OutputPosition,
     },
     OutputDone {
         end: RunEndKind,
@@ -1639,6 +1644,7 @@ pub enum OutcomeKind {
     NoMoreValues,
     NoNewValueYet,
     OutputRead,
+    OutputCut,
     OutputDone,
     NoOutputYet,
     RunEndedValueTooLarge,
@@ -1755,6 +1761,7 @@ impl OutcomeKind {
             Self::NoMoreValues => "NO_MORE_VALUES",
             Self::NoNewValueYet => "NO_NEW_VALUE_YET",
             Self::OutputRead => "OUTPUT_READ",
+            Self::OutputCut => "OUTPUT_CUT",
             Self::OutputDone => "OUTPUT_DONE",
             Self::NoOutputYet => "NO_OUTPUT_YET",
             Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
