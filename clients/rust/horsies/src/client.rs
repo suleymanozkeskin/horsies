@@ -849,7 +849,7 @@ pub enum CheckProblemCode {
     /// A window of the cluster settings is not a whole number of days.
     DurationNotWholeDays,
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
-    /// none), or `priority` or `deadline_after` on a workflow target.
+    /// none), or `priority` or `start_within` on a workflow target.
     ScheduleOptionNotForTarget,
     /// The configuration lists one app database name twice.
     AppDatabaseNameRepeated,

@@ -203,7 +203,7 @@ if TYPE_CHECKING:
     from horsies._codes import *  # noqa: F403
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         Definitions,
         DurableFunction,
         Graph,
@@ -437,7 +437,7 @@ class _BlockingTransactionCalls:
 
 # --- the bodies
 
-SEND_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue'
+SEND_ARGS = 'start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue'
 START_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention'
 
 
@@ -996,7 +996,7 @@ async def {name}(
     reason: str,
     retention: Retention | None = None,
     priority: int | None = None,
-    deadline_after: timedelta | None = None,
+    start_within: timedelta | None = None,
 ) -> Any:
     refused_name = text_refusal(CallName.{'CREATE_SCHEDULE' if not is_change else 'CHANGE_SCHEDULE'}, 'name', name)
     if refused_name is None:
@@ -1016,7 +1016,7 @@ async def {name}(
             reason=reason,
             retention=retention,
             priority=priority,
-            deadline_after=deadline_after,
+            start_within=start_within,
         ),
         {'ScheduleNotCreated' if not is_change else 'NotApplied'},
         {decode},

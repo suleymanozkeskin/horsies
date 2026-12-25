@@ -5,7 +5,8 @@ import {
   AllOf,
   Cap,
   check,
-  Deadline,
+  EveryAttempt,
+  FirstAttempt,
   defineDatabaseStepTask,
   defineDurableFunction,
   defineError,
@@ -69,7 +70,7 @@ function makeBaseTask(name = "base_task") {
 }
 
 describe("definition constructors and SchedulePattern.fireTimes", () => {
-  it("constructs Cap, Queue, Retention, execution words, Retry, Deadline, Once, RunLimit, Signal, PublishedValue, EndRequest, Patch, and EndHook", () => {
+  it("constructs Cap, Queue, Retention, execution words, Retry, FirstAttempt, EveryAttempt, Once, RunLimit, Signal, PublishedValue, EndRequest, Patch, and EndHook", () => {
     assert.ok(Object.isFrozen(Cap.UNLIMITED));
     const capped = Cap.atMost(10);
 
@@ -137,10 +138,10 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     const fixedDate = new Date("2026-09-01T00:00:00.000Z");
 
-    assert.ok(Object.isFrozen(Deadline.firstAttempt({ startBy: Duration.minutes(5) })));
-    assert.ok(Object.isFrozen(Deadline.firstAttempt({ startBy: fixedDate })));
-    assert.ok(Object.isFrozen(Deadline.everyAttempt({ startBy: Duration.minutes(10) })));
-    assert.ok(Object.isFrozen(Deadline.everyAttempt({ startBy: fixedDate })));
+    assert.ok(Object.isFrozen(FirstAttempt(Duration.minutes(5))));
+    assert.ok(Object.isFrozen(FirstAttempt(fixedDate)));
+    assert.ok(Object.isFrozen(EveryAttempt(Duration.minutes(10))));
+    assert.ok(Object.isFrozen(EveryAttempt(fixedDate)));
 
     assert.ok(Object.isFrozen(Once("order-1", { keep: Duration.hours(24) })));
     assert.ok(Object.isFrozen(Once.forever("order-2")));
@@ -216,7 +217,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       retention: Retention.days(7),
     });
 
-    assert.ok(Object.isFrozen(EndHook.task(hookTarget, { deadlineAfter: Duration.minutes(1) })));
+    assert.ok(Object.isFrozen(EndHook.task(hookTarget, { startWithin: Duration.minutes(1) })));
     assert.ok(Object.isFrozen(EndHook.workflow(hookWfTarget)));
   });
 
@@ -269,7 +270,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       pattern: SchedulePattern.hourly({ minute: 15, second: 0 }),
       timezone: "UTC",
       catchUp: 1,
-      deadlineAfter: Duration.minutes(5),
+      startWithin: Duration.minutes(5),
       priority: 2,
     });
 

@@ -15,7 +15,7 @@ use horsies::sets::HeldNewRunReason;
 use horsies::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
-    CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, WorkerDrainReason,
+    CommandOutcome, Config, Database, StartBy, Definitions, DrainClock, WorkerDrainReason,
     DurableFunction, DurableRunRef, DurableStepReadReason, ExecutionKind, FeedPosition,
     FeedReadOutcome, FeedReadReason, FeedStart, ScheduleFireOutcome, Graph, GraphStepReadReason,
     HeldAnswer, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace, LiveCheckAnswer, NameKind,
@@ -1839,7 +1839,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         send_task(&app, || {
             program::echo_call("state-task")
                 .priority(37)
-                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(30)))
+                .start_by(StartBy::EveryAttempt(Duration::from_secs(30)))
         }),
     )
     .await;
@@ -1854,8 +1854,8 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         "{waiting:?}"
     );
     assert_eq!(waiting.origin, Origin::SentByCaller, "{waiting:?}");
-    let deadline = waiting.deadline.expect("a deadline");
-    assert!(deadline > waiting.due_at, "{waiting:?}");
+    let start_by = waiting.start_by.expect("a start bound");
+    assert!(start_by > waiting.due_at, "{waiting:?}");
     assert_eq!(waiting.idempotency_key, RunKey::NotKeyed, "{waiting:?}");
     assert!(!waiting.operation_key.is_empty(), "{waiting:?}");
     assert_eq!(waiting.priority, 37, "{waiting:?}");

@@ -527,29 +527,29 @@ class Retry:
 
 
 @final
-class Deadline:
-    """The latest time at which an attempt of a task run may begin (a `timedelta` from the due time, or a time)."""
+class FirstAttempt:
+    """Only the first attempt of a task run must begin by `time` (a `timedelta` from the due time, or a time)."""
 
-    __slots__ = ('_scope', '_start_by')
-    _scope: Literal['FIRST_ATTEMPT', 'EVERY_ATTEMPT']
-    _start_by: timedelta | datetime
+    __slots__ = ('_time',)
+    _time: timedelta | datetime
 
-    def __init__(self, scope: Literal['FIRST_ATTEMPT', 'EVERY_ATTEMPT'], start_by: timedelta | datetime) -> None:
-        raw_scope: str = scope
-        if raw_scope not in ('FIRST_ATTEMPT', 'EVERY_ATTEMPT'):
-            raise HorsiesDefect('Deadline', f'the deadline has the scope {raw_scope!r}, which this client does not know')
-        self._scope = raw_scope
-        self._start_by = start_by
+    def __init__(self, time: timedelta | datetime) -> None:
+        self._time = time
 
-    @staticmethod
-    def first_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Only the first attempt must begin by then."""
-        return Deadline('FIRST_ATTEMPT', start_by)
 
-    @staticmethod
-    def every_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Every attempt, retries too, must begin by then."""
-        return Deadline('EVERY_ATTEMPT', start_by)
+@final
+class EveryAttempt:
+    """Every attempt of a task run, retries too, must begin by `time` (a `timedelta` from the due time, or a time)."""
+
+    __slots__ = ('_time',)
+    _time: timedelta | datetime
+
+    def __init__(self, time: timedelta | datetime) -> None:
+        self._time = time
+
+
+type StartBy = FirstAttempt | EveryAttempt
+"""The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end."""
 
 
 @final
@@ -1144,20 +1144,20 @@ class EndHook:
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`).
     """
 
-    __slots__ = ('_kind', '_target', '_deadline_after')
+    __slots__ = ('_kind', '_target', '_start_within')
     _kind: str
     _target: AnyTask | AnyWorkflow
-    _deadline_after: timedelta | None
+    _start_within: timedelta | None
 
-    def __init__(self, kind: str, target: AnyTask | AnyWorkflow, deadline_after: timedelta | None = None) -> None:
+    def __init__(self, kind: str, target: AnyTask | AnyWorkflow, start_within: timedelta | None = None) -> None:
         self._kind = kind
         self._target = target
-        self._deadline_after = deadline_after
+        self._start_within = start_within
 
     @staticmethod
-    def task[In, T, E](target: Task[In, T, E], *, deadline_after: timedelta | None = None) -> EndHook:
-        """`deadline_after`: none, or a length above 0 from the end of the run or the step."""
-        return EndHook('TASK', target, deadline_after)
+    def task[In, T, E](target: Task[In, T, E], *, start_within: timedelta | None = None) -> EndHook:
+        """`start_within`: none, or a length above 0 from the end of the run or the step; the first attempt begins in it."""
+        return EndHook('TASK', target, start_within)
 
     @overload
     @staticmethod
@@ -1842,7 +1842,7 @@ class SchedulePattern:
 @final
 class Schedule:
     """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
-    none: the target's; `priority` and `deadline_after` are for a task target only.
+    none: the target's; `priority` and `start_within` are for a task target only.
     """
 
     __slots__ = (
@@ -1854,7 +1854,7 @@ class Schedule:
         '_catch_up',
         '_retention',
         '_priority',
-        '_deadline_after',
+        '_start_within',
         '_site',
     )
     _name: str
@@ -1865,7 +1865,7 @@ class Schedule:
     _catch_up: int
     _retention: Retention | None
     _priority: int | None
-    _deadline_after: timedelta | None
+    _start_within: timedelta | None
     _site: SourceSite | None
 
     @overload
@@ -1880,7 +1880,7 @@ class Schedule:
         catch_up: int,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> None: ...
 
     @overload
@@ -1921,7 +1921,7 @@ class Schedule:
         catch_up: int,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> None:
         if zone_key_of(timezone) is None:
             raise HorsiesDefect(
@@ -1935,7 +1935,7 @@ class Schedule:
         self._catch_up = catch_up
         self._retention = retention
         self._priority = priority
-        self._deadline_after = deadline_after
+        self._start_within = start_within
         self._site = caller_site()
 
 
@@ -2070,7 +2070,9 @@ __all__ = [
     'Cluster',
     'DatabaseStepTask',
     'DatabaseStepTaskDecorator',
-    'Deadline',
+    'EveryAttempt',
+    'FirstAttempt',
+    'StartBy',
     'Definitions',
     'DurableFunction',
     'DurableFunctionDecorator',

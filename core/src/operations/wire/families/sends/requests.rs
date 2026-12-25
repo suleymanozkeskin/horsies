@@ -131,7 +131,7 @@ wire_request!(TaskItem {
     queue: Option<QueueOption> => CallField::Queue,
     retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
-    deadline: Option<TaskDeadlineWire> => CallField::Deadline,
+    deadline: Option<TaskDeadlineWire> => CallField::StartBy,
     key: Option<OnceWire> => CallField::Key,
     run_limit: Option<RunLimitWire> => CallField::Task,
     sent_at: Option<DateTime<Utc>> => CallField::Delay,

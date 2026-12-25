@@ -71,9 +71,13 @@ export type Retention = T.Retention;
  * `on` takes a `RetryableBuiltInCode`). */
 export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
 
-/** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` or an `Instant` is that time. */
-export type Deadline = T.Deadline;
+/** Only the first attempt of a task run must begin by `time`: a `Duration` from the due time of the run, or that `Date` or
+ * `Instant`. */
+export type FirstAttempt = T.FirstAttempt;
+
+/** Every attempt of a task run, retries too, must begin by `time`: a `Duration` from the due time of the run, or that
+ * `Date` or `Instant`. */
+export type EveryAttempt = T.EveryAttempt;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
@@ -160,7 +164,8 @@ import { Retention as engine_Retention } from "../engine/definitions.ts";
 import { SUPPORTED_EXECUTION_KINDS as engine_SUPPORTED_EXECUTION_KINDS } from "../engine/definitions.ts";
 import { defineError as engine_defineError } from "../engine/definitions.ts";
 import { Retry as engine_Retry } from "../engine/definitions.ts";
-import { Deadline as engine_Deadline } from "../engine/definitions.ts";
+import { EveryAttempt as engine_EveryAttempt } from "../engine/definitions.ts";
+import { FirstAttempt as engine_FirstAttempt } from "../engine/definitions.ts";
 import { Once as engine_Once } from "../engine/definitions.ts";
 import { definePublishedValue as engine_definePublishedValue } from "../engine/definitions.ts";
 import { RunLimit as engine_RunLimit } from "../engine/definitions.ts";
@@ -233,7 +238,8 @@ export const SUPPORTED_EXECUTION_KINDS: T.SUPPORTED_EXECUTION_KINDSApi = engine_
  * Declares an error with typed data: its code and its data schema (no field named `kind`). */
 export const defineError: T.defineErrorApi = engine_defineError;
 export const Retry: T.RetryApi = engine_Retry;
-export const Deadline: T.DeadlineApi = engine_Deadline;
+export const FirstAttempt: T.FirstAttemptApi = engine_FirstAttempt;
+export const EveryAttempt: T.EveryAttemptApi = engine_EveryAttempt;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;

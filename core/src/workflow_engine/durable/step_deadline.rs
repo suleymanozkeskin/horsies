@@ -83,7 +83,7 @@ pub(crate) fn resolve_step_deadline(
 /// the call replaces the child version's run deadline (earlier or later); with
 /// `OfVersion`, the child takes the version's run deadline; with `NoDeadline`,
 /// it has none. Errors: a length of zero, or one past the time range
-/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
+/// ([`InvalidDurableCall::ChildDeadlineNotAfterDueTime`]). Pure.
 pub(crate) fn resolve_child_deadline(
     deadline: ChildRunDeadline,
     version_deadline: WorkflowRunDeadline,
@@ -97,7 +97,7 @@ pub(crate) fn resolve_child_deadline(
             .and_then(|length| due_at.checked_add_signed(length))
             .filter(|instant| *instant > due_at)
             .map(Some)
-            .ok_or(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
+            .ok_or(InvalidDurableCall::ChildDeadlineNotAfterDueTime { due_at }),
     }
 }
 
@@ -262,7 +262,7 @@ mod tests {
         );
         assert_eq!(
             resolve_child_deadline(ChildRunDeadline::AfterDue(Duration::ZERO), version, due),
-            Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due })
+            Err(InvalidDurableCall::ChildDeadlineNotAfterDueTime { due_at: due })
         );
     }
 

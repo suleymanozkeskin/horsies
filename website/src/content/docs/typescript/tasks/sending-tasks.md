@@ -2,7 +2,7 @@
 title: Sending Tasks
 summary: Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, deadline, priority and a key; read each outcome; repair a lost reply.
 related: [defining-tasks, retrieving-results, errors, retry-policy, ../operations/send-in-your-transaction]
-tags: [typescript, tasks, send, sendKeyed, sendBatch, Once, Deadline, outcomes]
+tags: [typescript, tasks, send, sendKeyed, sendBatch, Once, FirstAttempt, outcomes]
 ---
 
 # Sending Tasks
@@ -71,7 +71,7 @@ export const app = created.value;
 `producer.ts` sends with a repair, a delay and a deadline, a key, a batch and a run limit.
 
 ```ts title="producer.ts"
-import { Deadline, Duration, Horsies, Once } from "horsies";
+import { FirstAttempt, Duration, Horsies, Once } from "horsies";
 
 import { definitions, echo, singleFlight } from "./tasks.ts";
 
@@ -114,7 +114,7 @@ try {
   // A delay, a deadline for the first attempt, and a priority within the queue.
   const later = await app.send(echo, "later", {
     delay: Duration.seconds(2),
-    deadline: Deadline.firstAttempt({ startBy: Duration.minutes(5) }),
+    startBy: FirstAttempt(Duration.minutes(5)),
     priority: 1,
   });
 
@@ -227,7 +227,7 @@ Each call takes these options. Each item of a batch takes the same options.
 | Option | Meaning |
 |--------|---------|
 | `delay` | A `Duration` from now, or a time (a `Date` or an `Instant`). The run is not claimable before then. |
-| `deadline` | `Deadline.firstAttempt({ startBy })`: only the first attempt must begin by then. `Deadline.everyAttempt({ startBy })`: every attempt, retries included, must begin by then. `startBy` is a `Duration` from the due time, or a time (a `Date` or an `Instant`). A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
+| `startBy` | `FirstAttempt(time)`: only the first attempt must begin by then. `EveryAttempt(time)`: every attempt, retries included, must begin by then. `time` is a `Duration` from the due time, or a time (a `Date` or an `Instant`). A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
 | `retention` | A `Retention` for this run. Absent: the call carries none and the core uses the retention class of the registered task definition. |
 | `queue` | A `Queue` that replaces the queue of the task for this run. |
@@ -261,7 +261,7 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 `Once(key, { keep })` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
-A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the deadline as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
+A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the deadline as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 

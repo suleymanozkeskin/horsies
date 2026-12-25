@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, Deadline, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    AttemptStop, StartBy, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, HorsiesError, NoError, RunDeadline, RunStop, StepError, Task, TaskCall, TaskSpec,
     TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunState,
 };
@@ -95,7 +95,7 @@ impl DurableFunction for FanOut {
             .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
             .single()
             .expect("one time");
-        let late = Halve::call(count).deadline(Deadline::first_attempt_start_by(long_ago));
+        let late = Halve::call(count).start_by(StartBy::FirstAttempt(long_ago));
         let pending = ctx
             .start_steps((0..count - 1).map(Halve::call).chain([late]).collect())
             .await;

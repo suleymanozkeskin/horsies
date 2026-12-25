@@ -12,7 +12,7 @@ inputs = [
   { name = "reason", type = "text", bound = "1..1,024 bytes" },
   { name = "retention", type = "Retention", default = "the target's" },
   { name = "priority", type = "count", default = "the queue's", bound = "1..100, a task target only" },
-  { name = "deadline_after", type = "duration", default = "none", bound = "> 0, a task target only" },
+  { name = "start_within", type = "duration", default = "none", bound = "> 0, a task target only" },
 ]
 
 [[call]]

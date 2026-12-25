@@ -12,7 +12,7 @@
 
 [input_group.send_options]
 inputs = [
-  { name = "deadline", type = "Deadline", default = "none", bound = "start_by after the due time" },
+  { name = "start_by", type = "StartBy", default = "none", bound = "after the due time" },
   { name = "delay", type = "duration or time", default = "none", bound = "due time at most the maximum due time" },
   { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
   { name = "retention", type = "Retention", default = "not set (core uses the registered task's retention class, or the app's registered default_retention)", bound = "a class that a registered task declares" },

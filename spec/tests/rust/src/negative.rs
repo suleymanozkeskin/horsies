@@ -221,13 +221,14 @@ pub mod t15 {
     }
 }
 
-#[cfg(feature = "t16_deadline_with_a_bare_length")]
+#[cfg(feature = "t16_start_by_with_a_bare_length")]
 pub mod t16 {
-    use horsies::Deadline;
+    use crate::fixtures::*;
+    use horsies::Task;
     use std::time::Duration;
-    /// `Deadline::every_attempt(length)` is gone; `Deadline::every_attempt_start_by(length)` names the length (E0599).
-    pub fn case() -> Deadline {
-        Deadline::every_attempt(Duration::from_secs(60))
+    /// `start_by` takes `StartBy::FirstAttempt(..)` or `StartBy::EveryAttempt(..)`, not a bare length (E0308).
+    pub fn case(order: Order) {
+        let _ = Charge::call(order).start_by(Duration::from_secs(60));
     }
 }
 
@@ -1627,15 +1628,15 @@ pub mod state_wait_never_answers_token_of_another_run {
     }
 }
 
-#[cfg(feature = "inline_step_call_has_no_deadline")]
-pub mod inline_step_call_has_no_deadline {
+#[cfg(feature = "inline_step_call_has_no_start_by")]
+pub mod inline_step_call_has_no_start_by {
     use crate::fixtures::*;
-    use horsies::{Deadline, Task};
+    use horsies::{StartBy, Task};
     use std::time::Duration;
-    /// An inline step call has no `deadline` method (E0599).
+    /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
         let _ = Charge::inline_call(order)
-            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

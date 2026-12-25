@@ -16,7 +16,7 @@ use std::time::Duration;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
-    DatabaseStepStop, DatabaseStepTask, Deadline, Definitions, DurableFunction,
+    DatabaseStepStop, DatabaseStepTask, StartBy, Definitions, DurableFunction,
     DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
     InvalidConfig, MatchKeyRequired, NoError, PublishedValue, Queue, Reason, RelayWake, Retention,
     Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses,
@@ -474,7 +474,7 @@ impl DurableFunction for RefusedSend {
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let call = Echo::call(value.clone())
             .delay(Duration::from_secs(5))
-            .deadline(Deadline::first_attempt_start_by(Duration::ZERO));
+            .start_by(StartBy::FirstAttempt(Duration::ZERO));
         match ctx.send(call).await {
             Err(_refused) => Ok(done(value.label)),
             Ok(_sent) => panic!(

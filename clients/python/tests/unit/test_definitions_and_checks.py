@@ -25,7 +25,8 @@ from horsies import (
     CheckPassed,
     CheckProblemCode,
     DatabaseStepResult,
-    Deadline,
+    EveryAttempt,
+    FirstAttempt,
     Definitions,
     EndHook,
     Err,
@@ -164,7 +165,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         check_inputs=(_JobInput(tenant_id='t1', value=10),),
     )
     def fan_graph(b: GraphBuilder, data: _JobInput) -> GraphEnd[int]:
-        n1 = b.task('step1', compute, data, deadline=Deadline.first_attempt(timedelta(minutes=5)))
+        n1 = b.task('step1', compute, data, start_by=FirstAttempt(timedelta(minutes=5)))
         return b.end(output=n1, completes_when=AllOf(n1))
 
     # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
@@ -275,8 +276,8 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
     [
         pytest.param(horsies.Once('k1', keep=timedelta(milliseconds=250)), '_keep', timedelta(milliseconds=250), id='once_window_micros'),
         pytest.param(horsies.Once.forever('k2'), '_keep', None, id='once_forever'),
-        pytest.param(Deadline.first_attempt(timedelta(seconds=5)), '_scope', 'FIRST_ATTEMPT', id='deadline_first_attempt'),
-        pytest.param(Deadline.every_attempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_scope', 'EVERY_ATTEMPT', id='deadline_every_attempt'),
+        pytest.param(FirstAttempt(timedelta(seconds=5)), '_time', timedelta(seconds=5), id='start_by_first_attempt'),
+        pytest.param(EveryAttempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_time', datetime(2027, 1, 1, tzinfo=timezone.utc), id='start_by_every_attempt'),
         pytest.param(Retry.fixed(max_attempts=4, delay=timedelta(seconds=1, milliseconds=250), on=(_UpstreamErr,), jitter_pct=25), '_jitter_pct', 25, id='retry_fixed'),
         pytest.param(Retry.exponential(max_attempts=3, base=timedelta(seconds=1), max_delay=timedelta(seconds=10), jitter_pct=10, on=(_UpstreamErr,)), '_max_attempts', 3, id='retry_exponential'),
         pytest.param(Retry.none(), '_max_attempts', 1, id='retry_none'),
@@ -286,9 +287,11 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
     ],
 )
 def test_definition_value_objects_preserve_fields(
-    value_obj: horsies.Once | Deadline | Retry | Retention | horsies.KeyedRunLimit, attr: str, expected: timedelta | str | int | None
+    value_obj: horsies.Once | horsies.StartBy | Retry | Retention | horsies.KeyedRunLimit,
+    attr: str,
+    expected: timedelta | datetime | str | int | None,
 ) -> None:
-    """`Once`, `Deadline`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
+    """`Once`, `StartBy`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
     # kein-slop: ignore[no-dynamic-getattr] -- the parameter list names the private field of each value object that the test pins
     assert getattr(value_obj, attr) == expected
 

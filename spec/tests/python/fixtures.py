@@ -173,7 +173,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepR
     deadline=timedelta(days=7),
     signals=(Approval, Ping),
     published=(PROGRESS,),
-    end_hooks=(EndHook.task(on_order_end, deadline_after=timedelta(hours=1)),),
+    end_hooks=(EndHook.task(on_order_end, start_within=timedelta(hours=1)),),
     patches=(PATCH,),
     max_steps_per_segment=500,
 )
@@ -217,7 +217,7 @@ SCHEDULE = Schedule(
 )
 TASK_SCHEDULE = Schedule(
     "hourly_pay", pay, In(customer="all", amount=0), pattern=SchedulePattern.hourly(minute=0), timezone=UTC,
-    catch_up=1, priority=1, deadline_after=timedelta(minutes=30),
+    catch_up=1, priority=1, start_within=timedelta(minutes=30),
 )
 
 DEFINITIONS = Definitions(

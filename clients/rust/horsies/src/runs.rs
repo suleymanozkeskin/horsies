@@ -1232,7 +1232,8 @@ pub struct TaskRunFacts {
     pub origin: Origin,
     pub sent_at: Timestamp,
     pub due_at: Timestamp,
-    pub deadline: Option<Timestamp>,
+    /// The latest time at which the first attempt, or every attempt, may begin; `None`: no bound.
+    pub start_by: Option<Timestamp>,
     pub idempotency_key: RunKey,
     pub operation_key: String,
     pub priority: u8,
@@ -2915,7 +2916,7 @@ mod partial_eq_tests {
             origin: origin.clone(),
             sent_at: at,
             due_at: at,
-            deadline: None,
+            start_by: None,
             idempotency_key: RunKey::NotKeyed,
             operation_key: "op".to_owned(),
             priority: 50,

@@ -486,7 +486,7 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunFacts:
         origin=_origin_from_task_state(run),
         sent_at=run.sent_at,
         due_at=run.due_at,
-        deadline=run.deadline,
+        start_by=run.deadline,
         idempotency_key=_decode_idempotency_key(run.idempotency_key, call),
         operation_key=run.operation_key,
         priority=run.priority,
@@ -1435,7 +1435,7 @@ def build_schedule_create_or_change_call(
     reason: str,
     retention: Retention | None,
     priority: int | None,
-    deadline_after: timedelta | None,
+    start_within: timedelta | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
     from horsies._definitions import Task, explicit_retention
 
@@ -1454,7 +1454,7 @@ def build_schedule_create_or_change_call(
     ret = retention if retention is not None else explicit_retention(target._retention)
     if not is_change:
         t_wire: wo.CreateScheduleReqTarget = (
-            wo.CreateScheduleReqTargetTask(name=target.name, priority=priority, deadline_after=deadline_after)
+            wo.CreateScheduleReqTargetTask(name=target.name, priority=priority, deadline_after=start_within)
             if isinstance(target, Task)
             else wo.CreateScheduleReqTargetWorkflow(name=target.name, version=target.version)
         )
@@ -1480,7 +1480,7 @@ def build_schedule_create_or_change_call(
             )
         )
     ct_wire: wo.ChangeScheduleReqTarget = (
-        wo.ChangeScheduleReqTargetTask(name=target.name, priority=priority, deadline_after=deadline_after)
+        wo.ChangeScheduleReqTargetTask(name=target.name, priority=priority, deadline_after=start_within)
         if isinstance(target, Task)
         else wo.ChangeScheduleReqTargetWorkflow(name=target.name, version=target.version)
     )

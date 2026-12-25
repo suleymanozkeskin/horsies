@@ -100,25 +100,25 @@ fn definition_request(
             if let Some(priority) = entry.priority {
                 members.insert("priority".to_owned(), json!(priority));
             }
-            if let Some(after) = entry.deadline_after {
+            if let Some(after) = entry.start_within {
                 members.insert(
                     "deadline_after".to_owned(),
-                    wire::duration_micros(call, "deadline_after", after)?,
+                    wire::duration_micros(call, "start_within", after)?,
                 );
             }
             Value::Object(members)
         }
         ScheduleTargetKind::Workflow => {
-            if entry.deadline_after.is_some() || entry.priority.is_some() {
+            if entry.start_within.is_some() || entry.priority.is_some() {
                 return Err(wire::invalid_call(
                     call,
                     InvalidCallCode::InputRefused,
-                    if entry.deadline_after.is_some() {
-                        "deadline_after"
+                    if entry.start_within.is_some() {
+                        "start_within"
                     } else {
                         "priority"
                     },
-                    "deadline_after and priority are task target options; the target is a workflow",
+                    "start_within and priority are task target options; the target is a workflow",
                 ));
             }
             json!({"kind": "workflow", "name": target.name, "version": target.workflow_version.unwrap_or(1)})

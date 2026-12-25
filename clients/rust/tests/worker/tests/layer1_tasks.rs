@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, Deadline, KeyedSendOutcome,
+    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, StartBy, KeyedSendOutcome,
     Once, OutputWaitAnswer, PublishedReadAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
     SendReason, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue,
     TaskRunState, Timestamp, WaitAnswer, WaitError,
@@ -635,7 +635,7 @@ async fn test_start_deadlines() {
                 token: token.clone(),
                 label: "ran".to_owned(),
             })
-            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(1))),
+            .start_by(StartBy::FirstAttempt(Duration::from_secs(1))),
         )
         .await
         .must("send a run that must start within one second")
@@ -658,7 +658,7 @@ async fn test_start_deadlines() {
         suite
             .app
             .send(
-                Simple::call(SimpleInput { x: 1 }).deadline(Deadline::first_attempt_start_by(past))
+                Simple::call(SimpleInput { x: 1 }).start_by(StartBy::FirstAttempt(past))
             )
             .await,
         SendOutcome::NotSent(_)
@@ -669,7 +669,7 @@ async fn test_start_deadlines() {
         .app
         .send(
             Simple::call(SimpleInput { x: 6 })
-                .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60))),
+                .start_by(StartBy::FirstAttempt(Duration::from_secs(60))),
         )
         .await
         .must("send a timely run");
@@ -680,7 +680,7 @@ async fn test_start_deadlines() {
         .app
         .send(
             RetryLongInterval::call(())
-                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(10))),
+                .start_by(StartBy::EveryAttempt(Duration::from_secs(10))),
         )
         .await
         .must("send a run with no room to retry");
@@ -709,7 +709,7 @@ async fn test_start_deadlines() {
         .app
         .send(
             RetrySuccess::call(TokenInput { token })
-                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(60))),
+                .start_by(StartBy::EveryAttempt(Duration::from_secs(60))),
         )
         .await
         .must("send a run with room to retry");

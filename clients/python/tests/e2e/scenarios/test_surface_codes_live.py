@@ -264,7 +264,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
             reason='test',
             retention=sc.SCHEDULE_RETENTION,
             priority=sc.SCHEDULE_PRIORITY,
-            deadline_after=sc.SCHEDULE_DEADLINE_AFTER,
+            start_within=sc.SCHEDULE_DEADLINE_AFTER,
         )
         assert isinstance(created, horsies.ScheduleCreated), created
         schedule_state = await app.schedules.state('surface_codes_options')
@@ -279,7 +279,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
         state = await app.state(scheduled)
         assert isinstance(state, horsies.Found), state
         assert state.value.priority == sc.SCHEDULE_PRIORITY, state.value
-        assert state.value.deadline == fired.fire_time + sc.SCHEDULE_DEADLINE_AFTER, state.value
+        assert state.value.start_by == fired.fire_time + sc.SCHEDULE_DEADLINE_AFTER, state.value
         async with await psycopg.AsyncConnection.connect(scenario.url, autocommit=True) as connection:
             cursor = await connection.execute(
                 'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '
@@ -306,7 +306,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
         assert hook_end == horsies.Completed(sc.Done(label='hook')), hook_end
         hook_state = await app.state(hook_run)
         assert isinstance(hook_state, horsies.Found), hook_state
-        assert hook_state.value.deadline == hook_state.value.due_at + sc.HOOK_DEADLINE, f'deadline of the end hook run: {hook_state.value}'
+        assert hook_state.value.start_by == hook_state.value.due_at + sc.HOOK_DEADLINE, f'deadline of the end hook run: {hook_state.value}'
 
         sent = await when_range_open(lambda: app.send(prog.retry_task, sc.Label(label='retry')))
         assert isinstance(sent, horsies.Sent), sent

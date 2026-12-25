@@ -46,7 +46,8 @@ from horsies import (
     ChangeToken,
     Completed,
     CreatedByNoRun,
-    Deadline,
+    EveryAttempt,
+    FirstAttempt,
     DeclaredErrorCode,
     DeployCode,
     DeployError,
@@ -513,7 +514,7 @@ def no_wrappers() -> None:
     print(horsies.Cluster(cluster_cap=10))  # pyright: ignore[reportArgumentType]  # NEG P18: `cluster_cap` is a Cap
     print(horsies.Cluster(cluster_cap=None))  # pyright: ignore[reportArgumentType]  # NEG P52: no cluster cap is Cap.UNLIMITED, never None
     print(horsies.RunLimit("l", initial_max_open=1, when_full="WAIT"))  # pyright: ignore[reportArgumentType]  # NEG P19: `when_full` is the closed enum WhenFull
-    print(horsies.Deadline.every_attempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a deadline is a timedelta or an aware datetime
+    print(EveryAttempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a start bound is a timedelta or an aware datetime
 
 
 def feed_events_carry_no_user_text(ended: TaskRunEndedEvent, quarantined: WorkflowRunQuarantinedEvent) -> None:
@@ -539,8 +540,8 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None
     print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
     print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
     print(horsies.Schedule("s", order, data, pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
-    print(EndHook.workflow(order, deadline_after=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no deadline
-    ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
+    print(EndHook.workflow(order, start_within=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no start bound
+    ignore(await app.start_batch(order, [StartItem(data, deadline=FirstAttempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: the deadline of a start item is a length, not the start bound of a task
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
     ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem
     print(RunFilter.open_task_runs(states=frozenset({TaskRunStateCode.ENDED})))  # pyright: ignore[reportArgumentType]  # NEG P34: open_task_runs takes only the open states

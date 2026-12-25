@@ -1,5 +1,5 @@
 import {
-  Deadline,
+  EveryAttempt,
   Definitions,
   DurableRunRef,
   Duration,
@@ -232,7 +232,7 @@ export const marketplaceDisputeWorkflow = defineDurableFunction({
   queue: disputeQueue,
   retention: Retention.days(365),
   signals: [proofSubmittedSignal],
-  endHooks: [EndHook.task(disputeEndAuditHook, { deadlineAfter: Duration.hours(1) })],
+  endHooks: [EndHook.task(disputeEndAuditHook, { startWithin: Duration.hours(1) })],
   waitsOn: [
     holdFundsTask,
     checkEvidenceImageTask,
@@ -432,21 +432,21 @@ export function buildDisputeDefinitions(
     switch (event.kind) {
       case "SECOND": {
         const endRequest = event.value;
-        const cleanupDeadline = Deadline.everyAttempt({ startBy: endRequest.windowEndsAt });
+        const startBy = EveryAttempt(endRequest.windowEndsAt);
         // The cleanup is best effort inside the end window. A refund that did not run by then is finished by the
         // run end hook (`END_WINDOW_PASSED`), so the outcomes of the two cleanup steps are dropped.
         ignore(
           await ctx.runStep(
             refundBuyerTask,
             { orderId: input.orderId, buyerId: input.buyerId, amountCents: input.amountCents },
-            { deadline: cleanupDeadline },
+            { startBy },
           ),
         );
         ignore(
           await ctx.runStep(
             closeDisputeLedgerTask,
             { disputeId: input.disputeId, resolution: `END_REQUESTED:${endRequest.reason}` },
-            { deadline: cleanupDeadline },
+            { startBy },
           ),
         );
         if (payoutRef !== undefined) {

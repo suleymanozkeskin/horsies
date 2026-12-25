@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline, AnyHeldCall,
+    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, StartBy, AnyHeldCall,
     Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind, FeedPosition,
     Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown, PageCursor,
     QuarantineId, RefusalCode, Retention, RetryCondition, RunId, SUPPORTED_EXECUTION_KINDS,
@@ -93,8 +93,8 @@ pub fn error_codes(error: ChargeError) -> (&'static str, &'static [&'static str]
 pub fn values(
     at: DateTime<Utc>,
 ) -> (
-    Deadline,
-    Deadline,
+    StartBy<Duration>,
+    StartBy<DateTime<Utc>>,
     Once,
     Retention,
     Retention,
@@ -127,8 +127,8 @@ pub fn values(
     let _forever = Once::forever("order-forever");
     let _caps = (horsies::Cap::Unlimited, horsies::Cap::at_most(4));
     (
-        Deadline::first_attempt(Duration::from_secs(60)),
-        Deadline::every_attempt(at),
+        StartBy::FirstAttempt(Duration::from_secs(60)),
+        StartBy::EveryAttempt(at),
         Once::new("order-1", Duration::ZERO),
         Retention::days(30),
         Retention::forever(),
@@ -139,7 +139,7 @@ pub fn values(
 
 pub fn calls(order: Order, approval: Approval, nudge: Nudge, at: DateTime<Utc>) {
     let charge = Charge::call(order.clone())
-        .deadline(Deadline::every_attempt(Duration::from_secs(60)))
+        .start_by(StartBy::EveryAttempt(Duration::from_secs(60)))
         .delay(Duration::from_secs(10))
         .priority(2)
         .queue(QUEUE)
@@ -208,7 +208,7 @@ pub fn registry(order: Order) -> Definitions {
         1,
     )
     .retention(Retention::days(7))
-    .deadline_after(Duration::from_secs(300))
+    .start_within(Duration::from_secs(300))
     .priority(5);
     let _ = daily.name();
     Definitions::new()

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Deadline, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
+    Client, CommandOutcome, StartBy, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
     ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, LimitSetMaxOpenOutcome, WaitAnswer,
     WaitError, WorkflowRunState,
 };
@@ -274,7 +274,7 @@ async fn scenario(mode: Mode) {
                     r#ref: "late".to_owned(),
                 },
             )
-            .deadline(Deadline::first_attempt_start_by(START_BY)),
+            .start_by(StartBy::FirstAttempt(START_BY)),
         )
         .await;
     let late_unload = match late_unload {

@@ -506,7 +506,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     )
     .retention(program::SCHEDULE_RETENTION)
     .priority(program::SCHEDULE_PRIORITY)
-    .deadline_after(program::SCHEDULE_DEADLINE_AFTER);
+    .start_within(program::SCHEDULE_DEADLINE_AFTER);
     let created = app.schedules().create(schedule, "test").await;
     assert!(
         matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
@@ -532,11 +532,11 @@ async fn check_schedule_options(app: &Client, url: &str) {
     };
     let state = app.state(&scheduled).await.expect("the scheduled run");
     assert_eq!(state.priority, program::SCHEDULE_PRIORITY, "{state:?}");
-    let deadline_after =
+    let start_within =
         chrono::Duration::from_std(program::SCHEDULE_DEADLINE_AFTER).expect("the deadline fits");
     assert_eq!(
-        state.deadline,
-        Some(fire_time + deadline_after),
+        state.start_by,
+        Some(fire_time + start_within),
         "{state:?}"
     );
     let uuid = TaskRunIdText::parse(&scheduled.id().to_string())
@@ -581,7 +581,7 @@ async fn check_end_hook_deadline(app: &Client) {
     let state = app.state(&hook).await.expect("the hook run");
     let deadline = chrono::Duration::from_std(program::HOOK_DEADLINE).expect("the deadline fits");
     assert_eq!(
-        state.deadline,
+        state.start_by,
         Some(state.due_at + deadline),
         "deadline of the end hook run: {state:?}"
     );

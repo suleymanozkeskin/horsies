@@ -38,7 +38,7 @@ from horsies.core.caller_tx import (
     _unwrap_step_outcome,
 )
 from horsies.core.codec_failures import NoUnionBranch, TextNotUtf8
-from horsies.core.deadline_scope import deadline_first_attempt_only
+from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.graph import _encode_hooks
 from horsies.core.outcome_map import MaybeReaderRegistered, WriteVerb, failed_write
@@ -48,19 +48,17 @@ from horsies.core.wire_reads import _attempt_ended_by, _decode_attempt_end, deco
 from horsies.core.worker import child_main
 
 
-def test_a_deadline_with_an_unknown_scope_is_a_defect() -> None:
-    with pytest.raises(HorsiesDefect, match='TYPO'):
-        horsies.Deadline(cast('Any', 'TYPO'), timedelta(seconds=1))  # SAFETY: a text that is no scope stands in for it, on purpose
-    with pytest.raises(HorsiesDefect, match='TYPO'):
-        deadline_first_attempt_only(cast('Any', SimpleNamespace(_scope='TYPO')), 'ctx.run_step')  # SAFETY: a text that is no scope stands in for it, on purpose
+def test_a_start_bound_covers_the_first_attempt_only_or_every_attempt() -> None:
+    assert bounds_first_attempt_only(horsies.FirstAttempt(timedelta(seconds=1)))
+    assert not bounds_first_attempt_only(horsies.EveryAttempt(timedelta(seconds=1)))
 
 
 def test_an_unknown_end_hook_kind_or_a_non_workflow_target_is_a_defect() -> None:
     with pytest.raises(HorsiesDefect, match='UNKNOWN'):
-        _encode_hooks(cast('Any', [SimpleNamespace(_kind='UNKNOWN', _target=SimpleNamespace(name='t'), _deadline=None)]))  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
+        _encode_hooks(cast('Any', [SimpleNamespace(_kind='UNKNOWN', _target=SimpleNamespace(name='t'), _start_within=None)]))  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
     with pytest.raises(HorsiesDefect, match='no workflow'):
         _encode_hooks(
-            cast('Any', [SimpleNamespace(_kind='WORKFLOW_VERSION', _target=SimpleNamespace(name='t', version=1), _deadline=None)])  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
+            cast('Any', [SimpleNamespace(_kind='WORKFLOW_VERSION', _target=SimpleNamespace(name='t', version=1), _start_within=None)])  # SAFETY: a list of stand-in hooks with the members that `_encode_hooks` reads
         )
 
 

@@ -12,7 +12,7 @@
 import {
   AllOf,
   ChangeOf,
-  Deadline,
+  FirstAttempt,
   Duration,
   EndHook,
   Queue,
@@ -389,7 +389,7 @@ export function program(): Program {
   const refusedSendBody = implement(refusedSend, async (ctx, value) => {
     const refused = await ctx.send(echo, value, {
       delay: Duration.seconds(5),
-      deadline: Deadline.firstAttempt({ startBy: Duration.seconds(0) }),
+      startBy: FirstAttempt(Duration.seconds(0)),
     });
 
     if (refused.kind !== "NOT_SENT") {
@@ -489,7 +489,7 @@ export function program(): Program {
   const endHookFlow = defineDurableFunction({
     name: "surface_codes_end_hook_flow",
     ...durable,
-    endHooks: [EndHook.task(hookTask, { deadlineAfter: Duration.milliseconds(HOOK_DEADLINE_MS) })],
+    endHooks: [EndHook.task(hookTask, { startWithin: Duration.milliseconds(HOOK_DEADLINE_MS) })],
   });
 
   const endHookFlowBody = implement(endHookFlow, async (_ctx, value) => ok({ label: value.label }));

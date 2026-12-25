@@ -93,7 +93,7 @@ import type {
   CallsAfterCommit,
   CallsNow,
   CommandOptions,
-  Deadline,
+  StartBy,
   Definitions,
   DurableRunRef,
   Duration,
@@ -127,7 +127,7 @@ import { callRefusedHere } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { Instant, instantText, isTime, timeToMicros } from "./value_kinds.ts";
 import { workflowFormOnWire } from "./wire_convert.ts";
@@ -280,19 +280,19 @@ function encodeDue(delay: Date | Instant | Duration | undefined): SendTaskInCall
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReqCallItemDeadline | null {
-  if (deadline === undefined) {
+function encodeTaskDeadline(startBy: StartBy | undefined): SendTaskInCallerReqCallItemDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
     return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
-  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
+  return { kind: "after_due", after: durationToMicros(fact.duration, "startBy"), scope };
 }
 
 function encodeWorkflowDeadline(deadline: Duration | Date | Instant | undefined): StartWorkflowInCallerReqCallItemDeadline {
@@ -1155,7 +1155,7 @@ class TransactionCalls {
       queue: options?.queue?.name ?? null,
       retention: encodeRetention(options?.retention),
       due: encodeDue(options?.delay),
-      deadline: encodeTaskDeadline(options?.deadline),
+      deadline: encodeTaskDeadline(options?.startBy),
       key: encodeOnce(options?.key),
       runLimit: runLimit.value,
       sentAt: null,

@@ -10,7 +10,8 @@ import { Client } from "pg";
 
 import {
   AllOf,
-  Deadline,
+  EveryAttempt,
+  FirstAttempt,
   Definitions,
   Duration,
   Once,
@@ -129,7 +130,7 @@ const DEFINITIONS = Definitions({
         refusalTexts(await ctx.send(work, { label: "a" }, { priority: 1.5 })),
         refusalTexts(await ctx.send(work, { label: "a" }, { retention: Retention.days(1.5) })),
         refusalTexts(await ctx.send(work, { label: "a" }, { delay: NO_TIME })),
-        refusalTexts(await ctx.send(work, { label: "a" }, { deadline: Deadline.firstAttempt({ startBy: NO_TIME }) })),
+        refusalTexts(await ctx.send(work, { label: "a" }, { startBy: FirstAttempt(NO_TIME) })),
         refusalTexts(await ctx.send(metered, { amount: 1.5 })),
         refusalTexts(await ctx.start(flow, { tag: "a" }, { priority: Number.NaN })),
         refusalTexts(await ctx.start(meteredFlow, { amount: 1.5 })),
@@ -308,16 +309,16 @@ describe("an argument that the wire cannot carry", () => {
       await assertRefused({
         "send, priority": [() => app.send(work, { label: "a" }, { priority: 2 ** 53 }), "NOT_SENT", "COUNT_OUT_OF_RANGE", "priority"],
         "send, deadline of the first attempt": [
-          () => app.send(work, { label: "a" }, { deadline: Deadline.firstAttempt({ startBy: NO_TIME }) }),
+          () => app.send(work, { label: "a" }, { startBy: FirstAttempt(NO_TIME) }),
           "NOT_SENT",
           "DUE_TIME_OVER_MAXIMUM",
-          "deadline",
+          "startBy",
         ],
         "send, deadline of every attempt, in the year 9999": [
-          () => app.send(work, { label: "a" }, { deadline: Deadline.everyAttempt({ startBy: new Date("9999-12-31T00:00:00Z") }) }),
+          () => app.send(work, { label: "a" }, { startBy: EveryAttempt(new Date("9999-12-31T00:00:00Z")) }),
           "NOT_SENT",
           "DUE_TIME_OVER_MAXIMUM",
-          "deadline",
+          "startBy",
         ],
         "start, delay": [() => app.start(flow, { tag: "a" }, { delay: NO_TIME }), "NOT_STARTED", "DUE_TIME_OVER_MAXIMUM", "delay"],
         "signalOrStart, priority": [() => signalOrStart({ priority: 1.5 }), "NOT_SIGNALED_OR_STARTED", "COUNT_OUT_OF_RANGE", "priority"],
@@ -338,10 +339,10 @@ describe("an argument that the wire cannot carry", () => {
         const ended = await app.inTransaction(pg, async (tx) =>
           assertRefused({
             "tx.now.send, deadline": [
-              () => tx.now.send(work, { label: "a" }, { deadline: Deadline.firstAttempt({ startBy: NO_TIME }) }),
+              () => tx.now.send(work, { label: "a" }, { startBy: FirstAttempt(NO_TIME) }),
               "NOT_SENT",
               "DUE_TIME_OVER_MAXIMUM",
-              "deadline",
+              "startBy",
             ],
             "tx.afterCommit.signalOrStart, priority": [
               () => tx.afterCommit.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, priority: 1.5 }),
@@ -400,7 +401,7 @@ describe("an argument that the wire cannot carry", () => {
         ["NOT_SENT", "COUNT_OUT_OF_RANGE", "priority"],
         ["NOT_SENT", "COUNT_OUT_OF_RANGE", "retention"],
         ["NOT_SENT", "DUE_TIME_OVER_MAXIMUM", "delay"],
-        ["NOT_SENT", "DUE_TIME_OVER_MAXIMUM", "deadline"],
+        ["NOT_SENT", "DUE_TIME_OVER_MAXIMUM", "startBy"],
         ["NOT_SENT", "INPUT_REFUSED", "input"],
         ["NOT_STARTED", "COUNT_OUT_OF_RANGE", "priority"],
         ["NOT_STARTED", "INPUT_REFUSED", "input"],

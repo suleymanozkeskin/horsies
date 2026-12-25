@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   AllOf,
   AnyOf,
-  Deadline,
+  EveryAttempt,
   defineDurableFunction,
   defineError,
   definePublishedValue,
@@ -412,9 +412,9 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
             { tenantId: "tenant-42", id: "item-1" },
             {
               waitsFor: AllOf([sig]),
-              deadline: Deadline.everyAttempt({ startBy: Duration.seconds(45) }),
+              startBy: EveryAttempt(Duration.seconds(45)),
               publishAs: progressValue,
-              endHooks: [EndHook.task(stepHookTask, { deadlineAfter: Duration.minutes(2) })],
+              endHooks: [EndHook.task(stepHookTask, { startWithin: Duration.minutes(2) })],
             },
           );
 

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from ._codes import ServeDeploy, ServeInvalid, ServeTransient
 from ._definitions import (
-    AnyTask, AnyWorkflow, DatabaseStepTask, Deadline, Definitions, DurableFunction, Graph, Once, PublishedValue,
+    AnyTask, AnyWorkflow, DatabaseStepTask, StartBy, Definitions, DurableFunction, Graph, Once, PublishedValue,
     Queue, Retention, SchedulePattern, Signal, Task,
 )
 from ._outcomes import (
@@ -608,7 +608,7 @@ class AsyncStepConnection:
 class SendItem[In]:
     """One item of `send_batch`. It has no key: a keyed item goes to `send_batch_keyed`."""
     def __init__(
-        self, input: In, *, deadline: Deadline | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, start_by: StartBy | None = None, delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None, queue: Queue | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -617,7 +617,7 @@ class SendItem[In]:
 class KeyedSendItem[In]:
     """One item of `send_batch_keyed`: an input and its key."""
     def __init__(
-        self, input: In, *, key: Once, deadline: Deadline | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, key: Once, start_by: StartBy | None = None, delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None, queue: Queue | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -646,7 +646,7 @@ class AsyncCallsNow:
     the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
     can write there; every other call is in `tx.after_commit`."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -672,7 +672,7 @@ class AsyncCallsAfterCommit:
     commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -780,12 +780,12 @@ class AsyncOutboxCallsAfterCommit:
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
     `app.held_answer(held.call)` reads its answer."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -1054,7 +1054,7 @@ class AsyncSchedules:
     async def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleCreateOutcome: ...
     @overload
     async def create[In, T, E](
@@ -1070,7 +1070,7 @@ class AsyncSchedules:
     async def change[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleChangeOutcome: ...
     @overload
     async def change[In, T, E](
@@ -1165,13 +1165,13 @@ class AsyncNoWaitApp:
     bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -1349,12 +1349,12 @@ class AsyncHorsies(AsyncNoWaitApp):
     @property
     def ops(self) -> AsyncOps: ...
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> SendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]: ...

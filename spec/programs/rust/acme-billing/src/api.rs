@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, RequestEndOutcome, Graph, InvalidCall,
+    Client, StartBy, DurableFunction, DurableRunRef, RequestEndOutcome, Graph, InvalidCall,
     KeyedSendOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer,
     RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
     StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
@@ -187,9 +187,9 @@ pub async fn charge_one_off(app: &Client, charge: ChargeInput) -> Reply {
         format!("charge-{}", charge.invoice_id),
         Duration::from_hours(24),
     );
-    let deadline = Deadline::every_attempt_start_by(Duration::from_hours(1));
+    let start_by = StartBy::EveryAttempt(Duration::from_hours(1));
     match app
-        .send_keyed(ChargeCard::call(charge).deadline(deadline), key)
+        .send_keyed(ChargeCard::call(charge).start_by(start_by), key)
         .await
     {
         KeyedSendOutcome::Sent(sent) => charge_result(app, &sent.run).await,

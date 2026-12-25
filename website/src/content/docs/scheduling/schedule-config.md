@@ -163,7 +163,7 @@ The worker installs the schedules in the database, then fires `digest_every_2s` 
 
 <!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
-Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, deadline_after=None)
+Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, start_within=None)
 ```
 
 | Parameter | Meaning |
@@ -176,7 +176,7 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
-| `deadline_after` | The time from the fire time to the deadline of the run. A task target only. The default is no deadline. |
+| `start_within` | The length after the fire time in which the first attempt of the run begins. A task target only. The default is no bound. |
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 

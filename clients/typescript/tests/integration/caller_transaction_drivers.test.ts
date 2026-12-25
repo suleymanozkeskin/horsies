@@ -8,7 +8,7 @@ import { Client } from "pg";
 import postgres from "postgres";
 
 import {
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Once,
@@ -118,7 +118,7 @@ describe("every call of a caller transaction", () => {
           assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
           const ended = await rt.app.inTransaction(driver.connection, async (tx) => ({
-            sent: await tx.now.send(work, input("sent"), { deadline: Deadline.firstAttempt({ startBy: Duration.minutes(10) }) }),
+            sent: await tx.now.send(work, input("sent"), { startBy: FirstAttempt(Duration.minutes(10)) }),
             delayed: await tx.now.send(work, input("delayed"), { delay: Duration.seconds(1) }),
             sentKeyed: await tx.afterCommit.sendKeyed(work, input("keyed"), { key: Once.forever("send") }),
             batch: await tx.now.sendBatch(work, [{ input: input("b1") }, { input: input("b2") }]),

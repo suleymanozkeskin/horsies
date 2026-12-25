@@ -1188,7 +1188,7 @@ export interface DatabaseStepRun {
 export type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun;
 
 /** Where a task run is in its life, with its facts. `traceId` comes from the caller's active OpenTelemetry span when
- * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`: none. */
+ * the run was sent (absent: none). Absent `startBy`, `idempotencyKey`, `traceId`: none. */
 export interface TaskRunFacts {
   readonly state: TaskRunState;
   readonly taskName: string;
@@ -1196,7 +1196,8 @@ export interface TaskRunFacts {
   readonly origin: Origin;
   readonly sentAt: Instant;
   readonly dueAt: Instant;
-  readonly deadline?: Instant | undefined;
+  /** The latest time at which the first attempt, or every attempt, may begin. */
+  readonly startBy?: Instant | undefined;
   readonly idempotencyKey?: string | ValueErased | undefined;
   readonly operationKey: string;
   readonly priority: number;
@@ -3497,17 +3498,20 @@ export declare const Retry: {
   none(): Retry<never>;
 };
 
-/** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` or an `Instant` is that time. */
-export interface Deadline {
-  readonly [brand]: "Deadline";
+/** Only the first attempt of a task run must begin by `time`: a `Duration` from the due time of the run, or that `Date` or
+ * `Instant`. */
+export interface FirstAttempt {
+  readonly [brand]: "FirstAttempt";
 }
-export declare const Deadline: {
-  /** Only the first attempt must begin by then. */
-  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-  /** Every attempt, retries too, must begin by then. */
-  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-};
+export declare const FirstAttempt: (time: Duration | Date | Instant) => FirstAttempt;
+/** Every attempt of a task run, retries too, must begin by `time`: a `Duration` from the due time of the run, or that
+ * `Date` or `Instant`. */
+export interface EveryAttempt {
+  readonly [brand]: "EveryAttempt";
+}
+export declare const EveryAttempt: (time: Duration | Date | Instant) => EveryAttempt;
+/** The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end. */
+export type StartBy = FirstAttempt | EveryAttempt;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
@@ -3702,8 +3706,9 @@ export interface EndHook<H> {
   readonly [phantom]?: (input: H) => void;
 }
 export declare const EndHook: {
-  /** Starts a task run when the subject ends. `deadlineAfter`: a length above 0 from that end, or absent for none. */
-  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadlineAfter?: Duration | undefined }): EndHook<H>;
+  /** Starts a task run when the subject ends. `startWithin`: a length above 0 from that end in which
+   * the first attempt begins, or absent for no bound. */
+  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly startWithin?: Duration | undefined }): EndHook<H>;
   /** Starts a run of the workflow version that `workflow` names. Its own deadline bounds it. */
   workflow<H>(workflow: DurableFunctionDefinition<H, unknown, unknown> | GraphDefinition<H, unknown>): EndHook<H>;
 };
@@ -3859,7 +3864,7 @@ type TargetInput<T> =
         : never;
 /** A schedule. `timezone`: an IANA name, checked at the boundary. `catchUp` (1 to 2,147,483,647): after a downtime, how
  * many of the newest missed fire times fire. `retention`: of the fired runs (absent: the target's). A task target also
- * takes `priority` (1 to 100) and `deadlineAfter` (> 0 from each fire time); a workflow target takes neither. */
+ * takes `priority` (1 to 100) and `startWithin` (> 0 from each fire time); a workflow target takes neither. */
 export type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinition> = {
   readonly name: string;
   readonly target: T;
@@ -3869,8 +3874,8 @@ export type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinit
   readonly catchUp: number;
   readonly retention?: Retention | undefined;
 } & (T extends AnyTaskDefinition
-  ? { readonly deadlineAfter?: Duration | undefined; readonly priority?: number | undefined }
-  : { readonly deadlineAfter?: never; readonly priority?: never });
+  ? { readonly startWithin?: Duration | undefined; readonly priority?: number | undefined }
+  : { readonly startWithin?: never; readonly priority?: never });
 /** A schedule owned by code (in the `ScheduleSet` of `Definitions.schedules`): each registration writes it. */
 export interface Schedule {
   readonly [brand]: "Schedule";
@@ -4187,7 +4192,7 @@ interface RunCommands<Self extends CommandCaller> {
 
 /** The options of a send. A key makes a keyed call: use `sendKeyed`. */
 export interface SendOptions {
-  readonly deadline?: Deadline | undefined;
+  readonly startBy?: StartBy | undefined;
   /** A duration or a time before the run may start. */
   readonly delay?: Duration | Date | Instant | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
@@ -4416,7 +4421,7 @@ export interface Attempt {
 
 /** The options of a task step. `endHooks`: 1 to 8 hooks that start when this step ends. */
 interface StepOptions<I, O, E> {
-  readonly deadline?: Deadline | undefined;
+  readonly startBy?: StartBy | undefined;
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
@@ -4757,7 +4762,7 @@ export interface GraphBuilder {
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: NodeOptions & CandidateOptions<TaskDefinition<I, O, E>> & {
-      readonly deadline?: Deadline | undefined;
+      readonly startBy?: StartBy | undefined;
       readonly publishAs?: PublishedValue<NoInfer<O>> | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },

@@ -485,35 +485,23 @@ impl crate::sealed::BoundSource for Timestamp {
     }
 }
 
-/// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
-#[derive(Debug, Clone)]
-pub struct Deadline {
-    every_attempt: bool,
-    start_by: crate::registry::Bound,
+/// The latest time at which an attempt of a task run may begin: a `Duration` from the due time of the run, or a
+/// `Timestamp`. A workflow run has a `deadline`: its latest end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBy<B> {
+    /// Only the first attempt must begin by then.
+    FirstAttempt(B),
+    /// Every attempt, retries too, must begin by then.
+    EveryAttempt(B),
 }
 
-impl Deadline {
-    /// Only the first attempt must begin by `start_by`.
-    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: false,
-            start_by: start_by.to_bound(),
+impl<B: TimeBound> StartBy<B> {
+    /// The same start bound with its time as plain data.
+    pub(crate) fn to_bound(&self) -> StartBy<crate::registry::Bound> {
+        match self {
+            StartBy::FirstAttempt(time) => StartBy::FirstAttempt(time.to_bound()),
+            StartBy::EveryAttempt(time) => StartBy::EveryAttempt(time.to_bound()),
         }
-    }
-    /// Every attempt, retries too, must begin by `start_by`.
-    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: true,
-            start_by: start_by.to_bound(),
-        }
-    }
-    /// Whether every attempt (and not only the first) must begin by the bound.
-    pub(crate) fn covers_every_attempt(&self) -> bool {
-        self.every_attempt
-    }
-    /// The time bound that an attempt must begin by.
-    pub(crate) fn start_by(&self) -> crate::registry::Bound {
-        self.start_by
     }
 }
 
@@ -1367,9 +1355,10 @@ where
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
-    /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
-    pub fn deadline(mut self, deadline: Deadline) -> TaskCall<In, T, E> {
-        self.options.deadline = Some(deadline);
+    /// The latest start of an attempt of the task run (no call: no bound). Refused on schedules (use
+    /// `Schedule::start_within`).
+    pub fn start_by<B: TimeBound>(mut self, start_by: StartBy<B>) -> TaskCall<In, T, E> {
+        self.options.start_by = Some(start_by.to_bound());
         self
     }
     /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
@@ -1910,16 +1899,16 @@ pub struct EndHook<I> {
 }
 
 impl<I> EndHook<I> {
-    /// A task end hook. `deadline_after`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
-    /// step, or `None` (no deadline).
+    /// A task end hook. `start_within`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
+    /// step in which the first attempt begins, or `None` (no bound).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
-        deadline_after: Option<Duration>,
+        start_within: Option<Duration>,
     ) -> EndHook<I> {
         EndHook {
             data: EndHookTargetData::Task {
                 name: target.name(),
-                deadline: deadline_after,
+                deadline: start_within,
             },
             input: PhantomData,
         }
@@ -2261,7 +2250,7 @@ impl Schedule {
                 timezone,
                 catch_up,
                 retention: None,
-                deadline_after: None,
+                start_within: None,
                 priority: None,
                 site: site_of(location.file(), location.line(), location.column()),
             },
@@ -2275,9 +2264,9 @@ impl Schedule {
         self.entry.retention = Some(retention);
         self
     }
-    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
-    pub fn deadline_after(mut self, deadline_after: Duration) -> Schedule {
-        self.entry.deadline_after = Some(deadline_after);
+    /// Task targets only: the length after each fire in which the first attempt of the run begins (above 0, no maximum).
+    pub fn start_within(mut self, start_within: Duration) -> Schedule {
+        self.entry.start_within = Some(start_within);
         self
     }
     /// Task targets only: priority 1 (highest) to 100.
@@ -3101,8 +3090,8 @@ impl<In, T, E> crate::sealed::ScheduleTargetSource for TaskCall<In, T, E> {
         if options.delay.is_some() {
             forbidden_options.push("delay");
         }
-        if options.deadline.is_some() {
-            forbidden_options.push("deadline");
+        if options.start_by.is_some() {
+            forbidden_options.push("start_by");
         }
         if options.priority.is_some() {
             forbidden_options.push("priority");
@@ -3666,7 +3655,7 @@ mod tests {
             .queue(Queue::new("fast", 1))
             .retention(Retention::days(2))
             .delay(Duration::from_secs(10))
-            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
         let copy = call.clone();
         for call in [&call, &copy] {
             assert_eq!(call.task_name(), "charge");
@@ -3677,7 +3666,7 @@ mod tests {
             assert!(
                 matches!(options.delay, Some(Bound::After(length)) if length == Duration::from_secs(10))
             );
-            assert!(options.deadline.is_some());
+            assert!(options.start_by.is_some());
             let text =
                 String::from_utf8(call.encoded_input().clone().expect("encodes")).expect("text");
             assert_eq!(
@@ -3790,12 +3779,12 @@ mod tests {
             3,
         )
         .retention(Retention::days(3))
-        .deadline_after(Duration::from_secs(600))
+        .start_within(Duration::from_secs(600))
         .priority(5);
         assert_eq!(schedule.name(), "nightly");
         let entry = &schedule.entry;
         assert_eq!((entry.catch_up, entry.priority), (3, Some(5)));
-        assert_eq!(entry.deadline_after, Some(Duration::from_secs(600)));
+        assert_eq!(entry.start_within, Some(Duration::from_secs(600)));
         assert_eq!(entry.retention.and_then(|r| r.period_days()), Some(3));
         assert_eq!(entry.target.name, "charge");
         assert!(matches!(entry.pattern, PatternData::Document(_)));

@@ -329,7 +329,7 @@ pub async fn send_charge(app: &Client) -> String {
 - `SendOutcome::Sent(sent)`: the run is committed. `sent.run` is a typed `TaskRunRef`. `sent.already_sent` is for keyed sends.
 - `SendOutcome::NotSent(reason)`: nothing was written, and nothing will be. `reason.code()` names the cause. `reason.retry()` says what must change before a second try works.
 - `SendOutcome::MaybeSent(maybe)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options are builder calls on the call: `.delay(duration_or_instant)`, `.deadline(Deadline::first_attempt_start_by(..))` or `Deadline::every_attempt_start_by(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`.
+- Options are builder calls on the call: `.delay(duration_or_instant)`, `.start_by(StartBy::FirstAttempt(..))` or `StartBy::EveryAttempt(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`.
 - The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
   Only after that does a call give `NotSent` or `MaybeSent`.
 - `?` does not compile on a write outcome. This is on purpose: `?` would turn a lost reply into a failure.
@@ -357,7 +357,7 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent` with `already_sent: false`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.

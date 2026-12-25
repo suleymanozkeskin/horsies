@@ -3,7 +3,6 @@
 export * from "../api/types.ts";
 
 export type {
-  BatchItem,
   CapNamespace,
   ChangeOfNamespace,
   ChangeTokenValueType,
@@ -12,7 +11,6 @@ export type {
   CommandCommitted,
   CommandResult,
   DatabaseStepTaskDeclaration,
-  DeadlineNamespace,
   DurableFunctionDeclaration,
   DurationNamespace,
   EndHookNamespace,
@@ -26,7 +24,6 @@ export type {
   GraphDeclaration,
   HorsiesNamespace,
   InlineStepHasNoOutput,
-  KeyedBatchItem,
   LiveCheckProblems,
   NoKeyRow,
   OnceNamespace,

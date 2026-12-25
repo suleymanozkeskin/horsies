@@ -136,8 +136,8 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
             'recovers': await send_capture('recovers'),
             'exhausts': await send_capture('exhausts'),
             'not_listed': await send_capture('not_listed'),
-            'blocked': await send_wide('blocked', deadline=horsies.Deadline.every_attempt(EVERY_ATTEMPT_START_BY)),
-            'outlives': await send_capture('outlives', deadline=horsies.Deadline.first_attempt(FIRST_ATTEMPT_START_BY)),
+            'blocked': await send_wide('blocked', start_by=horsies.EveryAttempt(EVERY_ATTEMPT_START_BY)),
+            'outlives': await send_capture('outlives', start_by=horsies.FirstAttempt(FIRST_ATTEMPT_START_BY)),
         }
         held = await app.send(prog.hold, HoldIn(ref='open'))
         assert isinstance(held, horsies.Sent), held
@@ -151,7 +151,7 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
 
         await wait_until(slow_begun, bound=STEP_BOUND, what='slow_hold holding the queue place')
         late = await app.send(
-            prog.late_capture, HoldIn(ref='late'), deadline=horsies.Deadline.first_attempt(FIRST_ATTEMPT_START_BY)
+            prog.late_capture, HoldIn(ref='late'), start_by=horsies.FirstAttempt(FIRST_ATTEMPT_START_BY)
         )
         assert isinstance(late, horsies.Sent), late
 
@@ -196,9 +196,9 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
         assert isinstance(state, horsies.Found), state
         assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED), state.value.state
         assert state.value.task_name == prog.capture.name and state.value.origin == horsies.SentByCaller()
-        assert state.value.deadline is None
+        assert state.value.start_by is None
         blocked_state = await app.state(runs['blocked'])
-        assert isinstance(blocked_state, horsies.Found) and blocked_state.value.deadline is not None, blocked_state
+        assert isinstance(blocked_state, horsies.Found) and blocked_state.value.start_by is not None, blocked_state
         for case in ('exhausts', 'not_listed', 'blocked'):
             ended = await app.state(runs[case])
             assert isinstance(ended, horsies.Found), ended

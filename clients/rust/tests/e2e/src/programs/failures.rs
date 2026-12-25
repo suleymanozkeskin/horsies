@@ -8,7 +8,7 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Client, Cluster, Deadline, Definitions, DurableFunction, DurableFunctionCall,
+    BlockingTaskSpec, Client, Cluster, StartBy, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError,
     RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
     StepEndReason, StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
@@ -464,8 +464,8 @@ macro_rules! async_program {
                             "exhausts" => describe(&ctx.run_step(Exhausts::call(input)).await),
                             "blocked_by_deadline" => {
                                 describe(
-                                    &ctx.run_step(Blocked::call(input).deadline(
-                                        Deadline::every_attempt_start_by(BLOCKED_DEADLINE),
+                                    &ctx.run_step(Blocked::call(input).start_by(
+                                        StartBy::EveryAttempt(BLOCKED_DEADLINE),
                                     ))
                                     .await,
                                 )
@@ -818,7 +818,7 @@ pub mod shared_thread {
                     "blocked_by_deadline" => describe(
                         &ctx.run_step(
                             Blocked::call(input)
-                                .deadline(Deadline::every_attempt_start_by(BLOCKED_DEADLINE)),
+                                .start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
                         ),
                     ),
                     unknown => panic!("no such step {unknown}"),

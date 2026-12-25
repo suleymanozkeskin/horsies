@@ -137,7 +137,7 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunFacts {
         origin: origin_of(&facts.origin),
         sent_at: facts.sent_at,
         due_at: facts.due_at,
-        deadline: facts.deadline,
+        start_by: facts.deadline,
         idempotency_key: run_key_of(&facts.idempotency_key),
         operation_key: facts.operation_key.to_text(),
         priority: narrowed::<_, u8>("task run state", facts.priority),

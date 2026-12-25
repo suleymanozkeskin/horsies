@@ -1,5 +1,5 @@
 import {
-  Deadline,
+  EveryAttempt,
   Definitions,
   Duration,
   Horsies,
@@ -158,7 +158,7 @@ export async function scheduleVisitReminder(
 
   const booking = validated.booking;
   const dueAt = computeReminderDueAt(booking.visitAt, now);
-  const deadline = Deadline.everyAttempt({ startBy: booking.visitAt });
+  const deadline = EveryAttempt(booking.visitAt);
   const key = Once(`visit-reminder:${booking.visitId}`, { keep: Duration.days(30) });
   const retention = Retention.days(90);
   const options =

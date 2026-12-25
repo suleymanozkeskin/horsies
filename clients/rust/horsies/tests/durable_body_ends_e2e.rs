@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Deadline, Definitions,
+    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, StartBy, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
     RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
     WorkflowContext, WorkflowRunState, blocking,
@@ -98,12 +98,12 @@ impl Task for Breaks {
 }
 
 /// A deadline that passed before each start of a step.
-fn long_ago() -> Deadline {
+fn long_ago() -> StartBy<Timestamp> {
     let time = Utc
         .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
         .single()
         .expect("one time");
-    Deadline::first_attempt_start_by(time)
+    StartBy::FirstAttempt(time)
 }
 
 struct Ends;

@@ -354,7 +354,7 @@ export function decodeTaskRunFacts(ans: ReadTaskStateAns): TaskRunFacts {
     origin: convertOpsOrigin(run.origin),
     sentAt: microsToInstant(run.sentAt),
     dueAt: microsToInstant(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
+    ...(run.deadline !== null ? { startBy: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,

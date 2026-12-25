@@ -194,7 +194,7 @@ if TYPE_CHECKING:
     from horsies._codes import *  # noqa: F403
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         Definitions,
         DurableFunction,
         Graph,
@@ -384,24 +384,24 @@ class AsyncNoWaitApp:
     def __init__(self, core: _AsyncWire) -> None:
         self._core = core
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`: the same call again is safe."""
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
@@ -751,10 +751,10 @@ class AsyncCallsNow:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
@@ -798,10 +798,10 @@ class AsyncCallsAfterCommit:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
@@ -1012,18 +1012,18 @@ class AsyncOutboxCallsAfterCommit:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
@@ -1247,7 +1247,7 @@ class AsyncSchedules:
         self._core = core_client
 
     @overload
-    async def create[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, deadline_after: timedelta | None=None) -> ScheduleCreateOutcome: ...
+    async def create[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, start_within: timedelta | None=None) -> ScheduleCreateOutcome: ...
 
     @overload
     async def create[In, T, E](self, name: str, target: DurableFunction[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleCreateOutcome: ...
@@ -1267,7 +1267,7 @@ class AsyncSchedules:
         reason: str,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> Any:
         refused_name = text_refusal(CallName.CREATE_SCHEDULE, 'name', name)
         if refused_name is None:
@@ -1287,14 +1287,14 @@ class AsyncSchedules:
                 reason=reason,
                 retention=retention,
                 priority=priority,
-                deadline_after=deadline_after,
+                start_within=start_within,
             ),
             ScheduleNotCreated,
             _decoder(decode_create_schedule_reply, name),
         )
 
     @overload
-    async def change[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, deadline_after: timedelta | None=None) -> ScheduleChangeOutcome: ...
+    async def change[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, start_within: timedelta | None=None) -> ScheduleChangeOutcome: ...
 
     @overload
     async def change[In, T, E](self, name: str, target: DurableFunction[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleChangeOutcome: ...
@@ -1314,7 +1314,7 @@ class AsyncSchedules:
         reason: str,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> Any:
         refused_name = text_refusal(CallName.CHANGE_SCHEDULE, 'name', name)
         if refused_name is None:
@@ -1334,7 +1334,7 @@ class AsyncSchedules:
                 reason=reason,
                 retention=retention,
                 priority=priority,
-                deadline_after=deadline_after,
+                start_within=start_within,
             ),
             NotApplied,
             _decoder(decode_command_applied_reply, wo.decode_change_schedule_answer),
@@ -1792,22 +1792,22 @@ class AsyncHorsies(AsyncNoWaitApp):
     def ops(self) -> AsyncOps:
         return self._ops
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )

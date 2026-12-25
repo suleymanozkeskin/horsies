@@ -137,7 +137,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
-  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`).
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A task node takes the start bound of its call (`TaskCall::start_by`).
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
   `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.
@@ -404,7 +404,7 @@ impl DurableFunction for PricedFlow {
 
 ### End hooks
 
-`.end_hook(EndHook::task(Hook::definition(), Some(deadline_after)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
+`.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
 with `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`.
 A hook target is a queued task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read them with `app.end_hooks(&run)`.
 

@@ -11,7 +11,7 @@ import { Client } from "pg";
 
 import {
   AllOf,
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   DurableRunRef,
@@ -190,10 +190,10 @@ async function idle(rt: TestRuntime): Promise<void> {
 }
 
 /** A deadline one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
-async function inOneMinute(rt: TestRuntime): Promise<Deadline> {
+async function inOneMinute(rt: TestRuntime): Promise<StartBy> {
   const now = assertOk(await rt.clock.now());
 
-  return Deadline.firstAttempt({ startBy: new Date(now.toDate().getTime() + 60_000) });
+  return FirstAttempt(new Date(now.toDate().getTime() + 60_000));
 }
 
 /** A run of `STAGES` that published its two values and waits. */

@@ -427,7 +427,7 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) timezone: Tz,
     pub(crate) catch_up: u32,
     pub(crate) retention: Option<Retention>,
-    pub(crate) deadline_after: Option<Duration>,
+    pub(crate) start_within: Option<Duration>,
     pub(crate) priority: Option<u8>,
     pub(crate) site: DefinitionSite,
 }
@@ -567,7 +567,7 @@ impl CallSpecs {
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {
-    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) start_by: Option<crate::definitions::StartBy<Bound>>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) queue: Option<Queue>,

@@ -358,7 +358,7 @@ async def _int_db_batch_flow(ctx: horsies.AsyncWorkflowContext, base: int) -> ho
     queue=Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
-    end_hooks=(horsies.EndHook.task(_int_end_hook, deadline_after=timedelta(minutes=5)),),
+    end_hooks=(horsies.EndHook.task(_int_end_hook, start_within=timedelta(minutes=5)),),
     check_inputs=(3,),
 )
 def _int_hook_graph(g: horsies.GraphBuilder, x: int) -> horsies.GraphEnd[int]:

@@ -14,7 +14,7 @@ from typing import Any, Literal, Never, cast, final, overload
 from uuid import UUID
 
 from horsies._definitions import (
-    Deadline,
+    StartBy,
     DurableFunction,
     EndHook,
     Graph,
@@ -357,9 +357,9 @@ class Pending[A](WaitAllMember[A]):
 class StepItem[In]:
     """One item of `ctx.start_steps`: an input with the options of `ctx.start_step` (`end_hooks` 0 to 8)."""
 
-    __slots__ = ('_input', '_deadline', '_priority', '_end_hooks')
+    __slots__ = ('_input', '_start_by', '_priority', '_end_hooks')
     _input: In
-    _deadline: Deadline | None
+    _start_by: StartBy | None
     _priority: int | None
     _end_hooks: tuple[EndHook, ...]
 
@@ -367,12 +367,12 @@ class StepItem[In]:
         self,
         input: In,
         *,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> None:
         self._input = input
-        self._deadline = deadline
+        self._start_by = start_by
         self._priority = priority
         self._end_hooks = tuple(end_hooks)
 
@@ -767,7 +767,7 @@ class GraphBuilder:
         input: In,
         *,
         waits_for: Join | None = None,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
@@ -782,7 +782,7 @@ class GraphBuilder:
             task,
             input,
             waits_for=waits_for,
-            deadline=deadline,
+            start_by=start_by,
             publish_as=publish_as,
             end_hooks=end_hooks,
             among=among,

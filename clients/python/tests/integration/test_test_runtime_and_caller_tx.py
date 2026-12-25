@@ -235,7 +235,7 @@ def _fanout_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int
             f'item_{i}',
             _double_task,
             v,
-            deadline=horsies.Deadline.first_attempt(timedelta(minutes=5)),
+            start_by=horsies.FirstAttempt(timedelta(minutes=5)),
         )
         for i, v in enumerate(data.values)
     ]
@@ -489,7 +489,7 @@ async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
         dl_sent = await rt.app.send(
             _double_task,
             5,
-            deadline=horsies.Deadline.first_attempt(timedelta(seconds=10)),
+            start_by=horsies.FirstAttempt(timedelta(seconds=10)),
         )
         assert isinstance(dl_sent, horsies.Sent)
         assert isinstance(await rt.clock.advance(timedelta(seconds=20)), horsies.Ok)

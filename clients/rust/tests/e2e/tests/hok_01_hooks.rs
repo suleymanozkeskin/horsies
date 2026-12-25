@@ -701,7 +701,7 @@ async fn scenario(mode: Mode) {
         )))
         .await
         .expect("the late_label run state");
-    let deadline = late_state.deadline.expect("the deadline of late_label");
+    let deadline = late_state.start_by.expect("the start bound of late_label");
     wait_until(
         async || (database_time(&app).await > deadline).then_some(()),
         STEP_BOUND,

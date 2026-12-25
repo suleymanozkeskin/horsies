@@ -140,7 +140,7 @@ export const neg64: NewSegment = { kind: "NEW_SEGMENT" };
 
 export const neg66 = implement(refund, async (ctx) => {
   // @ts-expect-error NEG 66: a step end hook takes the step end of that step's task, not a run end.
-  await ctx.runStep(charge, ORDER, { endHooks: [EndHook.task(onOrderEnd, { deadlineAfter: Duration.hours(1) })] });
+  await ctx.runStep(charge, ORDER, { endHooks: [EndHook.task(onOrderEnd, { startWithin: Duration.hours(1) })] });
   return ok({ chargeId: "c" });
 });
 

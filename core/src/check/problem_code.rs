@@ -683,7 +683,7 @@ pub enum CheckProblemCode {
     /// A duration in days is not a whole number of days (a window of the cluster settings).
     #[code_catalog(remedy = "Give the window as a whole number of days.")]
     DurationNotWholeDays,
-    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target.
+    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `start_within`) on a workflow target.
     #[code_catalog(remedy = "Remove the option: the target of the schedule does not take it.")]
     ScheduleOptionNotForTarget,
     /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.

@@ -1500,7 +1500,7 @@ fn declared_schedule_target(
                     task_name: entry.target.name.to_owned(),
                     priority: entry.priority.map(DeclaredNumber::from),
                     deadline_after_micros: entry
-                        .deadline_after
+                        .start_within
                         .map(DeclaredNumber::microseconds_of),
                     retention,
                 },
@@ -1559,13 +1559,13 @@ fn declared_schedule_target(
 }
 
 /// `SCHEDULE_OPTION_NOT_FOR_TARGET`: one problem for the schedule `entry` that names an option that its target does
-/// not take, naming every such option: an option of the target call (a schedule takes none), and `deadline_after` or
+/// not take, naming every such option: an option of the target call (a schedule takes none), and `start_within` or
 /// `priority` of the schedule on a workflow target. None when it names no such option. Pure.
 fn schedule_option_problem(entry: &CodeScheduleEntry) -> Option<ClientCheckProblem> {
     let schedule_options: Vec<&'static str> = match entry.target.kind {
         ScheduleTargetKind::Task => Vec::new(),
         ScheduleTargetKind::Workflow => [
-            entry.deadline_after.map(|_| "deadline_after"),
+            entry.start_within.map(|_| "start_within"),
             entry.priority.map(|_| "priority"),
         ]
         .into_iter()

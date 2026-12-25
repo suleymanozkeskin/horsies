@@ -204,10 +204,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TxStartReason> {
+    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TxStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -226,8 +223,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -281,10 +277,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         unimplemented!("API design crate")
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -466,7 +460,11 @@ impl Ops {
         unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<WorkerDrainReason> {
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> CommandOutcome<WorkerDrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).

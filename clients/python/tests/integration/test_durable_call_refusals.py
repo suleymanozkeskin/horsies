@@ -221,7 +221,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
         case 'send_delay':
             answer = await ctx.send(ok_task, Num(n=1), delay=NO_ZONE)
         case 'send_deadline':
-            answer = await ctx.send(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(NO_ZONE))
+            answer = await ctx.send(ok_task, Num(n=1), start_by=horsies.FirstAttempt(NO_ZONE))
         case 'start_delay':
             answer = await ctx.start(target, 1, delay=NO_ZONE)
         case 'send_long_delay':
@@ -446,7 +446,7 @@ async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsi
     try:
         match call:
             case 'start_step':
-                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(timedelta(0)))
+                _ = await ctx.start_step(ok_task, Num(n=1), start_by=horsies.FirstAttempt(timedelta(0)))
             case _:
                 await ctx.sleep(timedelta(0))
     except horsies.HorsiesDefect:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of a defect that its body hides
@@ -492,12 +492,12 @@ def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
 )
 async def runs_a_late_step(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
     """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
-    late = horsies.Deadline.first_attempt(LONG_AGO)
+    late = horsies.FirstAttempt(LONG_AGO)
     match call:
         case 'run_step':
-            end = await ctx.run_step(ok_task, Num(n=1), deadline=late)
+            end = await ctx.run_step(ok_task, Num(n=1), start_by=late)
         case _:
-            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), deadline=late))
+            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), start_by=late))
     text = _end_text(end)
     _LATE_ENDS_SEEN.append(text)
     await ctx.sleep(MINUTE)

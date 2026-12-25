@@ -26,7 +26,7 @@ use horsies_core::operations::wire::scalars::{
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::{RegisteredName, TextHasNul};
 
-use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
+use crate::definitions::{Once, RunDeadline, SignalCall, StartBy, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
 use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, RunLimitData, ScopeData};
@@ -441,18 +441,18 @@ pub(crate) fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidC
     }
 }
 
-/// The deadline of a task call as the core holds it.
+/// The start bound of a task call as the core holds it.
 ///
-/// Errors: the refusals of [`wire_bound`] for the field `deadline`. Pure.
+/// Errors: the refusals of [`wire_bound`] for the field `start_by`. Pure.
 pub(crate) fn task_send_deadline_of(
     call: CallName,
-    deadline: &Deadline,
+    start_by: &StartBy<Bound>,
 ) -> Result<TaskSendDeadline, InvalidCall> {
-    let scope = match deadline.covers_every_attempt() {
-        true => DeadlineScope::BeforeEveryAttempt,
-        false => DeadlineScope::BeforeFirstAttempt,
+    let (time, scope) = match start_by {
+        StartBy::FirstAttempt(time) => (*time, DeadlineScope::BeforeFirstAttempt),
+        StartBy::EveryAttempt(time) => (*time, DeadlineScope::BeforeEveryAttempt),
     };
-    Ok(match wire_bound(call, "deadline", deadline.start_by())? {
+    Ok(match wire_bound(call, "start_by", time)? {
         Bound::After(duration) => TaskSendDeadline::AfterDue { duration, scope },
         Bound::At(instant) => TaskSendDeadline::At { instant, scope },
     })
@@ -460,9 +460,9 @@ pub(crate) fn task_send_deadline_of(
 
 pub(crate) fn deadline_wire(
     call: CallName,
-    deadline: &Deadline,
+    start_by: &StartBy<Bound>,
 ) -> Result<TaskDeadlineWire, InvalidCall> {
-    task_send_deadline_of(call, deadline).map(TaskDeadlineWire)
+    task_send_deadline_of(call, start_by).map(TaskDeadlineWire)
 }
 
 pub(crate) fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, InvalidCall> {
@@ -619,9 +619,9 @@ pub(crate) fn task_target_and_item<In, T, E>(
         retention,
         due: due_wire(name_of_call, options.delay)?,
         deadline: options
-            .deadline
+            .start_by
             .as_ref()
-            .map(|deadline| deadline_wire(name_of_call, deadline))
+            .map(|start_by| deadline_wire(name_of_call, start_by))
             .transpose()?,
         key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
         run_limit,
@@ -1074,9 +1074,9 @@ mod tests {
     }
 
     #[test]
-    fn a_task_deadline_of_a_length_with_a_part_below_one_microsecond_is_refused() {
-        let deadline = Deadline::first_attempt_start_by(Duration::new(5, 7));
-        let refused = task_send_deadline_of(CALL, &deadline);
+    fn a_start_bound_of_a_length_with_a_part_below_one_microsecond_is_refused() {
+        let start_by = StartBy::FirstAttempt(Duration::new(5, 7)).to_bound();
+        let refused = task_send_deadline_of(CALL, &start_by);
         assert_eq!(
             code_of(refused),
             InvalidCallCode::DurationNotWholeMicroseconds
@@ -1084,9 +1084,9 @@ mod tests {
     }
 
     #[test]
-    fn a_task_deadline_of_an_instant_with_a_part_below_one_microsecond_is_refused() {
-        let deadline = Deadline::every_attempt_start_by(instant_with_nanos(1));
-        let refused = task_send_deadline_of(CALL, &deadline);
+    fn a_start_bound_of_an_instant_with_a_part_below_one_microsecond_is_refused() {
+        let start_by = StartBy::EveryAttempt(instant_with_nanos(1)).to_bound();
+        let refused = task_send_deadline_of(CALL, &start_by);
         assert_eq!(code_of(refused), InvalidCallCode::TimeNotWholeMicroseconds);
     }
 
@@ -1225,7 +1225,7 @@ mod tests {
             .queue(crate::definitions::Queue::new("fast", 1))
             .retention(Retention::forever())
             .delay(Duration::from_secs(5))
-            .deadline(Deadline::every_attempt_start_by(Duration::from_secs(60)));
+            .start_by(StartBy::EveryAttempt(Duration::from_secs(60)));
         let key = Once::keep("pay-1", Duration::from_secs(3_600));
         let (_, item) = task_target_and_item(&specs(), &call, Some(&key), CALL).expect("built");
         assert_eq!(item.priority.map(|priority| priority.get()), Some(7));

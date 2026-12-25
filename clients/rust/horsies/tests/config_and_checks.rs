@@ -2828,7 +2828,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
                             Tz::UTC,
                             1,
                         )
-                        .deadline_after(Duration::from_secs(60))
+                        .start_within(Duration::from_secs(60))
                         .priority(2),
                     ),
             )
@@ -2855,7 +2855,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
         );
         assert!(listed[0].2.contains("priority"), "{listed:?}");
         assert!(
-            listed[1].2.contains("deadline_after") && listed[1].2.contains("priority"),
+            listed[1].2.contains("start_within") && listed[1].2.contains("priority"),
             "{listed:?}"
         );
     }

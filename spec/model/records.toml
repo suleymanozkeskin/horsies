@@ -77,7 +77,7 @@ fields = ["quarantine", "pause_reason"]
 meaning = "A quarantined workflow run that was paused; unblock returns it to PAUSED with `pause_reason`."
 
 [record.TaskRunFacts]
-fields = ["state", "task_name", "queue", "origin", "sent_at", "due_at", "deadline", "idempotency_key", "operation_key", "priority", "limit_place", "trace_id"]
+fields = ["state", "task_name", "queue", "origin", "sent_at", "due_at", "start_by", "idempotency_key", "operation_key", "priority", "limit_place", "trace_id"]
 types = { state = "TaskRunState", queue = "TaskRunQueue" }
 meaning = "The state read of a task run (app.state on a task run)."
 

@@ -314,7 +314,8 @@ class TaskRunFacts:
     origin: Origin
     sent_at: datetime
     due_at: datetime
-    deadline: datetime | None
+    start_by: datetime | None
+    """The latest time at which the first attempt, or every attempt, may begin; `None`: no bound."""
     idempotency_key: str | ValueErased | None
     operation_key: str
     priority: int

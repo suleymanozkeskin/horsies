@@ -213,7 +213,7 @@ async fn que_01_the_options_of_a_step_call_apply_beside_input_fields_of_the_same
     );
     // guarantee: D12p
     assert_eq!(
-        state.deadline,
+        state.start_by,
         Some(state.due_at + OPTION_START_BY),
         "the step has another deadline: {state:?}"
     );

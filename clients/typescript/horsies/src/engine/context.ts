@@ -131,7 +131,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
   decodeEncodedError,
@@ -231,7 +231,7 @@ import type {
   CommandNotAllowedInState,
   CommandOnOwnRun,
   DatabaseStepTaskDefinition,
-  Deadline,
+  StartBy,
   DeadlineCause,
   DurableFunctionDefinition,
   Duration,
@@ -577,8 +577,8 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
         kind: "task",
         taskName: requiredRefFact(internal._taskName, "a task end hook", "task name"),
         deadline:
-          internal._deadlineAfter !== undefined
-            ? { kind: "after_end", length: durationToMicros(internal._deadlineAfter, "endHooks.deadlineAfter") }
+          internal._startWithin !== undefined
+            ? { kind: "after_end", length: durationToMicros(internal._startWithin, "endHooks.startWithin") }
             : { kind: "no_deadline" },
       });
     } else {
@@ -593,18 +593,18 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
   return out;
 }
 
-export function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline | null {
-  if (deadline === undefined) {
+export function encodeStepDeadline(startBy: StartBy | undefined): CtxSendReqDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
 
   if (fact.kind === "AT") {
     return { kind: "at", instant: timeToMicros(fact.instant), scope: fact.scope };
   }
 
-  return { kind: "after_due", duration: durationToMicros(fact.duration, "deadline"), scope: fact.scope };
+  return { kind: "after_due", duration: durationToMicros(fact.duration, "startBy"), scope: fact.scope };
 }
 
 function encodeCtxDue(delay: Date | Instant | Duration | undefined): CtxSendReqDue {
@@ -2306,7 +2306,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: options?.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
       endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.deadline),
+      deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
     });
 
@@ -2338,7 +2338,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: options?.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
       endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.deadline),
+      deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
     });
 
@@ -2366,7 +2366,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: item.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
       endHooks: encodeEndHooks(item.endHooks),
-      deadline: encodeStepDeadline(item.deadline),
+      deadline: encodeStepDeadline(item.startBy),
     }));
 
     const pending: Pending<StepOutcome<O, E>>[] = [];
@@ -2646,7 +2646,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
-        deadline: encodeStepDeadline(options?.deadline),
+        deadline: encodeStepDeadline(options?.startBy),
         once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
         runLimit: runLimit.value,
         trace: contextTrace(),

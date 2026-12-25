@@ -74,9 +74,12 @@ pub enum InvalidDurableCall {
     /// The value of a reply is above the stored value limit.
     #[error("the reply value of {actual} bytes is above the limit of {limit} bytes")]
     ReplyValueTooLarge { actual: usize, limit: usize },
-    /// The deadline of a step is not after the due time of the step.
-    #[error("the step deadline is not after its due time {due_at}")]
+    /// The start bound (`start_by`) of a task step is not after the due time of the step.
+    #[error("the start bound of the step is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
+    /// The `deadline` of a child run is not after the due time of the child run.
+    #[error("the deadline of the child run is not after its due time {due_at}")]
+    ChildDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
     /// The value of a publish is above the stored value limit.
     #[error(
         "{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH}: the published value of {actual} bytes is above \
@@ -190,7 +193,10 @@ impl InvalidDurableCall {
             Self::ReplyValueTooLarge { .. } | Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
-            Self::StepDeadlineNotAfterDueTime { .. } => coded(
+            Self::StepDeadlineNotAfterDueTime { .. } => {
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy)
+            }
+            Self::ChildDeadlineNotAfterDueTime { .. } => coded(
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
             ),
@@ -383,6 +389,12 @@ mod tests {
             ),
             (
                 InvalidDurableCall::StepDeadlineNotAfterDueTime {
+                    due_at: DateTime::UNIX_EPOCH,
+                },
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy),
+            ),
+            (
+                InvalidDurableCall::ChildDeadlineNotAfterDueTime {
                     due_at: DateTime::UNIX_EPOCH,
                 },
                 coded(

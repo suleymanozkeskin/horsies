@@ -406,7 +406,7 @@ return await self._eng._call_async(
 
 
 BODIES[(_CTX, 'run_step')] = _step(
-    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks, among',
+    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, start_by, priority, end_hooks, among',
     named_as='ctx.run_step',
 )
 BODIES[(_CTX, 'run_inline_step')] = _step(
@@ -420,7 +420,7 @@ BODIES[(_CTX, 'run_database_step')] = _step(
 BODIES[(_CTX, 'start_step')] = '''\
 from horsies._context import Pending
 
-meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks, among)
+meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
 def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
     ans = wc.decode_ctx_start_step_answer(m, v)
@@ -517,7 +517,7 @@ def _send(keyed: bool) -> str:
     alias = 'RecordedKeyedSendOutcome' if keyed else 'RecordedSendOutcome'
     keyed_literal = 'True' if keyed else 'False'
     return f"""\
-encoded = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
+encoded = self._eng.encode_send(task, input, {key}, start_by, delay, priority, retention, queue)
 if isinstance(encoded, InvalidCall):
     # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
     return cast('{alias}[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))

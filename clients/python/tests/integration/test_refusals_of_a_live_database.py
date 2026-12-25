@@ -160,11 +160,11 @@ async def _execute(db_url: str, statement: str) -> None:
 @pytest.mark.asyncio
 async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url: str) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 held = await rt.app.transaction(connection).after_commit.send_keyed(
-                    _echo, 'late', key=horsies.Once('late', keep=DAY), deadline=deadline
+                    _echo, 'late', key=horsies.Once('late', keep=DAY), start_by=start_by
                 )
                 assert isinstance(held, horsies.SendHeld), held
         await _pass_two_minutes(rt)
@@ -188,7 +188,7 @@ async def test_a_repeat_of_a_send_that_did_not_commit_is_refused_for_its_passed_
 ) -> None:
     async with await _open(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        lost = await rt.app.send(_echo, 'late', deadline=horsies.Deadline.first_attempt(await _now(rt) + MINUTE))
+        lost = await rt.app.send(_echo, 'late', start_by=horsies.FirstAttempt(await _now(rt) + MINUTE))
     assert isinstance(lost, horsies.MaybeSent), lost
     # The other database never saw a commit of the first call.
     async with await _open(other_db_url) as rt:
@@ -209,10 +209,10 @@ async def test_a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_dead
     db_url: str, other_db_url: str
 ) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
         lost = await rt.app.send_batch(
-            _echo, (horsies.SendItem('no deadline'), horsies.SendItem('late', deadline=deadline))
+            _echo, (horsies.SendItem('no bound'), horsies.SendItem('late', start_by=start_by))
         )
     assert isinstance(lost, horsies.MaybeBatchSent), lost
     async with await _open(other_db_url) as rt:

@@ -22,7 +22,7 @@ import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -303,7 +303,7 @@ import type {
   ConfigProblem,
   Database,
   DatabaseStepTaskDefinition,
-  Deadline,
+  StartBy,
   DeadlineCause,
   DedupedSignalOrStartOptions,
   Definitions,
@@ -1602,19 +1602,19 @@ function encodeDueOption(delay: Duration | Date | Instant | undefined): SendTask
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
-  if (deadline === undefined) {
+export function encodeTaskDeadlineOption(startBy: StartBy | undefined): SendTaskReqItemDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
     return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
-  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
+  return { kind: "after_due", after: durationToMicros(fact.duration, "startBy"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
@@ -1737,7 +1737,7 @@ function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunFacts {
     origin: decodeWireOriginStruct(run.origin),
     sentAt: microsToInstant(run.sentAt),
     dueAt: microsToInstant(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
+    ...(run.deadline !== null ? { startBy: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -3371,7 +3371,7 @@ export function createHorsiesApp(
           queue: sendOptions?.queue?.name ?? null,
           retention: encodeRetentionOption(sendOptions?.retention),
           due: encodeDueOption(sendOptions?.delay),
-          deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
+          deadline: encodeTaskDeadlineOption(sendOptions?.startBy),
           key: encodeOnceOption(key),
           runLimit,
         },
@@ -3568,7 +3568,7 @@ export function createHorsiesApp(
           queue: item.queue?.name ?? null,
           retention: encodeRetentionOption(item.retention),
           due: encodeDueOption(item.delay),
-          deadline: encodeTaskDeadlineOption(item.deadline),
+          deadline: encodeTaskDeadlineOption(item.startBy),
           key: encodeOnceOption("key" in item ? item.key : undefined),
           runLimit,
         });

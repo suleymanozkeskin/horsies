@@ -119,7 +119,7 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import DecodeFailure
-from horsies.core.deadline_scope import deadline_first_attempt_only
+from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
@@ -143,7 +143,7 @@ from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
-from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of, encode_run_limit
+from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, send_times_refused, start_times_refused
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -161,7 +161,7 @@ if TYPE_CHECKING:
     )
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         DurableFunction,
         EndHook,
         KeyedRunLimit,
@@ -478,26 +478,26 @@ def _handle_unanswered(
             assert_never(unans)
 
 
-def encode_step_deadline(deadline: Deadline | None, subject: str = 'ctx.run_step') -> wc.CtxRunStepReqDeadline | None:
-    if deadline is None:
+def encode_step_deadline(start_by: StartBy | None, subject: str = 'ctx.run_step') -> wc.CtxRunStepReqDeadline | None:
+    if start_by is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, subject) else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
     )
-    if isinstance(deadline._start_by, timedelta):
-        return wc.CtxRunStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-    return wc.CtxRunStepReqDeadlineAt(instant=deadline._start_by, scope=scope)
+    if isinstance(start_by._time, timedelta):
+        return wc.CtxRunStepReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+    return wc.CtxRunStepReqDeadlineAt(instant=start_by._time, scope=scope)
 
 
-def encode_start_step_deadline(deadline: Deadline | None) -> wc.CtxStartStepReqDeadline | None:
-    if deadline is None:
+def encode_start_step_deadline(start_by: StartBy | None) -> wc.CtxStartStepReqDeadline | None:
+    if start_by is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.start_step') else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
     )
-    if isinstance(deadline._start_by, timedelta):
-        return wc.CtxStartStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-    return wc.CtxStartStepReqDeadlineAt(instant=deadline._start_by, scope=scope)
+    if isinstance(start_by._time, timedelta):
+        return wc.CtxStartStepReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+    return wc.CtxStartStepReqDeadlineAt(instant=start_by._time, scope=scope)
 
 
 def _encode_hooks_for[T, W, A, N](
@@ -511,7 +511,7 @@ def _encode_hooks_for[T, W, A, N](
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                dl = no_dl_cls() if hook._deadline_after is None else after_cls(length=hook._deadline_after)
+                dl = no_dl_cls() if hook._start_within is None else after_cls(length=hook._start_within)
                 out.append(task_cls(task_name=hook._target.name, deadline=dl))
             case 'WORKFLOW_VERSION':
                 out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))
@@ -1546,7 +1546,7 @@ class DurableContextEngine:
         self,
         task: Task[Any, Any, Any],
         input_val: object,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -1564,7 +1564,7 @@ class DurableContextEngine:
                 wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
-            deadline=encode_step_deadline(deadline),
+            deadline=encode_step_deadline(start_by),
             among=_names_of(among),
         )
         return wc.encode_ctx_run_step(req)
@@ -1574,7 +1574,7 @@ class DurableContextEngine:
         self,
         task: Task[Any, Any, Any],
         input_val: object,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -1592,7 +1592,7 @@ class DurableContextEngine:
                 wc.CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
-            deadline=encode_start_step_deadline(deadline),
+            deadline=encode_start_step_deadline(start_by),
             among=_names_of(among),
         )
         return wc.encode_ctx_start_step(req)
@@ -1618,7 +1618,7 @@ class DurableContextEngine:
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
                 ),
-                deadline=encode_step_deadline(item._deadline, f'ctx.start_steps, item {index}'),
+                deadline=encode_step_deadline(item._start_by, f'ctx.start_steps, item {index}'),
             )
             for index, item in enumerate(items)
         ]
@@ -1762,7 +1762,7 @@ class DurableContextEngine:
         task: Task[Any, Any, Any],
         input_val: object,
         key: Once | None,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         delay: timedelta | datetime | None,
         priority: int | None,
         retention: Retention | None,
@@ -1771,7 +1771,7 @@ class DurableContextEngine:
         plain_input = _encoded(input_val, CallName.SEND, 'input', declared=task._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        refused = _times_refused(CallName.SEND, delay, deadline) or _key_refused(CallName.SEND, key)
+        refused = send_times_refused(CallName.SEND, delay, start_by) or _key_refused(CallName.SEND, key)
         if refused is not None:
             return refused
         due: wc.CtxSendReqDue
@@ -1782,14 +1782,14 @@ class DurableContextEngine:
         else:
             due = wc.CtxSendReqDueAt(instant=delay)
         dl: wc.CtxSendReqDeadline | None = None
-        if deadline is not None:
+        if start_by is not None:
             scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-                'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.send') else 'BEFORE_EVERY_ATTEMPT'
+                'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
             )
             dl = (
-                wc.CtxSendReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-                if isinstance(deadline._start_by, timedelta)
-                else wc.CtxSendReqDeadlineAt(instant=deadline._start_by, scope=scope)
+                wc.CtxSendReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+                if isinstance(start_by._time, timedelta)
+                else wc.CtxSendReqDeadlineAt(instant=start_by._time, scope=scope)
             )
         once_wire: wc.CtxSendReqOnce | None = None
         if key is not None:
@@ -1900,7 +1900,7 @@ class DurableContextEngine:
         plain_input = _encoded(input_val, CallName.START, 'input', declared=workflow._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        refused = _times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
+        refused = start_times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
         if refused is not None:
             return refused
         due: wc.CtxStartReqDue

@@ -240,7 +240,7 @@ async def send_charge(app: AsyncHorsies) -> str:
 - `Sent(run, already_sent)`: the run is committed. `run` is a typed `TaskRunRef`.
 - `NotSent(reason)`: nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MaybeSent(reason)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options: `delay=timedelta | datetime`, `deadline=Deadline.first_attempt(...)` or `Deadline.every_attempt(...)`, `priority=`, `retention=`, `queue=`.
+- Options: `delay=timedelta | datetime`, `start_by=FirstAttempt(...)` or `EveryAttempt(...)`, `priority=`, `retention=`, `queue=`.
 - The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
   Only after that does a call give `Not...` or `Maybe...`.
 
@@ -265,7 +265,7 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent=True`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `timedelta`, not as a `datetime` that the code computes again.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `timedelta`, not as a `datetime` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent(run, already_sent=False)`.
 - A lost reply of a keyed send is repaired by the same call again.

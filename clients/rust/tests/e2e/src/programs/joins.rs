@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AnyOf, Attempt, AttemptStop, Deadline, Definitions, Execution, Graph, GraphBuilder,
+    AllOf, AnyOf, Attempt, AttemptStop, StartBy, Definitions, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, QuorumOf, Retry,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer, Task,
     TaskSpec, Worker, WorkflowPolicy,
@@ -378,7 +378,7 @@ macro_rules! async_program {
                     let late = g.task(
                         "late",
                         LateNode::call(node_in(&value, "late"))
-                            .deadline(Deadline::first_attempt_start_by(LATE_START_BY)),
+                            .start_by(StartBy::FirstAttempt(LATE_START_BY)),
                     );
                     g.end(&blocker, AllOf::new().completed(&blocker).completed(&late))
                 }
@@ -407,7 +407,7 @@ macro_rules! async_program {
                     let flaky = g.task(
                         "flaky",
                         FlakyNode::call(node_in(&value, "flaky"))
-                            .deadline(Deadline::every_attempt_start_by(RETRY_START_BY)),
+                            .start_by(StartBy::EveryAttempt(RETRY_START_BY)),
                     );
                     let after = g.task_after(
                         "after",

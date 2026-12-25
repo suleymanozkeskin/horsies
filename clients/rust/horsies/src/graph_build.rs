@@ -541,12 +541,12 @@ impl GraphBuilderInner {
         if opts.retention.is_some() {
             self.record_error("graph task nodes inherit the workflow's retention");
         }
-        let deadline: Option<TaskSendDeadline> = match opts.deadline.as_ref() {
+        let deadline: Option<TaskSendDeadline> = match opts.start_by.as_ref() {
             None => None,
-            Some(deadline) => match crate::wire::task_send_deadline_of(CallName::Check, deadline) {
+            Some(start_by) => match crate::wire::task_send_deadline_of(CallName::Check, start_by) {
                 Ok(wire) => Some(wire),
                 Err(refused) => {
-                    self.record_error(format!("graph task node deadline: {}", refused.detail));
+                    self.record_error(format!("graph task node start_by: {}", refused.detail));
                     None
                 }
             },

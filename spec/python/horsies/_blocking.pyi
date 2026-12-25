@@ -20,8 +20,8 @@ from ._context import (
     TimeReached, WaitAllMember, WaitMember,
 )
 from ._definitions import (
-    DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
-    Retention, SchedulePattern, Signal, Task,
+    DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention,
+    SchedulePattern, Signal, StartBy, Task,
 )
 from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
@@ -92,7 +92,7 @@ class CallsNow:
     the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
     can write there; every other call is in `tx.after_commit`."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -118,7 +118,7 @@ class CallsAfterCommit:
     commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -226,12 +226,12 @@ class OutboxCallsAfterCommit:
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
     `app.held_answer(held.call)` reads its answer."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -348,7 +348,7 @@ class Schedules:
     def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleCreateOutcome: ...
     @overload
     def create[In, T, E](
@@ -364,7 +364,7 @@ class Schedules:
     def change[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleChangeOutcome: ...
     @overload
     def change[In, T, E](
@@ -457,13 +457,13 @@ class NoWaitApp:
     bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -641,12 +641,12 @@ class Horsies(NoWaitApp):
     @property
     def ops(self) -> Ops: ...
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> SendOutcome[TaskRunRef[In, T, E]]: ...
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -1017,7 +1017,7 @@ class WorkflowContext:
     and deployment faults, so a call lists only what the body must decide. Read no clock, randomness, file, network or
     database directly (`horsies check` scans for them)."""
     def run_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
@@ -1026,7 +1026,7 @@ class WorkflowContext:
         `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def start_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> Pending[StepOutcome[T, E]]:
@@ -1086,13 +1086,13 @@ class WorkflowContext:
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]: ...

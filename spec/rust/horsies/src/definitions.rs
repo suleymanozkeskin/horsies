@@ -329,21 +329,14 @@ impl TimeBound for Duration {}
 impl Sealed for Timestamp {}
 impl TimeBound for Timestamp {}
 
-/// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
-#[derive(Debug, Clone)]
-pub struct Deadline {
-    every_attempt: bool,
-}
-
-impl Deadline {
-    /// Only the first attempt must begin by `start_by`.
-    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API design crate")
-    }
-    /// Every attempt, retries too, must begin by `start_by`.
-    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API design crate")
-    }
+/// The latest time at which an attempt of a task run may begin: a `Duration` from the due time of the run, or a
+/// `Timestamp`. A workflow run has a `deadline`: its latest end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBy<B> {
+    /// Only the first attempt must begin by then.
+    FirstAttempt(B),
+    /// Every attempt, retries too, must begin by then.
+    EveryAttempt(B),
 }
 
 /// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
@@ -747,8 +740,9 @@ where
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
-    /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
-    pub fn deadline(self, deadline: Deadline) -> TaskCall<In, T, E> {
+    /// The latest start of an attempt of the task run (no call: no bound). Refused on schedules (use
+    /// `Schedule::start_within`).
+    pub fn start_by<B: TimeBound>(self, start_by: StartBy<B>) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
@@ -1159,11 +1153,11 @@ pub struct EndHook<I> {
 }
 
 impl<I> EndHook<I> {
-    /// A task end hook. `deadline_after`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
-    /// step, or `None` (no deadline).
+    /// A task end hook. `start_within`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
+    /// step in which the first attempt begins, or `None` (no bound).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
-        deadline_after: Option<Duration>,
+        start_within: Option<Duration>,
     ) -> EndHook<I> {
         unimplemented!("API design crate")
     }
@@ -1418,8 +1412,8 @@ impl Schedule {
     pub fn retention(self, retention: Retention) -> Schedule {
         unimplemented!("API design crate")
     }
-    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
-    pub fn deadline_after(self, deadline_after: Duration) -> Schedule {
+    /// Task targets only: the length after each fire in which the first attempt of the run begins (above 0, no maximum).
+    pub fn start_within(self, start_within: Duration) -> Schedule {
         unimplemented!("API design crate")
     }
     /// Task targets only: priority 1 (highest) to 100.

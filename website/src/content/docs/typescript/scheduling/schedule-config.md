@@ -146,9 +146,9 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 | `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run, 1 to 100. A task target only. |
-| `deadlineAfter` | The time from the fire time to the deadline of the run. A task target only. |
+| `startWithin` | The length after the fire time in which the first attempt of the run begins. A task target only. |
 
-A workflow target takes neither `priority` nor `deadlineAfter`. The type checker refuses them.
+A workflow target takes neither `priority` nor `startWithin`. The type checker refuses them.
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 

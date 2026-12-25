@@ -54,7 +54,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, queue, origin, times, deadline, idempotency key, operation key, limit place and trace id. A workflow run adds `allowed_commands`. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, queue, origin, times, idempotency key, operation key, limit place and trace id. A task run adds `start_by`. A workflow run adds `deadline` and `allowed_commands`. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history read. |

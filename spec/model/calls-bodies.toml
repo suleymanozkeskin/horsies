@@ -149,7 +149,7 @@ name = "run_step"
 family = "step"
 targets = ["task"]
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
@@ -160,7 +160,7 @@ surfaces = ["workflow_context"]
 name = "start_step"
 family = "value"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "Pending of the run_step outcome"
 
 [[call]]
@@ -239,7 +239,7 @@ surfaces = ["workflow_context"]
 name = "send"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["Sent", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
 codes = ["recorded_send"]
 
@@ -250,7 +250,7 @@ surfaces = ["workflow_context"]
 name = "send_keyed"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
 codes = ["recorded_keyed_send"]
 
@@ -576,7 +576,7 @@ capability = ["GRA-1", "GRA-2", "DEF-29"]
 surfaces = ["graph_builder"]
 name = "task"
 family = "builder"
-inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "WorkNode[T, E]"
 
 [[call]]

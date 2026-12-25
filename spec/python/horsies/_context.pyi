@@ -15,7 +15,7 @@ from uuid import UUID
 from ._app import AsyncNoWaitApp
 from ._codes import RecordedValueInvalid
 from ._definitions import (
-    DatabaseStepTask, Deadline, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention, Signal,
+    DatabaseStepTask, StartBy, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention, Signal,
     Task,
 )
 from ._outcomes import (
@@ -135,7 +135,7 @@ class Pending[A](WaitAllMember[A]):
 class StepItem[In]:
     """One item of `ctx.start_steps`: an input with the options of `ctx.start_step` (`end_hooks` 0 to 8)."""
     def __init__(
-        self, input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> None: ...
     def _input(self) -> In: ...
@@ -191,7 +191,7 @@ class AsyncWorkflowContext:
     and deployment faults, so a call lists only what the body must decide. Read no clock, randomness, file, network or
     database directly (`horsies check` scans for them)."""
     async def run_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
@@ -200,7 +200,7 @@ class AsyncWorkflowContext:
         `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     async def start_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> Pending[StepOutcome[T, E]]:
@@ -260,13 +260,13 @@ class AsyncWorkflowContext:
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -609,7 +609,7 @@ class GraphBuilder:
     """Builds the nodes of one graph run from its input (up to 10,000 nodes; unique ids of 1 to 255 bytes)."""
     def task[In, T, E](
         self, node_id: str, task: Task[In, T, E], input: In, *, waits_for: Join | None = None,
-        deadline: Deadline | None = None, publish_as: PublishedValue[T] | None = None,
+        start_by: StartBy | None = None, publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (), among: Sequence[Task[In, T, E]] | None = None,
     ) -> WorkNode[T, E]:
         """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it).

@@ -461,7 +461,7 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
     return {
       kind: "TASK",
       task_name: hook._taskName,
-      deadline_us: hook._deadlineAfter !== undefined ? declaredMicros(hook._deadlineAfter, "endHooks.deadlineAfter") : null,
+      deadline_us: hook._startWithin !== undefined ? declaredMicros(hook._startWithin, "endHooks.startWithin") : null,
     };
   }
 
@@ -1302,7 +1302,7 @@ export function serializeDefinitions(
             task_name: target.name,
             priority: sched._priority ?? null,
             deadline_after_us:
-              sched._deadlineAfter !== undefined ? declaredMicros(sched._deadlineAfter, "deadlineAfter") : null,
+              sched._startWithin !== undefined ? declaredMicros(sched._startWithin, "startWithin") : null,
             retention: serializeRetention(retention),
           }
         : {

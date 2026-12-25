@@ -28,7 +28,7 @@ import {
   mapWfWireStateToEndKind,
 } from "../../horsies/src/engine/context.ts";
 import {
-  Deadline,
+  EveryAttempt,
   Definitions,
   Duration,
   Once,
@@ -94,7 +94,7 @@ describe("a missing fact of a deadline, once key or retention is a defect", () =
     assert.match(defectOf(() => encodeStepDeadline({ _kind: "AFTER", _duration: Duration.seconds(1), _scope: "MOON" } as never)).message, /scope/);
     assert.match(defectOf(() => encodeTaskDeadlineOption({ _kind: "AT", _scope: "BEFORE_FIRST_ATTEMPT" } as never)).message, /no valid instant/);
     assert.match(defectOf(() => encodeTaskDeadlineOption({ _kind: "AFTER", _duration: Duration.seconds(1), _scope: "MOON" } as never)).message, /scope/);
-    assert.deepEqual(encodeStepDeadline(Deadline.everyAttempt({ startBy: Duration.seconds(5) })), {
+    assert.deepEqual(encodeStepDeadline(EveryAttempt(Duration.seconds(5))), {
       kind: "after_due",
       duration: 5_000_000,
       scope: "BEFORE_EVERY_ATTEMPT",

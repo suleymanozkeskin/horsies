@@ -119,10 +119,10 @@ forms = [
 ]
 rule = "`on` names declared errors of the task and built-in codes (UNHANDLED_FAILED_OUTCOME and FAILED_OUTCOME_RETURNED only when listed); PROCESS_LOSS_CODES is the list of process-loss codes, and TIMEOUT_CODES the list of the two codes of an attempt over its timeout (TASK_TIMEOUT, TASK_STUCK). `on` never names UNHANDLED_MAYBE_OUTCOME: create refuses a policy that does (RETRY_ON_UNHANDLED_MAYBE_OUTCOME), because the forgotten Maybe may be the Maybe of an unkeyed call and a retry could write twice. A language whose type cannot refuse it (all three: `on` takes any built-in code) reports it at create."
 
-[definition.deadline]
+[definition.start_by]
 capability = ["SND-3"]
-forms = ["Deadline.first_attempt(start_by)", "Deadline.every_attempt(start_by)"]
-rule = "start_by is a duration from the due time or a time"
+forms = ["FirstAttempt(duration or time)", "EveryAttempt(duration or time)"]
+rule = "the latest start of the first attempt, or of every attempt: a duration from the due time, or a time. A task run has a start bound; the word deadline is for the latest end of a workflow run"
 
 [definition.once]
 capability = ["SND-4"]
@@ -135,7 +135,7 @@ inputs = [{ name = "name", type = "text" }]
 
 [definition.end_hook]
 capability = ["DEF-27", "DEF-28", "DEF-29", "DEF-30"]
-forms = ["EndHook.task(task, deadline_after=none)", "EndHook.workflow(durable function or graph)"]
+forms = ["EndHook.task(task, start_within=none)", "EndHook.workflow(durable function or graph)"]
 inputs_of_target = ["RunEndHookInput[In, T, E]", "StepEndHookInput[In, T, E]"]
 
 [definition.schedule]
@@ -146,7 +146,7 @@ inputs = [
   { name = "catch_up", type = "count", bound = "1..2,147,483,647" },
   { name = "retention", type = "Retention", default = "the target's" },
   { name = "priority", type = "count", default = "the queue's", bound = "a task target only" },
-  { name = "deadline_after", type = "duration", default = "none", bound = "a task target only" },
+  { name = "start_within", type = "duration", default = "none", bound = "a task target only" },
 ]
 patterns = ["interval(every >= 1 s)", "hourly(minute, second)", "daily(hour, minute)", "weekly(days, hour, minute)", "monthly(day, hour, minute)", "cron(text <= 255 bytes)"]
 

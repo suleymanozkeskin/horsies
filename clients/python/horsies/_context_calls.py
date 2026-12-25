@@ -273,7 +273,6 @@ if TYPE_CHECKING:
     )
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
         DurableFunction,
         EndHook,
         Graph,
@@ -283,6 +282,7 @@ if TYPE_CHECKING:
         Queue,
         Retention,
         Signal,
+        StartBy,
         Task,
     )
     from horsies._outcomes import (
@@ -512,12 +512,12 @@ class AsyncWorkflowContext:
             call=CallName.WAIT,
         )
 
-    async def run_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
+    async def run_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a queued task step and waits for its end. The declared errors `E` come as themselves.
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_step(task, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
         return await self._eng._call_async(
             meta,
             values,
@@ -531,14 +531,14 @@ class AsyncWorkflowContext:
             named_as='ctx.run_step',
         )
 
-    async def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
+    async def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8).
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
         from horsies._context import Pending
 
-        meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
             ans = wc.decode_ctx_start_step_answer(m, v)
@@ -692,9 +692,9 @@ class AsyncWorkflowContext:
 
         return await self._eng._call_async(meta, values, decode, call=CallName.START)
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
-        encoded = self._eng.encode_send(task, input, None, deadline, delay, priority, retention, queue)
+        encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
             # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
             return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
@@ -709,8 +709,8 @@ class AsyncWorkflowContext:
             invalid_as=NotSent,
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
-        encoded = self._eng.encode_send(task, input, key, deadline, delay, priority, retention, queue)
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
+        encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
             # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
             return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
@@ -1489,12 +1489,12 @@ class WorkflowContext:
             call=CallName.WAIT,
         )
 
-    def run_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
+    def run_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a queued task step and waits for its end. The declared errors `E` come as themselves.
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_step(task, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
         return self._eng._call_blocking(
             meta,
             values,
@@ -1508,14 +1508,14 @@ class WorkflowContext:
             named_as='ctx.run_step',
         )
 
-    def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
+    def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8).
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
         from horsies._context import Pending
 
-        meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
             ans = wc.decode_ctx_start_step_answer(m, v)
@@ -1669,9 +1669,9 @@ class WorkflowContext:
 
         return self._eng._call_blocking(meta, values, decode, call=CallName.START)
 
-    def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
+    def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
-        encoded = self._eng.encode_send(task, input, None, deadline, delay, priority, retention, queue)
+        encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
             # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
             return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
@@ -1686,8 +1686,8 @@ class WorkflowContext:
             invalid_as=NotSent,
         )
 
-    def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
-        encoded = self._eng.encode_send(task, input, key, deadline, delay, priority, retention, queue)
+    def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
+        encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
         if isinstance(encoded, InvalidCall):
             # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
             return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))

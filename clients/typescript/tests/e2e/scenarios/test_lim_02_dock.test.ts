@@ -254,7 +254,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const lateUnload = await app.send(
     prog.unload,
     { ref: "late" },
-    { deadline: H.Deadline.firstAttempt({ startBy: START_BY }) },
+    { startBy: H.FirstAttempt(START_BY) },
   );
 
   assert.equal(lateUnload.kind, "SENT", JSON.stringify(lateUnload));

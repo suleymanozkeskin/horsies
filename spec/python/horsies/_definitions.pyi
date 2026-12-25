@@ -101,14 +101,17 @@ class Retry:
         """No retry: at most one attempt."""
 
 @final
-class Deadline:
-    """The latest time at which an attempt of a task run may begin (a `timedelta` from the due time, or a time)."""
-    @staticmethod
-    def first_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Only the first attempt must begin by then."""
-    @staticmethod
-    def every_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Every attempt, retries too, must begin by then."""
+class FirstAttempt:
+    """Only the first attempt of a task run must begin by `time` (a `timedelta` from the due time, or a time)."""
+    def __init__(self, time: timedelta | datetime) -> None: ...
+
+@final
+class EveryAttempt:
+    """Every attempt of a task run, retries too, must begin by `time` (a `timedelta` from the due time, or a time)."""
+    def __init__(self, time: timedelta | datetime) -> None: ...
+
+type StartBy = FirstAttempt | EveryAttempt
+"""The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end."""
 
 @final
 class Once:
@@ -280,8 +283,8 @@ class EndHook:
     """A task or workflow that starts when a workflow run or a step ends, with `RunEndHookInput` or
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`)."""
     @staticmethod
-    def task[In, T, E](target: Task[In, T, E], *, deadline_after: timedelta | None = None) -> EndHook:
-        """`deadline_after`: none, or a length above 0 from the end of the run or the step."""
+    def task[In, T, E](target: Task[In, T, E], *, start_within: timedelta | None = None) -> EndHook:
+        """`start_within`: none, or a length above 0 from the end of the run or the step; the first attempt begins in it."""
     @overload
     @staticmethod
     def workflow[In, T, E](target: DurableFunction[In, T, E]) -> EndHook: ...
@@ -410,12 +413,12 @@ class SchedulePattern:
 @final
 class Schedule:
     """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
-    none: the target's; `priority` and `deadline_after` are for a task target only."""
+    none: the target's; `priority` and `start_within` are for a task target only."""
     @overload
     def __init__[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> None: ...
     @overload
     def __init__[In, T, E](

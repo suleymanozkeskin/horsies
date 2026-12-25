@@ -132,7 +132,7 @@ def program() -> Program:
     ) -> horsies.WorkflowResult[NamedLikeOptions]:
         outcome = await ctx.run_step(
             named_like_options, value, priority=OPTION_PRIORITY,
-            deadline=horsies.Deadline.first_attempt(OPTION_START_BY), end_hooks=(),
+            start_by=horsies.FirstAttempt(OPTION_START_BY), end_hooks=(),
         )
         match outcome:
             case horsies.Completed(echoed):

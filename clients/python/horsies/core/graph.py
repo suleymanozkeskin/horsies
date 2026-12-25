@@ -14,7 +14,7 @@ from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_match_key_rule_of, signal_name_of
 from horsies._sites import SourceSite, caller_site
-from horsies.core.deadline_scope import deadline_first_attempt_only
+from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.input_fields import top_level_fields
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, SignalWaitNode, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
-        Deadline,
+        StartBy,
         EndHook,
         KeyedRunLimit,
         RunLimit,
@@ -80,16 +80,16 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
     return {'UNTIL': {'instant': iso}}
 
 
-def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
-    if deadline is None:
+def _encode_task_deadline(start_by: StartBy | None) -> BridgeDict | None:
+    if start_by is None:
         return None
-    scope = 'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'GraphBuilder') else 'BEFORE_EVERY_ATTEMPT'
-    start_by = deadline._start_by
-    if isinstance(start_by, timedelta):
-        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
-    if start_by.tzinfo is None or start_by.utcoffset() is None:
-        raise HorsiesDefect('GraphBuilder', 'graph task deadline datetime must be timezone-aware')
-    iso = start_by.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    scope = 'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
+    time = start_by._time
+    if isinstance(time, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(time)), 'scope': scope}}
+    if time.tzinfo is None or time.utcoffset() is None:
+        raise HorsiesDefect('GraphBuilder', 'the start_by datetime of a graph task must have a time zone')
+    iso = time.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'AT': {'instant': iso, 'scope': scope}}
 
 
@@ -106,10 +106,10 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                if hook._deadline_after is None:
+                if hook._start_within is None:
                     dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
                 else:
-                    us = _timedelta_to_micros(hook._deadline_after)
+                    us = _timedelta_to_micros(hook._start_within)
                     dl = {'AFTER_END': {'micros': max(0, us)}}
                 out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
             case 'WORKFLOW_VERSION':
@@ -328,7 +328,7 @@ class GraphBuildState:
         input_val: object,
         *,
         waits_for: Join | None,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -357,7 +357,7 @@ class GraphBuildState:
                         'end_hooks': _encode_hooks(end_hooks),
                         'run_limit_key_field': key_field,
                         'limit_key_json': key_json,
-                        'deadline': _encode_task_deadline(deadline),
+                        'deadline': _encode_task_deadline(start_by),
                         'among': None if among is None else [definition.name for definition in among],
                     }
                 },

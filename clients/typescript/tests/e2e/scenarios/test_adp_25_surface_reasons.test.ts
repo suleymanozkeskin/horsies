@@ -1399,7 +1399,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
           harness.whenRangeOpen(() =>
             app.send(prog.echo, { label: "state-task" }, {
               priority: 37,
-              deadline: H.Deadline.everyAttempt({ startBy: H.Duration.seconds(30) }),
+              startBy: H.EveryAttempt(H.Duration.seconds(30)),
             })));
 
         mustBe(sent, "SENT");
@@ -1411,9 +1411,9 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.deepEqual(waiting.queue, { kind: "ON_QUEUE", name: "default" }, JSON.stringify(waiting));
         assert.equal(waiting.origin.kind, "SENT_BY_CALLER", JSON.stringify(waiting));
         assert.ok(isInstant(waiting.sentAt) && isInstant(waiting.dueAt), JSON.stringify(waiting));
-        const deadline = helpersH.must(waiting.deadline, JSON.stringify(waiting));
+        const startBy = helpersH.must(waiting.startBy, JSON.stringify(waiting));
 
-        assert.ok(microsOf(deadline) > microsOf(waiting.dueAt), JSON.stringify(waiting));
+        assert.ok(microsOf(startBy) > microsOf(waiting.dueAt), JSON.stringify(waiting));
         assert.equal(waiting.idempotencyKey, undefined, JSON.stringify(waiting));
         assert.ok(typeof waiting.operationKey === "string" && waiting.operationKey !== "", JSON.stringify(waiting));
         assert.equal(waiting.priority, 37, JSON.stringify(waiting));

@@ -13,11 +13,12 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
-    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
-    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
-    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeBatchSent,
+    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
+    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
+    RequestEndOutcome, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled,
+    SignaledOrStarted, StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome,
+    VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::runs::{

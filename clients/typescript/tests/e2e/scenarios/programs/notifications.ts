@@ -17,7 +17,7 @@
 import {
   AllOf,
   Duration,
-  Deadline,
+  FirstAttempt,
   EndHook,
   Queue,
   Retry,
@@ -614,7 +614,7 @@ export function program(mode: Mode): Program {
     checkInputs: [{ orderId: "check", labelFails: false }],
     build(g, value) {
       const late = g.task("late_label", lateLabelTask, value, {
-        deadline: Deadline.firstAttempt({ startBy: Duration.seconds(1) }),
+        startBy: FirstAttempt(Duration.seconds(1)),
         endHooks: [EndHook.task(notifyLate)],
       });
 

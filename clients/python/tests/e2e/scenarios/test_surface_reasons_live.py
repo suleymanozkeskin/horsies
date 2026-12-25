@@ -1093,7 +1093,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
                     prog.sr_echo,
                     Label(label='state-task'),
                     priority=37,
-                    deadline=horsies.Deadline.every_attempt(timedelta(seconds=30)),
+                    start_by=horsies.EveryAttempt(timedelta(seconds=30)),
                 )
             )
         assert isinstance(sent, horsies.Sent), sent
@@ -1107,8 +1107,8 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         assert task_state.origin == horsies.SentByCaller(), task_state
         assert isinstance(task_state.sent_at, datetime), task_state
         assert isinstance(task_state.due_at, datetime), task_state
-        assert isinstance(task_state.deadline, datetime), task_state
-        assert task_state.deadline > task_state.due_at, task_state
+        assert isinstance(task_state.start_by, datetime), task_state
+        assert task_state.start_by > task_state.due_at, task_state
         assert task_state.idempotency_key is None, task_state
         assert isinstance(task_state.operation_key, str) and task_state.operation_key != '', task_state
         assert task_state.priority == 37, task_state

@@ -365,7 +365,7 @@ def program(mode: Mode) -> Program:
     def late_graph(g: horsies.GraphBuilder, value: ShipIn) -> horsies.GraphEnd[Labelled]:
         late = g.task(
             'late_label', late_label_task, value,
-            deadline=horsies.Deadline.first_attempt(timedelta(seconds=1)),
+            start_by=horsies.FirstAttempt(timedelta(seconds=1)),
             end_hooks=(horsies.EndHook.task(notify_late),),
         )
         return g.end(output=late, completes_when=horsies.AllOf(late))

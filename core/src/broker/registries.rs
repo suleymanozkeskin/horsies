@@ -2005,7 +2005,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     }
                 }
                 if let Some(d) = deadline_after {
-                    let _ = duration_to_micros("schedule deadline_after", *d)?;
+                    let _ = duration_to_micros("schedule start_within", *d)?;
                 }
             }
             ScheduleTargetSpec::Workflow {
@@ -3791,10 +3791,10 @@ async fn write_workflows_and_schedules_in_tx(
                 }
                 let (deadline_us, deadline_spec) = match deadline_after {
                     Some(d) => {
-                        let us = duration_to_micros("schedule deadline_after", *d)?;
+                        let us = duration_to_micros("schedule start_within", *d)?;
                         let spec = ScheduleDeadline::new(*d).map_err(|err| {
                             RegistrationError::InvalidDeclaration(format!(
-                                "schedule `{}` invalid deadline_after: {err}",
+                                "schedule `{}` invalid start_within: {err}",
                                 sched.name
                             ))
                         })?;

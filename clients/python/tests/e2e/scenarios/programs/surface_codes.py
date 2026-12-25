@@ -275,7 +275,7 @@ def program() -> Program:
             echo,
             value,
             delay=timedelta(seconds=5),
-            deadline=horsies.Deadline.first_attempt(timedelta(0)),
+            start_by=horsies.FirstAttempt(timedelta(0)),
         )
         match refused:
             case horsies.NotSent():
@@ -404,7 +404,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        end_hooks=(horsies.EndHook.task(hook_task, deadline_after=HOOK_DEADLINE),),
+        end_hooks=(horsies.EndHook.task(hook_task, start_within=HOOK_DEADLINE),),
     )
     async def end_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         _ = ctx

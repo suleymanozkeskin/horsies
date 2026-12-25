@@ -25,7 +25,7 @@ from typing import Final
 
 from horsies import (
     AnyWorkflowRunRef,
-    Deadline,
+    StartBy,
     DurableFunction,
     Err,
     Error,
@@ -79,14 +79,14 @@ def send[In, T, E: Error](
     task: Task[In, T, E],
     input: In,
     *,
-    deadline: Deadline | None = None,
+    start_by: StartBy | None = None,
     delay: timedelta | None = None,
 ) -> str | None:
     """Send one task run. Returns its id, or None after it printed why not.
 
     A lost reply is repaired with `app.repeat`, which keeps the run id.
     """
-    match app.send(task, input, deadline=deadline, delay=delay):
+    match app.send(task, input, start_by=start_by, delay=delay):
         case Sent(run):
             return run.id.to_text()
         case NotSent(reason):

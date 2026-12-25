@@ -328,7 +328,7 @@ version. A quarantined run has no wake-up until you unblock it: move it first, t
 
 ### End Hooks
 
-`.end_hook(EndHook::task(Hook::definition(), Some(deadline_after)))` in a workflow spec starts a task when the run ends. The
+`.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in a workflow spec starts a task when the run ends. The
 task input is `RunEndHookInput<In, T, E>` for a durable function or `GraphRunEndHookInput<In, T>` for a graph, with
 `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use
 `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`. A hook target is a queued

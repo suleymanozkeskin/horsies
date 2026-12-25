@@ -274,7 +274,7 @@ async function sendCharge(app: Horsies): Promise<string> {
 - `SENT` (`run`, `alreadySent`): the run is committed. `run` is a typed `TaskRunRef`.
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options: `delay: Duration | Date | Instant`, `deadline: Deadline.firstAttempt({ startBy })` or `Deadline.everyAttempt({ startBy })`, `priority`, `retention`, `queue`.
+- Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
 - The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
   Only after that does a call give `NOT_...` or `MAYBE_...`.
 
@@ -304,7 +304,7 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `alreadySent: true`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as a `Date` that the code computes again.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `SENT` with `alreadySent: false`.
 - A lost reply of a keyed send is repaired by the same call again.

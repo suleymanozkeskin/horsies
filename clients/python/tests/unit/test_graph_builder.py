@@ -20,7 +20,7 @@ from horsies import (
     AsyncWorkflowContext,
     CheckPassed,
     CheckProblemCode,
-    Deadline,
+    FirstAttempt,
     Definitions,
     EndHook,
     Execution,
@@ -170,7 +170,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
             'first',
             _g_step,
             data,
-            deadline=Deadline.first_attempt(timedelta(seconds=30)),
+            start_by=FirstAttempt(timedelta(seconds=30)),
             publish_as=_PROG,
             end_hooks=(EndHook.task(_g_step_hook),),
         )

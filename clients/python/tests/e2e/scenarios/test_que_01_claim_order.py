@@ -132,7 +132,7 @@ async def test_que_01_the_options_of_a_step_call_apply_beside_input_fields_of_th
         # guarantee: D12p
         assert state.value.priority == OPTION_PRIORITY, f'the step has priority {state.value.priority}, not its option'
         # guarantee: D12p
-        assert state.value.deadline == state.value.due_at + OPTION_START_BY, f'the step has another deadline: {state}'
+        assert state.value.start_by == state.value.due_at + OPTION_START_BY, f'the step has another deadline: {state}'
         ledger.open_gate(scenario.url, hold_gate(SEAT))
         end = await app.wait(run, max_wait=STEP_BOUND)
         # guarantee: D12p

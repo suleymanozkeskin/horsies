@@ -869,14 +869,14 @@ export function createSchedules(
 
       inputBytes = encodedInput.value;
 
-      const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
+      const startWithinMicros =
+        declaration.startWithin === undefined ? null : wholeMicrosOrRefusal(declaration.startWithin, "startWithin");
 
-      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+      if (startWithinMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "SCHEDULE_NOT_CREATED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", startWithinMicros.message, startWithinMicros.field) },
           ledger,
           "schedules.create",
         ) as never;
@@ -894,7 +894,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter: deadlineAfterMicros,
+              deadlineAfter: startWithinMicros,
             }
           : {
               kind: "workflow",
@@ -970,14 +970,14 @@ export function createSchedules(
 
       inputBytes = encodedInput.value;
 
-      const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
+      const startWithinMicros =
+        declaration.startWithin === undefined ? null : wholeMicrosOrRefusal(declaration.startWithin, "startWithin");
 
-      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+      if (startWithinMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "NOT_APPLIED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", startWithinMicros.message, startWithinMicros.field) },
           ledger,
           "schedules.change",
         ) as never;
@@ -995,7 +995,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter: deadlineAfterMicros,
+              deadlineAfter: startWithinMicros,
             }
           : {
               kind: "workflow",

@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, CallName, CancelScope, Client,
-    CodecContext, Config, Database, Deadline, Decoded, Definitions, DurableFunction,
+    CodecContext, Config, Database, StartBy, Decoded, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
     FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
     PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
@@ -290,7 +290,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
                     .after_commit()
                     .send_keyed(
                         Echo::call("late".to_owned())
-                            .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
+                            .start_by(StartBy::FirstAttempt(now + MINUTE)),
                         Once::keep("late", DAY),
                     )
                     .await
@@ -323,7 +323,7 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
                 .app()
                 .send(
                     Echo::call("lost".to_owned())
-                        .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
+                        .start_by(StartBy::FirstAttempt(now + MINUTE)),
                 )
                 .await
             {
@@ -365,7 +365,7 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
                 .send_batch(vec![
                     Echo::call("no deadline".to_owned()),
                     Echo::call("late".to_owned())
-                        .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
+                        .start_by(StartBy::FirstAttempt(now + MINUTE)),
                 ])
                 .await;
             match answer {

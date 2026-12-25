@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Cap,
-    ChildAtParentEnd, Cluster, Deadline, Definitions, DurableFunctionCall, DurableRunRef,
+    ChildAtParentEnd, Cluster, StartBy, Definitions, DurableFunctionCall, DurableRunRef,
     Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, IsolatedProcesses,
     NoError, Queue, Reason, RunStop, SharedAsyncProcesses, SharedProcessSpec,
     SharedThreadProcesses, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowPolicy,
@@ -301,7 +301,7 @@ macro_rules! async_program {
                             key: "paused".to_owned(),
                             gate: String::new(),
                         })
-                        .deadline(Deadline::first_attempt_start_by(PAUSE_START_BY)),
+                        .start_by(StartBy::FirstAttempt(PAUSE_START_BY)),
                     );
                     Ok(Ran {
                         label: value.label,

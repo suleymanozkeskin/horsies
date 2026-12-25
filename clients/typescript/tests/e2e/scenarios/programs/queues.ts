@@ -11,7 +11,7 @@
 // - `sweep` starts six `bulk_step` steps with the step priorities 4, 2, 6, 1, 5 and 3, and waits for all of them.
 // - `rush` starts three `urgent_step` steps, runs the child graph `report_graph` (two `report_task` nodes on the reports
 //   queue), and waits.
-// - `pause_watch` runs one `bulk_step` with `Deadline.firstAttempt(2 s)` and returns the text of its end.
+// - `pause_watch` runs one `bulk_step` with `FirstAttempt(2 s)` and returns the text of its end.
 // - `capped_fan` (its wake-ups on the bulk queue) starts four gated `hold_bulk` steps; `cluster_fan` starts five gated
 //   `hold_urgent` and four gated `hold_bulk` steps. Their gates are named by the input (`que01_fan`, `que01_cluster`).
 // - `blocker` holds the only seat at the gate `que01_blocker`; a single `hold_bulk` run waits at `que01_single_hold`.
@@ -19,7 +19,7 @@
 import {
   AllOf,
   Cap,
-  Deadline,
+  FirstAttempt,
   Duration,
   Queue,
   Retry,
@@ -300,7 +300,7 @@ export function program(mode: Mode): Program {
     const outcome = await ctx.runStep(
       bulkStep.definition,
       { key: "paused", gate: "" },
-      { deadline: Deadline.firstAttempt({ startBy: PAUSE_START_BY }) },
+      { startBy: FirstAttempt(PAUSE_START_BY) },
     );
 
     return ok({ label: value.label, detail: describe(outcome) });

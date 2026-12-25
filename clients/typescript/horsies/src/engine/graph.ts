@@ -11,11 +11,11 @@ import { callerSite, type SourceSite } from "./caller_site.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
-import { deadlineFact, matchKeyOnWire } from "./definitions.ts";
+import { startByFact, matchKeyOnWire } from "./definitions.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import type {
-  Deadline,
+  StartBy,
   Duration,
   EndHook,
   EndJoinNotMet,
@@ -513,18 +513,18 @@ function encodeTimerTarget(until: Duration | Date | Instant): unknown {
   return { AFTER_DURATION: { duration_micros: durationToMicros(until, "until") } };
 }
 
-function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
-  if (deadline === undefined) {
+function encodeTaskDeadline(startBy: StartBy | undefined): unknown {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
 
   if (fact.kind === "AT") {
     return { AT: { instant: timeText(fact.instant), scope: fact.scope } };
   }
 
-  return { AFTER_DUE: { micros: encodeDeadlineMicros(fact.duration, "deadline"), scope: fact.scope } };
+  return { AFTER_DUE: { micros: encodeDeadlineMicros(fact.duration, "startBy"), scope: fact.scope } };
 }
 
 function encodeChildDeadline(deadline: Duration | undefined): unknown {
@@ -545,7 +545,7 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
     const h = hook as unknown as {
       readonly _kind: "TASK" | "WORKFLOW";
       readonly _taskName?: string;
-      readonly _deadlineAfter?: Duration;
+      readonly _startWithin?: Duration;
       readonly _workflowName?: string;
       readonly _workflowVersion?: number;
     };
@@ -559,8 +559,8 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
         TASK: {
           task_name: h._taskName,
           deadline:
-            h._deadlineAfter !== undefined
-              ? { AFTER_END: { micros: encodeDeadlineMicros(h._deadlineAfter, "endHooks.deadlineAfter") } }
+            h._startWithin !== undefined
+              ? { AFTER_END: { micros: encodeDeadlineMicros(h._startWithin, "endHooks.startWithin") } }
               : "NO_DEADLINE",
         },
       };
@@ -704,7 +704,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       taskInput: NoInfer<TI>,
       options?: {
         readonly waitsFor?: Node | Join | undefined;
-        readonly deadline?: Deadline | undefined;
+        readonly startBy?: StartBy | undefined;
         readonly publishAs?: PublishedValue<NoInfer<TO>> | undefined;
         readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<TI>, NoInfer<TO>, NoInfer<TE>>>[] | undefined;
         readonly among?: readonly TaskDefinition<TI, TO, TE>[] | undefined;
@@ -731,7 +731,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
             end_hooks: encodeEndHooks(options?.endHooks),
             run_limit_key_field: runLimitKeyField,
             limit_key_json: limitKeyJsonText,
-            deadline: encodeTaskDeadline(options?.deadline),
+            deadline: encodeTaskDeadline(options?.startBy),
             among: options?.among?.map((definition) => definition.name) ?? null,
           },
         },

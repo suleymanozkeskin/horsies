@@ -684,9 +684,9 @@ fn build_task_step_request<In: Value, T, E>(
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options
-            .deadline
+            .start_by
             .as_ref()
-            .map(|deadline| crate::wire::task_send_deadline_of(name, deadline))
+            .map(|start_by| crate::wire::task_send_deadline_of(name, start_by))
             .transpose()?,
         candidates: candidates_of(options.candidates.as_deref()),
     })

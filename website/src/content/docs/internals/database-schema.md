@@ -373,7 +373,7 @@ CHECK constraints: 1.
 | `workflow_version_id` | `integer` | yes | kind 2 |
 | `deadline_length` | `interval` | yes | deadline kind 1: the hook task run's deadline is its subject's end time plus this length |
 | `kind` | `smallint` | no | 1 a queued task, 2 a workflow version |
-| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (`EndHook.task(target, deadline_after=)`), 2 none |
+| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (`EndHook.task(target, start_within=)`), 2 none |
 
 Foreign keys: `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_version_id) REFERENCES horsies.horsies_workflow_versions(workflow_version_id)`.
 

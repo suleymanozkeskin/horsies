@@ -133,11 +133,11 @@ fn send_call_of<In: Value, T, E>(
         Some(named) => i16::from(named.priority()),
         None => i16::from(definition.queue_priority),
     };
-    let deadline = match call.options().deadline.as_ref() {
+    let deadline = match call.options().start_by.as_ref() {
         None => None,
-        Some(deadline) => Some(match wire::task_send_deadline_of(name, deadline)? {
+        Some(start_by) => Some(match wire::task_send_deadline_of(name, start_by)? {
             TaskSendDeadline::AfterDue { duration, scope } => ContextDeadlineWire::AfterDue {
-                duration: wire::wire_span(name, "deadline", duration)?,
+                duration: wire::wire_span(name, "start_by", duration)?,
                 scope: scope_of(scope),
             },
             TaskSendDeadline::At { instant, scope } => ContextDeadlineWire::At {

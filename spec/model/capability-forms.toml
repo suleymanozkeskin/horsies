@@ -98,9 +98,9 @@ rs = "END_REQUEST.arrival()"
 ts = "END_REQUEST.arrival()"
 
 [row.DEF-27]
-py = "EndHook.task(task, deadline_after=None)"
-rs = "EndHook::task(T::definition(), deadline_after)"
-ts = "EndHook.task(task, { deadlineAfter? })"
+py = "EndHook.task(task, start_within=None)"
+rs = "EndHook::task(T::definition(), start_within)"
+ts = "EndHook.task(task, { startWithin? })"
 
 [row.DEF-28]
 py = "EndHook.workflow(durable_function | graph) (no deadline)"
@@ -116,7 +116,7 @@ ts = "RunEndHookInput<...>, StepEndHookInput<...>"
 removed = "D4 (released change): a graph does not pause after a node failure"
 
 [row.DEF-33]
-py = "Schedule(name, target, input, pattern=, timezone=ZoneInfo, catch_up=, retention=None, priority=None, deadline_after=None)"
+py = "Schedule(name, target, input, pattern=, timezone=ZoneInfo, catch_up=, retention=None, priority=None, start_within=None)"
 rs = "Schedule::new(name, target, pattern, tz, catch_up).retention(r)"
 ts = "Schedule({ name, target, input, pattern, timezone, catchUp, retention? })"
 
