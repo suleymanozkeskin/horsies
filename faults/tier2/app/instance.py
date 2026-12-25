@@ -234,12 +234,13 @@ def fault_l24_diamond(g: horsies.GraphBuilder, value: L24DiamondInput) -> horsie
 
 
 def build_definitions() -> horsies.Definitions:
-    """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added."""
+    """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added. Every worker lists the schedules, and only
+    the worker of `scheduler_app` fires them."""
     base = tier1_instance.definitions
     return horsies.Definitions(
         tasks=(*base._tasks, l46_marker, l8_retryable_echo, l8_hold_echo),  # pyright: ignore[reportPrivateUsage]
         workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond),  # pyright: ignore[reportPrivateUsage]
-        schedules=build_l19_schedules(),
+        schedules=horsies.ScheduleSet('fault-l19', build_l19_schedules()),
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )
 

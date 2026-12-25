@@ -337,6 +337,15 @@ pub enum PatchAtCursor {
     EndOfHistory,
 }
 
+/// The answer of a patch for the whole segment: its first call decides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchAnswer {
+    /// The body takes the code of the patch.
+    Applies,
+    /// The body keeps the code from before the patch.
+    DoesNotApply,
+}
+
 /// Outcome of advancing [`ReplayCursor`] by one durable call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayDecision {
@@ -463,6 +472,9 @@ pub struct ReplayCursor {
     recorded_steps: BTreeMap<i32, RecordedStepRow>,
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
+    /// The answer of each patch that the body asked for in this wake-up. The
+    /// first call reads it from the record, so each replay gives the same one.
+    patch_answers: HashMap<String, PatchAnswer>,
     armed_suspend: Option<DurableSuspendSignal>,
     /// The body stands at an inline step whose retry is not due yet.
     before_inline_retry: bool,
@@ -502,6 +514,7 @@ impl ReplayCursor {
             recorded_steps,
             recorded_outcomes,
             cancelled_step_causes: HashMap::new(),
+            patch_answers: HashMap::new(),
             armed_suspend: None,
             before_inline_retry: false,
             new_steps_recorded: 0,
@@ -629,6 +642,18 @@ impl ReplayCursor {
             .get(&self.next_seq)
             .and_then(|recorded| recorded.metadata.as_ref())
             .is_some_and(|meta| meta.record_subtype == DurableRecordSubtype::SegmentRefusal)
+    }
+
+    /// The answer that an earlier call for the patch `patch_id` got in this
+    /// segment. `None` before the first call. Pure.
+    pub fn patch_answer(&self, patch_id: &str) -> Option<PatchAnswer> {
+        self.patch_answers.get(patch_id).copied()
+    }
+
+    /// Keeps the answer of the first call for the patch `patch_id`.
+    pub fn keep_patch_answer(&mut self, patch_id: &str, answer: PatchAnswer) {
+        let earlier = self.patch_answers.insert(patch_id.to_owned(), answer);
+        debug_assert!(earlier.is_none(), "patch {patch_id:?} has two first calls");
     }
 
     /// What the recorded history holds at the cursor for the patch

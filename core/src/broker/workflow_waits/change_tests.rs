@@ -29,7 +29,7 @@ use crate::broker::published_values::{
 };
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{
@@ -682,9 +682,9 @@ async fn a_published_value_wait_on_a_run_that_ended_with_no_newer_publish_answer
     .expect("the wait");
     assert_eq!(
         answer,
-        ChangeWaitOutcome::TimedOut {
+        ChangeWaitOutcome::NoMoreValues {
             workflow_run_id: run,
-            state: WorkflowRunStateCode::Ended,
+            end: RunEndKind::Completed,
         }
     );
     assert!(started.elapsed() < Duration::from_secs(10), "at once");

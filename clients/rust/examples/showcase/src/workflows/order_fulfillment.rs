@@ -7,7 +7,7 @@ use chrono::{TimeZone, Utc};
 use horsies::Task;
 use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
-use crate::domain::{Order, OrderLine, PaymentCapture};
+use crate::domain::{EmailReceipt, Order, OrderLine};
 use crate::tasks::inventory::{ReserveStock, ReserveStockInput};
 use crate::tasks::notify::{SendOrderEmail, SendOrderEmailInput};
 use crate::tasks::orders::{
@@ -21,7 +21,8 @@ use crate::{simulate, tuning};
 
 use super::shipping::{Shipping, ShippingParams};
 
-/// The order workflow. Its input is the order; its output is the capture.
+/// The order workflow. Its input is the order. Its output is the receipt of the email that tells the customer how the
+/// order went: the email runs after a failure too, so the end needs only the email.
 pub struct OrderFulfillment;
 
 #[horsies::workflow]
@@ -29,7 +30,7 @@ impl Graph for OrderFulfillment {
     const NAME: &'static str = "order_fulfillment";
     const VERSION: u16 = 1;
     type Input = Order;
-    type Output = PaymentCapture;
+    type Output = EmailReceipt;
 
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(
@@ -39,7 +40,7 @@ impl Graph for OrderFulfillment {
         )
     }
 
-    fn build(g: &mut GraphBuilder, order: Order) -> GraphEnd<PaymentCapture> {
+    fn build(g: &mut GraphBuilder, order: Order) -> GraphEnd<EmailReceipt> {
         let order_id = order.order_id.clone();
         let validate = g.task(
             "validate_order",
@@ -111,7 +112,7 @@ impl Graph for OrderFulfillment {
             }),
             AllOf::new().ended(&capture),
         );
-        g.end(&capture, AllOf::new().completed(&capture).completed(&email))
+        g.end(&email, AllOf::new().completed(&email))
     }
 }
 

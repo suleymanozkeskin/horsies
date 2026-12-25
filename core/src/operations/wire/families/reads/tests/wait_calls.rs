@@ -13,8 +13,8 @@
 use serde_json::{json, Value};
 
 use super::support::{
-    completes, id_text, invalid_call_of, publishes_one, WorkflowWorld, LONG_WAIT_MICROS,
-    SHORT_WAIT_MICROS,
+    completes, id_text, invalid_call_of, publishes_one, publishes_one_and_completes, WorkflowWorld,
+    LONG_WAIT_MICROS, SHORT_WAIT_MICROS,
 };
 use crate::broker::repeat::ChangeTokenText;
 use crate::broker::workflow_waits::ChangeToken;
@@ -123,11 +123,27 @@ async fn a_workflow_published_wait_crosses_the_value_and_a_token_that_the_next_w
         world
             .call(
                 "wait_workflow_published_after",
-                wait(token, SHORT_WAIT_MICROS),
+                wait(token.clone(), SHORT_WAIT_MICROS),
             )
             .await,
     );
     assert_eq!(answer, json!({"kind": "timed_out", "state": "ACTIVE"}));
+    let _report = world
+        .h
+        .durable_turn_of("dur.w", publishes_one_and_completes)
+        .await;
+    let (answer, _values) = answered(
+        world
+            .call(
+                "wait_workflow_published_after",
+                wait(token, LONG_WAIT_MICROS),
+            )
+            .await,
+    );
+    assert_eq!(
+        answer,
+        json!({"kind": "no_more_values", "end": "COMPLETED"})
+    );
     world.teardown().await;
 }
 

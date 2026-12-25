@@ -54,7 +54,7 @@ async fn harness() -> GraphTestHarness {
         .with_run_limit(RunLimitDeclaration {
             name: "commands.wait".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,
@@ -1171,7 +1171,8 @@ async fn end_in_the_feed(
             FeedEvent::WorkflowRun(_)
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_) => None,
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::HeldCallRefused(_) => None,
         })
         .collect();
     assert_eq!(ends.len(), 1, "one end event of the run: {events:?}");

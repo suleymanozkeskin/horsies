@@ -138,25 +138,25 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           ]);
 
           return {
-            inlineSend: await tx.send(workTask, { label: "inline", fail: false }),
-            keyedSendDef: await tx.sendKeyed(
+            inlineSend: await tx.now.send(workTask, { label: "inline", fail: false }),
+            keyedSendDef: await tx.afterCommit.sendKeyed(
               workTask,
               { label: "keyed", fail: false },
               { key: Once.forever("tx-k-send") },
             ),
-            startDef: await tx.start(quickFlow, { tag: "started_in_tx" }),
-            inlineBatch: await tx.sendBatch(workTask, [
+            startDef: await tx.afterCommit.start(quickFlow, { tag: "started_in_tx" }),
+            inlineBatch: await tx.now.sendBatch(workTask, [
               { input: { label: "b1", fail: false } },
               { input: { label: "b2", fail: false } },
             ]),
-            keyedBatchDef: await tx.sendBatchKeyed(workTask, [
+            keyedBatchDef: await tx.afterCommit.sendBatchKeyed(workTask, [
               { input: { label: "kb1", fail: false }, key: Once.forever("tx-kb-1") },
               { input: { label: "kb2", fail: false }, key: Once.forever("tx-kb-2") },
             ]),
-            startBatchDef: await tx.startBatch(quickFlow, [{ input: { tag: "sb1" } }, { input: { tag: "sb2" } }]),
-            signalDef: await tx.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
-            rerunInline: await tx.rerun(failedTask.run, { reason: "inline_rerun" }),
-            rerunKeyedDef: await tx.rerunKeyed(failedTask.run, {
+            startBatchDef: await tx.afterCommit.startBatch(quickFlow, [{ input: { tag: "sb1" } }, { input: { tag: "sb2" } }]),
+            signalDef: await tx.afterCommit.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
+            rerunInline: await tx.now.rerun(failedTask.run, { reason: "inline_rerun" }),
+            rerunKeyedDef: await tx.afterCommit.rerunKeyed(failedTask.run, {
               reason: "keyed_rerun",
               key: Once.forever("tx-rerun-key"),
             }),
@@ -303,9 +303,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await assert.rejects(
           rt.app.inTransaction(pg, async (tx) => {
             await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
-            inlineSent = assertKind(await tx.send(workTask, { label: "rolled_back" }), "SENT_ON_COMMIT");
+            inlineSent = assertKind(await tx.now.send(workTask, { label: "rolled_back" }), "SENT_ON_COMMIT");
             // SAFETY: the test narrows the type of this value by the kind checked next to it.
-            deferredStart = assertKind(await tx.start(quickFlow, { tag: "rolled_back_wf" }), "START_HELD").call as DeferredStart<unknown>;
+            deferredStart = assertKind(await tx.afterCommit.start(quickFlow, { tag: "rolled_back_wf" }), "START_HELD").call as DeferredStart<unknown>;
 
             throw new Error("roll back on purpose");
           }),
@@ -359,7 +359,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
     });
   });
 
-  test("DatabaseStepTask: atomic app SQL + step record + tx.send commit, and savepoint rollback on declared error", async () => {
+  test("DatabaseStepTask: atomic app SQL + step record + tx.now.send commit, and savepoint rollback on declared error", async () => {
     await withTempDatabase("db_step_task", async (dbUrl) => {
       const sideEffectTask = defineTask({
         name: "db_step_side_effect",
@@ -409,7 +409,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
               [input.entryId, input.amount],
             );
 
-            const sent = await tx.send(sideEffectTask, { entryId: input.entryId });
+            const sent = await tx.now.send(sideEffectTask, { entryId: input.entryId });
 
             if (sent.kind !== "SENT_ON_COMMIT") {
               return err(DbStepRejected({ reason: `send_failed:${sent.kind}` }));
@@ -481,7 +481,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(rowsAfterOk.rows[0]?.amount, 500);
         assert.deepEqual(notifiedIds, ["entry-ok-1"]);
 
-        // 2) Declared error -> savepoint rollback undoes app row AND tx.send
+        // 2) Declared error -> savepoint rollback undoes app row AND tx.now.send
         const errRun = assertOk(
           await rt.app.start(ledgerFlow, {
             entryId: "entry-rb-1",
@@ -1373,7 +1373,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           // @ts-expect-error a keyed batch item needs `key`
-          const call = tx.sendBatchKeyed(workTask, unkeyedItems);
+          const call = tx.afterCommit.sendBatchKeyed(workTask, unkeyedItems);
 
           const defect = await call.then(
             () => undefined,
@@ -1381,11 +1381,11 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           );
 
           assert.ok(defect instanceof HorsiesDefect);
-          assert.equal(defect.subject, "tx.sendBatchKeyed");
+          assert.equal(defect.subject, "tx.afterCommit.sendBatchKeyed");
           assert.match(defect.cause, /item 0 has no key/);
 
           const keyed = assertKind(
-            await tx.sendBatchKeyed(workTask, [
+            await tx.afterCommit.sendBatchKeyed(workTask, [
               { input: { label: "with_key" }, key: Once.forever("tx-keyed-batch-only") },
             ]),
             "SEND_BATCH_HELD",

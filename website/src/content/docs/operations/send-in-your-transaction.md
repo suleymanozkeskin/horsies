@@ -1,19 +1,19 @@
 ---
 title: Send in Your Transaction
 section: python
-summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. Which calls are written in the transaction, and which calls horsies applies after the commit.
+summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. `tx.now` writes a call in the transaction, and `tx.after_commit` holds a call that horsies applies after the commit.
 related: [deployment-topology, ../configuration/broker-connections, ../configuration/app-config]
 tags: [operations, caller transaction, outbox, app database, transaction, call_answer]
 ---
 
 # Send in Your Transaction
 
-A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them.
+A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
-- A **written** call makes its run in your transaction. The run exists if and only if the transaction commits.
-- A **held** call writes a record of the call in your transaction. horsies applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
+- `tx.now` **writes** the call: its run is made in your transaction. The run exists if and only if the transaction commits.
+- `tx.after_commit` **holds** the call: a record of the call is written in your transaction. horsies applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
 
-[Two Forms](#two-forms) names the written calls. Every other call is held.
+The transaction has no call of its own, so each call shows its guarantee.
 
 `app.transaction(connection)` takes the open connection of your driver and returns the caller transaction. A connection in autocommit, or with no open transaction, is refused `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`. horsies never commits and never rolls back your transaction. It never changes a setting of it.
 
@@ -21,8 +21,8 @@ A caller transaction adds horsies calls to a database transaction that your code
 
 | Form | Created by | The calls |
 |------|------------|-----------|
-| On the horsies database | `app.transaction(conn)` | An unkeyed send, an unkeyed send batch and an unkeyed rerun are written in your transaction. Every other call is held: horsies applies it after your commit. |
-| On a separate app database | `app.transaction(conn, database="name")` | Every call is held, in an outbox table of your app database. horsies applies it after your commit. |
+| On the horsies database | `app.transaction(conn)` | `tx.now` and `tx.after_commit`. |
+| On a separate app database | `app.transaction(conn, database="name")` | `tx.after_commit` only. Every call is held, in an outbox table of your app database. |
 
 Use the first form when your tables and the horsies tables are in one database. Use the second form when they are in different databases.
 
@@ -34,7 +34,13 @@ Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connecti
 
 ## The Calls
 
-The caller transaction has the calls `send`, `send_keyed`, `send_batch`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun` and `rerun_keyed`. Each takes the arguments of the same call of the app.
+| Object | Its calls |
+|--------|-----------|
+| `tx.now` | `send`, `send_batch`, `rerun` |
+| `tx.after_commit` on the horsies database | `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed` |
+| `tx.after_commit` on a separate app database | All of these calls |
+
+Each call takes the arguments of the same call of the app. A key, a start and a signal need more than your own rows: another transaction can hold the key or write the run. So horsies holds these calls and applies them after the commit, and no horsies writer waits for your transaction.
 
 To start a run once and give it a signal in the same transaction, use `signal_or_start`. A `start_keyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
 
@@ -143,7 +149,7 @@ async def place_order(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id
     async with conn.transaction():
         await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order_id,))
         tx = app.transaction(conn)
-        match await tx.send(send_receipt, Receipt(order_id)):
+        match await tx.now.send(send_receipt, Receipt(order_id)):
             case SentOnCommit(run):
                 print(f"{order_id}: the receipt task is written in the transaction, run {run.id.to_text()[:12]}")
             case NotSent(reason):
@@ -157,7 +163,7 @@ async def place_order_once(app: AsyncHorsies, conn: psycopg.AsyncConnection, ord
     async with conn.transaction():
         await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order_id,))
         tx = app.transaction(conn)
-        match await tx.send_keyed(send_receipt, Receipt(order_id), key=Once(f"receipt-{order_id}", keep=timedelta(days=1))):
+        match await tx.after_commit.send_keyed(send_receipt, Receipt(order_id), key=Once(f"receipt-{order_id}", keep=timedelta(days=1))):
             case SendHeld(run, call):
                 pass
             case NotSent(reason):
@@ -219,6 +225,8 @@ A held call waits in `CallNotYetApplied` until a worker applies it. The wait can
 
 A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
 
+When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/horsies/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
 ## The Outbox on a Separate App Database
@@ -252,12 +260,12 @@ match await app.ops.install_outbox("sales"):
         raise SystemExit(f"{reason.code.value}: {reason.detail}")
 ```
 
-On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. Every call in it writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.call_answer(call)` reads the answer as for any held call.
+On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. It has only `tx.after_commit`. Every call writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.call_answer(call)` reads the answer as for any held call.
 
 <!-- check: skip partial -- uses os, app, conn and sale of the examples above -->
 ```python
 tx = app.transaction(conn, database="sales")
-match await tx.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", keep=timedelta(days=1))):
+match await tx.after_commit.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", keep=timedelta(days=1))):
     case SendHeld(call=call):
         await conn.commit()
     case NotSent():

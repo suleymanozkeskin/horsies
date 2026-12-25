@@ -18,8 +18,9 @@ Failures:
   * a line that cannot be reserved, a declined card, or an invoice that runs
     past its timeout skips the nodes that need that node to complete;
   * `send_order_email` waits for `capture_payment` to end in any state, so it
-    runs and sends the apology. The run still ends without success, because
-    the end needs `capture_payment` to complete.
+    runs and sends the apology. The end needs only the email, so the run goes on
+    after a failure and completes with the receipt. The template of the receipt
+    says how the order went.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import horsies
 from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import simulate, tuning
-from ..domain import Order, OrderLine, PaymentCapture
+from ..domain import EmailReceipt, Order, OrderLine
 from ..tasks.inventory import ReserveStockInput, reserve_stock
 from ..tasks.notify import OrderEmailInput, send_order_email
 from ..tasks.orders import OrderInput, generate_invoice, pick_pack, validate_order
@@ -71,8 +72,8 @@ _CHECK_ORDER: Final[Order] = Order(
     deadline=WORKFLOW_DEADLINE,
     check_inputs=(_CHECK_ORDER,),
 )
-def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[PaymentCapture]:
-    """Fulfil one order. The output is the capture."""
+def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[EmailReceipt]:
+    """Fulfil one order. The output is the receipt of the email that tells the customer how it went."""
     order_id = order.order_id
     validate = g.task('validate_order', validate_order, OrderInput(order_id=order_id))
     reservations = [
@@ -129,4 +130,4 @@ def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[PaymentCapture]
         OrderEmailInput(order_id=order_id, capture=capture.outcome()),
         waits_for=AllOf(capture.ended()),
     )
-    return g.end(output=capture, completes_when=AllOf(capture, email))
+    return g.end(output=email, completes_when=AllOf(email))

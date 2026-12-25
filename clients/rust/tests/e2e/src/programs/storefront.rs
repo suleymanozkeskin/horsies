@@ -15,8 +15,8 @@ use std::time::Duration;
 use horsies::{
     AppDatabase, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, InvalidConfig,
-    NoError, RelayWake, RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal, StepError, Task,
-    TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    MatchKeyRequired, NoError, RelayWake, RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal,
+    StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +35,8 @@ pub const SESSION_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_SESSION_URL";
 pub const POLL_EVERY: Duration = Duration::from_millis(200);
 
 /// The signal of a cart session: two signals may wait in the buffer of one cart.
-pub const GO_SIGNAL: Signal<GoSignal, Infallible> = Signal::new("txn02_go", 2);
+pub const GO_SIGNAL: Signal<GoSignal, Infallible, MatchKeyRequired> =
+    Signal::new("txn02_go", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CartRef {

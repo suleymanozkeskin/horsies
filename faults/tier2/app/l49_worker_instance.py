@@ -195,13 +195,13 @@ def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]
     return horsies.Ok(body)
 
 
-def l49_definitions(*, include_isolated: bool) -> horsies.Definitions:
+def l49_definitions(*, include_isolated: bool, cluster: horsies.Cluster) -> horsies.Definitions:
     tasks = (
         (fault_l49_echo, fault_l49_payload, fault_l49_payload_isolated)
         if include_isolated
         else (fault_l49_echo, fault_l49_payload)
     )
-    return horsies.Definitions(tasks=tasks)
+    return horsies.Definitions(tasks=tasks, cluster=cluster)
 
 
 def build_l49_worker_app(
@@ -245,11 +245,6 @@ def build_l49_worker_app(
                 if core_bounds is not None
                 else None
             ),
-            cluster=(
-                horsies.Cluster(stored_value_limit_bytes=core_bounds.stored_value_maximum)
-                if core_bounds is not None
-                else horsies.Cluster()
-            ),
             claim_lease=timedelta(milliseconds=claim_lease_ms),
             beat_interval=timedelta(milliseconds=timing.runner_heartbeat_interval_ms),
             self_stop_after=timedelta(milliseconds=timing.running_stale_threshold_ms // FAIL_CLOSED_WINDOW_DIVISOR),
@@ -260,7 +255,14 @@ def build_l49_worker_app(
         else None
     )
     created = horsies.AsyncHorsies.create(
-        l49_definitions(include_isolated=above_budget),
+        l49_definitions(
+            include_isolated=above_budget,
+            cluster=(
+                horsies.Cluster(stored_value_limit_bytes=core_bounds.stored_value_maximum)
+                if core_bounds is not None
+                else horsies.Cluster()
+            ),
+        ),
         database=base.database,
         worker=l49_worker,
         telemetry=base.telemetry,

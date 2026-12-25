@@ -260,13 +260,13 @@ describe("subsurfaces give v10 outcomes", () => {
 describe("failedOutcome", () => {
   const subject = { call: "PAUSE_QUEUE" } as const;
 
-  test("a lost reply of a command becomes the MAYBE kind with ONLY_AS_REPEAT, and the ledger lists it until its kind is read", () => {
+  test("a lost reply of a command becomes the MAYBE kind with SAME_CALL_READS_THE_STATE, and the ledger lists it until its kind is read", () => {
     const ledger = new OutcomeLedger();
 
     const lost: WireRefusal = {
       kind: "LOST_REPLY",
       code: "LOST_REPLY",
-      retry: "ONLY_AS_REPEAT",
+      retry: "SAME_CALL_READS_THE_STATE",
       subject,
       detail: "lost",
     };
@@ -277,7 +277,7 @@ describe("failedOutcome", () => {
     };
 
     assert.equal(ledger.unlooked().length, 1);
-    assert.equal(outcome.reason.retry, "ONLY_AS_REPEAT");
+    assert.equal(outcome.reason.retry, "SAME_CALL_READS_THE_STATE");
     assert.equal(outcome.kind, "MAYBE_APPLIED");
     assert.equal(ledger.unlooked().length, 0);
   });

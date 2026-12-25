@@ -42,7 +42,7 @@ CATALOG_ID: Final = 'c1'
 REBUILD_ID: Final = 'r1'
 
 
-@horsies.signal('cmp05_frontier_signal', buffer_limit=2)
+@horsies.signal('cmp05_frontier_signal', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class FrontierSignal(horsies.Signal):
     label: str

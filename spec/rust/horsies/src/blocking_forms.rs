@@ -15,11 +15,7 @@ pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and answers rows of column text values (`None` for SQL NULL).
-    fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The connection of a blocking [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
@@ -44,24 +40,36 @@ pub struct StepConnection {
 
 impl StepConnection {
     /// Runs one statement and answers its rows and the row count of its command.
-    pub fn execute(
-        &mut self,
-        statement: &str,
-        params: &[SqlValue],
-    ) -> Result<StatementAnswer, DatabaseStatementFailed> {
+    pub fn execute(&mut self, statement: &str, params: &[SqlValue]) -> Result<StatementAnswer, DatabaseStatementFailed> {
         unimplemented!("API design crate")
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
-/// [`crate::CallerTransaction`]; no `Drop`.
+/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,
 }
 
-/// The caller's own transaction on a separate app database (blocking). Every call is held.
+/// The caller's own transaction on a separate app database (blocking), as [`crate::OutboxTransaction`]: it has only
+/// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: &'c mut C,
+}
+
+/// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: &'t mut C,
 }
 
 /// Schedules at run time (blocking).
@@ -134,12 +142,40 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    pub fn now(&mut self) -> CallsNow<'_, C> {
+        unimplemented!("API design crate")
+    }
+    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         unimplemented!("API design crate")
     }
+    /// 1 to 1,000 unkeyed sends.
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -150,14 +186,7 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     > {
         unimplemented!("API design crate")
     }
-    /// 1 to 1,000 unkeyed sends, written in the transaction.
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
-        &mut self,
-        calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API design crate")
-    }
-    /// 1 to 1,000 keyed sends, held.
+    /// 1 to 1,000 keyed sends.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
@@ -193,16 +222,18 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     {
         unimplemented!("API design crate")
     }
-    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -210,15 +241,6 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    /// An unkeyed rerun, written in the transaction.
-    pub fn rerun<R: RunRef>(
-        &mut self,
-        source: &R,
-        reason: &str,
-    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API design crate")
-    }
-    /// A keyed rerun, held.
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
@@ -234,6 +256,13 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that horsies applies after this transaction commits.
+    pub fn after_commit(&mut self) -> OutboxCallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -265,7 +294,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartHeld<S::Run>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -287,14 +319,16 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -326,7 +360,11 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
-    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(
+        &self,
+        schedule: Schedule,
+        reason: &str,
+    ) -> CommandOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
     pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
@@ -396,7 +434,12 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+    pub fn register(
+        &self,
+        name: &str,
+        start: FeedStart,
+        max_lag: Duration,
+    ) -> RegisterOutcome {
         unimplemented!("API design crate")
     }
     pub fn unregister(&self, name: &str) -> UnregisterOutcome {
@@ -406,7 +449,12 @@ impl Feed {
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
+    pub fn read(
+        &self,
+        name: &str,
+        after: &FeedPosition,
+        max_wait: Duration,
+    ) -> FeedReadOutcome {
         unimplemented!("API design crate")
     }
     pub fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
@@ -427,7 +475,11 @@ impl Ops {
         unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> CommandOutcome<DrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -558,24 +610,30 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason> {
         unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
-    pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
+    pub fn rerun<R: RunRef>(
+        &self,
+        source: &R,
+        reason: &str,
+    ) -> RerunOutcome<R, R::RerunReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -886,20 +944,22 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         unimplemented!("API design crate")
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -1160,7 +1220,10 @@ impl WorkflowContext {
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
+    pub fn start<S: StartCall>(
+        &self,
+        call: S,
+    ) -> Result<Started<S::Run>, RecordedNewRunReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -1170,7 +1233,7 @@ impl WorkflowContext {
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -1178,7 +1241,8 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
@@ -1206,7 +1270,7 @@ impl WorkflowContext {
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A wait never stops work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
     pub fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1214,14 +1278,37 @@ impl WorkflowContext {
     ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
-    /// stops work: the other members stay as they are.
-    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
+    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
+    /// on: `wait_first_and_stop_others` stops them.
+    pub fn wait_first<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
+        unimplemented!("API design crate")
+    }
+    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
+    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
+    /// beside one.
+    pub fn wait_first_and_stop_others<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
         unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). A wait never stops work: the other members stay as they are.
+    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
     pub fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        unimplemented!("API design crate")
+    }
+    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
+    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,
@@ -1302,8 +1389,9 @@ impl WorkflowContext {
     pub fn new_id(&self) -> uuid::Uuid {
         unimplemented!("API design crate")
     }
-    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
-    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
+    /// Records and answers whether `patch` applies to this run: true in a run that first asks for it after the deploy
+    /// that adds the patch, false in a run that passed that first call before the deploy. The first call decides: each
+    /// later call gives the same answer, until a new segment.
     pub fn patch_applies(&self, patch: Patch) -> bool {
         unimplemented!("API design crate")
     }

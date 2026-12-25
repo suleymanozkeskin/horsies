@@ -666,8 +666,8 @@ SELECT k, horsies_now() + (k - 50) * interval '1 minute', NULL, NULL, CASE WHEN 
        NULL, CASE WHEN k > 1950 THEN uuidv7() END, 0, 0, CASE WHEN k > 1950 THEN 2 ELSE 1 END,
        decode(repeat('00', 32), 'hex'), horsies_now(), false
 FROM generate_series(1, 2000) k;
-INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
-SELECT 5000 + k, CASE WHEN k % 2 = 0 THEN uuidv7() END, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 2 - k % 2, 1, '\x00', '*/5 * * * *', 'UTC'
+INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set)
+SELECT 5000 + k, CASE WHEN k % 2 = 0 THEN uuidv7() END, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 2 - k % 2, 1, '\x00', '*/5 * * * *', 'UTC', CASE WHEN k % 2 = 1 THEN 'set' END
 FROM generate_series(1, 100) k;
 INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, sent_by_step_seq, retention_class_id, accept_answer, buffered_count, payload, match_key_text)
 SELECT uuidv7(), md5('sig|' || k)::uuid, uuidv7(), md5('\x00')::uuid, NULL, CASE WHEN k % 3 = 0 THEN md5('mk|' || k)::uuid END, nextval('horsies_workflow_run_signal_seq'), horsies_now(), 1, CASE WHEN k % 2 = 0 THEN 4 END, NULL, 3, 2, 1, '\x00', CASE WHEN k % 3 = 0 THEN convert_to('mk' || k, 'UTF8') END

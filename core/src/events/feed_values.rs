@@ -19,9 +19,9 @@ use super::schema::{
 };
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
-    DeadlineCause, EnumValues, QuarantineReason, RunEndKind, SeatEndCode, TerminalStates,
-    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
-    WorkflowStateChangeCause,
+    DeadlineCause, DeployCode, EnumValues, InvalidCallCode, QuarantineReason, RunEndKind,
+    SeatEndCode, TerminalStates, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
+    WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::config::bounded::BoundedU32;
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
@@ -207,6 +207,8 @@ catalog_code_value!(
     CancelCause,
     ChildProcessExitKind,
     DeadlineCause,
+    DeployCode,
+    InvalidCallCode,
     QuarantineReason,
     RunEndKind,
     SeatEndCode,
@@ -256,6 +258,13 @@ optional_value!(
     "The command has no reason."
 );
 
+optional_value!(
+    OptionalItem,
+    CountNumber,
+    "The item of a batch that a refusal names, from 0.",
+    "The refusal is of the whole call."
+);
+
 /// The reason of an end request.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum EndRequestReasonNotice {
@@ -293,6 +302,90 @@ pub enum OriginNotice {
     RerunOf { source: RunRefNotice },
     /// An end hook of `run`; the step is none for the end of the run.
     EndHookOf { run: Uuid, step: OptionalStep },
+}
+
+/// The verb of a held call. A keyed call has the verb of its unkeyed form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HeldCallVerbNotice {
+    Send,
+    SendBatch,
+    Start,
+    StartBatch,
+    Signal,
+    SignalOrStart,
+    Rerun,
+}
+
+/// The run of a held call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HeldCallRunNotice {
+    /// The run that the call would have made, or the run that a signal was sent
+    /// to.
+    Run { run: RunRefNotice },
+    /// The call is a batch: its runs are in the call.
+    RunsOfBatch,
+    /// The stored signal does not read, so its run is not known.
+    NotReadable,
+}
+
+/// The definition that a held call names.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HeldCallDefinitionNotice {
+    /// A registered task.
+    Task { name: NoticeName },
+    /// A registered workflow version.
+    Workflow {
+        name: NoticeName,
+        version: SmallNumber,
+    },
+    /// The workflow of a signal: its run ref does not name the version.
+    WorkflowOfAnyVersion { name: NoticeName },
+    /// No registered definition has this name (and version).
+    NotRegistered { name: NoticeName },
+    /// The call holds a run ref made from an id, which names no definition.
+    NotNamed,
+    /// The stored call does not read.
+    NotReadable,
+}
+
+/// Why the apply refused a held call, for a refusal that is no deployment or
+/// invalid-call code. A value has the text of the reason that `call_answer`
+/// gives, except the last two: `call_answer` reports those as a defect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HeldCallReasonNotice {
+    KeyConflict,
+    RunLimitFull,
+    IdRangeClosed,
+    ValueErased,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    /// Another run has the pre-assigned run id.
+    RunIdTaken,
+    /// The stored call does not read.
+    CallNotReadable,
+}
+
+/// The refusal of a held call at its apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HeldCallRefusalNotice {
+    /// A refusal with a reason of its own.
+    Reason { code: HeldCallReasonNotice },
+    /// The deployment refuses the call (`ApplyRefused`).
+    Deploy { code: DeployCode },
+    /// The call is not valid (`ApplyRefused`).
+    InvalidCall { code: InvalidCallCode },
 }
 
 /// The code of a declared error: the code only, never its data.
@@ -668,5 +761,18 @@ pub enum FeedEventNotice {
         code: FireRefusalNotice,
         refused_at: DateTime<Utc>,
         skipped_before: CountNumber,
+    },
+    /// The apply of a held call refused it. The transaction of the caller
+    /// committed, and nothing of the call was written.
+    HeldCallRefused {
+        /// The id of the call: the run id that a send, a start or a rerun
+        /// pre-assigned, or the id of the signal or of the batch.
+        call: Uuid,
+        verb: HeldCallVerbNotice,
+        run: HeldCallRunNotice,
+        definition: HeldCallDefinitionNotice,
+        item: OptionalItem,
+        refusal: HeldCallRefusalNotice,
+        refused_at: DateTime<Utc>,
     },
 }

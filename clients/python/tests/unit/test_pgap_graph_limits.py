@@ -4,8 +4,6 @@ child graphs that start child graphs, and a node that belongs to another builder
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 import horsies
@@ -76,22 +74,20 @@ def test_an_end_that_names_the_output_node_of_another_builder_is_node_of_another
 
 def _chain(name: str, hops: int, *, gated: bool = False) -> horsies.AnyWorkflow:
     """A graph that starts itself with the next level as its input until `hops` children have been started in a row."""
-    holder: dict[str, Any] = {}  # SAFETY: the graph of the test holds a reference to itself: a dict with a member of its own type
-
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         gate = g.task('gate', _g_step, data)
         if data.value >= hops:
             return g.end(output=gate, completes_when=AllOf(gate))
         next_input = _StepIn(label='next', value=data.value + 1)
         inner = (
-            g.child('inner', holder['self'], next_input, waits_for=AllOf(gate))
+            g.child('inner', chain, next_input, waits_for=AllOf(gate))
             if gated
-            else g.child('inner', holder['self'], next_input)
+            else g.child('inner', chain, next_input)
         )
         return g.end(output=inner, completes_when=AllOf(inner) if gated else AllOf(gate, inner))
 
-    holder['self'] = _graph(name, build, check_inputs=(_StepIn(label='root', value=0),))
-    return holder['self']
+    chain = _graph(name, build, check_inputs=(_StepIn(label='root', value=0),))
+    return chain
 
 
 def test_the_nesting_limit_of_the_check_is_the_depth_that_a_run_can_reach() -> None:
@@ -119,17 +115,15 @@ def test_a_chain_of_child_graphs_deeper_than_the_limit_is_reported_once(hops: in
 
 def test_a_durable_function_that_the_deepest_graph_starts_is_a_level_of_the_chain() -> None:
     """A run refuses each child below the deepest level, a graph and a durable function."""
-    holder: dict[str, Any] = {}  # SAFETY: the graph of the test holds a reference to itself: a dict with a member of its own type
-
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         gate = g.task('gate', _g_step, data)
         next_input = _StepIn(label='next', value=data.value + 1)
-        is_deepest = data.value == CHILD_NESTING_WALK_DEPTH_MAXIMUM
-        below = g.child('below', _g_child if is_deepest else holder['self'], next_input)
-        return g.end(output=gate, completes_when=AllOf(gate, below))
+        if data.value == CHILD_NESTING_WALK_DEPTH_MAXIMUM:
+            return g.end(output=gate, completes_when=AllOf(gate, g.child('below', _g_child, next_input)))
+        return g.end(output=gate, completes_when=AllOf(gate, g.child('below', chain, next_input)))
 
-    holder['self'] = _graph('pgap_durable_below', build, check_inputs=(_StepIn(label='root', value=0),))
-    problems = _problems(_check(holder['self']))
+    chain = _graph('pgap_durable_below', build, check_inputs=(_StepIn(label='root', value=0),))
+    problems = _problems(_check(chain))
     assert problems == [
         (
             'CHILD_NESTING_CANNOT_END',
@@ -141,22 +135,20 @@ def test_a_durable_function_that_the_deepest_graph_starts_is_a_level_of_the_chai
 
 def test_a_graph_that_starts_itself_for_the_input_of_its_parent_is_reported_at_the_parent() -> None:
     """The check input of the graph itself ends, so only the check input of its parent shows the nesting."""
-    holder: dict[str, Any] = {}  # SAFETY: the graph of the test holds a reference to itself: a dict with a member of its own type
-
     def build_inner(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         work = g.task('work', _g_step, data)
         if data.label == 'ends':
             return g.end(output=work, completes_when=AllOf(work))
-        again = g.child('again', holder['inner'], data)
+        again = g.child('again', inner_graph, data)
         return g.end(output=work, completes_when=AllOf(work, again))
 
     def build_parent(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        inner = g.child('inner', holder['inner'], data)
+        inner = g.child('inner', inner_graph, data)
         return g.end(output=inner, completes_when=AllOf(inner))
 
-    holder['inner'] = _graph('pgap_inner', build_inner, check_inputs=(_StepIn(label='ends', value=1),))
+    inner_graph = _graph('pgap_inner', build_inner, check_inputs=(_StepIn(label='ends', value=1),))
     parent = _graph('pgap_parent', build_parent, check_inputs=(_StepIn(label='nests', value=1),))
-    assert _problems(_check(holder['inner'], parent)) == [
+    assert _problems(_check(inner_graph, parent)) == [
         (
             'CHILD_NESTING_CANNOT_END',
             'workflow pgap_parent version 1 check input 0',
@@ -168,18 +160,16 @@ def test_a_graph_that_starts_itself_for_the_input_of_its_parent_is_reported_at_t
 def test_the_builder_runs_one_time_for_each_level_when_each_level_starts_the_next_one_two_times() -> None:
     levels = 12
     levels_built: list[int] = []
-    holder: dict[str, Any] = {}  # SAFETY: the graph of the test holds a reference to itself: a dict with a member of its own type
-
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         levels_built.append(data.value)
         gate = g.task('gate', _g_step, data)
         next_input = _StepIn(label='next', value=data.value + 1)
         node_ids = () if data.value == levels else ('left', 'right')
-        twins = [g.child(node_id, holder['self'], next_input) for node_id in node_ids]
+        twins = [g.child(node_id, chain, next_input) for node_id in node_ids]
         return g.end(output=gate, completes_when=AllOf(gate, *twins))
 
-    holder['self'] = _graph('pgap_twins', build, check_inputs=(_StepIn(label='root', value=0),))
-    result = _check(holder['self'])
+    chain = _graph('pgap_twins', build, check_inputs=(_StepIn(label='root', value=0),))
+    result = _check(chain)
     assert isinstance(result, horsies.Ok) and isinstance(result.value, CheckPassed), result
     assert levels_built == list(range(levels + 1))
 

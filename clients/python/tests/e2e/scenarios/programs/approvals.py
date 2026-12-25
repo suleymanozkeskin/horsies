@@ -5,7 +5,7 @@ Graph `expense_approval(Expense)`: the task `submit` (it stands at the gate `sub
 `manager` (`ManagerApproval` with the expense id as match key, until `MANAGER_WINDOW`); the sleep node `cool_off`
 (`COOL_OFF`); the task `pay` (it reads the value of `manager`); the signal-wait node `finance` (`FinanceApproval`, until
 `FINANCE_WINDOW`: no one sends it, so it fails with `SIGNAL_WAIT_TIMED_OUT`); the task `book` (it waits for `finance`,
-so it is skipped); the task `audit` (it runs once `manager` and `finance` have ended, whatever their outcomes). The end rule completes when
+so it is skipped); the task `audit` (it runs once `manager` completed and `finance` ended, whatever its outcome). The end rule completes when
 `pay`, `audit` and the end of `book` hold.
 
 Graph `sleep_then_observe(RaceDone)`: the sleep node `nap` (`NAP`), then the task `observe`.
@@ -36,7 +36,7 @@ NAP: Final = timedelta(seconds=5)
 three test files at a time: that body begins 4.8 s before the sleep ends."""
 
 
-@horsies.signal('sig03_manager_approval', buffer_limit=2)
+@horsies.signal('sig03_manager_approval', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class ManagerApproval(horsies.Signal):
     approver: str
@@ -48,7 +48,7 @@ class FinanceApproval(horsies.Signal):
     approver: str
 
 
-@horsies.signal('sig03_race_signal', buffer_limit=1)
+@horsies.signal('sig03_race_signal', buffer_limit=1, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class RaceSignal(horsies.Signal):
     label: str
@@ -169,7 +169,7 @@ def program(mode: Mode) -> Program:
         audited = g.task(
             'audit', audit,
             AuditIn(expense_id=value.expense_id),
-            waits_for=horsies.AllOf(manager.ended(), finance.ended()),
+            waits_for=horsies.AllOf(manager, finance.ended()),
         )
         return g.end(output=paid, completes_when=horsies.AllOf(paid, audited, booked.ended()))
 

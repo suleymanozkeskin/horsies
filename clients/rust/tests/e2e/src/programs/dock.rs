@@ -15,8 +15,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef,
-    GraphSpec, NoError, RunLimit, RunStop, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, Worker,
-    WorkflowContext,
+    GraphSpec, NoError, PlaceReuseDelay, RunLimit, RunStop, Task, TaskCall, TaskRunRef, TaskSpec,
+    WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,8 @@ pub const SEATS_PER_SHARED_PROCESS: u32 = 12;
 
 pub const DOCK: RunLimit = RunLimit::new(DOCK_NAME, DOCK_INITIAL_MAX_OPEN, WhenFull::Wait);
 pub const DOOR: RunLimit = RunLimit::new(DOOR_NAME, 1, WhenFull::Wait);
-pub const COOL: RunLimit =
-    RunLimit::new(COOL_NAME, 1, WhenFull::Wait).place_reuse_delay(COOL_REUSE_DELAY);
+pub const COOL: RunLimit = RunLimit::new(COOL_NAME, 1, WhenFull::Wait)
+    .place_reuse_delay(PlaceReuseDelay::FromTake(COOL_REUSE_DELAY));
 
 pub fn dock_gate(reference: &str) -> String {
     format!("{DOCK_GATE}:{reference}")

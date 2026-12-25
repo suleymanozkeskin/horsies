@@ -29,18 +29,19 @@ use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
-    DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget,
-    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredPublishedValue,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
-    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
+    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
+    DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet,
+    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation,
+    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    ScannedCall,
 };
 use horsies_core::definitions::{
-    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
-    WorkflowForm,
+    ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
+    RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
@@ -85,11 +86,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             "workflow version",
             parse_workflow_version,
         )?,
-        code_schedules: each_dict(
-            &req_list(dict, "code_schedules")?,
-            "code schedule",
-            parse_code_schedule,
-        )?,
+        code_schedules: parse_code_schedules(opt_dict(dict, "schedule_set")?.as_ref())?,
         cluster_settings: parse_cluster_settings(&req_dict(dict, "cluster_settings")?)?,
         site: parse_optional_site(dict, "site")?,
     })
@@ -689,12 +686,31 @@ fn parse_run_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRunLimit> {
     Ok(DeclaredRunLimit {
         name: req_str(dict, "name")?,
         initial_max_open: req_number(dict, "initial_max_open")?,
-        place_reuse_after_micros: opt_duration(dict, "place_reuse_after_us")?,
+        place_reuse: parse_place_reuse(dict)?,
         when_full,
         key_field: opt_str(dict, "key_field")?,
         scope: parse_run_limit_scope(&req_str(dict, "scope")?)?,
         site: parse_optional_site(dict, "site")?,
     })
+}
+
+fn parse_place_reuse(dict: &Bound<'_, PyDict>) -> PyResult<Option<DeclaredPlaceReuse>> {
+    let Some(delay_micros) = opt_duration(dict, "place_reuse_delay_us")? else {
+        return Ok(None);
+    };
+    let counts_from = match req_str(dict, "place_reuse_from")?.as_str() {
+        "TAKE" => PlaceReuseStart::Take,
+        "HOLDER_END" => PlaceReuseStart::HolderEnd,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown place_reuse_from {other:?}"
+            )))
+        }
+    };
+    Ok(Some(DeclaredPlaceReuse {
+        delay_micros,
+        counts_from,
+    }))
 }
 
 fn parse_run_limit_scope(text: &str) -> PyResult<RunLimitScope> {
@@ -943,6 +959,22 @@ fn parse_wait_targets(list: &Bound<'_, PyList>) -> PyResult<Vec<WaitTarget>> {
             ))),
         }
     })
+}
+
+/// The schedule set of the app; `None` for definitions with no set.
+fn parse_code_schedules(set: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredCodeSchedules> {
+    let Some(set) = set else {
+        return Ok(DeclaredCodeSchedules::NoSet);
+    };
+    Ok(DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: req_str(set, "name")?,
+        schedules: each_dict(
+            &req_list(set, "schedules")?,
+            "code schedule",
+            parse_code_schedule,
+        )?,
+        site: parse_optional_site(set, "site")?,
+    }))
 }
 
 fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedule> {

@@ -536,7 +536,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
       });
     }, 420_000);
 
-    // The run that tx.start starts inside a database step has origin SENT_BY_RUN of the parent workflow run and the
+    // The run that tx.afterCommit.start starts inside a database step has origin SENT_BY_RUN of the parent workflow run and the
     // database step. Smallest reproduction: test_ts_bug_tx_start_origin.test.ts.
     test(`dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction [${mode}]`, async () => {
       await harness.withScenario(`dur02_db_${mode}`, async ({ url, workers }) => {

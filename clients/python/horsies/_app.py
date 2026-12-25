@@ -16,7 +16,6 @@ from horsies._catalog import wire_ops as wo
 from horsies._definitions import (
     AnyTask,
     AnyWorkflow,
-    Cap,
     Deadline,
     Definitions,
     Once,
@@ -183,59 +182,6 @@ class AppDatabase:
         self._relay_wake = relay_wake
         self._schema = schema
         self._site = caller_site()
-
-
-@final
-class Cluster:
-    """Cluster-wide settings registered by workers (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
-    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
-    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000.
-    """
-
-    __slots__ = (
-        '_stored_value_limit_bytes',
-        '_repeat_records',
-        '_worker_snapshots',
-        '_incident_records',
-        '_batches_at_once',
-        '_lock_entries_for_other_apps',
-        '_cluster_cap',
-        '_site',
-    )
-    _stored_value_limit_bytes: int
-    _repeat_records: timedelta
-    _worker_snapshots: timedelta
-    _incident_records: timedelta
-    _batches_at_once: int
-    _lock_entries_for_other_apps: int
-    _cluster_cap: Cap
-    _site: SourceSite | None
-
-    def __init__(
-        self,
-        *,
-        stored_value_limit_bytes: int = _defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES,
-        repeat_records: timedelta = _defaults.CLUSTER_REPEAT_RECORDS,
-        worker_snapshots: timedelta = _defaults.CLUSTER_WORKER_SNAPSHOTS,
-        incident_records: timedelta = _defaults.CLUSTER_INCIDENT_RECORDS,
-        batches_at_once: int = _defaults.CLUSTER_BATCHES_AT_ONCE,
-        lock_entries_for_other_apps: int = _defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS,
-        cluster_cap: Cap = Cap.UNLIMITED,
-    ) -> None:
-        self._stored_value_limit_bytes = stored_value_limit_bytes
-        self._repeat_records = repeat_records
-        self._worker_snapshots = worker_snapshots
-        self._incident_records = incident_records
-        self._batches_at_once = batches_at_once
-        self._lock_entries_for_other_apps = lock_entries_for_other_apps
-        self._cluster_cap = cluster_cap
-        self._site = caller_site()
-
-
-_DEFAULT_CLUSTER: Final[Cluster] = Cluster()
-_DEFAULT_CLUSTER._site = None
 
 
 @final
@@ -421,7 +367,7 @@ class ChildPreload(Enum):
 class Worker:
     """Worker profile run by `app.serve()`. Requires at least one child process group (`WORKER_HAS_NO_CHILD_PROCESSES`)
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
-    claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap`). Defaults: `claim_lease` 60 s (claim expiry);
+    claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
     (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
@@ -437,7 +383,6 @@ class Worker:
         '_workflows',
         '_prefetch_buffer',
         '_child_process_start',
-        '_cluster',
         '_claim_lease',
         '_beat_interval',
         '_self_stop_after',
@@ -454,7 +399,6 @@ class Worker:
     _workflows: WorkflowPolicy | None
     _prefetch_buffer: int | None
     _child_process_start: ChildProcessStart | None
-    _cluster: Cluster
     _claim_lease: timedelta
     _beat_interval: timedelta
     _self_stop_after: timedelta
@@ -474,7 +418,6 @@ class Worker:
         workflows: WorkflowPolicy | None = None,
         prefetch_buffer: int | None = None,
         child_process_start: ChildProcessStart | None = None,
-        cluster: Cluster = _DEFAULT_CLUSTER,
         claim_lease: timedelta = _defaults.WORKER_CLAIM_LEASE,
         beat_interval: timedelta = _defaults.WORKER_BEAT_INTERVAL,
         self_stop_after: timedelta = _defaults.WORKER_SELF_STOP_AFTER,
@@ -490,7 +433,6 @@ class Worker:
         self._workflows = workflows
         self._prefetch_buffer = prefetch_buffer
         self._child_process_start = child_process_start
-        self._cluster = cluster
         self._claim_lease = claim_lease
         self._beat_interval = beat_interval
         self._self_stop_after = self_stop_after
@@ -503,8 +445,10 @@ class Worker:
 
 @final
 class Scheduler:
-    """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds, 1 to 60 (default 1 s).
-    """
+    """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds,
+    1 to 60 (default 1 s). A worker fires schedules, the ones of `Definitions.schedules` and the data schedules of the
+    database (`schedules.create`), only when its app has `scheduler=`. `horsies check` gives the finding
+    `WORKER_HAS_NO_SCHEDULER` for a worker that lists schedules and has none."""
 
     __slots__ = ('_check_interval', '_site')
     _check_interval: timedelta
@@ -742,7 +686,8 @@ class InvalidConfig(_RetryAfterCallChange):
 @dataclass(frozen=True)
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
-    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
+    beside a `waits_on`, and a stop request that a body does not ask for. `defaults` lists the defaults that
     each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
     prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """
@@ -1247,11 +1192,14 @@ def decode_serve_outcome(
 # The calls of the app are written by tools/gen_app_calls.py in horsies/_app_calls.py; the names are public here.
 from horsies._app_calls import (  # noqa: E402
     AsyncCallerTransaction as AsyncCallerTransaction,
+    AsyncCallsAfterCommit as AsyncCallsAfterCommit,
+    AsyncCallsNow as AsyncCallsNow,
     AsyncFeed as AsyncFeed,
     AsyncHorsies as AsyncHorsies,
     AsyncLimits as AsyncLimits,
     AsyncNoWaitApp as AsyncNoWaitApp,
     AsyncOps as AsyncOps,
+    AsyncOutboxCallsAfterCommit as AsyncOutboxCallsAfterCommit,
     AsyncOutboxTransaction as AsyncOutboxTransaction,
     AsyncQueues as AsyncQueues,
     AsyncSchedules as AsyncSchedules,

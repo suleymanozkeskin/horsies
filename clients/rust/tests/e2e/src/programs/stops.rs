@@ -14,9 +14,9 @@ use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BuiltInCode, Definitions, DurableRunRef, Execution, FirstOf1,
-    Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
-    NodeOutcome, NodeOutcomeValue, NodeValue, Retry, RunStop, Signal, Task, TaskRunRef, TaskSpec,
-    Worker,
+    Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
+    MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, Retry, RunStop, Signal,
+    Task, TaskRunRef, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -141,7 +141,8 @@ pub struct Approved {
     pub approver: String,
 }
 
-pub const APPROVED: Signal<Approved, Infallible> = Signal::new("mix03_approved", 4);
+pub const APPROVED: Signal<Approved, Infallible, MatchKeyRequired> =
+    Signal::new("mix03_approved", 4).match_key_required();
 
 fn loss_retry() -> Retry<NoError> {
     Retry::fixed(ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)

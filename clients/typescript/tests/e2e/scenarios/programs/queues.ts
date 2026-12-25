@@ -337,6 +337,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [blocker.body, urgentStep.body, reportTask.body, bulkStep.body, holdUrgent.body, holdBulk.body],
     workflows: [reportGraphBody, sweepBody, rushBody, pauseWatchBody, cappedFanBody, clusterFanBody],
+    cluster: { clusterCap: Cap.atMost(CLUSTER_CAP) },
   });
 
   const result: Program = {
@@ -369,7 +370,7 @@ export function workerProfile(mode: Mode, oneSeat = false): WorkerProfileOptions
   const isolated = taskIsolated ? (oneSeat ? 1 : MANY_ISOLATED) : THREAD_SEATS;
   const sharedSeats = taskIsolated ? THREAD_SEATS : taskSeats;
 
-  return { isolated, sharedSeats, clusterCap: CLUSTER_CAP };
+  return { isolated, sharedSeats };
 }
 
 export function workerName(mode: Mode, oneSeat = false): string {

@@ -49,7 +49,7 @@ _NO_STEP = cast('RefusedStep', 'not a step')
 
 async def _refused_send(tx: horsies.AsyncCallerTransaction[Any], *, by_the_core: bool) -> str:
     """One refused send: the core refuses a priority of 0, the client refuses an input of another type."""
-    sent = await (tx.send(_work, 1, priority=0) if by_the_core else tx.send(_work, _MISFIT))
+    sent = await (tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT))
     assert isinstance(sent, horsies.NotSent), sent
     assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
     return sent.reason.code.value
@@ -64,7 +64,7 @@ async def _step(tx: horsies.AsyncCallerTransaction, how: RefusedStep) -> horsies
         seen.append('the statement ran')
     except Exception as refused:
         seen.append(type(refused).__name__)
-    later = await tx.send(_work, 2)
+    later = await tx.now.send(_work, 2)
     if isinstance(later, horsies.NotSent) and isinstance(later.reason, horsies.CallerTransactionFailed):
         seen.append(later.reason.cause.value)
     else:
@@ -120,10 +120,10 @@ class _RefusedCall(Protocol):
 
 
 _REFUSED_BY_THE_CLIENT: dict[str, _RefusedCall] = {
-    'send': lambda tx: tx.send(_work, _MISFIT),
-    'send_batch': lambda tx: tx.send_batch(_work, [horsies.SendItem(1), horsies.SendItem(_MISFIT)]),
-    'start': lambda tx: tx.start(_flow, _NO_STEP),
-    'send_keyed': lambda tx: tx.send_keyed(_work, 1, key=horsies.Once('a\ud800b', keep=timedelta(minutes=1))),
+    'send': lambda tx: tx.now.send(_work, _MISFIT),
+    'send_batch': lambda tx: tx.now.send_batch(_work, [horsies.SendItem(1), horsies.SendItem(_MISFIT)]),
+    'start': lambda tx: tx.after_commit.start(_flow, _NO_STEP),
+    'send_keyed': lambda tx: tx.after_commit.send_keyed(_work, 1, key=horsies.Once('a\ud800b', keep=timedelta(minutes=1))),
 }
 
 
@@ -174,7 +174,7 @@ async def test_a_blocking_call_that_the_client_refuses_leaves_the_transaction_ab
             assert isinstance(created, horsies.Ok), created
             with created.value as app, psycopg.connect(db_url) as connection:
                 connection.execute("INSERT INTO app_orders (id) VALUES ('row')")
-                sent = app.transaction(connection).send(_work, _MISFIT)
+                sent = app.transaction(connection).now.send(_work, _MISFIT)
                 assert isinstance(sent, horsies.NotSent), sent
                 with pytest.raises(psycopg.errors.InFailedSqlTransaction):
                     connection.execute('SELECT 1')

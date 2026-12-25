@@ -142,7 +142,7 @@ fn extra_or_flag(command: &'static str, given: &str) -> UsageRefused {
 
 /// The calls of the app that the commands make. [`Client`] is the one real form; a test gives a fake.
 trait CliApp {
-    /// The static check of the definitions of the app: no database.
+    /// The static check of the app: its definitions, and the findings of its config after theirs. No database.
     fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig>;
     /// What `check` prints about a lost worker of the app.
     fn lost_worker_line(&self) -> LostWorkerLine;
@@ -154,10 +154,15 @@ trait CliApp {
 
 impl CliApp for Client {
     fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
-        crate::checks::check_definitions_only(
+        let mut passed = crate::checks::check_definitions_only(
             &self.inner.shared.registry,
             crate::compile::PanicStrategy::of_this_build(),
-        )
+        )?;
+        let of_the_config = self.inner.shared.link.core().config_findings();
+        passed
+            .findings
+            .extend(of_the_config.iter().map(crate::checks::config_problem_of));
+        Ok(passed)
     }
 
     fn lost_worker_line(&self) -> LostWorkerLine {

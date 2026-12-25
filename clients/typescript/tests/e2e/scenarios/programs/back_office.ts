@@ -22,6 +22,7 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineDurableFunction,
   defineGraph,
@@ -353,7 +354,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [rollupBody, syncBody, quotaBody, reportBody],
     workflows: [dailyRollupBody, syncAccountsBody, quotaCheckBody, quotaReportBody],
-    schedules,
+    schedules: ScheduleSet({ name: "test", schedules }),
   });
 
   return {

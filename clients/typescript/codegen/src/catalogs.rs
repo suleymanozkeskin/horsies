@@ -125,6 +125,8 @@ fn core_catalog_specs() -> Vec<CatalogSpec> {
         .collect();
     let cancel: Vec<&str> = CancelCause::ALL.iter().map(|c| c.as_str()).collect();
     let deadline: Vec<&str> = DeadlineCause::ALL.iter().map(|c| c.as_str()).collect();
+    let deploy: Vec<&str> = DeployCode::ALL.iter().map(|c| c.as_str()).collect();
+    let invalid_call: Vec<&str> = InvalidCallCode::ALL.iter().map(|c| c.as_str()).collect();
     let quarantine: Vec<&str> = QuarantineReason::ALL.iter().map(|c| c.as_str()).collect();
     let retry_cond: Vec<&str> = RetryCondition::ALL.iter().map(|c| c.as_str()).collect();
     vec![
@@ -139,6 +141,8 @@ fn core_catalog_specs() -> Vec<CatalogSpec> {
         from_wire_texts("WorkflowFailureCause", &wf_failure),
         from_wire_texts("CancelCause", &cancel),
         from_wire_texts("DeadlineCause", &deadline),
+        from_wire_texts("DeployCode", &deploy),
+        from_wire_texts("InvalidCallCode", &invalid_call),
         from_wire_texts("QuarantineReason", &quarantine),
         from_wire_texts("RetryCondition", &retry_cond),
     ]
@@ -295,6 +299,8 @@ mod tests {
             "CancelCause",
             "ChildProcessExitKind",
             "DeadlineCause",
+            "DeployCode",
+            "InvalidCallCode",
             "LimitPlace",
             "QuarantineReason",
             "RetryCondition",

@@ -63,7 +63,7 @@ export const TX_FAIL = defineTask({
   retention: Retention.days(7),
 });
 
-export const GO = defineSignal({ name: "tx_go", payload: h.object({ note: h.string() }), bufferLimit: 4 });
+export const GO = defineSignal({ name: "tx_go", payload: h.object({ note: h.string() }), bufferLimit: 4, matchKey: "REQUIRED" });
 
 const FLOW_OPTIONS = {
   execution: "SHARED_ASYNC",

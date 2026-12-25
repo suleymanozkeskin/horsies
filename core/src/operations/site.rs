@@ -195,16 +195,20 @@ impl LostCallText {
     }
 }
 
-/// Whether a lost call carried a key that stops a second effect when the same
-/// call is made again.
+/// What makes a second try of a lost call safe: its key, the state that it
+/// acts on, or only a repeat with the ids of the first call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostCallKeying {
     /// Every effect of the call is stopped by a key: the same call again
     /// finds the first copy.
     Keyed,
-    /// An effect of the call has no key: only a repeat with the same run id is
-    /// safe.
+    /// An effect of the call has no key: only a repeat with the ids of the
+    /// first call is safe.
     Unkeyed,
+    /// The call acts on the state that it finds (a command, a schedule create, a
+    /// fire of one fire time): the same call again finds what the first copy
+    /// wrote, or writes it now.
+    ReadsTheState,
 }
 
 impl LostCallKeying {
@@ -214,6 +218,7 @@ impl LostCallKeying {
         match self {
             Self::Keyed => RetryCondition::SameCallAgain,
             Self::Unkeyed => RetryCondition::OnlyAsRepeat,
+            Self::ReadsTheState => RetryCondition::SameCallReadsTheState,
         }
     }
 
@@ -238,6 +243,7 @@ impl LostCallKeying {
         match self {
             Self::Keyed => "KEYED",
             Self::Unkeyed => "UNKEYED",
+            Self::ReadsTheState => "READS_THE_STATE",
         }
     }
 
@@ -246,13 +252,14 @@ impl LostCallKeying {
         match text {
             "KEYED" => Some(Self::Keyed),
             "UNKEYED" => Some(Self::Unkeyed),
+            "READS_THE_STATE" => Some(Self::ReadsTheState),
             _ => None,
         }
     }
 }
 
 /// What a lost call keeps for its repair: the call, the runs it may have
-/// created, its text form, and whether it carried a key.
+/// created, its text form, and what makes a second try of it safe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostCallRecord {
     call: CallName,
@@ -277,7 +284,7 @@ impl LostCallRecord {
         }
     }
 
-    /// Whether the lost call carried a key.
+    /// What makes a second try of the lost call safe.
     pub const fn keying(&self) -> LostCallKeying {
         self.keying
     }

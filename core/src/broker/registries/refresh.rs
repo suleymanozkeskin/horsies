@@ -6,8 +6,12 @@
 //! names the worker that wrote the registry last, because each write of a whole
 //! declaration writes that row. When that worker is gone (declared dead or
 //! stopped), the newest live worker writes its declaration again. So a late
-//! start of an old build replaces the code schedules, the caps and the signal
-//! bounds of a newer build only while the old worker lives.
+//! start of an old build replaces the caps and the signal bounds of a newer
+//! build only while the old worker lives. The code schedules of its schedule set
+//! come back in the same way when the newest live worker declares the same set.
+//! Which worker wrote a set last is not stored, so when the newest live worker
+//! declares another set or none, the set keeps the schedules of the old build
+//! until a worker of the set starts.
 //!
 //! - The newest live worker has [`REGISTRY_HANDOVER_TIME`] to write. After it
 //!   any live worker writes, because the newest one can be live and refresh no

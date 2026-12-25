@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -197,6 +197,17 @@ interface WorkerProcess {
   readonly stop: () => Promise<void>;
 }
 
+/** The file where the notice handler of the worker writes one line for each refused held call. */
+function refusedCallsPath(live: LiveEnv): string {
+  return path.join(live.markerDir, "refused-calls.log");
+}
+
+function refusedCallLines(): string[] {
+  const file = refusedCallsPath(liveEnv());
+
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "") : [];
+}
+
 /** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker).
  * With `withAppDatabase` false the worker serves the horsies database only, to install its schema. */
 function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): WorkerProcess {
@@ -207,6 +218,7 @@ function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): Wo
       ...process.env,
       HORSIES_E2E_DB_URL: live.dbUrl,
       HORSIES_E2E_APP_DB_URL: withAppDatabase ? live.appDbUrl : "",
+      HORSIES_E2E_REFUSED_CALLS: refusedCallsPath(live),
     },
     stdio: ["ignore", logFd, logFd],
   });
@@ -431,6 +443,18 @@ async function inTransaction<T>(
   return results[0] as T;
 }
 
+/** The calls without a key of a transaction of `form`. The horsies form applies them in the transaction; the outbox form
+ * has only calls that are held until the commit. */
+function unkeyedCalls(tx: CallerTransaction<Client>, form: Form): CallerTransaction<Client>["now"] {
+  switch (form) {
+    case "horsies":
+      return tx.now;
+    case "outbox":
+      // SAFETY: `inTransaction` gives the outbox transaction in this form; its `afterCommit` has the same calls without a key.
+      return tx.afterCommit as unknown as CallerTransaction<Client>["now"];
+  }
+}
+
 function asOutcome(value: unknown): { readonly kind: string; readonly [key: string]: any } {
   // SAFETY: the tests read the outcome fields that the kind names.
   return value as { readonly kind: string; readonly [key: string]: any };
@@ -510,7 +534,7 @@ describe("caller transactions on a live worker", () => {
                 form,
                 commit,
                 (tx): Promise<unknown> =>
-                  keyed ? tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : tx.send(TX_EFFECT, effect(label)),
+                  keyed ? tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : unkeyedCalls(tx, form).send(TX_EFFECT, effect(label)),
               ),
             );
 
@@ -570,7 +594,7 @@ describe("caller transactions on a live worker", () => {
 
     try {
       const call = (tx: CallerTransaction<Client>): Promise<unknown> =>
-        tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
+        tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
 
       const first = asOutcome(await inTransaction(app, "horsies", true, call));
       const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
@@ -597,7 +621,7 @@ describe("caller transactions on a live worker", () => {
 
     try {
       const first = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
+        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
       );
 
       const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
@@ -607,7 +631,7 @@ describe("caller transactions on a live worker", () => {
       const other = `${label}-other`;
 
       const second = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
+        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
       );
 
       const answer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
@@ -619,6 +643,46 @@ describe("caller transactions on a live worker", () => {
       await app.close();
     }
   });
+
+  for (const form of FORMS) {
+    test(`a held call refused at its apply on the ${form} form reaches the notice handler once`, { timeout: TEST_TIMEOUT_MS }, async () => {
+      const app = newApp(liveEnv());
+      const label = `send-refused-notice-${form}`;
+
+      try {
+        const runs: string[] = [];
+        const kinds: string[] = [];
+
+        for (const input of [label, `${label}-other`]) {
+          const held = asOutcome(
+            await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(input), { key: onceOf(label) })),
+          );
+
+          const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `call of ${input}`));
+
+          runs.push(held["run"].id.toText());
+          kinds.push(answer.kind);
+        }
+
+        assert.deepEqual(kinds, ["SENT", "KEY_CONFLICT"]);
+
+        const [applied, refused] = runs;
+
+        assert.ok(applied !== undefined && refused !== undefined);
+
+        const linesOf = (run: string): string[] => refusedCallLines().filter((line) => line.includes(run));
+
+        await until(() => linesOf(refused).length, 1, `the notice of the refused call ${refused}`);
+        assert.deepEqual(
+          linesOf(refused).map((line) => JSON.parse(line) as unknown),
+          [{ run: refused, verb: "SEND", definition: { kind: "TASK", name: TX_EFFECT.name }, hasItem: false, code: "KEY_CONFLICT" }],
+        );
+        assert.deepEqual(linesOf(applied), []);
+      } finally {
+        await app.close();
+      }
+    });
+  }
 
   for (const form of FORMS) {
     for (const keyed of [false, true]) {
@@ -637,11 +701,11 @@ describe("caller transactions on a live worker", () => {
                 commit,
                 (tx): Promise<unknown> =>
                   keyed
-                    ? tx.sendBatchKeyed(
+                    ? tx.afterCommit.sendBatchKeyed(
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.sendBatch(
+                    : unkeyedCalls(tx, form).sendBatch(
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
@@ -706,13 +770,13 @@ describe("caller transactions on a live worker", () => {
                 await inTransaction(app, form, commit, (tx): Promise<unknown> => {
                   if (graph) {
                     return keyed
-                      ? tx.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
-                      : tx.start(TX_GRAPH, effect(label));
+                      ? tx.afterCommit.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
+                      : tx.afterCommit.start(TX_GRAPH, effect(label));
                   }
 
                   return keyed
-                    ? tx.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
-                    : tx.start(TX_FLOW, effect(label));
+                    ? tx.afterCommit.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
+                    : tx.afterCommit.start(TX_FLOW, effect(label));
                 }),
               );
 
@@ -764,11 +828,11 @@ describe("caller transactions on a live worker", () => {
                 commit,
                 (tx): Promise<unknown> =>
                   keyed
-                    ? tx.startBatchKeyed(
+                    ? tx.afterCommit.startBatchKeyed(
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.startBatch(
+                    : tx.afterCommit.startBatch(
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
@@ -816,7 +880,7 @@ describe("caller transactions on a live worker", () => {
           const note = `note-${label}`;
 
           const held = asOutcome(
-            await inTransaction(app, form, commit, (tx) => tx.signal(started["run"], GO, { note }, { matchKey: label })),
+            await inTransaction(app, form, commit, (tx) => tx.afterCommit.signal(started["run"], GO, { note }, { matchKey: label })),
           );
 
           assert.equal(held.kind, "SIGNAL_HELD");
@@ -861,7 +925,7 @@ describe("caller transactions on a live worker", () => {
 
         const held = asOutcome(
           await inTransaction(app, form, false, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(rolled), GO, { note: "never" }, { key: onceOf(rolled), matchKey: rolled }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(rolled), GO, { note: "never" }, { key: onceOf(rolled), matchKey: rolled }),
           ),
         );
 
@@ -874,7 +938,7 @@ describe("caller transactions on a live worker", () => {
 
         const first = asOutcome(
           await inTransaction(app, form, true, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
           ),
         );
 
@@ -919,8 +983,8 @@ describe("caller transactions on a live worker", () => {
                   const options = { reason: "again" };
 
                   return keyed
-                    ? tx.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
-                    : tx.rerun(source["run"], options);
+                    ? tx.afterCommit.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
+                    : unkeyedCalls(tx, form).rerun(source["run"], options);
                 }),
               );
 
@@ -981,10 +1045,10 @@ describe("caller transactions on a live worker", () => {
         const outcome = asOutcome(
           await inTransaction(app, "outbox", true, (tx): Promise<unknown> => {
             if (workflow) {
-              return tx.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+              return unkeyedCalls(tx, "outbox").rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
             }
 
-            return tx.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+            return unkeyedCalls(tx, "outbox").rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
           }),
         );
 
@@ -1022,14 +1086,14 @@ describe("caller transactions on a live worker", () => {
         const graphLabel = `text-${form}-graph`;
 
         const sent = asOutcome(
-          await inTransaction(app, form, true, (tx) => tx.sendKeyed(TX_EFFECT, effect(taskLabel), { key: onceOf(taskLabel) })),
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(taskLabel), { key: onceOf(taskLabel) })),
         );
 
         const flow = asOutcome(
-          await inTransaction(app, form, true, (tx) => tx.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
         );
 
-        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.start(TX_GRAPH, effect(graphLabel))));
+        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.afterCommit.start(TX_GRAPH, effect(graphLabel))));
 
         const parsedSend = parseHeldCall(sent["call"].toText());
         const parsedFlow = parseHeldCall(flow["call"].toText());
@@ -1086,7 +1150,7 @@ describe("caller transactions on a live worker", () => {
 
         const held = asOutcome(
           await inTransaction(app, "horsies", true, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
           ),
         );
 
@@ -1187,7 +1251,7 @@ describe("a held call committed while no worker runs", () => {
         const label = "start-held-while-no-worker-runs";
 
         const held = asOutcome(
-          await inTransaction(app, "horsies", true, (tx) => tx.start(TX_FLOW, { label, markerDir }), live),
+          await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.start(TX_FLOW, { label, markerDir }), live),
         );
 
         assert.equal(held.kind, "START_HELD");

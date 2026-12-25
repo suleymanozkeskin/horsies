@@ -15,9 +15,9 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
-    NodeOutcomeValue, NodeValue, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, outcomes_of, values_of,
+    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
+    NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, Signal, StepError, Task, TaskRunRef,
+    TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,8 @@ pub const APPROVAL_EXPIRED: &str = "APPROVAL_EXPIRED";
 pub const PACK_ATTEMPTS: u32 = 3;
 pub const PRICE_ATTEMPTS: u32 = 2;
 
-pub const APPROVED: Signal<Approved, Infallible> = Signal::new("approved", 4);
+pub const APPROVED: Signal<Approved, Infallible, MatchKeyRequired> =
+    Signal::new("approved", 4).match_key_required();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Plan {

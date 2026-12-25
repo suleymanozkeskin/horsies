@@ -94,6 +94,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::ScheduleNameOwnedByOtherSet,
     RefusalCode::WorkerHostNameInvalid,
     RefusalCode::RegistryIdRangeExhausted,
     RefusalCode::WorkerPlacementNotOnLinux,
@@ -181,6 +182,8 @@ pub const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::InputNotJson,
     RefusalCode::IdGenerationFailed,
     RefusalCode::TextHasNul,
+    RefusalCode::SignalMatchKeyMissing,
+    RefusalCode::SignalMatchKeyNotTaken,
 ];
 
 /// The number of codes in the parts of a union.

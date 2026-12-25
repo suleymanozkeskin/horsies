@@ -293,7 +293,7 @@ describe("a lost call read back from its text", () => {
     await withApp("signal_or_start", async (app, rt) => {
       rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
 
-      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse") });
+      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse"), dedupKey: "lost-parse" });
 
       assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
 

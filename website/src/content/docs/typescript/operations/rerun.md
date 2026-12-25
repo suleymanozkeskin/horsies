@@ -114,7 +114,7 @@ try {
   const database = new Client({ connectionString: process.env["DATABASE_URL"] ?? "" });
   await database.connect();
   try {
-    const outcome = await app.inTransaction(database, async (tx) => tx.rerun(failed.run, { reason: "retry in my transaction" }));
+    const outcome = await app.inTransaction(database, async (tx) => tx.now.rerun(failed.run, { reason: "retry in my transaction" }));
     if (outcome.kind === "COMMITTED" && outcome.value.kind === "RERUN_ON_COMMIT") {
       console.log("rerun in a transaction:", outcome.kind, outcome.value.kind);
     } else {
@@ -157,7 +157,7 @@ rerun in a transaction: COMMITTED RERUN_ON_COMMIT
 
 ## Rerun in Your Transaction
 
-`tx.rerun(source, { reason })` of a `CallerTransaction` is written with the transaction (`RERUN_ON_COMMIT`). `tx.rerunKeyed` is held (`RERUN_HELD`). See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/) for both forms and the outcome of the transaction.
+`tx.now.rerun(source, { reason })` of a `CallerTransaction` is written with the transaction (`RERUN_ON_COMMIT`). `tx.afterCommit.rerunKeyed` is held (`RERUN_HELD`). See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/) for both forms and the outcome of the transaction.
 
 ## Things to Avoid
 

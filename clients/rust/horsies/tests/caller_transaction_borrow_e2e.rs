@@ -108,7 +108,7 @@ async fn a_tokio_postgres_client_is_free_after_the_commit_of_a_caller_transactio
         for sends in 1..=2_i64 {
             let mut transaction = client.transaction().await.expect("begin");
             let mut caller = app.transaction(&mut transaction);
-            let sent = caller.send(Echo::call("x".to_owned())).await;
+            let sent = caller.now().send(Echo::call("x".to_owned())).await;
             assert!(sent.is_ok(), "{sent:?}");
             transaction.commit().await.expect("commit");
             let runs = client.query_one(RUNS, &[]).await.expect("count the runs");
@@ -125,7 +125,7 @@ async fn a_tokio_postgres_client_is_free_after_the_commit_of_an_outbox_transacti
         for sends in 1..=2_i64 {
             let mut transaction = client.transaction().await.expect("begin");
             let mut caller = app.transaction_in(&mut transaction, ORDERS);
-            let held = caller.send(Echo::call("x".to_owned())).await;
+            let held = caller.after_commit().send(Echo::call("x".to_owned())).await;
             assert!(held.is_ok(), "{held:?}");
             transaction.commit().await.expect("commit");
             let calls = client
@@ -145,7 +145,7 @@ async fn an_sqlx_connection_is_free_after_the_commit_of_a_caller_transaction() {
         for sends in 1..=2_i64 {
             let mut transaction = connection.begin().await.expect("begin");
             let mut caller = app.transaction(&mut transaction);
-            let sent = caller.send(Echo::call("x".to_owned())).await;
+            let sent = caller.now().send(Echo::call("x".to_owned())).await;
             assert!(sent.is_ok(), "{sent:?}");
             transaction.commit().await.expect("commit");
             let runs = sqlx::query_scalar::<_, i64>(RUNS)
@@ -167,7 +167,7 @@ async fn an_sqlx_connection_is_free_after_the_commit_of_an_outbox_transaction() 
         for sends in 1..=2_i64 {
             let mut transaction = connection.begin().await.expect("begin");
             let mut caller = app.transaction_in(&mut transaction, ORDERS);
-            let held = caller.send(Echo::call("x".to_owned())).await;
+            let held = caller.after_commit().send(Echo::call("x".to_owned())).await;
             assert!(held.is_ok(), "{held:?}");
             transaction.commit().await.expect("commit");
             let calls = sqlx::query_scalar::<_, i64>(HELD_CALLS)
@@ -229,7 +229,9 @@ fn a_blocking_driver_is_free_after_the_last_call_of_its_caller_transactions() {
         statements: &mut statements,
     };
     let mut caller = client.transaction(&mut transaction);
-    let refused = caller.start_batch(Vec::<DurableFunctionCall<String, String, NoError>>::new());
+    let refused = caller
+        .after_commit()
+        .start_batch(Vec::<DurableFunctionCall<String, String, NoError>>::new());
     assert!(refused.is_err(), "an empty batch is refused");
     drop(transaction);
     assert_eq!(statements.last().map(String::as_str), Some("ROLLBACK"));
@@ -238,7 +240,9 @@ fn a_blocking_driver_is_free_after_the_last_call_of_its_caller_transactions() {
         statements: &mut statements,
     };
     let mut outbox = client.transaction_in(&mut transaction, ORDERS);
-    let refused = outbox.start_batch(Vec::<DurableFunctionCall<String, String, NoError>>::new());
+    let refused = outbox
+        .after_commit()
+        .start_batch(Vec::<DurableFunctionCall<String, String, NoError>>::new());
     assert!(refused.is_err(), "an empty batch is refused");
     drop(transaction);
     let rollbacks = statements.iter().filter(|text| *text == "ROLLBACK").count();

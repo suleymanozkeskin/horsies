@@ -201,7 +201,7 @@ fn limit(name: &str, when_full: RunLimitWhenFull, places: i32) -> RunLimitDeclar
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: places,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

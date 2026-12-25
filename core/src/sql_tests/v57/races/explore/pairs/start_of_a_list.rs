@@ -231,7 +231,7 @@ async fn set_up(other: Other) -> (ListPair, GraphTestHarness) {
     let limit = RunLimitDeclaration {
         name: LIMIT.to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: Some("tenant".to_owned()),
         scope: RunLimitScope::InputField,

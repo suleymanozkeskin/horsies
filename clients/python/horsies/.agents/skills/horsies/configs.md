@@ -7,6 +7,7 @@ the value codec, app databases and the outbox, the CLI, static and live checks, 
 ## Definitions
 
 `Definitions` is the registry of every task, workflow and code schedule. It is pure: `horsies check` reads it with no database.
+The workers of one database share one registry in the database. The newest start wins for the options of a task and for the cluster settings.
 
 ```python
 from dataclasses import dataclass
@@ -79,7 +80,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 The test runtime runs database steps with the default, a worker does not.
 
 ```python
-from horsies import ChildPreload, ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
+from horsies import ChildPreload, ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses
 
 
 def warm_up() -> None:
@@ -93,7 +94,6 @@ FULL_WORKER = Worker(
     isolated=IsolatedProcesses(count=2, recycle_after_count=1_000),
     workflows=WorkflowPolicy(wake_up_crash_limit=3, wake_up_time_limit=timedelta(seconds=60)),
     child_process_start=ChildProcessStart(warm_up, max_duration=timedelta(seconds=10)),
-    cluster=Cluster(stored_value_limit_bytes=8_388_608),
     parent_cpu=ParentCpu.SHARED,
     child_preload=ChildPreload.LIBRARY,
 )
@@ -109,8 +109,8 @@ FULL_WORKER = Worker(
 - `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `cluster_cap`. Workers that disagree are a finding of the live check.
+- `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
+  `incident_records` 30 days, `batches_at_once` 4, `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `horsies worker module:attr`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
@@ -120,7 +120,7 @@ FULL_WORKER = Worker(
 ```python
 from zoneinfo import ZoneInfo
 
-from horsies import Schedule, SchedulePattern, Weekday
+from horsies import Schedule, SchedulePattern, ScheduleSet, Weekday
 
 NIGHTLY_PING = Schedule(
     'nightly_ping',
@@ -131,7 +131,7 @@ NIGHTLY_PING = Schedule(
     catch_up=3,
 )
 
-WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=(NIGHTLY_PING,))
+WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (NIGHTLY_PING,)))
 ```
 
 - A pattern is `interval(every)`, `hourly(minute=)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
@@ -139,8 +139,8 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=(NIGHTLY_PING,))
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
 - `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `deadline_after=`. A workflow target starts the version that the schedule names.
-- Run schedules by giving an app that serves (a worker) a `scheduler=Scheduler()` (or `check_interval=`). Several schedulers never fire one slot twice.
-- Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
+- Give the app `scheduler=Scheduler()` (or `check_interval=`) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one, and `create` does not refuse it. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
 - Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, fire_time=, reason=)`, `state(name)` and `fires(name, page_size=)` work on both.
 - `SchedulePattern.fire_times(zone, start, end, limit)` lists fire times with no database:
@@ -219,7 +219,7 @@ async def run_check_example(url: str) -> None:
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
-  `OUTCOME_DISCARDED_WITHOUT_IGNORE` is a finding: `check` exits 7 and `create` does not refuse.
+  `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 7 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
   An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `horsies check --live` exits 2.

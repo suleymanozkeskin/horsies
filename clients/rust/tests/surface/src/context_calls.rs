@@ -465,7 +465,7 @@ pub async fn workflow_calls(
     let _: Result<_, RecordedCommandError<UnblockRefusal>> =
         ctx.unblock(&run, &quarantine, "fixed").await;
     let members = (
-        APPROVAL.arrival_matching(&order.account),
+        APPROVAL_OF_ORDER.arrival_matching(&order.account),
         EndRequest::arrival(),
     );
     match ctx.wait_first(members, Duration::from_secs(60)).await {
@@ -562,7 +562,7 @@ pub fn build_batch(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt>
     );
     let approval = g.signal_wait(
         "approval",
-        NUDGE.arrival_matching("batch"),
+        NUDGE_OF_BATCH.arrival_matching("batch"),
         Duration::from_secs(3_600),
     );
     let late_approval = g.signal_wait_after(
