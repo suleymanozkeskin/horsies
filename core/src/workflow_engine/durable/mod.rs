@@ -19,6 +19,8 @@
 //!   `horsies_workflow_run_events` pairs atomically with `horsies_feed_pending`
 //!   in the same SQL statement.
 
+#[cfg(test)]
+mod absent_run_tests;
 mod body_panic;
 #[cfg(test)]
 mod broken_row_tests;
@@ -86,6 +88,8 @@ mod replay_words;
 mod return_settle_tests;
 #[cfg(test)]
 mod run_end_tests;
+#[cfg(test)]
+mod run_leaf_plan_tests;
 #[cfg(test)]
 mod run_stop_tests;
 mod run_stop_watch;

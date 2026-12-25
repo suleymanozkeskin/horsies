@@ -172,7 +172,7 @@ pub(crate) fn step_attempt_claimed_at(
 const BEGIN_NEW_STEP_STATEMENT: &str = "durable_inline_begin_new_step";
 
 /// The types of the parameters of [`begin_new_step_sql`].
-const BEGIN_NEW_STEP_TYPES: [ParameterType; 17] = [
+const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
     ParameterType::Uuid,        // $1 the task run
     ParameterType::Uuid,        // $2 the workflow run
     ParameterType::Timestamptz, // $3 the begin of the attempt
@@ -190,6 +190,7 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 17] = [
     ParameterType::Int4,        // $15 segment
     ParameterType::Bytea,       // $16 the metadata of the step
     ParameterType::Int4Array,   // $17 hook_target_ids
+    ParameterType::Int8,        // $18 the span of the wake-up that opens the step
 ];
 
 /// The one write statement of the begin of a new step: the insert of its task
@@ -199,6 +200,11 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 17] = [
 ///
 /// The step row and the count do not read what the insert of the task run did:
 /// they are written also when the task run is there already.
+///
+/// The wake-up span of the step row is a parameter: the lock statement of the
+/// begin read it from the row of the run, which it locked
+/// ([`LockedRun::span_of_the_wake_up`]). So the statement asks no function for
+/// it, and reads the row of the run once, for the count.
 fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
     format!(
         "WITH ins AS ( \
@@ -241,7 +247,7 @@ fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
                  $2, $1, $12, \
                  $3, $3, $13, $3, \
                  $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 $18, \
                  2::smallint, 3::smallint, $8, $16, $17 \
              ) \
          ) \
@@ -1268,6 +1274,8 @@ struct LockedRun {
     wake_up_state: i16,
     wake_up_worker_id: Option<i32>,
     wake_up_generation: Option<i64>,
+    /// The span of the wake-up that the run is in; none outside a wake-up.
+    wake_up_span_id: Option<i64>,
     /// The clock of the database, read after the row lock and the exclusive lock
     /// of the run were held.
     locked_at: DateTime<Utc>,
@@ -1279,6 +1287,22 @@ impl LockedRun {
         self.wake_up_state == 2
             && self.wake_up_worker_id == Some(req.worker_id)
             && self.wake_up_generation == Some(req.claim_generation)
+    }
+
+    /// The span of the wake-up of `req`, which holds the claim of the run
+    /// ([`Self::is_claimed_by`]): the wake-up span of a step row that this
+    /// wake-up writes. The row is locked, so the span stays until the commit.
+    ///
+    /// Errors: [`ContractBreach`] when the row has no span. The rules of the
+    /// row give a run a wake-up span exactly while it is in a wake-up.
+    fn span_of_the_wake_up(&self, req: &InlineStepRequest) -> Result<i64, BrokerError> {
+        self.wake_up_span_id.ok_or_else(|| {
+            let run = format!(
+                "workflow run {}, in the wake-up of claim generation {},",
+                req.workflow_run_id, req.claim_generation
+            );
+            ContractBreach::fact_missing(run, "wake-up span").into()
+        })
     }
 }
 
@@ -1335,7 +1359,8 @@ fn lock_run_sql(run_leaf: &str, claim: ClaimOfLockedRow) -> String {
     };
     format!(
         "WITH run AS MATERIALIZED ( \
-             SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
+             SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation, \
+                    wake_up_span_id \
              FROM horsies.{run_leaf} \
              WHERE id = $1 AND retention_class_id = $2{claim_condition} \
              FOR UPDATE \
@@ -1345,6 +1370,7 @@ fn lock_run_sql(run_leaf: &str, claim: ClaimOfLockedRow) -> String {
              FROM run \
          ) \
          SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation, \
+                wake_up_span_id, \
                 horsies.horsies_clock_timestamp() AS locked_at \
          FROM locked"
     )
@@ -1477,6 +1503,7 @@ fn locked_run_of(
         wake_up_state: get_col(row, statement, "wake_up_state")?,
         wake_up_worker_id: get_col(row, statement, "wake_up_worker_id")?,
         wake_up_generation: get_col(row, statement, "wake_up_generation")?,
+        wake_up_span_id: get_col(row, statement, "wake_up_span_id")?,
         locked_at: get_col(row, statement, "locked_at")?,
     })
 }
@@ -1681,7 +1708,8 @@ async fn begin_inline_attempt_tx(
         };
         match step {
             StepAtCall::New => {
-                begin_new_step_in(&mut tx, log, to_begin, times, deadline).await?;
+                let wake_up_span_id = locked.span_of_the_wake_up(req)?;
+                begin_new_step_in(&mut tx, log, to_begin, times, wake_up_span_id, deadline).await?;
             }
             StepAtCall::OpenBefore => {
                 set_live_facts_of_open_step_in(&mut tx, log, to_begin, times, deadline).await?;
@@ -1694,6 +1722,13 @@ async fn begin_inline_attempt_tx(
     .await;
 
     match res {
+        // A begin that finds no run wrote nothing and holds no lock. When the
+        // leaf of the run is gone, the lock statement failed, and PostgreSQL
+        // refuses the commit of its transaction: the transaction rolls back.
+        Ok(InlineBeginStatus::RunAbsent) => {
+            let _ = roll_back(tx, deadline).await;
+            Ok(InlineBeginStatus::RunAbsent)
+        }
         Ok(status) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(status)
@@ -1780,8 +1815,9 @@ async fn read_attempts_before_in(
 
 /// Writes the begin of a new step in one statement ([`begin_new_step_sql`]): its
 /// task run with its feed event, as sent at the begin of the attempt; its step
-/// row as started, with the live facts of its first attempt and the end hooks
-/// of the call; and one more open step on the row of its run.
+/// row as started, with the live facts of its first attempt, the end hooks of
+/// the call and `wake_up_span_id`, the span of the wake-up that opens it; and
+/// one more open step on the row of its run.
 ///
 /// Errors: a failed statement, which writes nothing. A row of the step that is
 /// there already is refused by the primary key (`23505`): the wake-up read no
@@ -1792,6 +1828,7 @@ async fn begin_new_step_in(
     log: StatementLog,
     to_begin: &AttemptToBegin<'_>,
     times: AttemptTimes,
+    wake_up_span_id: i64,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let req = to_begin.req;
@@ -1820,6 +1857,7 @@ async fn begin_new_step_in(
             &req.segment,
             &meta_bytes,
             &req.end_hooks.stored_ids(),
+            &wake_up_span_id,
         ],
         deadline,
     )
