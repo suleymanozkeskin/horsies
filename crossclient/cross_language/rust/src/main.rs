@@ -114,7 +114,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 fn reason_text<R: Reason>(reason: &R) -> String {
     let code = Reason::code(reason);
     match Reason::detail(reason) {
-        Some(detail) => format!("{code}: {detail}"),
+        Some(detail) => format!("{code} {detail}"),
         None => code.to_string(),
     }
 }
