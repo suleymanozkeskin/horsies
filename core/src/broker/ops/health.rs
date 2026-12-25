@@ -110,20 +110,6 @@ health_check_names! {
     UnservedRoutes,
 }
 
-impl HealthCheckName {
-    /// Every check, in the order of the report.
-    pub const ALL: [Self; 8] = [
-        Self::Schema,
-        Self::FutureIdRanges,
-        Self::FeedReaderLag,
-        Self::TaskBodyMissing,
-        Self::FeedSequencerLag,
-        Self::PinnedRanges,
-        Self::EndingRuns,
-        Self::UnservedRoutes,
-    ];
-}
-
 /// The outcome of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthStatus {
