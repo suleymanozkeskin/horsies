@@ -1,6 +1,7 @@
-// `app.withGiveUpAfter` on a live database: a lost reply is repeated inside the bound of the app, and not at all with a
-// bound of zero.
+// `app.withGiveUpAfter` on a live database: the calls of the returned app have its bound, the calls of the app keep the
+// bound of the app, and the two share one client.
 
+import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, ok } from "../../horsies/src/index.ts";
@@ -21,20 +22,42 @@ const echo = defineTask({
   retention: Retention.days(1),
 }).implement(async (_attempt, input) => ok(input.n));
 
+async function withRuntime(label: string, body: (runtime: TestRuntime) => Promise<void>): Promise<void> {
+  await withTempDatabase(label, async (dbUrl) => {
+    const runtime = assertOk(await TestRuntime.create(Definitions({ tasks: [echo] }), { url: dbUrl }));
+
+    try {
+      await body(runtime);
+    } finally {
+      await runtime.close();
+    }
+  });
+}
+
 describe("app.withGiveUpAfter", () => {
-  test("a call of the returned app has its own bound", async () => {
-    await withTempDatabase("give_up_per_app", async (dbUrl) => {
-      const runtime = assertOk(await TestRuntime.create(Definitions({ tasks: [echo] }), { url: dbUrl }));
+  test("a send of the returned app has its bound and the app keeps its own", async () => {
+    await withRuntime("give_up_send", async (runtime) => {
+      const oneTry = runtime.app.withGiveUpAfter(Duration.seconds(0));
 
-      try {
-        runtime.loseNextReply("SEND");
-        assertKind(await runtime.app.send(echo, { n: 1 }), "SENT");
+      runtime.loseNextReply("SEND");
+      assertKind(await oneTry.send(echo, { n: 1 }), "MAYBE_SENT");
 
-        runtime.loseNextReply("SEND");
-        assertKind(await runtime.app.withGiveUpAfter(Duration.seconds(0)).send(echo, { n: 2 }), "MAYBE_SENT");
-      } finally {
-        await runtime.close();
-      }
+      runtime.loseNextReply("SEND");
+      assertKind(await runtime.app.send(echo, { n: 2 }), "SENT");
+    });
+  });
+
+  test("a part of the returned app has its bound", async () => {
+    await withRuntime("give_up_queue", async (runtime) => {
+      const oneTry = runtime.app.withGiveUpAfter(Duration.seconds(0));
+
+      runtime.loseNextReply("PAUSE_QUEUE");
+      assertKind(await oneTry.queues.pause(QUEUE.name, { reason: "one try" }), "MAYBE_APPLIED");
+
+      runtime.loseNextReply("PAUSE_QUEUE");
+      const repeated = await runtime.app.queues.pause(QUEUE.name, { reason: "repeated" });
+
+      assert.ok(!repeated.kind.startsWith("MAYBE_"), repeated.kind);
     });
   });
 });

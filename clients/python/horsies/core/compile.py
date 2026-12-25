@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies._catalog.defaults import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
@@ -1426,8 +1427,6 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
 
 
-GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
-"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
 
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:

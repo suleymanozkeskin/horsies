@@ -15,7 +15,6 @@ from typing import Final, assert_never, cast
 
 import horsies
 import horsies._core as _core
-from horsies._give_up import unbounded_client
 from horsies._app import (
     AsyncHorsies,
     CheckPassed,
@@ -243,7 +242,7 @@ def _check_of_app(obj: object, *, live: bool) -> int:
         sys.stderr.write(f'expected AsyncHorsies, Horsies, or Definitions; got {type(obj).__name__}\n')
         return EXIT_USAGE_INVALID
 
-    core = unbounded_client(obj._core.client if isinstance(obj, Horsies) else obj._core)
+    core = obj._core.client if isinstance(obj, Horsies) else obj._core
     static_res = _with_config_findings(check(obj._definitions), decode_config_problems(core.config_findings()))
     if not live or isinstance(static_res, Err):
         return _report_static_check(static_res, core.lost_worker_line())
@@ -265,7 +264,7 @@ def _check_of_app(obj: object, *, live: bool) -> int:
 
 def _oldest_transaction_line(app: Horsies) -> str:
     """The line of the core about the oldest open transaction of the server. A failed read gives a line with its cause."""
-    return unbounded_client(app._core.client).oldest_transaction_line_blocking(False)
+    return app._core.client.oldest_transaction_line_blocking(False)
 
 
 async def _oldest_transaction_line_async(app: AsyncHorsies) -> str:

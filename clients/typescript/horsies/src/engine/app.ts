@@ -182,7 +182,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
-import { boundedClient } from "./give_up.ts";
+import { giveUpMicros } from "./give_up.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -5191,7 +5191,10 @@ export function createHorsiesApp(
     },
 
     withGiveUpAfter(giveUpAfter: Duration): HorsiesApp {
-      return createHorsiesApp(boundedClient(client, giveUpAfter), definitions, { ...options, noticeHandlers });
+      const micros = giveUpMicros(giveUpAfter);
+      const bounded = unwrapSync("app.withGiveUpAfter", () => client.withGiveUpAfter(micros));
+
+      return createHorsiesApp(bounded, definitions, { ...options, noticeHandlers });
     },
 
     async close() {

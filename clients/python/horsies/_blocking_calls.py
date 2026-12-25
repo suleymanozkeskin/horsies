@@ -897,10 +897,10 @@ class Horsies(NoWaitApp):
 
                 Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
                 18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
-        from horsies._give_up import bounded_client
+        from horsies._give_up import give_up_micros
 
         app = Horsies(
-            bounded_client(self._core.client, give_up_after), self._definitions, self._database, self._worker, self._value_codec,
+            self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
         )
         app._notice_handlers = self._notice_handlers
         app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
@@ -2515,10 +2515,8 @@ class Ops:
                 task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
         from horsies.core.web import AsgiWebUi
 
-        from horsies._give_up import unbounded_client
-
         return AsgiWebUi(
-            unbounded_client(self._core.client),
+            self._core.client,
             allow_commands=allow_commands,
             trace_link=trace_link,
             style_sheet_url=style_sheet_url,
