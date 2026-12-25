@@ -3,7 +3,7 @@
 //! the attempt, gets its notice.
 
 use super::*;
-use crate::broker::claims::{count_failed_begin, FailedBeginOutcome};
+use crate::broker::claims::{count_failed_begin, FailedBeginCause, FailedBeginOutcome};
 use crate::test_support::isolation::{
     answer_after_a_lock_wait, begin_to_wait, change_notices_of, pool_at_server_level,
     LEVELS_WITH_ONE_SNAPSHOT,
@@ -33,7 +33,7 @@ async fn a_run_that_begins_to_wait_during_the_end_gets_its_notice_at_every_level
             StatementLog::Off,
             &claimed[0],
             fx.ids.worker_id,
-            "the record does not read",
+            &FailedBeginCause::RecordUnreadable("the record does not read".to_owned()),
             Duration::from_secs(1),
             NoticeDrain::LeaveInOutbox,
         );

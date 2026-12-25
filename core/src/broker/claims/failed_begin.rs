@@ -1,6 +1,7 @@
-//! A claimed task run whose begin failed because its stored record cannot be
-//! read: what tells it from another failure of the read, and the count that ends
-//! the run at its `max_attempts`.
+//! A claimed task run whose begin failed because of the run itself: its stored
+//! record cannot be read, or the database refused the begin for a value of its
+//! own row. What tells each from another failure, and the count that ends the run
+//! at its `max_attempts`.
 //!
 //! The record of a task run is its row, the rows that the row names (its options,
 //! its workflow run, the root of its tree, the subject of a hook) and the rows of
@@ -34,10 +35,11 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::terminalization::stored_error_message;
-use crate::catalog::BuiltInCode;
+use crate::catalog::{AttemptEndedBy, BuiltInCode};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
+use crate::worker::executor::slots::{Settlement, TerminalState, WrittenEnd};
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";
@@ -49,15 +51,17 @@ static COUNT_FAILED_BEGIN: TypedStatement = TypedStatement::new(
          p_worker_id => $2, \
          p_generation => $3, \
          p_schema_version => $4, \
-         p_error_code => $5, \
-         p_error_message => $6, \
-         p_delay => ($7::bigint * interval '1 microsecond') \
+         p_ended_by => $5, \
+         p_error_code => $6, \
+         p_error_message => $7, \
+         p_delay => ($8::bigint * interval '1 microsecond') \
      ) AS outcome",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Int8,
+        ParameterType::Int2,
         ParameterType::Text,
         ParameterType::Text,
         ParameterType::Int8,
@@ -136,6 +140,84 @@ impl FailedRead {
     }
 }
 
+/// The SQLSTATE class of a value that the server cannot use (`data_exception`):
+/// a number or a time out of its range, a division by zero.
+const DATA_EXCEPTION_CLASS: &str = "22";
+/// SQLSTATE `not_null_violation`.
+const NOT_NULL_VIOLATION: &str = "23502";
+/// SQLSTATE `check_violation`: also a rule of a row (`horsies_*_row_rules`).
+const CHECK_VIOLATION: &str = "23514";
+
+/// The refusal of a begin of one task run alone, for a value of its own row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefusedForItsRow {
+    /// The SQLSTATE and the text of the server.
+    text: String,
+}
+
+impl RefusedForItsRow {
+    /// The refusal that `error` tells, the failure of a begin that names one run
+    /// alone. `None`: another cause. A unique or an exclusion conflict can be a
+    /// race with another transaction, and every other refusal (a permission, a
+    /// function that is not there, a lock) meets the begin of each run until the
+    /// cause is gone, so none of them may end a run. Pure.
+    pub(crate) fn of(error: &BrokerError) -> Option<Self> {
+        let BrokerError::Statement(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(refused),
+            ..
+        }) = error
+        else {
+            return None;
+        };
+        let code = refused.code().code();
+        let of_the_row = code.starts_with(DATA_EXCEPTION_CLASS)
+            || matches!(code, NOT_NULL_VIOLATION | CHECK_VIOLATION);
+        of_the_row.then(|| Self {
+            text: format!("SQLSTATE {code}: {}", refused.message()),
+        })
+    }
+}
+
+/// Why the begin of a claimed task run failed because of the run itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FailedBeginCause {
+    /// Its stored record cannot be read, for this reason.
+    RecordUnreadable(String),
+    /// The database refused the begin for a value of its row.
+    Refused(RefusedForItsRow),
+}
+
+impl FailedBeginCause {
+    /// The code with which the run ends. Pure.
+    pub(crate) fn code(&self) -> BuiltInCode {
+        match self {
+            Self::RecordUnreadable(_) => BuiltInCode::TaskRunRecordUnreadable,
+            Self::Refused(_) => BuiltInCode::TaskRunBeginRefused,
+        }
+    }
+
+    /// Who ends the run. Pure.
+    fn ended_by(&self) -> AttemptEndedBy {
+        match self {
+            Self::RecordUnreadable(_) => AttemptEndedBy::TaskRunRecordUnreadable,
+            Self::Refused(_) => AttemptEndedBy::TaskRunBeginRefused,
+        }
+    }
+
+    /// The cause in words, for the message of the end and for the logs. Pure.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::RecordUnreadable(cause) => {
+                format!("the stored record of the task run cannot be read: {cause}")
+            }
+            Self::Refused(refused) => format!(
+                "the database refuses the begin of the task run for a value of its row: {}",
+                refused.text
+            ),
+        }
+    }
+}
+
 /// What the count of a failed begin came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailedBeginOutcome {
@@ -146,7 +228,7 @@ pub(crate) enum FailedBeginOutcome {
     /// written the record in a form that this build does not know.
     NotCounted,
     /// The count reached the `max_attempts` of the run: it ended failed with
-    /// [`BuiltInCode::TaskRunRecordUnreadable`]. No attempt began.
+    /// the code of the cause ([`FailedBeginCause::code`]). No attempt began.
     Ended,
     /// Another claim holds the attempt, or none. Nothing changed.
     LostClaim,
@@ -157,10 +239,22 @@ pub(crate) enum FailedBeginOutcome {
     SourceStateConflict,
 }
 
+impl FailedBeginOutcome {
+    /// How the claim settled by the count. Pure.
+    pub(crate) fn settlement(self) -> Settlement {
+        match self {
+            Self::Counted | Self::NotCounted => Settlement::Written(WrittenEnd::ClaimReleased),
+            Self::Ended => Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
+            Self::LostClaim | Self::TaskAbsent => Settlement::NotHeld,
+            Self::SourceStateConflict => Settlement::LeftToRecovery,
+        }
+    }
+}
+
 /// Counts the failed begin of the attempt `claimed`, which the worker
-/// `worker_id` claimed and whose stored record cannot be read, with
+/// `worker_id` claimed and which `cause` keeps from its begin, with
 /// `horsies_count_failed_begin`: the attempt waits again, not due before
-/// `delay`, or the run ends failed with `message` when the count reaches its
+/// `delay`, or the run ends failed with `cause` when the count reaches its
 /// `max_attempts` (1 when that value cannot be read either).
 ///
 /// The notices that it owes are drained after the commit.
@@ -175,15 +269,16 @@ pub(crate) async fn count_failed_begin(
     log: StatementLog,
     claimed: &ClaimedAttempt,
     worker_id: i32,
-    message: &str,
+    cause: &FailedBeginCause,
     delay: Duration,
     drain: NoticeDrain<'_>,
 ) -> Result<FailedBeginOutcome, BrokerError> {
     let statement = &COUNT_FAILED_BEGIN;
     let delay_us = duration_to_micros_i64(delay, "release delay")?;
     let schema_version = expected_schema_version();
-    let error_code = BuiltInCode::TaskRunRecordUnreadable.as_str();
-    let error_message = stored_error_message(message);
+    let ended_by = cause.ended_by().to_db_code();
+    let error_code = cause.code().as_str();
+    let error_message = stored_error_message(&cause.text());
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
     let bound = statement
@@ -192,6 +287,7 @@ pub(crate) async fn count_failed_begin(
         .value(&worker_id)
         .value(&claimed.claim_generation)
         .value(&schema_version)
+        .value(&ended_by)
         .value(&error_code)
         .value(&error_message)
         .value(&delay_us)

@@ -148,6 +148,7 @@ fn confirmation_error(error: &ConfirmationBeginError) -> StepError {
         retryable: match error {
             ConfirmationBeginError::HeldPastSelfStop { .. } => true,
             ConfirmationBeginError::Refused { .. }
+            | ConfirmationBeginError::CountedForItsRow { .. }
             | ConfirmationBeginError::NotHeld { .. }
             | ConfirmationBeginError::StoppedEndNotMade { .. } => false,
         },

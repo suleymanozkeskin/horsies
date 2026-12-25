@@ -28,7 +28,11 @@
 //!    and Group B) for the attempts that a seat takes now ([`BeginRoom`]). An
 //!    attempt claimed beyond the free seats (claim-ahead) is not begun: it stays
 //!    claimed and is returned in `claimed_ahead`, to be begun by
-//!    [`begin_claimed_ahead`] once a seat takes it.
+//!    [`begin_claimed_ahead`] once a seat takes it. A begin that the database
+//!    refuses for a value of the run's own row counts as in step 3, and the run
+//!    ends with `TASK_RUN_BEGIN_REFUSED`. After any other refusal the attempt is
+//!    released with the same delay and nothing is counted: the cause meets every
+//!    run, so it must end none. The pass logs these once, by SQLSTATE.
 //! 5. Deliver begun attempts ready for Protocol v11 hand-off to child seats
 //!    (and route any `AlreadyBegun` with `state = 5` stop request directly to
 //!    `stopped_before_launch` without running user code).
@@ -46,7 +50,7 @@
 //! ([`Begins`]). After a failure that may clear, the pass sends no more read
 //! and no more release: the next one would wait for the same cause.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -57,10 +61,11 @@ use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
     read_replaced_wake_ups, read_task_run_inputs, release_attempt,
     release_attempt_to_isolated_route, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
-    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, FailedBeginOutcome,
-    FailedRead, LeftInRoutes, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt,
-    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
-    TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
+    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, FailedBeginCause,
+    FailedBeginOutcome, FailedRead, LeftInRoutes, RefusedForItsRow, ReleaseAttemptOutcome,
+    ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts,
+    TaskRunInputKey, TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification,
+    UnbegunClassificationFailure,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
@@ -99,6 +104,9 @@ mod locked_run_tests;
 mod tests;
 #[cfg(test)]
 mod unreadable_record_tests;
+
+#[cfg(test)]
+mod refused_begin_tests;
 
 /// Delay applied when releasing an attempt whose task body is absent, whose
 /// value codec temporarily refused decoding before `begin`, or whose claim pass
@@ -562,6 +570,15 @@ pub struct ClaimPassOutcome {
     /// [`BuiltInCode::TaskRunRecordUnreadable`]. An ended one is also counted in
     /// `settled_without_dispatch`.
     pub unreadable_task_run_ids: Vec<Uuid>,
+    /// The task runs whose begin the database refused for a value of their own row,
+    /// whose failed begin is counted: each waits again, or ended with
+    /// [`BuiltInCode::TaskRunBeginRefused`]. An ended one is also counted in
+    /// `settled_without_dispatch`.
+    pub refused_task_run_ids: Vec<Uuid>,
+    /// The attempts whose begin the database refused for a cause that is not of
+    /// their row, by SQLSTATE: each waits again after the release delay, with
+    /// nothing counted. The cause meets every begin until an operator removes it.
+    pub refused_begins: BTreeMap<String, usize>,
     /// `(task_run_id, leaf_name)` entries whose partitioned leaf table was missing.
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
@@ -714,6 +731,7 @@ impl ClaimPass<'_> {
                     stop: self.stop,
                 };
                 begins.begin(ready_for_begin, outcome).await;
+                log_refused_begins(self.worker_id, &outcome.refused_begins);
             }
         }
     }
@@ -1001,56 +1019,21 @@ impl ClaimPass<'_> {
     }
 
     /// Counts the failed begin of `claim`, whose stored record cannot be read for
-    /// `cause` ([`count_failed_begin`]), and logs the cause and what came of it. A
-    /// count that was not written is handled as a release that failed
-    /// ([`Self::settle_release`]).
+    /// `cause` ([`FailedBegins::count`]).
     async fn count_unreadable(
         &self,
         claim: ClaimInPass,
         cause: &str,
         outcome: &mut ClaimPassOutcome,
     ) {
-        let named = AttemptLog::of_claim(&claim.claimed);
-        tracing::error!(
-            task_run_id = %claim.claimed.task_run_id,
-            attempt = named.attempt.get(),
-            workflow_run_id = named.step.run_field(),
-            step_seq = named.step.seq_field(),
-            cause,
-            "the stored record of a claimed task run cannot be read ({cause}); its attempt does \
-             not begin"
-        );
-        let sent = Instant::now();
-        let counted = count_failed_begin(
-            self.pool,
-            self.log,
-            &claim.claimed,
-            self.worker_id,
-            &format!("the stored record of the task run cannot be read: {cause}"),
-            UNHOSTED_OR_CODEC_RELEASE_DELAY,
-            self.drain,
-        )
-        .await;
-        let release = match counted {
-            Ok(FailedBeginOutcome::Ended) => {
-                outcome.ended_unreadable(&claim);
-                return;
-            }
-            Ok(FailedBeginOutcome::Counted) => {
-                outcome
-                    .unreadable_task_run_ids
-                    .push(claim.claimed.task_run_id);
-                Ok(ReleaseAttemptOutcome::Released)
-            }
-            Ok(FailedBeginOutcome::NotCounted) => Ok(ReleaseAttemptOutcome::Released),
-            Ok(FailedBeginOutcome::LostClaim) => Ok(ReleaseAttemptOutcome::LostClaim),
-            Ok(FailedBeginOutcome::TaskAbsent) => Ok(ReleaseAttemptOutcome::TaskAbsent),
-            Ok(FailedBeginOutcome::SourceStateConflict) => {
-                Ok(ReleaseAttemptOutcome::SourceStateConflict)
-            }
-            Err(error) => Err(error),
+        let counts = FailedBegins {
+            pool: self.pool,
+            log: self.log,
+            worker_id: self.worker_id,
+            drain: self.drain,
         };
-        Self::settle_release(claim, release, sent.elapsed(), outcome);
+        let cause = FailedBeginCause::RecordUnreadable(cause.to_owned());
+        counts.count(claim, &cause, outcome).await;
     }
 
     /// The rows of the task runs of `claims`, in one read.
@@ -1327,21 +1310,30 @@ impl ClaimPassOutcome {
         }
     }
 
-    /// Notes that the task run of `claim` ended, because its stored record cannot
-    /// be read, and logs its end. No attempt began.
-    fn ended_unreadable(&mut self, claim: &ClaimInPass) {
+    /// Notes that the failed begin of `run` for `cause` is counted.
+    fn note_counted(&mut self, run: Uuid, cause: &FailedBeginCause) {
+        match cause {
+            FailedBeginCause::RecordUnreadable(_) => self.unreadable_task_run_ids.push(run),
+            FailedBeginCause::Refused(_) => self.refused_task_run_ids.push(run),
+        }
+    }
+
+    /// Notes that the task run of `claim` ended for `cause`, and logs its end. No
+    /// attempt began.
+    fn ended_unbegun(&mut self, claim: &ClaimInPass, cause: &FailedBeginCause) {
         let named = AttemptLog::of_claim(&claim.claimed);
-        let code = BuiltInCode::TaskRunRecordUnreadable.as_str();
+        let code = cause.code().as_str();
+        let text = cause.text();
         tracing::error!(
             task_run_id = %claim.claimed.task_run_id,
             attempt = named.attempt.get(),
             workflow_run_id = named.step.run_field(),
             step_seq = named.step.seq_field(),
             code,
-            "a task run ended FAILED with {code}: its stored record could not be read at the last \
-             claim of its attempts"
+            cause = text.as_str(),
+            "a task run ended FAILED with {code} at the last claim of its attempts: {text}"
         );
-        self.unreadable_task_run_ids.push(claim.claimed.task_run_id);
+        self.note_counted(claim.claimed.task_run_id, cause);
         self.reconciled_without_dispatch += 1;
         self.settled_without_dispatch += 1;
         let ended = WrittenEnd::Terminal(TerminalState::Failed);
@@ -1358,6 +1350,66 @@ impl ClaimPassOutcome {
         });
         self.reconciled_without_dispatch += 1;
         self.settled_without_dispatch += 1;
+    }
+}
+
+/// The counts of the begins that failed because of the task run itself.
+struct FailedBegins<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    drain: NoticeDrain<'a>,
+}
+
+impl FailedBegins<'_> {
+    /// Counts the failed begin of `claim` for `cause` ([`count_failed_begin`]), and
+    /// logs the cause and what came of it. A count that was not written is handled
+    /// as a release that failed ([`ClaimPass::settle_release`]).
+    async fn count(
+        &self,
+        claim: ClaimInPass,
+        cause: &FailedBeginCause,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        let named = AttemptLog::of_claim(&claim.claimed);
+        let text = cause.text();
+        tracing::error!(
+            task_run_id = %claim.claimed.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            cause = text.as_str(),
+            "the attempt of a claimed task run does not begin: {text}"
+        );
+        let sent = Instant::now();
+        let counted = count_failed_begin(
+            self.pool,
+            self.log,
+            &claim.claimed,
+            self.worker_id,
+            cause,
+            UNHOSTED_OR_CODEC_RELEASE_DELAY,
+            self.drain,
+        )
+        .await;
+        let release = match counted {
+            Ok(FailedBeginOutcome::Ended) => {
+                outcome.ended_unbegun(&claim, cause);
+                return;
+            }
+            Ok(FailedBeginOutcome::Counted) => {
+                outcome.note_counted(claim.claimed.task_run_id, cause);
+                Ok(ReleaseAttemptOutcome::Released)
+            }
+            Ok(FailedBeginOutcome::NotCounted) => Ok(ReleaseAttemptOutcome::Released),
+            Ok(FailedBeginOutcome::LostClaim) => Ok(ReleaseAttemptOutcome::LostClaim),
+            Ok(FailedBeginOutcome::TaskAbsent) => Ok(ReleaseAttemptOutcome::TaskAbsent),
+            Ok(FailedBeginOutcome::SourceStateConflict) => {
+                Ok(ReleaseAttemptOutcome::SourceStateConflict)
+            }
+            Err(error) => Err(error),
+        };
+        ClaimPass::settle_release(claim, release, sent.elapsed(), outcome);
     }
 }
 
@@ -1384,19 +1436,59 @@ impl Begins<'_> {
     /// and an attempt whose own begin is refused is released.
     async fn begin(&self, ready: Vec<ReadyForBegin>, outcome: &mut ClaimPassOutcome) {
         let sent = Instant::now();
+        let sent_alone = ready.len() == 1;
         let mut refused = Vec::new();
         for FailedBegin { item, failure } in self.begin_batch(ready, outcome).await {
             match failure {
                 BeginFailure::NoReply => outcome.begin_again(item),
-                BeginFailure::Refused(_) => refused.push(item),
+                BeginFailure::Refused(refusal) => refused.push((item, refusal)),
             }
         }
-        match refused.len() {
-            0 | 1 => {
-                let claims = refused.into_iter().map(ReadyForBegin::into_claim);
-                outcome.give_back(claims, due_after_a_failure(sent.elapsed()));
+        match (refused.pop(), refused.is_empty()) {
+            (None, _) => {}
+            // The refusal of a begin of several attempts does not say whose row it is
+            // about, so an attempt that is left alone begins once more alone.
+            (Some((item, Refusal::ForItsRow(_))), true) if !sent_alone => {
+                self.begin_each_alone(vec![item], outcome).await;
             }
-            _ => self.begin_each_alone(refused, outcome).await,
+            (Some((item, refusal)), true) => {
+                let due = due_after_a_failure(sent.elapsed());
+                self.settle_refused_alone(item, refusal, due, outcome).await;
+            }
+            (Some(last), false) => {
+                refused.push(last);
+                let items = refused.into_iter().map(|(item, _)| item).collect();
+                self.begin_each_alone(items, outcome).await;
+            }
+        }
+    }
+
+    /// Settles `item`, whose begin alone was refused: a refusal for a value of its
+    /// own row is counted, and may end the run ([`FailedBegins::count`]). After any
+    /// other one the attempt waits until `due`, with nothing counted but its
+    /// SQLSTATE in the outcome of the pass.
+    async fn settle_refused_alone(
+        &self,
+        item: ReadyForBegin,
+        refusal: Refusal,
+        due: ReleaseDue,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        match refusal {
+            Refusal::ForItsRow(refused) => {
+                let counts = FailedBegins {
+                    pool: self.pool,
+                    log: self.log,
+                    worker_id: self.worker_id,
+                    drain: self.drain,
+                };
+                let cause = FailedBeginCause::Refused(refused);
+                counts.count(item.into_claim(), &cause, outcome).await;
+            }
+            Refusal::MayClear(state) | Refusal::ForGood(state) => {
+                *outcome.refused_begins.entry(state).or_default() += 1;
+                outcome.give_back([item.into_claim()], due);
+            }
         }
     }
 
@@ -1436,12 +1528,11 @@ impl Begins<'_> {
                     }
                     return;
                 }
-                BeginFailure::Refused(Refusal::MayClear) => {
-                    busy.push((locks, due));
-                    outcome.give_back([item.into_claim()], due);
-                }
-                BeginFailure::Refused(Refusal::ForGood) => {
-                    outcome.give_back([item.into_claim()], due);
+                BeginFailure::Refused(refusal) => {
+                    if matches!(refusal, Refusal::MayClear(_)) {
+                        busy.push((locks, due));
+                    }
+                    self.settle_refused_alone(item, refusal, due, outcome).await;
                 }
             }
         }
@@ -1483,23 +1574,29 @@ impl Begins<'_> {
         };
         let mut failed: HashMap<Uuid, BeginFailure> = HashMap::new();
         for failure in failures {
-            outcome.note_failure(&failure.cause);
             let means = BeginFailure::of(&failure.cause);
-            log_failed_begin(self.worker_id, &failure, means);
-            failed.extend(failure.not_classified.into_iter().map(|id| (id, means)));
+            // A refusal for the row of one run says nothing of the database: it is
+            // counted for the run, and the pass goes on as for an unreadable record.
+            if !matches!(means, BeginFailure::Refused(Refusal::ForItsRow(_))) {
+                outcome.note_failure(&failure.cause);
+            }
+            log_begin_with_no_reply(self.worker_id, &failure, &means);
+            failed.extend(
+                failure
+                    .not_classified
+                    .into_iter()
+                    .map(|id| (id, means.clone())),
+            );
         }
         let mut not_answered = Vec::new();
         for item in ready {
             let id = item.read.claimed.task_run_id;
-            match (outcomes.get(&id), failed.get(&id)) {
+            match (outcomes.get(&id), failed.remove(&id)) {
                 (Some(begin), _) => {
                     item.read.hold.stop_renewing();
                     route_begin_outcome(self.worker_id, item, begin, outcome);
                 }
-                (None, Some(failure)) => not_answered.push(FailedBegin {
-                    item,
-                    failure: *failure,
-                }),
+                (None, Some(failure)) => not_answered.push(FailedBegin { item, failure }),
                 (None, None) => outcome.reconciled_without_dispatch += 1,
             }
         }
@@ -1507,28 +1604,56 @@ impl Begins<'_> {
     }
 }
 
-/// Logs the failure `failure` of a begin of the worker `worker_id`, which
-/// means `means` for its attempts.
-fn log_failed_begin(worker_id: i32, failure: &UnbegunClassificationFailure, means: BeginFailure) {
+/// Logs the failure `failure` of a begin of the worker `worker_id` that got no reply. A
+/// refused begin is logged once for the pass ([`log_refused_begins`]) or with its
+/// count ([`FailedBegins::count`]).
+fn log_begin_with_no_reply(
+    worker_id: i32,
+    failure: &UnbegunClassificationFailure,
+    means: &BeginFailure,
+) {
+    match means {
+        BeginFailure::NoReply => {}
+        BeginFailure::Refused(_) => return,
+    }
     let UnbegunClassificationFailure {
         not_classified,
         cause,
     } = failure;
-    let next = match means {
-        BeginFailure::NoReply => "it may have committed, and the same begin is sent again",
-        BeginFailure::Refused(_) => "each attempt of it is begun alone or released",
-    };
     tracing::warn!(
         worker_id,
         attempts = not_classified.len(),
         error = %cause,
-        "the begin of {} claimed attempt(s) failed ({cause}); {next}",
+        "the begin of {} claimed attempt(s) failed ({cause}); it may have committed, and the same \
+         begin is sent again",
         not_classified.len()
     );
 }
 
+/// Logs the begins that the database refused in one pass of the worker `worker_id`,
+/// one line for the pass: each SQLSTATE and its attempts. They are not counted for
+/// their runs, so they come back until an operator removes the cause.
+fn log_refused_begins(worker_id: i32, refused: &BTreeMap<String, usize>) {
+    if refused.is_empty() {
+        return;
+    }
+    let attempts: usize = refused.values().sum();
+    let by_state = refused
+        .iter()
+        .map(|(state, attempts)| format!("{state}: {attempts}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    tracing::warn!(
+        worker_id,
+        attempts,
+        by_state = by_state.as_str(),
+        "the database refused the begin of {attempts} claimed attempt(s) ({by_state}); each waits \
+         again after the release delay, with no attempt used"
+    );
+}
+
 /// What a failed begin says of its attempts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BeginFailure {
     /// No reply came, or the begin did not reach the server. It may have
     /// committed; the same begin sent again tells.
@@ -1539,28 +1664,40 @@ pub(crate) enum BeginFailure {
     Refused(Refusal),
 }
 
-/// Whether the refusal of a begin lasts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why the server refused a begin, and whether the refusal lasts. The text of the
+/// first two is the SQLSTATE, or [`BEGIN_REPLY_BROKEN`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The cause may clear: another session held a lock that the begin needs,
     /// a deadlock, a state of the server.
-    MayClear,
-    /// No send of the same begin can succeed.
-    ForGood,
+    MayClear(String),
+    /// No send of the same begin can succeed until someone changes the database or
+    /// the worker. The begin of every other run can meet the same cause.
+    ForGood(String),
+    /// No send of the same begin can succeed: a value of the row of one of its runs
+    /// is the cause.
+    ForItsRow(RefusedForItsRow),
 }
+
+/// What stands for the SQLSTATE of a begin whose reply breaks the contract of the
+/// statement: the server refused nothing.
+const BEGIN_REPLY_BROKEN: &str = "reply";
 
 impl BeginFailure {
     /// What `error`, the failure of a begin, says. Pure.
     pub(crate) fn of(error: &BrokerError) -> Self {
-        let server_answered = matches!(
-            error,
-            BrokerError::Statement(StatementFailure::StatementRefused { .. })
-        );
-        match (error.is_retryable(), server_answered) {
-            (true, false) => Self::NoReply,
-            (true, true) => Self::Refused(Refusal::MayClear),
-            (false, _) => Self::Refused(Refusal::ForGood),
-        }
+        let BrokerError::Statement(StatementFailure::StatementRefused { cause, .. }) = error else {
+            return match error.is_retryable() {
+                true => Self::NoReply,
+                false => Self::Refused(Refusal::ForGood(BEGIN_REPLY_BROKEN.to_owned())),
+            };
+        };
+        let state = cause.server_error().code().code().to_owned();
+        Self::Refused(match (error.is_retryable(), RefusedForItsRow::of(error)) {
+            (true, _) => Refusal::MayClear(state),
+            (false, Some(refused)) => Refusal::ForItsRow(refused),
+            (false, None) => Refusal::ForGood(state),
+        })
     }
 }
 
@@ -1702,6 +1839,7 @@ pub(crate) async fn begin_claimed_ahead(
         stop,
     };
     begins.begin(ready, &mut outcome).await;
+    log_refused_begins(worker_id, &outcome.refused_begins);
     outcome
 }
 

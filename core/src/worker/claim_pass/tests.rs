@@ -821,17 +821,31 @@ async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
     for lock_wait_ended in ["55P03", "57014", "40P01"] {
         assert_eq!(
             refused_with(lock_wait_ended).await,
-            BeginFailure::Refused(Refusal::MayClear),
+            BeginFailure::Refused(Refusal::MayClear(lock_wait_ended.to_owned())),
             "{lock_wait_ended}"
         );
     }
-    assert_eq!(
-        refused_with("42501").await,
-        BeginFailure::Refused(Refusal::ForGood)
-    );
+    // A permission, a function that is not there and a conflict with another row say
+    // nothing of the row of the run.
+    for of_no_row in ["42501", "42883", "23505", "23P01", "XX001"] {
+        assert_eq!(
+            refused_with(of_no_row).await,
+            BeginFailure::Refused(Refusal::ForGood(of_no_row.to_owned())),
+            "{of_no_row}"
+        );
+    }
+    for of_the_row in ["22008", "22003", "23514", "23502"] {
+        assert!(
+            matches!(
+                refused_with(of_the_row).await,
+                BeginFailure::Refused(Refusal::ForItsRow(_))
+            ),
+            "{of_the_row}"
+        );
+    }
     assert_eq!(
         BeginFailure::of(&broken_contract),
-        BeginFailure::Refused(Refusal::ForGood)
+        BeginFailure::Refused(Refusal::ForGood(BEGIN_REPLY_BROKEN.to_owned()))
     );
 }
 
