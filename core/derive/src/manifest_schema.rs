@@ -39,7 +39,7 @@
 //! function named `no_member_after_the_tag`, on a unit variant of a tagged
 //! enum. serde skips the members after the tag of such a variant, also
 //! under `deny_unknown_fields`; the function refuses them. The wire form
-//! stays the tag alone.
+//! stays the tag alone. Each such variant needs the attribute.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -235,7 +235,7 @@ fn tagged_shape(
         refuse_schema_attributes(&variant.attrs, "a variant")?;
         let fields = match &variant.fields {
             Fields::Unit => {
-                check_unit_variant_attributes(&variant.attrs)?;
+                check_unit_variant_attributes(&variant.ident, &variant.attrs)?;
                 quote!(::horsies_core::manifest_schema::VariantFields::Own(&[]))
             }
             Fields::Named(fields) => {
@@ -532,11 +532,13 @@ fn refuse_schema_attributes(attrs: &[Attribute], place: &str) -> syn::Result<()>
 /// unit variant (`horsies_core::core::config::no_member_after_the_tag`).
 const NO_MEMBER_AFTER_THE_TAG: &str = "no_member_after_the_tag";
 
-/// The serde attributes of a unit variant of a tagged enum: none, or
+/// The serde attribute of the unit variant `variant` of a tagged enum:
 /// `deserialize_with` with a function named [`NO_MEMBER_AFTER_THE_TAG`].
-/// That function refuses a member after the tag and keeps the wire form;
-/// any other serde attribute is refused.
-fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
+/// That function refuses a member after the tag and keeps the wire form. A
+/// variant without it is refused, because serde drops such a member with no
+/// error; any other serde attribute is refused too.
+fn check_unit_variant_attributes(variant: &syn::Ident, attrs: &[Attribute]) -> syn::Result<()> {
+    let mut refuses_members = false;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| match meta.path.is_ident("deserialize_with") {
             true => {
@@ -547,7 +549,10 @@ fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
                     None => function.as_str(),
                 };
                 match name == NO_MEMBER_AFTER_THE_TAG {
-                    true => Ok(()),
+                    true => {
+                        refuses_members = true;
+                        Ok(())
+                    }
                     false => Err(syn::Error::new_spanned(
                         &value,
                         "ManifestSchema reads deserialize_with on a unit variant only with \
@@ -561,7 +566,16 @@ fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
             )),
         })?;
     }
-    Ok(())
+    match refuses_members {
+        true => Ok(()),
+        false => Err(syn::Error::new_spanned(
+            variant,
+            format!(
+                "the unit variant {variant} of a tagged enum needs #[serde(deserialize_with = \
+                 \"{NO_MEMBER_AFTER_THE_TAG}\")]: serde drops the members after its tag"
+            ),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -575,34 +589,48 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
-    /// A unit variant of a tagged enum with `deserialize_with` and the
-    /// function `no_member_after_the_tag`, by its name or by a path, has
-    /// the schema of the same variant without the attribute.
+    /// A unit variant of a tagged enum names the function
+    /// `no_member_after_the_tag`, by its name or by a path: both give one
+    /// schema. The schema of the variant is its tag alone.
     #[test]
-    fn a_unit_variant_that_refuses_a_member_after_the_tag_keeps_its_form() {
-        let plain = derive_text(syn::parse_quote! {
-            #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-            enum Recycle {
-                Never,
-                AfterSeconds { seconds: u32 },
-            }
-        })
-        .expect("the derive accepts the enum");
-        for function in [
+    fn a_unit_variant_that_refuses_a_member_after_the_tag_has_the_form_of_its_tag() {
+        let [by_name, by_path] = [
             "no_member_after_the_tag",
             "crate::core::config::no_member_after_the_tag",
-        ] {
+        ]
+        .map(|function| {
             let function = syn::LitStr::new(function, proc_macro2::Span::call_site());
-            let marked = derive_text(syn::parse_quote! {
+            derive_text(syn::parse_quote! {
                 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
                 enum Recycle {
                     #[serde(deserialize_with = #function)]
                     Never,
                     AfterSeconds { seconds: u32 },
                 }
-            });
-            assert_eq!(marked, Ok(plain.clone()), "{}", function.value());
-        }
+            })
+            .expect("the derive accepts the enum")
+        });
+        assert_eq!(by_name, by_path);
+        assert!(by_name.contains("tag_value:\"NEVER\""), "{by_name}");
+    }
+
+    /// serde drops the members after the tag of a unit variant with no
+    /// error, so a variant that does not refuse them does not build.
+    #[test]
+    fn a_unit_variant_that_would_drop_a_member_after_the_tag_is_refused() {
+        let refused = derive_text(syn::parse_quote! {
+            #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+            enum Recycle {
+                Never,
+                AfterSeconds { seconds: u32 },
+            }
+        })
+        .expect_err("the derive refuses the variant");
+        assert!(
+            refused.contains("the unit variant Never of a tagged enum")
+                && refused.contains("serde drops the members after its tag"),
+            "{refused}"
+        );
     }
 
     /// Every other serde attribute of a variant is refused: another
