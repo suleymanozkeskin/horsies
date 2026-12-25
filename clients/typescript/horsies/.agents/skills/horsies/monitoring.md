@@ -90,7 +90,7 @@ async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
     case "FOUND":
       return listed.value.items;
     case "NOT_READ":
-      return [];
+      throw new Error(`list not read: ${listed.reason.code}`);
     default:
       return listed satisfies never;
   }

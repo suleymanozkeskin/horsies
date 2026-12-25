@@ -17,8 +17,8 @@ the form for control flow that depends on a result, a signal or a time. Both com
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError,
-    NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
+    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
+    NoError, NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,12 @@ pub struct SizesInput {
     pub sizes: Vec<NodeOutcomeValue<i64, NoError>>,
 }
 
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum SumError {
+    #[horsies(code = "SIZE_NOT_KNOWN")]
+    SizeNotKnown,
+}
+
 pub struct SumSizes;
 
 #[horsies::task]
@@ -52,18 +58,21 @@ impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
     type Output = i64;
-    type Error = NoError;
+    type Error = SumError;
 
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
 
-    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<NoError>> {
+    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<SumError>> {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
                 NodeOutcome::Completed(size) => total += size,
-                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {}
+                // a total without this size would look complete
+                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {
+                    return Err(SumError::SizeNotKnown.into());
+                }
             }
         }
         Ok(total)

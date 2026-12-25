@@ -44,7 +44,7 @@ export const showcaseWorkflowBody = implement(showcaseWorkflow, async (ctx, inpu
   const step = await ctx.runStep(echoTask, { text: input.text });
 
   if (step.kind !== "COMPLETED") {
-    return ok({ echoed: "" });
+    return step;
   }
 
   return ok({ echoed: step.value.echoed });
