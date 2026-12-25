@@ -93,3 +93,12 @@ pub(crate) fn names_of<T: DeserializeOwned>() -> &'static [&'static str] {
     assert!(!names.is_empty(), "the type is no enum of names");
     names
 }
+
+/// Asserts that each name of `accepted` is the name of its value: `LEFT_OUT` stands for `LeftOut`.
+#[cfg(test)]
+pub(crate) fn assert_names_fit<T: std::fmt::Debug>(accepted: &[(&'static str, T)]) {
+    for (name, value) in accepted {
+        let words = name.replace('_', "").to_lowercase();
+        assert_eq!(format!("{value:?}").to_lowercase(), words, "{name}");
+    }
+}

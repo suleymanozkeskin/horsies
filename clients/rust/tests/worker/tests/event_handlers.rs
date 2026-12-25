@@ -94,7 +94,9 @@ macro_rules! hold_refused_calls {
             (batch.call.id(), batch.call.to_string()),
             (signal.call.id(), signal.call.to_string()),
         ] {
-            let parsed = DeferredCall::parse(&text).expect("the text of a held call reads back");
+            let parsed = text
+                .parse::<DeferredCall>()
+                .expect("the text of a held call reads back");
             assert_eq!(parsed.id(), id);
         }
         [

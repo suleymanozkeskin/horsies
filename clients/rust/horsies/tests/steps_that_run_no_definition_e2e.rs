@@ -48,7 +48,7 @@ impl DurableFunction for Order {
             .record(|| 42_i64)
             .await
             .expect("the number is under the limit of a recorded value");
-        Ok(ctx.run_step(Charge::call(cents - discount)).await?)
+        Ok(ctx.run_step(Charge::step_call(cents - discount)).await?)
     }
 }
 

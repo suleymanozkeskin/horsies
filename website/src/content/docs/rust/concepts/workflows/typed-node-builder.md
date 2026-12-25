@@ -101,14 +101,14 @@ impl Graph for BasketTotals {
         let stock_nodes: Vec<_> = input
             .into_iter()
             .enumerate()
-            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::call(Item { sku })))
+            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::node_call(Item { sku })))
             .collect();
         let total = if stock_nodes.is_empty() {
-            g.task("total", SumSizes::call(SizesInput { sizes: Vec::new() }))
+            g.task("total", SumSizes::node_call(SizesInput { sizes: Vec::new() }))
         } else {
             g.task_after(
                 "total",
-                SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) }),
+                SumSizes::node_call(SizesInput { sizes: outcomes_of(&stock_nodes) }),
                 AllOf::new().all_ended(&stock_nodes),
             )
         };
@@ -118,7 +118,7 @@ impl Graph for BasketTotals {
 ```
 
 - Node methods: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.task_with_end_hooks(id, call, hooks)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.child_with_end_hooks(id, call, hooks)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. Each `_after` form takes a `waits_for` join. `until` is a `Duration` or an instant.
-- A node without a join runs at once. A node whose join can never hold is skipped. A node deadline is the deadline of its call (`TaskCall::deadline`).
+- A node without a join runs at once. A node whose join can never hold is skipped. A node deadline is the deadline of its call (`NodeCall::deadline`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run.
 - `g.end(&node, join)` returns `GraphEnd<Output>`. The node is a `ValueNode`: a task, a child workflow or a signal wait. A sleep and a join have no value, so an `end` on one does not compile. Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, each running attempt finishes and keeps its result, horsies cancels each waiting step and each open child workflow and skips every node that has not started, and the run ends `NotCompleted` with `EndJoinNotMet`.
 - `horsies::check` refuses a node that waits with `.ended(&node)` when the end join needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): the run ends at a failure of `node`, and the waiting node never runs. Wait with `.completed(&node)`, or use an output and an end join that do not need `node`.
 
@@ -174,5 +174,6 @@ run:
 - `WorkflowContext` is not part of a graph node input. A graph node gets the input type declared by its call.
 
 Each task's input and output are its associated types; a workflow's are its `Input` and `Output`. A task call is made
-by the task type with `Task::call(input)`; an inline call is `Task::inline_call(input)`. See
+by the task type with `Task::node_call(input)` for a node; a step of a durable function takes `Task::step_call(input)`, and
+an inline step `Task::inline_call(input)`. See
 [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).

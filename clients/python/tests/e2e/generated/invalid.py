@@ -106,12 +106,14 @@ StartExpectation = StartQuarantined | StartNotStarted
 
 @dataclass(frozen=True, slots=True)
 class GraphMutation:
-    """One defect applied to a valid graph."""
+    """One defect applied to a valid graph. `other_targets_without`: palette tasks that the graph version does not list in
+    `other_targets` (both places use the same palette)."""
 
     name: str
     apply: Callable[[Graph], Graph]
     check: CheckExpectation
     start: StartExpectation
+    other_targets_without: frozenset[str]
 
 
 # --- Building blocks ---------------------------------------------------------------------------------------------------
@@ -213,13 +215,9 @@ def sink_outside_the_end_join(graph: Graph) -> Graph:
 
 
 def output_not_required_by_the_end_join(graph: Graph) -> Graph:
-    """The end join only needs each of its nodes to END: a node that must complete can require the output node through its
-    own `waits_for`."""
-    output = output_node(graph).id
-    others = tuple(Ref(ref.node, True) for ref in graph.end.completes_when.refs if ref.node != output)
-    return dataclasses.replace(
-        graph, end=dataclasses.replace(graph.end, completes_when=AllOf((Ref(output, True), *others)))
-    )
+    """The end join only needs each node to END. A node that must complete can require the output node through its own join."""
+    ended = tuple(Ref(ref.node, True) for ref in graph.end.completes_when.refs)
+    return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf(ended)))
 
 
 def sleep_of_zero(graph: Graph) -> Graph:
@@ -288,6 +286,14 @@ def end_join_with_no_member(graph: Graph) -> Graph:
     return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf(())))
 
 
+def node_of_a_task_that_the_version_does_not_list(graph: Graph) -> Graph:
+    work = Work(path=NEW_ID, palette_task='gen_task_fanout', script=(ScriptOk(),))
+    return with_sink(graph, TaskNode(id=NEW_ID, work=work, waits_for=after_output(graph), bind=()))
+
+
+NONE_OMITTED: Final[frozenset[str]] = frozenset()
+
+
 def refused_at_build(*codes: str) -> StartQuarantined:
     return StartQuarantined('GRAPH_BUILD_REFUSED', frozenset(codes), '')
 
@@ -301,8 +307,9 @@ def mutation(
     apply: Callable[[Graph], Graph],
     check: CheckExpectation,
     start: StartExpectation,
+    other_targets_without: frozenset[str] = NONE_OMITTED,
 ) -> GraphMutation:
-    return GraphMutation(name, apply, check, start)
+    return GraphMutation(name, apply, check, start, other_targets_without)
 
 
 def _structure_mutations() -> tuple[GraphMutation, ...]:
@@ -424,6 +431,13 @@ def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
             check_refuses('GRAPH_JOIN_WITHOUT_MEMBERS'),
             refused_at_build('GRAPH_EMPTY_JOIN'),
         ),
+        mutation(
+            'node_of_a_task_that_the_version_does_not_list',
+            node_of_a_task_that_the_version_does_not_list,
+            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
+            refused_at_build('NODE_DEFINITION_NOT_IN_DEFINITIONS'),
+            frozenset({'gen_task_fanout'}),
+        ),
     )
 
 
@@ -502,14 +516,14 @@ MODE: Final = 'isolated'
 """The case mode of the palettes here: the defects do not depend on the seat kind (the check test runs all four modes)."""
 
 
-def palette_checking(graph: Graph) -> Palette:
+def palette_checking(graph: Graph, other_targets_without: frozenset[str]) -> Palette:
     """The palette whose graph builds `graph` in `horsies check`."""
-    return palette_with(MODE, (run_input(graph),))
+    return palette_with(MODE, (run_input(graph),), other_targets_without)
 
 
-def palette_starting() -> Palette:
+def palette_starting(other_targets_without: frozenset[str]) -> Palette:
     """The palette with the valid check inputs, for the start of a run of a mutated graph."""
-    return palette_with(MODE, CHECK_INPUTS)
+    return palette_with(MODE, CHECK_INPUTS, other_targets_without)
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,10 +599,10 @@ class StartedNotQuarantined:
 StartObserved = StartedQuarantined | StartRefused | StartedNotQuarantined
 
 
-async def observe_start(graph: Graph, url: str) -> StartObserved:
+async def observe_start(graph: Graph, other_targets_without: frozenset[str], url: str) -> StartObserved:
     """Starts a run of `graph` on the valid palette in the database at `url` and steps the engine until it has no more work.
     A start that is neither `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
-    pal = palette_starting()
+    pal = palette_starting(other_targets_without)
     os.environ[ledger.DATABASE_URL_VARIABLE] = url
     created = await horsies.TestRuntime.create(pal.definitions, url=url)
     assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'

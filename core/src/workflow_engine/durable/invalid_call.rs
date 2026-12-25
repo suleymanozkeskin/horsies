@@ -298,10 +298,12 @@ pub(super) fn reply_value_not_encoded(step_seq: i32, error: &ValueCodecError) ->
 /// has. An encode of an input or a reply gives none of them.
 fn end_of_codec_failure(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
     match error {
-        ValueCodecError::CodecPanicked { .. } => DurableBodyError::CallDeferred {
-            step_seq,
-            cause: DeferredCallCause::ValueCodecRefused,
-        },
+        ValueCodecError::CodecPanicked { .. } | ValueCodecError::CodecReturnedFailure { .. } => {
+            DurableBodyError::CallDeferred {
+                step_seq,
+                cause: DeferredCallCause::ValueCodecRefused,
+            }
+        }
         ValueCodecError::StoredSizeExceeded { .. }
         | ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }

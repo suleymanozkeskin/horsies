@@ -89,10 +89,16 @@ impl DurableFunction for GivesLargeInputs {
     }
 
     async fn run(ctx: WorkflowContext, _input: String) -> Result<Vec<String>, RunStop<NoError>> {
-        let step = text_of(ctx.run_step(TakesText::call(large_text())).await);
-        let child = text_of(ctx.run_child(ChildTakesText::call(large_text())).await);
+        let step = text_of(ctx.run_step(TakesText::step_call(large_text())).await);
+        let child = text_of(
+            ctx.run_child(ChildTakesText::child_call(large_text()))
+                .await,
+        );
         let pending = ctx
-            .start_child(ChildTakesText::call(large_text()), ChildAtParentEnd::Cancel)
+            .start_child(
+                ChildTakesText::child_call(large_text()),
+                ChildAtParentEnd::Cancel,
+            )
             .await;
         ctx.sleep(PAUSE).await;
         let (started,) = ctx.wait_all((pending,)).await;

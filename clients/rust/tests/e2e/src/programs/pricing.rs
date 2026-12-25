@@ -153,7 +153,7 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     let label = value.label.clone();
-                    ctx.run_step(Quote::call(value.clone())).await?;
+                    ctx.run_step(Quote::step_call(value.clone())).await?;
                     match ctx
                         .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
                         .await
@@ -163,7 +163,7 @@ macro_rules! async_program {
                             panic!("{label}: no Go within the window")
                         }
                     }
-                    ctx.run_step(Finalize::call(value)).await?;
+                    ctx.run_step(Finalize::step_call(value)).await?;
                     Ok(Priced {
                         label,
                         code_version: 1,
@@ -190,7 +190,7 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     let label = value.label.clone();
-                    ctx.run_step(Quote::call(value.clone())).await?;
+                    ctx.run_step(Quote::step_call(value.clone())).await?;
                     match ctx
                         .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
                         .await
@@ -200,8 +200,8 @@ macro_rules! async_program {
                             panic!("{label}: no Go within the window")
                         }
                     }
-                    ctx.run_step(Finalize::call(value.clone())).await?;
-                    ctx.run_step(Audit::call(value)).await?;
+                    ctx.run_step(Finalize::step_call(value.clone())).await?;
+                    ctx.run_step(Audit::step_call(value)).await?;
                     Ok(Priced {
                         label,
                         code_version: 2,
@@ -228,8 +228,8 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     let label = value.label.clone();
-                    ctx.run_step(Screen::call(value.clone())).await?;
-                    ctx.run_step(Quote::call(value.clone())).await?;
+                    ctx.run_step(Screen::step_call(value.clone())).await?;
+                    ctx.run_step(Quote::step_call(value.clone())).await?;
                     match ctx
                         .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
                         .await
@@ -239,7 +239,7 @@ macro_rules! async_program {
                             panic!("{label}: no Go within the window")
                         }
                     }
-                    ctx.run_step(Finalize::call(value)).await?;
+                    ctx.run_step(Finalize::step_call(value)).await?;
                     Ok(Priced {
                         label,
                         code_version: 3,
@@ -275,7 +275,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun1::call(Label {
+                        .run_child(PriceRun1::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;
@@ -311,7 +311,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun2::call(Label {
+                        .run_child(PriceRun2::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;
@@ -347,7 +347,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun3::call(Label {
+                        .run_child(PriceRun3::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;

@@ -4538,6 +4538,13 @@ export type StepOutcome<O, E> = Completed<O> | E | NotCompleted<StepEndReason>;
 export type DurableChildOutcome<O, E> = Completed<O> | E | NotCompleted<ChildEndReason>;
 /** `ctx.runChild` of a graph. */
 export type GraphChildOutcome<O> = Completed<O> | NotCompleted<ChildEndReason | EndJoinNotMet>;
+/** What `passedUp` gives for the outcome `S` of a step or a child: `COMPLETED` and `NOT_COMPLETED` as they are, and each
+ * declared error `E` as `Err<E>`. */
+export type PassedUp<S> = S extends Completed | NotCompleted ? S : Err<S>;
+/** `S`, when it is the outcome of a step or a child. `never` for an outcome with another kind of horsies (`NOT_SENT`,
+ * `STILL_OPEN`, ...), which is no declared error. */
+export type StepOutcomeOnly<S extends { readonly kind: string }> =
+  [Extract<S["kind"], Exclude<OutcomeKind, "COMPLETED" | "NOT_COMPLETED">>] extends [never] ? S : never;
 
 /** The context of a durable body. Every call is recorded; a replay gives the recorded answer. A recorded call answers
  * no passing fault and no lost reply (a replay handles them), so it has no `MAYBE_…` outcome. The body must not read
@@ -5254,6 +5261,7 @@ export type CheckProblemCode =
   | "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
   | "NODE_DEFINITION_NOT_IN_CANDIDATES"
+  | "NODE_QUEUE_NOT_IN_DEFINITIONS"
   | "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
   | "CHILD_NESTING_CANNOT_END"
   | "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -5951,7 +5959,8 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   callAnswer<R>(call: DeferredRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | CallAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
-   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
+   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. A part of `maxWait`
+   * below one microsecond is rounded up. */
   wait<I, O, E>(run: TaskRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<TaskWaitOutcome<O, E>>;
   wait<I, O, E>(run: DurableRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<DurableWaitOutcome<O, E>>;
   wait<I, O>(run: GraphRunRef<I, O>, options: { readonly maxWait: Duration }): Promise<GraphWaitOutcome<O>>;
@@ -8508,6 +8517,15 @@ export type okApi = {
 };
 export type errApi = {
   <E>(error: E): Err<E>;
+};
+export type passedUpApi = {
+  /** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+  <S extends { readonly kind: string }>(outcome: S & StepOutcomeOnly<S>): PassedUp<S>;
 };
 export type ignoreApi = {
   /** The one deliberate discard of an outcome. A failed outcome that a body never looked at ends the run as failed;

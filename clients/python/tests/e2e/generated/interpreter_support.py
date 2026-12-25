@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,17 @@ from tests.e2e.generated.program_text import entry_text
 from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
 
 JsonEntry = dict[str, object]
+
+
+class FunctionBehindAnObject[**P, R]:
+    """A function that an object calls: the scan of `horsies check` follows functions, not objects, so it does not see the
+    calls that the function makes on the builder. Only `other_targets` can list their targets."""
+
+    def __init__(self, function: Callable[P, R]) -> None:
+        self._function = function
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        return self._function(*args, **kwargs)
 
 
 class BodyRaised(Exception):

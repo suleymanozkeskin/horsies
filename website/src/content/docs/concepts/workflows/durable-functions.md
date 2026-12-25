@@ -386,6 +386,26 @@ A step that ends with a declared error of its task comes back as that error: `ca
 
 A step that fails, is cancelled or misses its deadline comes back as `NotCompleted(...)`. A body that returns that `NotCompleted` ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
 
+### Pass a Failure Up
+
+When a failure of a step or a child is also the failure of the run, return `passed_up()` of the outcome:
+
+<!-- check: skip partial -- the end of a durable body; the page shows no body around it -->
+```python
+match (await ctx.run_step(reserve_stock, order)).passed_up():
+    case Completed(receipt):
+        return Ok(receipt)
+    case failure:
+        return failure
+```
+
+- `Completed(value)` and `NotCompleted(...)` stay as they are. The run then ends as in the paragraph above.
+- A declared error becomes `Err(error)`: the run ends with that error.
+- The type checker refuses `return failure` when the errors of the function do not include a declared error of the step. Add the error to the function, or say with a `case` what it means for the run.
+- Handle a failure on the outcome itself, and use `passed_up()` only to return it. A `case Err(...)` on the result is not a look at the outcome: a body that handles the error there and returns something else ends the run with `UNHANDLED_FAILED_OUTCOME`.
+
+Each outcome of `run_step`, `run_inline_step`, `run_database_step` and `run_child` has the method, and so has each outcome that `wait_all` gives for a `Pending`.
+
 ## Database Steps
 
 A database step writes your own tables and the record of the step in one transaction. Both commit, or neither does. Declare the task with `@horsies.database_step_task`, list it in `Definitions(tasks=(...))`, and call it with `ctx.run_database_step(task, input)`:

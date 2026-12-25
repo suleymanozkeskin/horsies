@@ -66,9 +66,9 @@ impl DurableFunction for Asks {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Vec<String>, RunStop<NoError>> {
-        let ran = text_of(ctx.run_child(Holder::call(input)).await);
+        let ran = text_of(ctx.run_child(Holder::child_call(input)).await);
         let pending = ctx
-            .start_child(Holder::call(input), ChildAtParentEnd::Cancel)
+            .start_child(Holder::child_call(input), ChildAtParentEnd::Cancel)
             .await;
         let child = pending.run.id().to_string();
         ctx.sleep(Duration::from_secs(60)).await;

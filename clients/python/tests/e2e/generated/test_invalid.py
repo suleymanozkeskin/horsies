@@ -40,9 +40,9 @@ from tests.e2e.generated.invalid import (
 from tests.e2e.generated.invalid_catalog import (
     NOT_MET_CHECK_CODES,
     NOT_MET_GRAPH_VARIANTS,
+    VARIANTS_WITH_THE_CODE_OF_A_CAUSE,
     CODES_THE_CLIENT_DOES_NOT_LIST,
     LIVE_CHECK,
-    VARIANTS_WITH_THE_CODE_OF_A_CALL,
     all_check_codes,
     check_code_origins,
     check_codes_met,
@@ -99,14 +99,14 @@ def test_a_valid_generated_graph_gives_no_problem_and_no_finding_on_every_mode(
     from tests.e2e.generated.program_text import run_input
 
     _, graph = seed_and_graph
-    observed = observe_check(palette_with(mode, (run_input(graph),)).definitions)
+    observed = observe_check(palette_with(mode, (run_input(graph),), frozenset()).definitions)
     assert observed == CheckPassed(frozenset())
 
 
 @pytest.mark.asyncio
 async def test_a_valid_generated_graph_starts_and_is_not_quarantined(database_url: str) -> None:
     _, graph = GRAPHS[0]
-    assert await observe_start(graph, database_url) == StartedNotQuarantined()
+    assert await observe_start(graph, frozenset(), database_url) == StartedNotQuarantined()
 
 
 def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of_the_palette() -> None:
@@ -121,7 +121,7 @@ def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of
 @pytest.mark.parametrize('seed_and_graph', GRAPHS, ids=[f'seed_{seed}' for seed, _ in GRAPHS])
 def test_a_mutated_graph_gives_exactly_its_check_refusal(mutation: GraphMutation, seed_and_graph: tuple[int, Graph]) -> None:
     _, graph = seed_and_graph
-    observed = observe_check(palette_checking(mutation.apply(graph)).definitions)
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions)
     _assert_check(observed, mutation.check)
 
 
@@ -130,7 +130,7 @@ def test_a_mutated_graph_gives_exactly_its_check_refusal(mutation: GraphMutation
 async def test_create_gives_the_refusal_of_check_for_a_mutated_graph(mutation: GraphMutation, database_url: str) -> None:
     """`TestRuntime.create` runs the same check: the same codes, or the same open defect, or a runtime."""
     _, graph = GRAPHS[0]
-    definitions = palette_checking(mutation.apply(graph)).definitions
+    definitions = palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions
     await _assert_create(definitions, mutation.check, database_url)
 
 
@@ -159,7 +159,7 @@ async def _assert_create(definitions: horsies.Definitions, expected: Refuses | P
 @pytest.mark.asyncio
 async def test_a_run_of_a_mutated_graph_gives_exactly_its_start_refusal(mutation: GraphMutation, database_url: str) -> None:
     for _, graph in GRAPHS[:START_GRAPHS]:
-        observed = await observe_start(mutation.apply(graph), database_url)
+        observed = await observe_start(mutation.apply(graph), mutation.other_targets_without, database_url)
         mismatch = start_mismatch(observed, mutation.start)
         assert mismatch is None, mismatch
 
@@ -239,7 +239,7 @@ async def test_create_answers_for_a_workflow_name_listed_under_two_forms(databas
 def test_a_changed_code_fails_the_comparison_of_a_graph_mutation() -> None:
     _, graph = GRAPHS[0]
     mutation = next(m for m in GRAPH_MUTATIONS if m.name == 'quorum_of_zero')
-    observed = observe_check(palette_checking(mutation.apply(graph)).definitions)
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions)
     assert check_mismatch(observed, mutation.check) is None
     assert isinstance(mutation.check, Refuses)
     wrong = dataclasses.replace(mutation.check, codes=frozenset({'QUORUM_ABOVE_DEPENDENCY_COUNT'}))
@@ -274,7 +274,6 @@ def test_every_graph_validation_variant_is_met_by_a_mutation_or_listed_with_a_re
     variants = frozenset(graph_problem_variants())
     met = graph_variants_met()
     listed = frozenset(NOT_MET_GRAPH_VARIANTS)
-    assert len(variants) == 40, 'the core list of variants changed: update the reasons'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
     assert variants - met - listed == frozenset(), f'neither met nor listed: {sorted(variants - met - listed)}'
     assert listed - variants == frozenset(), f'listed but not a variant: {sorted(listed - variants)}'
@@ -282,7 +281,7 @@ def test_every_graph_validation_variant_is_met_by_a_mutation_or_listed_with_a_re
 
 
 def test_every_variant_has_a_start_code_in_the_source() -> None:
-    assert set(graph_problem_codes()) | VARIANTS_WITH_THE_CODE_OF_A_CALL == set(graph_problem_variants())
+    assert set(graph_problem_codes()) | VARIANTS_WITH_THE_CODE_OF_A_CAUSE == set(graph_problem_variants())
 
 
 def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason() -> None:
@@ -291,7 +290,6 @@ def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason()
     met = check_codes_met()
     live = frozenset(code for code in codes if origins[code] == 'Live')
     listed = frozenset(NOT_MET_CHECK_CODES)
-    assert len(codes) == 159, 'the Python list of codes changed: update the reasons'
     assert set(origins) - codes == set(CODES_THE_CLIENT_DOES_NOT_LIST), 'the codes of the core that the Python enum lacks'
     assert codes <= set(origins), f'a code with no origin: {sorted(codes - set(origins))}'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'

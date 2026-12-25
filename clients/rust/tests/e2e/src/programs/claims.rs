@@ -202,12 +202,12 @@ impl DurableFunction for Intake {
 
     async fn run(ctx: WorkflowContext, input: Claim) -> Result<Recorded, RunStop<NoError>> {
         let scan = ctx
-            .start_step(ScanDocuments::call(ScanIn {
+            .start_step(ScanDocuments::step_call(ScanIn {
                 claim_id: input.claim_id.clone(),
             }))
             .await;
         let score = ctx
-            .start_step(ScoreClaim::call(ScoreIn {
+            .start_step(ScoreClaim::step_call(ScoreIn {
                 claim_id: input.claim_id.clone(),
             }))
             .await;
@@ -221,7 +221,7 @@ impl DurableFunction for Intake {
             Err(failure) => return Err(failure.into()),
         };
         match ctx
-            .run_step(Record::call(RecordIn {
+            .run_step(Record::step_call(RecordIn {
                 claim_id: input.claim_id.clone(),
                 scanned,
                 scored,

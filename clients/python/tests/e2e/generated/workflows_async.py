@@ -94,6 +94,7 @@ from tests.e2e.generated.program_text import (
     work_input,
 )
 from tests.e2e.generated.interpreter_support import (
+    FunctionBehindAnObject,
     JsonEntry,
     ReadLog,
     BodyRaised,
@@ -138,12 +139,14 @@ def build_workflows(
     send_log: SendLog,
     start_log: StartLog,
     check_inputs: tuple[RunIn, *tuple[RunIn, ...]] = CHECK_INPUTS,
+    graph_other_targets_without: frozenset[str] = frozenset(),
 ) -> WorkflowSet:
     """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that
     made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every
     task of the inline arms runs in the seat kind of the wake-up (the check refuses an inline step of any other kind); a
-    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from
-    (the invalid-program mutations give their own; a valid palette uses the default)."""
+    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from.
+    `graph_other_targets_without`: palette task names that the graph does not list in `other_targets` (the invalid-program
+    mutations use both; a valid palette uses the defaults)."""
 
     def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
         return (horsies.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
@@ -532,6 +535,9 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
+    # With a task left out of `other_targets`, the scan must not see the calls either, else it names each target itself.
+    place_task_node = FunctionBehindAnObject(add_task_node) if graph_other_targets_without else add_task_node
+
     def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
@@ -555,7 +561,7 @@ def build_workflows(
     def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         match node:
             case TaskNode():
-                return add_task_node(g, node, nodes)
+                return place_task_node(g, node, nodes)
             case ChildNode():
                 return add_child_node(g, node, nodes)
             case SignalWaitNode():
@@ -592,8 +598,19 @@ def build_workflows(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
         check_inputs=check_inputs,
         other_targets=(
-            tasks.gen_task_none, tasks.gen_task_declared, tasks.gen_task_loss, tasks.gen_task_exponential,
-            tasks.gen_task_slow, tasks.gen_task_fanout, tasks.gen_hook_task,
+            *(
+                listed
+                for name, listed in (
+                    ('gen_task_none', tasks.gen_task_none),
+                    ('gen_task_declared', tasks.gen_task_declared),
+                    ('gen_task_loss', tasks.gen_task_loss),
+                    ('gen_task_exponential', tasks.gen_task_exponential),
+                    ('gen_task_slow', tasks.gen_task_slow),
+                    ('gen_task_fanout', tasks.gen_task_fanout),
+                    ('gen_hook_task', tasks.gen_hook_task),
+                )
+                if name not in graph_other_targets_without
+            ),
             gen_durable_v1,
             gen_durable_v2,
         ),
