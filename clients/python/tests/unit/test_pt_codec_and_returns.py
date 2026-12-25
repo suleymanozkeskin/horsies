@@ -49,6 +49,7 @@ def _core_attempt(end_path: str = 'ENTERED') -> SimpleNamespace:
         root_origin=None,
         retention_class_id=1,
         enter_end_path=lambda: end_path,
+        end_stop_waits=lambda: None,
     )
 
 

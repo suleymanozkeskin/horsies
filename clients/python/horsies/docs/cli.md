@@ -21,7 +21,7 @@ The docs site is at https://suleymanozkeskin.github.io/horsies/. Run `horsies ge
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
 
-The commands `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see the Web UI Mount page of the docs). Metrics come from `Telemetry(metrics_port=...)`.
+The commands `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see the Web UI Mount page of the docs). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
 ## The App Locator
 

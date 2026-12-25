@@ -16,9 +16,13 @@ const TEST_TIMEOUT_MS = 120_000;
 
 const POLL_MS = 100;
 
+/** The seats of the worker beside its shared async ones. */
+const OTHER_SEATS = "sharedThread: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) }, isolated: { count: 1 }, ";
+
 /** The tasks of the worker module: each polls its stop request and writes each distinct answer, one per line. */
 const TASKS_SOURCE = `
 import { appendFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 
 const record = (name, text) => appendFileSync(process.env.HORSIES_STOP_FILE + "." + name, text + "\\n");
 const make = (name, timeoutSeconds) => defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(timeoutSeconds), retention: Retention.days(1) });
@@ -42,7 +46,15 @@ const body = (name) => async (attempt) => {
   }
   return ok(null);
 };
-const implementations = [implement(timesOut, body("timesOut")), implement(draining, body("draining")), implement(ignores, ignoring)];
+const waits = (execution) => defineTask({ name: "stop_signal_" + execution.toLowerCase(), input: h.none(), output: h.none(), execution, timeout: Duration.seconds(60), retention: Retention.days(1) });
+const waiting = (name) => async (attempt) => {
+  record(name, "start");
+  const end = await delay(30_000, "no stop", { signal: attempt.stopSignal }).catch((error) => error.name);
+  const request = attempt.stopRequest();
+  record(name, end + " " + (request.kind === "STOP_REQUESTED" ? request.cause : request.kind));
+  return request.kind === "STOP_REQUESTED" ? request : ok(null);
+};
+const implementations = [implement(timesOut, body("timesOut")), implement(draining, body("draining")), implement(ignores, ignoring), implement(waits("SHARED_ASYNC"), waiting("SHARED_ASYNC")), implement(waits("SHARED_THREAD"), waiting("SHARED_THREAD")), implement(waits("ISOLATED"), waiting("ISOLATED"))];
 `;
 
 const makeTask = (name: string, timeoutSeconds: number) =>
@@ -61,12 +73,19 @@ const IGNORES = defineTask({
   retention: Retention.days(1),
 });
 
-/** The sender knows the two tasks and runs none. */
+const EXECUTIONS = ["SHARED_ASYNC", "SHARED_THREAD", "ISOLATED"] as const;
+
+/** Waits 30 s on its stop signal, on a seat of `execution`. */
+const waitsOnItsSignal = (execution: (typeof EXECUTIONS)[number]) =>
+  defineTask({ name: `stop_signal_${execution.toLowerCase()}`, input: h.none(), output: h.none(), execution, timeout: Duration.seconds(60), retention: Retention.days(1) });
+
+/** The sender knows the tasks and runs none. */
 const SENDER_DEFINITIONS = Definitions({
   tasks: [
     implement(TIMES_OUT, async () => ok(null)),
     implement(DRAINING, async () => ok(null)),
     implement(IGNORES, async () => ok(null)),
+    ...EXECUTIONS.map((execution) => implement(waitsOnItsSignal(execution), async () => ok(null))),
   ],
 });
 
@@ -96,7 +115,7 @@ async function withWorker(label: string, body: (client: Horsies, stopFile: strin
       const scriptPath = path.join(directory, "worker_script.ts");
       const stopFile = path.join(directory, "seen");
 
-      writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
+      writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, { HORSIES_STOP_FILE: stopFile });
       const client = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
@@ -184,6 +203,24 @@ describe("the stop request of a running attempt, on a worker process", () => {
       assert.ok(1_000 <= stoppedAfter && stoppedAfter <= 2_500, `grace of the ignored stop request: the attempt ended ${String(stoppedAfter)} ms after the cancel`);
     });
   });
+
+  for (const execution of EXECUTIONS) {
+    test(`a cancel aborts the stop signal of a body on a ${execution} seat, and its run ends cancelled`, { timeout: TEST_TIMEOUT_MS }, async () => {
+      await withWorker(`stop_signal_${execution.toLowerCase()}`, async (client, stopFile) => {
+        const sent = await client.send(waitsOnItsSignal(execution), null);
+
+        assert.ok(sent.kind === "SENT", JSON.stringify(sent));
+        await until(() => lines(`${stopFile}.${execution}`).includes("start"), "the body at its wait");
+        const cancel = await client.cancel(sent.run, { scope: "STOP_IF_RUNNING", reason: "stop signal test" });
+
+        assert.equal(cancel.kind, "APPLIED", JSON.stringify(cancel));
+        const ended = await client.wait(sent.run, { maxWait: Duration.seconds(25) });
+
+        assert.ok(ended.kind === "NOT_COMPLETED" && ended.reason.kind === "CANCELLED", JSON.stringify(ended));
+        assert.deepEqual(lines(`${stopFile}.${execution}`), ["start", "AbortError TASK_RUN_CANCEL"]);
+      });
+    });
+  }
 
   test("a draining worker delivers WORKER_DRAINING to a running attempt, and the worker exits with 0", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withWorker("stop_drain", async (client, stopFile, worker) => {

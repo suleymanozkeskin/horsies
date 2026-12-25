@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::broker::ops::health::HealthCheckName;
 use crate::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted,
 };
@@ -111,7 +112,7 @@ async fn a_page_of_runs_holds_no_fact_that_exists_only_in_the_database() {
 }
 
 #[tokio::test]
-async fn the_health_report_holds_its_eight_checks() {
+async fn the_health_report_holds_every_check() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let watch = Arc::new(FeedSequencerWatch::new());
@@ -123,7 +124,7 @@ async fn the_health_report_holds_its_eight_checks() {
     )
     .await
     .expect("the report reads");
-    assert_eq!(report.checks.len(), 8);
+    assert_eq!(report.checks.len(), HealthCheckName::ALL.len());
 }
 
 #[tokio::test]
