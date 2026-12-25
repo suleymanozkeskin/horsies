@@ -2,7 +2,7 @@
 // gives its number; this file holds no number of its own. It loads the native addon, so the command loads it only after
 // the commands that need no addon (`get-docs`, `skills`, `--version`) have run.
 
-import { getAddon, unwrapSync } from "../engine/bridge.ts";
+import { getAddon, unwrapAsync, unwrapSync } from "../engine/bridge.ts";
 import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 
 /** The variants of the core set that the command names by text. */
@@ -52,6 +52,11 @@ export function lostWorkerLineOf(client: NativeCoreClient): string | null {
   return unwrapSync("CoreClient.lostWorkerLine", () => client.lostWorkerLine());
 }
 
+/** The line of the core about the oldest open transaction of the server of `client`. A failed read gives a line with its cause. */
+export function oldestTransactionLineOf(client: NativeCoreClient): Promise<string> {
+  return unwrapAsync("CoreClient.oldestTransactionLine", () => client.oldestTransactionLine());
+}
+
 /** The findings of the check of the config of the app of `client`. */
 export function configFindingsOf(client: NativeCoreClient): readonly NativeCheckProblem[] {
   return unwrapSync("CoreClient.configFindings", () => client.configFindings());
@@ -72,17 +77,27 @@ export function renderStaticCheckReport(
   );
 }
 
-/** Renders a live check report through the core, carrying static findings. */
+/** Renders a live check report through the core, carrying static findings. `oldestTransactionLine`: the line of the core
+ * about the oldest open transaction of the server, `null` when the live check did not run. */
 export function renderLiveCheckReport(
   kind: "PASSED" | "FOUND_PROBLEMS" | "TRANSIENT_FAULT" | "DEPLOY_REFUSAL",
   installation: string | null,
+  oldestTransactionLine: string | null,
   staticFindings: readonly NativeCheckProblem[],
   liveProblems: readonly NativeCheckProblem[],
   errorCode?: string,
   errorDetail?: string,
 ): RenderedCheckReport {
   return unwrapSync("renderLiveCheckReport", () =>
-    getAddon().renderLiveCheckReport(kind, installation, staticFindings, liveProblems, errorCode, errorDetail),
+    getAddon().renderLiveCheckReport(
+      kind,
+      installation,
+      oldestTransactionLine,
+      staticFindings,
+      liveProblems,
+      errorCode,
+      errorDetail,
+    ),
   );
 }
 
