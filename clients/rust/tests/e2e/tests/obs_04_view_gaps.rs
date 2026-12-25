@@ -69,7 +69,8 @@ fn started_graph(outcome: horsies::StartOutcome<web_ui::GraphRef>) -> web_ui::Gr
 fn keyed_child(outcome: KeyedStartOutcome<web_ui::ChildRef>) -> web_ui::ChildRef {
     match outcome {
         KeyedStartOutcome::Started(started) => started.run,
-        KeyedStartOutcome::KeyConflict(_)
+        KeyedStartOutcome::AlreadyStarted(_)
+        | KeyedStartOutcome::KeyConflict(_)
         | KeyedStartOutcome::NotStarted(_)
         | KeyedStartOutcome::MaybeStarted(_) => panic!("start keyed durable run: {outcome:?}"),
     }
@@ -78,7 +79,8 @@ fn keyed_child(outcome: KeyedStartOutcome<web_ui::ChildRef>) -> web_ui::ChildRef
 fn keyed_graph(outcome: KeyedStartOutcome<web_ui::GraphRef>) -> web_ui::GraphRef {
     match outcome {
         KeyedStartOutcome::Started(started) => started.run,
-        KeyedStartOutcome::KeyConflict(_)
+        KeyedStartOutcome::AlreadyStarted(_)
+        | KeyedStartOutcome::KeyConflict(_)
         | KeyedStartOutcome::NotStarted(_)
         | KeyedStartOutcome::MaybeStarted(_) => panic!("start keyed graph run: {outcome:?}"),
     }

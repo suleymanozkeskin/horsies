@@ -244,12 +244,8 @@ async fn ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run() {
         )
         .await;
     match again {
-        KeyedRerunOutcome::Rerun(rerun) => {
-            assert!(
-                rerun.already_rerun,
-                "the second keyed rerun is not already rerun"
-            );
-            assert_eq!(rerun.run.id(), graph_rerun1.id(), "the keyed rerun id");
+        KeyedRerunOutcome::AlreadyRerun(already) => {
+            assert_eq!(already.run.id(), graph_rerun1.id(), "the keyed rerun id");
         }
         other => panic!("second keyed rerun of the graph: {other:?}"),
     }

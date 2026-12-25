@@ -16,7 +16,7 @@ pub mod t01 {
     pub async fn case(app: &Client, order: Order) -> u16 {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => 202,
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => 202,
             KeyedSendOutcome::NotSent(_reason) => 503,
             KeyedSendOutcome::MaybeSent(_maybe) => 202,
         }
@@ -32,7 +32,7 @@ pub mod t02 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => "sent".to_string(),
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => "sent".to_string(),
             KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
                 format!("{either:?}")
             }
@@ -53,7 +53,9 @@ pub mod t03 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
+            KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
+            | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
             other => status_for(&other),
         }
     }
@@ -276,6 +278,7 @@ pub mod t21 {
         let key = Once::keep("k", Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
             | KeyedSendOutcome::NotSent(_) => {}
             KeyedSendOutcome::MaybeSent(maybe) => {
@@ -288,7 +291,7 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
     /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
         if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
@@ -299,7 +302,7 @@ pub mod t22 {
 
 #[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, AnyHeldCall};
+    use horsies::{AnyHeldCall, Client};
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
@@ -386,8 +389,8 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task};
     use horsies::sets::TxSendReason;
+    use horsies::{CallerTransaction, Task};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {

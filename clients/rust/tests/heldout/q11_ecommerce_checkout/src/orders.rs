@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use horsies::{
     AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
-    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once, PublishedReadAnswer,
-    Reason, RetryCondition, StartHeld, WorkflowRunId,
+    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once,
+    PublishedReadAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
 use super::domain::{
@@ -117,6 +117,11 @@ pub async fn read_typed_start_answer(
                 run_id_text: started.run.id().to_string(),
             })
         }
+        Ok(HeldAnswer::Resolved(KeyedStartOutcome::AlreadyStarted(already))) => {
+            Ok(OrderRunStatus::Exists {
+                run_id_text: already.run.id().to_string(),
+            })
+        }
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::KeyConflict(conflict))) => {
             Ok(OrderRunStatus::KeyHeldByAnotherRequest {
                 run_id_text: conflict.run.id().to_string(),
@@ -167,6 +172,11 @@ pub async fn reconcile_order_from_saved_row(
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::Started(started))) => {
             Ok(OrderRunStatus::Exists {
                 run_id_text: checkout_run_id_text(&started.run)?,
+            })
+        }
+        Ok(HeldAnswer::Resolved(KeyedStartOutcome::AlreadyStarted(already))) => {
+            Ok(OrderRunStatus::Exists {
+                run_id_text: checkout_run_id_text(&already.run)?,
             })
         }
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::KeyConflict(conflict))) => {

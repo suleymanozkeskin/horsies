@@ -286,15 +286,19 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 "send_batch",
             );
             assert_eq!(unkeyed_batch.answers.len(), 1);
-            let keyed_batch = batch_sent(
-                app.send_batch_keyed(vec![(
+            let keyed_batch = app
+                .send_batch_keyed(vec![(
                     DoubleTask::call(4),
                     Once::keep("b4", Duration::from_secs(3600)),
                 )])
-                .await,
-                "send_batch_keyed",
-            );
-            assert_eq!(keyed_batch.answers.len(), 1);
+                .await;
+            let horsies::KeyedBatchSendOutcome::KeyedBatchSent(keyed_batch) = keyed_batch else {
+                panic!("send_batch_keyed: {keyed_batch:?}");
+            };
+            let [horsies::KeyedBatchItemSent::Sent(keyed_sent)] = keyed_batch.answers.as_slice()
+            else {
+                panic!("one new run of the keyed batch: {keyed_batch:?}");
+            };
 
             let wf_batch = batch_started(
                 app.start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)])
@@ -306,7 +310,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             rt.run_until_idle(200).await.expect("run_until_idle");
             assert_eq!(completed(rt, &fired_run).await.text, "40");
             assert_eq!(completed(rt, &unkeyed_batch.answers[0].run).await, 6);
-            assert_eq!(completed(rt, &keyed_batch.answers[0].run).await, 8);
+            assert_eq!(completed(rt, &keyed_sent.run).await, 8);
             assert_eq!(completed(rt, &wf_batch.answers[0].run).await, 11);
             assert_eq!(completed(rt, &wf_batch.answers[1].run).await, 13);
 
@@ -591,11 +595,11 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
                 other => panic!("the text of a lost task rerun: {other:?}"),
             };
             match rt.app().repeat(lost_task).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the task rerun: {other:?}"),
             }
             match rt.app().repeat(read_task).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the read task rerun: {other:?}"),
             }
 
@@ -605,7 +609,7 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
                 other => panic!("expected a lost workflow rerun, got {other:?}"),
             };
             match rt.app().repeat(lost_workflow).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the workflow rerun: {other:?}"),
             }
             Ok(())
@@ -630,16 +634,15 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
         other => panic!("expected a lost rerun of {source:?}, got {other:?}"),
     };
     match rt.app().rerun_keyed(source, key, "again").await {
-        KeyedRerunOutcome::Rerun(again) => {
+        KeyedRerunOutcome::AlreadyRerun(again) => {
             assert_eq!(again.run, lost.run);
-            assert!(again.already_rerun, "{again:?}");
         }
         other => panic!("the same call again for {source:?}: {other:?}"),
     }
     rt.lose_next_reply(CallName::Rerun);
     let key = Once::keep("lost-once", day);
     match rt.app().rerun_keyed(source, key, "again").await {
-        KeyedRerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+        KeyedRerunOutcome::Rerun(_) => {}
         other => panic!("the call that repairs its lost reply for {source:?}: {other:?}"),
     }
 }

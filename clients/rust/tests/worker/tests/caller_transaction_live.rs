@@ -130,18 +130,19 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
             Once::forever(same_key.clone()),
         ),
     );
-    let horsies::KeyedStartOutcome::Started(sa) = a else {
-        panic!("expected Started for first concurrent call, got {a:?}");
+    // Exactly one concurrent start makes the run; the other names it.
+    let (made, named) = match (&a, &b) {
+        (
+            horsies::KeyedStartOutcome::Started(made),
+            horsies::KeyedStartOutcome::AlreadyStarted(named),
+        )
+        | (
+            horsies::KeyedStartOutcome::AlreadyStarted(named),
+            horsies::KeyedStartOutcome::Started(made),
+        ) => (made, named),
+        _ => panic!("expected one Started and one AlreadyStarted, got {a:?} and {b:?}"),
     };
-    let horsies::KeyedStartOutcome::Started(sb) = b else {
-        panic!("expected Started for second concurrent call, got {b:?}");
-    };
-    assert_eq!(sa.run.id(), sb.run.id());
-    assert_eq!(
-        usize::from(!sa.already_started) + usize::from(!sb.already_started),
-        1,
-        "exactly one concurrent start must create the row"
-    );
+    assert_eq!(made.run.id(), named.run.id());
 
     let conflict_key = format!("rust-wf-conflict-{}", Uuid::new_v4().simple());
     let (c1, c2) = tokio::join!(

@@ -251,6 +251,7 @@ async fn start_root_live(
                 let call = (ops.durable_call)(*version, input.clone());
                 match app.start_keyed(call, root_key(case)).await {
                     KeyedStartOutcome::Started(started) => Ok(started.run.id().to_string()),
+                    KeyedStartOutcome::AlreadyStarted(already) => Ok(already.run.id().to_string()),
                     KeyedStartOutcome::NotStarted(reason)
                         if reason.code().text() == "ID_RANGE_NOT_OPEN"
                             && Instant::now() < deadline =>
@@ -270,6 +271,7 @@ async fn start_root_live(
                 let call = (ops.graph_call)(input.clone());
                 match app.start_keyed(call, root_key(case)).await {
                     KeyedStartOutcome::Started(started) => Ok(started.run.id().to_string()),
+                    KeyedStartOutcome::AlreadyStarted(already) => Ok(already.run.id().to_string()),
                     KeyedStartOutcome::NotStarted(reason)
                         if reason.code().text() == "ID_RANGE_NOT_OPEN"
                             && Instant::now() < deadline =>
