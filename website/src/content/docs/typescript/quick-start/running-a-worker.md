@@ -21,7 +21,7 @@ A task declares where it runs with `execution`.
 
 The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
 
-A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind. Give at least one worker an isolated group: after a crash of a shared child process, the next attempt of a run [waits for one](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/horsies/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
 
 A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
