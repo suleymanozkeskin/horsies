@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 fn run_frame(lineage: AttemptLineage) -> ParentFrame {
@@ -120,7 +120,7 @@ fn the_lineage_of_a_run_frame_has_the_pinned_form_for_each_origin() {
         let frame = run_frame(AttemptLineage::new(
             epoch(3),
             origin.clone(),
-            RootOrigin::Known(AttemptOrigin::SentByCaller),
+            AttemptOrigin::SentByCaller,
         ));
         assert_eq!(
             meta_of(&frame)["lineage"],
@@ -132,25 +132,23 @@ fn the_lineage_of_a_run_frame_has_the_pinned_form_for_each_origin() {
 }
 
 #[test]
-fn a_root_that_is_no_longer_stored_and_a_run_that_is_no_rerun_write_null() {
+fn a_run_that_is_no_rerun_writes_a_null_epoch() {
     let frame = run_frame(AttemptLineage::new(
         RerunEpoch::NotARerun,
         AttemptOrigin::SentByCaller,
-        RootOrigin::NoLongerStored,
+        AttemptOrigin::SentByCaller,
     ));
     assert_eq!(
         meta_of(&frame)["lineage"],
-        json!({"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": null})
+        json!({"rerun_epoch": null, "origin": {"kind": "sent_by_caller"},
+               "root_origin": {"kind": "sent_by_caller"}})
     );
 }
 
 #[test]
 fn the_lineage_of_each_origin_round_trips_through_the_run_frame_and_the_shared_run_frame() {
     for (origin, _wire) in origins_with_wire_forms() {
-        for root_origin in [
-            RootOrigin::Known(origin.clone()),
-            RootOrigin::NoLongerStored,
-        ] {
+        for root_origin in [origin.clone(), AttemptOrigin::SentByCaller] {
             let frame = run_frame(AttemptLineage::new(
                 epoch(i32::MAX.unsigned_abs()),
                 origin.clone(),
@@ -182,7 +180,7 @@ fn the_lineage_of_each_origin_round_trips_through_the_run_frame_and_the_shared_r
             lineage: AttemptLineage::new(
                 epoch(9),
                 AttemptOrigin::RerunOf { source: task(7) },
-                RootOrigin::Known(AttemptOrigin::SentByCaller),
+                AttemptOrigin::SentByCaller,
             ),
             work: SharedWork::ThreadTask {
                 timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),

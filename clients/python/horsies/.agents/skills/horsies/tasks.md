@@ -57,7 +57,7 @@ Rules of a definition:
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
   A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
-  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
   `error.code` tells the code of the instance. Give no field the name `code`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
@@ -142,7 +142,7 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
-  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 

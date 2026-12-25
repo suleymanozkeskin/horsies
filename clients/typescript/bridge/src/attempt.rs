@@ -4,8 +4,7 @@
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
     run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
-    EndPathLatch, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
-    TestRunPlace,
+    EndPathLatch, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::RunId;
@@ -134,7 +133,7 @@ impl CoreAttempt {
                     },
                     fencing_token: Some(fencing_token_number(facts.fencing_token())),
                     origin_json: Some(attempt_origin_json(facts.origin())),
-                    root_origin_json: Some(root_origin_json(facts.root_origin())),
+                    root_origin_json: Some(attempt_origin_json(facts.root_origin())),
                 }
             }
             None => meta_from_fence(&handle, task_name),
@@ -163,7 +162,7 @@ impl CoreAttempt {
             retention_class_id: Some(view.retention_class_id),
             fencing_token: Some(fencing_token_number(view.fencing_token())),
             origin_json: Some(attempt_origin_json(&view.origin)),
-            root_origin_json: Some(root_origin_json(&view.root_origin)),
+            root_origin_json: Some(attempt_origin_json(&view.root_origin)),
         };
         Self {
             handle,
@@ -375,13 +374,6 @@ fn attempt_origin_json(origin: &AttemptOrigin) -> String {
     val.to_string()
 }
 
-fn root_origin_json(origin: &RootOrigin) -> String {
-    match origin {
-        RootOrigin::Known(inner) => attempt_origin_json(inner),
-        RootOrigin::NoLongerStored => json!({ "kind": "NO_LONGER_STORED" }).to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,13 +408,5 @@ mod tests {
     fn an_attempt_with_no_stop_has_no_stop_request() {
         assert_eq!(stop_request_of(&RunStopRequest::NotRequested), None);
         assert_eq!(stop_request_of(&RunStopRequest::NotInARun), None);
-    }
-
-    #[test]
-    fn a_root_origin_that_is_no_longer_stored_is_not_fabricated_as_sent_by_caller() {
-        assert_eq!(
-            root_origin_json(&RootOrigin::NoLongerStored),
-            r#"{"kind":"NO_LONGER_STORED"}"#
-        );
     }
 }

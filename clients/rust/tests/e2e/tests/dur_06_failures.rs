@@ -285,7 +285,7 @@ async fn expressible_types(mode: Mode) {
             Err(failure) => panic!("{name}: {failure}"),
         }
         if name == "too_large" {
-            // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+            // No retry policy can name RESULT_TOO_LARGE: the step has one attempt.
             let starts = check_steps(&app, &run, &[name], mode).await;
             // guarantee: T04p
             assert_eq!(

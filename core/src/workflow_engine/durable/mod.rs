@@ -171,6 +171,7 @@ pub(crate) use database_step::{
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
+    StepStopCause,
 };
 pub use frontier::step_batch::{DurableTaskBatch, DurableTaskBatchItem};
 pub(crate) use frontier::{

@@ -110,9 +110,9 @@ def test_an_unhandled_command_applied_answer_is_a_defect_and_not_already_applied
         decode_command_applied_reply(True, b'', b'', lambda _meta, _values: ReadThingAnsApplied())
 
 
-def test_an_origin_with_no_stored_form_or_unknown_closed_fact_is_a_defect() -> None:
-    with pytest.raises(HorsiesDefect, match='NO_LONGER_STORED'):
-        decode_origin_dict({'kind': 'NO_LONGER_STORED'})
+def test_an_origin_with_an_unknown_kind_or_closed_fact_is_a_defect() -> None:
+    with pytest.raises(HorsiesDefect, match='UNKNOWN_KIND'):
+        decode_origin_dict({'kind': 'UNKNOWN_KIND'})
     run_id = uuid.uuid4()
     with pytest.raises(HorsiesDefect, match='WHAT'):
         decode_origin_dict({'kind': 'SENT_BY_RUN', 'run_id': str(run_id), 'run_kind': 'WHAT', 'step': None})

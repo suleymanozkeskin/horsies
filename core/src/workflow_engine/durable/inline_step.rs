@@ -102,7 +102,7 @@ use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
-    RootOrigin, TaskAttempt, TaskRunOrigin,
+    TaskAttempt, TaskRunOrigin,
 };
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -311,7 +311,7 @@ pub struct InlineStepRequest {
     pub trace_carrier: Option<String>,
     /// The root origin of the run's tree, which the step attempt's lineage
     /// carries.
-    pub root_origin: RootOrigin,
+    pub root_origin: AttemptOrigin,
     /// The step's end hooks, written with the step row at its first attempt.
     pub end_hooks: DeclaredEndHooks,
 }

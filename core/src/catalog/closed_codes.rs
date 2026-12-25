@@ -277,14 +277,15 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
-    /// never retried by a task retry policy. A passed deadline is no
+    /// Unreadable stored inputs and records, workflow-step pre-execution refusals and a
+    /// result over the stored value limit are never retried by a task retry policy. A passed deadline is no
     /// failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -3667,6 +3668,7 @@ mod tests {
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());

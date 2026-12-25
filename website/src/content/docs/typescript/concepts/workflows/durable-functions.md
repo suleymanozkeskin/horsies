@@ -466,8 +466,8 @@ The `cause` of `DatabaseStatementFailed` has one of three kinds:
 | `cause.kind` | Meaning |
 |--------------|---------|
 | `REFUSED_BY_DATABASE` | PostgreSQL refused the statement. `cause.sqlstate` is its SQLSTATE, for example `23505`. |
-| `CONNECTION_LOST` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
-| `REFUSED_BY_HORSIES` | horsies refused the statement or its answer. `cause.code` is `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED` or `NO_OPEN_STEP` (the body has ended). |
+| `CONNECTION_LOST` | The connection was lost. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
+| `REFUSED_BY_HORSIES` | horsies refused the statement or its answer. `cause.code` is `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `STEP_TIMEOUT_PASSED` (the `timeout` of the step passed before the statement; the attempt ends with `TASK_TIMEOUT`), `WAKE_UP_STOPPED` (the next wake-up runs the body again), `WORKFLOW_RUN_ENDING`, `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED` or `NO_OPEN_STEP` (the body has ended). |
 
 ## Members That Did Not Come First
 

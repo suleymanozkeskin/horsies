@@ -551,6 +551,13 @@ class StatementRefusalCode(StrEnum):
     TRANSACTION_ABORTED = "TRANSACTION_ABORTED"
     """An earlier statement of the transaction failed, or an earlier call in it was refused, so the transaction can only
     roll back. The statement did not run."""
+    STEP_TIMEOUT_PASSED = "STEP_TIMEOUT_PASSED"
+    """The `timeout` of the step passed before the statement. It did not run, and the attempt ends with `TASK_TIMEOUT`."""
+    WAKE_UP_STOPPED = "WAKE_UP_STOPPED"
+    """The wake-up that runs the step passed its time limit, or its worker stopped it. The statement did not run. The next
+    wake-up runs the body again, and this uses no attempt."""
+    WORKFLOW_RUN_ENDING = "WORKFLOW_RUN_ENDING"
+    """The run ends with its running steps (a cancel, a fail or its deadline). The statement did not run."""
     ANSWER_TOO_LARGE = "ANSWER_TOO_LARGE"
     """The statement ran and answered more than 10,000 rows."""
     COLUMN_TYPE_NOT_SUPPORTED = "COLUMN_TYPE_NOT_SUPPORTED"
@@ -571,7 +578,7 @@ class StatementRefusedByDatabase:
 
 @final
 class StatementConnectionLost:
-    """The connection of the step was lost, or the statement was not sent on it. Nothing of the transaction of the step
+    """The connection of the step was lost. Nothing of the transaction of the step
     commits, whatever the body does next. The step is not recorded and uses no attempt of its retry policy: the next
     wake-up runs its body again."""
     __match_args__ = ()

@@ -15,8 +15,7 @@ use std::sync::Arc;
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
     enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
-    EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
-    TestRunPlace,
+    EndPathRefused, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::operations::CallOrigin;
@@ -74,7 +73,7 @@ struct AttemptMeta {
     retention_class_id: Option<i16>,
     fencing_token: Option<i64>,
     origin: Option<AttemptOrigin>,
-    root_origin: Option<RootOrigin>,
+    root_origin: Option<AttemptOrigin>,
 }
 
 fn required_i32(value: u64, what: &str) -> i32 {
@@ -297,12 +296,7 @@ impl CoreAttempt {
     #[getter]
     fn root_origin<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         match &self.meta.root_origin {
-            Some(RootOrigin::Known(o)) => attempt_origin_to_py(py, o).map(Some),
-            Some(RootOrigin::NoLongerStored) => {
-                let d = PyDict::new(py);
-                d.set_item("kind", "NO_LONGER_STORED")?;
-                Ok(Some(d))
-            }
+            Some(o) => attempt_origin_to_py(py, o).map(Some),
             None => Ok(None),
         }
     }

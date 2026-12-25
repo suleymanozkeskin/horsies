@@ -293,8 +293,8 @@ impl DatabaseStepTask for RecordPayment {
 - When the run is told to stop while the body runs (a cancel or a fail that includes the running steps, or the deadline of the run), horsies cancels the statement that runs and rolls your writes back. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded.
 - A failed statement gives `DatabaseStatementFailed`. Its `cause` is one of three:
   - `RefusedByDatabase { sqlstate }`: PostgreSQL refused the statement. Nothing of the transaction can commit. Return an error: an `Ok` after it ends the step with `STEP_TRANSACTION_ABORTED`.
-  - `ConnectionLost`: the connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next, and the next wake-up runs the body again.
-  - `RefusedByHorsies { code }`: horsies refused the statement or its answer. The code is `TransactionControl`, `TransactionAborted` (an earlier statement or call failed), `AnswerTooLarge` or `ColumnTypeNotSupported`.
+  - `ConnectionLost`: the connection was lost. Nothing of the step commits, whatever the body does next, and the next wake-up runs the body again.
+  - `RefusedByHorsies { code }`: horsies refused the statement or its answer. The code is `TransactionControl`, `TransactionAborted` (an earlier statement or call failed), `StepTimeoutPassed` (the timeout of the step passed before the statement; the attempt ends with `TASK_TIMEOUT`), `WakeUpStopped` (the next wake-up runs the body again), `WorkflowRunEnding`, `AnswerTooLarge` or `ColumnTypeNotSupported`.
 - A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
 - `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only.
 - The tables are in the horsies database, and the database role of the worker has the rights to write them.

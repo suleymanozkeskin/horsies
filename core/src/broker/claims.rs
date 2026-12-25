@@ -1362,28 +1362,9 @@ pub(crate) async fn read_task_run_inputs(
         .collect();
     let class_meta = load_retention_classes_on(&mut conn, log, &distinct_classes, deadline).await?;
     let mut outcome = TaskRunInputReadOutcome::default();
-    let mut open_roots = HashMap::new();
     for (leaf, group) in input_keys_by_leaf(keys, &class_meta)? {
-        read_task_run_inputs_of_leaf(
-            &mut conn,
-            log,
-            &leaf,
-            &group,
-            deadline,
-            &mut outcome,
-            &mut open_roots,
-        )
-        .await?;
+        read_task_run_inputs_of_leaf(&mut conn, log, &leaf, &group, deadline, &mut outcome).await?;
     }
-    lineage::resolve_roots(
-        &mut conn,
-        log,
-        &class_meta,
-        open_roots,
-        &mut outcome,
-        deadline,
-    )
-    .await?;
     Ok(outcome)
 }
 
@@ -1539,8 +1520,8 @@ async fn run_input_read(
 
 /// Reads the inputs of the claimed attempts `group` of one `leaf` into
 /// `outcome`: each found row, each task run with no row, or each task run
-/// of a missing leaf. One statement; the roots of the owning workflow runs
-/// come in it. A statement that fails for a missing leaf is read again with
+/// of a missing leaf. One statement, and one for each distinct root run that
+/// owns none of the task runs itself. A statement that fails for a missing leaf is read again with
 /// no owner join, to tell the leaf of the task runs from the leaf of the
 /// owners: a missing leaf of the task runs is reported in
 /// [`TaskRunInputReadOutcome::missing_leaves`], a missing leaf of the owners
@@ -1552,7 +1533,6 @@ async fn read_task_run_inputs_of_leaf(
     group: &[TaskRunInputKey],
     deadline: WorkDeadline,
     outcome: &mut TaskRunInputReadOutcome,
-    open_roots: &mut HashMap<Uuid, lineage::PendingRoot>,
 ) -> Result<(), BrokerError> {
     let ids: Vec<Uuid> = group.iter().map(|key| key.task_run_id).collect();
     let attempts: Vec<i16> = group.iter().map(|key| key.attempt).collect();
@@ -1574,11 +1554,16 @@ async fn read_task_run_inputs_of_leaf(
         }
         Err(failure) => return Err(BrokerError::from(failure)),
     };
+    let reads = rows
+        .iter()
+        .map(read_lineage_of_row)
+        .collect::<Result<Vec<_>, BrokerError>>()?;
+    let owners = (leaf.workflow_runs.as_str(), leaf.retention_class_id);
+    let lineages = lineage::resolve_roots(conn, log, owners, reads, deadline).await?;
     let mut seen = BTreeSet::new();
-    for row in &rows {
-        let (parsed, open_root) = decode_task_run_input_row(row)?;
+    for (row, lineage) in rows.iter().zip(lineages) {
+        let parsed = decode_task_run_input_row(row, lineage)?;
         let _first_read = seen.insert(parsed.task_run_id);
-        let _open = open_roots.insert(parsed.task_run_id, open_root);
         let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
     }
     outcome
@@ -1619,33 +1604,54 @@ fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], lea
     }
 }
 
-/// One row of the pre-begin read. Pure.
+/// The root of the workflow run that owns the task run of `row`; `None`: no
+/// workflow run owns it. Pure.
+///
+/// Errors: a column that does not decode; an owner with no root in its row.
+fn owner_root_of_row(row: &crate::db::Row) -> Result<Option<Uuid>, BrokerError> {
+    let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
+    let owner: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
+    let root: Option<Uuid> = decode_unnamed_col(row, "owner_root")?;
+    match (owner, root) {
+        (Some(_), Some(root)) => Ok(Some(root)),
+        (Some(owner), None) => Err(ContractBreach::fact_missing(
+            format!("task run {task_run_id}"),
+            format!("root in the row of its workflow run {owner}"),
+        )
+        .into()),
+        (None, _) => Ok(None),
+    }
+}
+
+/// The lineage facts of one row of the pre-begin read. Pure.
+///
+/// Errors: a column that does not decode; a row that breaks its contract
+/// ([`BrokerError::ReadContract`]).
+fn read_lineage_of_row(row: &crate::db::Row) -> Result<lineage::ReadLineage, BrokerError> {
+    let schedule_name: Option<String> = decode_unnamed_col(row, "schedule_name")?;
+    lineage::read_lineage(
+        row,
+        decode_unnamed_col(row, "id")?,
+        decode_unnamed_col(row, "workflow_run_id")?,
+        decode_unnamed_col(row, "step_seq")?,
+        schedule_name.as_deref(),
+        owner_root_of_row(row)?,
+    )
+}
+
+/// One row of the pre-begin read, with its `lineage`. Pure.
 ///
 /// Errors: a column that does not decode; a row or probed superseded attempt
 /// rows that break their contract ([`BrokerError::ReadContract`]).
 fn decode_task_run_input_row(
     row: &crate::db::Row,
-) -> Result<(TaskRunInputRow, lineage::PendingRoot), BrokerError> {
+    lineage: AttemptLineage,
+) -> Result<TaskRunInputRow, BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
-    let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
     let rerun_root_task_run_id: Option<Uuid> = decode_unnamed_col(row, "rerun_root_task_run_id")?;
-    let owner_root_read: Option<Uuid> = decode_unnamed_col(row, "owner_root")?;
-    let owner_root = match (workflow_run_id, owner_root_read) {
-        (Some(_), Some(root)) => Some(root),
-        (Some(owner), None) => {
-            return Err(ContractBreach::fact_missing(
-                format!("task run {task_run_id}"),
-                format!("root in the row of its workflow run {owner}"),
-            )
-            .into());
-        }
-        (None, _) => None,
-    };
     let attempt: i16 = decode_unnamed_col(row, "attempt")?;
     let replaced_attempts: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_attempts")?;
     let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
-    let step_seq: Option<i32> = decode_unnamed_col(row, "step_seq")?;
-    let schedule_name: Option<String> = decode_unnamed_col(row, "schedule_name")?;
     let options_id: i32 = decode_unnamed_col(row, "options_id")?;
     let options_encoded: Option<Vec<u8>> = decode_unnamed_col(row, "options_encoded")?;
     let options_encoded = options_encoded.ok_or_else(|| {
@@ -1654,15 +1660,7 @@ fn decode_task_run_input_row(
             "horsies_task_options",
         )
     })?;
-    let read = lineage::read_lineage(
-        row,
-        task_run_id,
-        workflow_run_id,
-        step_seq,
-        schedule_name.as_deref(),
-        owner_root,
-    )?;
-    let decoded = TaskRunInputRow {
+    Ok(TaskRunInputRow {
         task_run_id,
         replaced_attempt: ReplacedAttempt::of_probe(
             task_run_id,
@@ -1679,15 +1677,14 @@ fn decode_task_run_input_row(
         trace_id: decode_unnamed_col(row, "trace_id")?,
         trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
         rerun_root_task_run_id,
-        lineage: read.lineage,
-        step_seq,
+        lineage,
+        step_seq: decode_unnamed_col(row, "step_seq")?,
         invocation: decode_unnamed_col(row, "invocation")?,
-        workflow_run_id,
-        tree_root: value_tree_root(owner_root, rerun_root_task_run_id, task_run_id),
+        workflow_run_id: decode_unnamed_col(row, "workflow_run_id")?,
+        tree_root: value_tree_root(owner_root_of_row(row)?, rerun_root_task_run_id, task_run_id),
         key: RunKey::of_stored(decode_unnamed_col(row, "key_digest")?),
-        schedule_name,
-    };
-    Ok((decoded, read.pending))
+        schedule_name: decode_unnamed_col(row, "schedule_name")?,
+    })
 }
 
 fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>
