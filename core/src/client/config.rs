@@ -30,7 +30,7 @@ use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizin
 use crate::manifest::{DatabaseUrl, PoolRecycle, WholeMicroseconds};
 use crate::process_exit::ProcessExit;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::WorkerManifest;
+use crate::worker_manifest::{MetricsEndpoint, WorkerManifest};
 
 /// The most bytes of the OTLP trace endpoint of the telemetry settings.
 pub const OTLP_ENDPOINT_MAXIMUM_BYTES: usize = 2_048;
@@ -68,15 +68,6 @@ pub(crate) enum CheckedWorker {
 pub enum LogFormat {
     Text,
     Json,
-}
-
-/// The port of the Prometheus metrics endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MetricsPort {
-    /// No endpoint.
-    Off,
-    /// The endpoint listens on localhost at this port.
-    Port(std::num::NonZeroU16),
 }
 
 /// Why a text is not an OTLP trace endpoint.
@@ -149,7 +140,7 @@ pub enum OtlpEndpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetrySettings {
     pub logs: LogFormat,
-    pub metrics: MetricsPort,
+    pub metrics: MetricsEndpoint,
     pub otlp_trace: OtlpEndpoint,
 }
 

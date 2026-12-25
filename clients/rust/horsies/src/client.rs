@@ -549,11 +549,35 @@ pub enum LogFormat {
     Json,
 }
 
+/// Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`): a TCP port, 1
+/// to 65535, and the host that it listens on. The host is `localhost` when none is given: only the same machine or
+/// container reaches it. `0.0.0.0` listens on every IPv4 address, for a Prometheus or a Kubernetes probe that comes
+/// from outside. The endpoint has no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsEndpoint {
+    pub(crate) port: u16,
+    pub(crate) host: String,
+}
+
+impl MetricsEndpoint {
+    pub fn new(port: u16) -> MetricsEndpoint {
+        MetricsEndpoint {
+            port,
+            host: "localhost".to_owned(),
+        }
+    }
+    /// A host name or an IP address, 1 to 253 bytes; an IPv6 address without brackets.
+    pub fn host(mut self, host: impl Into<String>) -> MetricsEndpoint {
+        self.host = host.into();
+        self
+    }
+}
+
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
     pub(crate) logs: LogFormat,
-    pub(crate) metrics_port: Option<u16>,
+    pub(crate) metrics: Option<MetricsEndpoint>,
     pub(crate) otlp_trace_endpoint: Option<String>,
 }
 
@@ -561,7 +585,7 @@ impl Telemetry {
     pub fn new() -> Telemetry {
         Telemetry {
             logs: LogFormat::Text,
-            metrics_port: None,
+            metrics: None,
             otlp_trace_endpoint: None,
         }
     }
@@ -569,8 +593,9 @@ impl Telemetry {
         self.logs = format;
         self
     }
-    pub fn metrics_port(mut self, port: u16) -> Telemetry {
-        self.metrics_port = Some(port);
+    /// The worker serves its metrics and its health probes at `endpoint`.
+    pub fn metrics(mut self, endpoint: MetricsEndpoint) -> Telemetry {
+        self.metrics = Some(endpoint);
         self
     }
     pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry {

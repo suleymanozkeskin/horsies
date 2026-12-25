@@ -319,6 +319,7 @@ import type {
   InvalidConfig,
   KeyedRun,
   LogFormat,
+  MetricsEndpoint,
   Ok,
   Once,
   Origin,
@@ -478,11 +479,11 @@ const CONFIG_COUNTS: ReadonlySet<string> = new Set([
 
 /** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
  * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
- * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port. Pure. */
+ * set", so such a value must not reach it. `metricsEndpointProblems` judges the metrics port. Pure. */
 function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
   const field = path.slice(path.lastIndexOf(".") + 1);
   const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
-  const isJudgedElsewhere = field === "metricsPort";
+  const isJudgedElsewhere = path === "telemetry.metrics.port";
 
   if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
     return undefined;
@@ -659,9 +660,13 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   return found;
 }
 
-/** The bound of `telemetry.metricsPort`: the TCP ports. */
+/** The bounds of `telemetry.metrics`: the TCP ports, and the longest DNS name (RFC 1035) as the core bounds the host. */
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
+const METRICS_HOST_MAXIMUM_BYTES = 253;
+
+/** The host of a metrics endpoint that names none: only the same machine or container reaches it. */
+const DEFAULT_METRICS_HOST = "localhost";
 
 /** The bounds of an OTLP trace endpoint, an app database outbox schema and a relay poll interval that the client
  * checks before it hands the value to the native bridge. */
@@ -669,25 +674,46 @@ const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
 const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
 const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
 
-/** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
-function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  if (metricsPort === undefined) {
-    return undefined;
+/** The problems of a metrics endpoint: a port outside the TCP ports, and a host that is empty or too long. Empty when it
+ * has none. Pure. */
+function metricsEndpointProblems(metrics: MetricsEndpoint | undefined): readonly ConfigProblem[] {
+  if (metrics === undefined) {
+    return [];
   }
 
-  if (Number.isInteger(metricsPort) && metricsPort >= METRICS_PORT_MINIMUM && metricsPort <= METRICS_PORT_MAXIMUM) {
-    return undefined;
-  }
+  const found: ConfigProblem[] = [];
+  const { port, host } = metrics;
 
-  return [
-    {
+  if (!Number.isInteger(port) || port < METRICS_PORT_MINIMUM || port > METRICS_PORT_MAXIMUM) {
+    found.push({
       severity: "PROBLEM",
       location: { cause: "NOT_CAPTURED" },
       code: "VALUE_OUT_OF_BOUND",
-      subject: checkSubject("telemetry.metricsPort"),
-      detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
-    },
-  ];
+      subject: checkSubject("telemetry.metrics.port"),
+      detail: `telemetry.metrics.port ${String(port)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
+    });
+  }
+
+  if (typeof host === "string") {
+    const bytes = Buffer.byteLength(host, "utf8");
+
+    if (bytes === 0 || bytes > METRICS_HOST_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("telemetry.metrics.host"),
+        detail: `telemetry.metrics.host is ${String(bytes)} bytes; it is 1 to ${String(METRICS_HOST_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  return found;
+}
+
+/** The metrics endpoint as the bridge reads it, or `null` when the worker serves none. Pure. */
+function metricsDtoOf(metrics: MetricsEndpoint | undefined): { readonly port: number; readonly host: string } | null {
+  return metrics === undefined ? null : { port: metrics.port, host: metrics.host ?? DEFAULT_METRICS_HOST };
 }
 
 /** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
@@ -1202,7 +1228,7 @@ export async function runTaskBodyAttempt(options: {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
-  const attempt = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
+  const { attempt, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
@@ -1212,7 +1238,7 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value)));
+    const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value))).finally(bodyEnded);
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -2992,7 +3018,7 @@ export function serializeAppConfigForBridge(
 
   const telemetryDto = {
     logs: config.telemetry?.logs ?? "TEXT",
-    metrics_port: config.telemetry?.metricsPort ?? null,
+    metrics: metricsDtoOf(config.telemetry?.metrics),
     otlp_trace: config.telemetry?.otlpTraceEndpoint ?? null,
   };
 
@@ -5189,7 +5215,7 @@ function problemsBeforeCreate(
   const unreadableDefinitions = problemsBeforeCore(definitions);
 
   const ofConfig = [
-    ...(metricsPortProblems(config.telemetry?.metricsPort) ?? []),
+    ...metricsEndpointProblems(config.telemetry?.metrics),
     // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
     ...configProblemsBeforeCore({ ...config, valueCodec: undefined }),
     ...(bridgeConfigProblems(config) ?? []),

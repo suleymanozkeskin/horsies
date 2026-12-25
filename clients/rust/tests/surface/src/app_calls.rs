@@ -13,11 +13,11 @@ use horsies::{
     DatabaseStepTask, Decoded, DeployCode, DrainError, DurableFunction, EndHooks, FeedError,
     FeedRead, FeedReadError, FeedStart, Fire, FireRefusalCode, Graph, IncidentSuspects,
     InfrastructureRefusal, InvalidConfig, IsolatedProcesses, KeyedSendError, KeyedTaskRerunError,
-    KeyedWorkflowRerunError, LimitKey, LimitRole, LiveCheck, LogFormat, NodeOutcome, Once,
-    OperatorCommandError, OutputPosition, OutputRead, OutputWaitError, PageRequest, QuarantineId,
-    QuarantineReason, ReadRefusal, Refusal, RefusalCode, RelayWake, RepeatRefusal,
-    ReplayCouldNotTestReason, ReplyWaitError, ReplyWaitRefusal, Retention, RetryCondition,
-    RunEndKind, RunFilter, RunningSteps, ScheduleChangeError, ScheduleCreateError,
+    KeyedWorkflowRerunError, LimitKey, LimitRole, LiveCheck, LogFormat, MetricsEndpoint,
+    NodeOutcome, Once, OperatorCommandError, OutputPosition, OutputRead, OutputWaitError,
+    PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal, RefusalCode, RelayWake,
+    RepeatRefusal, ReplayCouldNotTestReason, ReplyWaitError, ReplyWaitRefusal, Retention,
+    RetryCondition, RunEndKind, RunFilter, RunningSteps, ScheduleChangeError, ScheduleCreateError,
     ScheduleFireError, SchedulePattern, SchedulePauseError, ScheduleReadError, Scheduler,
     SendError, ServiceRefusal, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
     SignalError, SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
@@ -110,7 +110,7 @@ pub fn config(url: &str) -> Config {
         .pooler_session_url(url);
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics_port(9_100)
+        .metrics(MetricsEndpoint::new(9_100))
         .otlp_trace_endpoint("http://otel:4317");
     let _defaults = (
         Cluster::default(),
