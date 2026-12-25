@@ -511,7 +511,8 @@ impl TestRuntime {
     /// covers (a call in the caller's transaction, a call of an attempt)
     /// answers its lost reply form: `OutcomeUnknown` for a call that a
     /// repeat repairs, `OutcomeUnknownCallAgain` for a call that is safe to
-    /// call again, the answer of a lost read for a read, and
+    /// call again, `OutcomeUnknownReadsTheState` for a command, a schedule
+    /// create and a schedule fire, the answer of a lost read for a read, and
     /// `CallerTransactionFailed` for a call in the caller's transaction.
     ///
     /// A defect, not a refusal: `LostReplyNotArmable` for the calls `PARSE`,

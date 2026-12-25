@@ -78,9 +78,9 @@ The scheduler is a loop in a worker process. A fire is one transaction that writ
 
 ## Caller Transactions and the Outbox
 
-A send or a signal can join the transaction of the caller.
+A send, a start or a signal can join the transaction of the caller.
 
-- An unkeyed send, an unkeyed send batch and an unkeyed rerun on the horsies database (`tx.now`) are written in the caller's transaction. The run exists exactly when the caller's own writes commit.
+- A new run with no key on the horsies database (`tx.now`: a send, a start, a batch of each, a rerun) is written in the caller's transaction. The run exists exactly when the caller's own writes commit. A worker takes it after the commit.
 - Every other call is held (`tx.after_commit`). On the horsies database, the command is held in `horsies_caller_commands`, in the caller's transaction.
 - When the caller's database is another database (`AppDatabase`), every call is written to an outbox table in that database, in the caller's transaction.
 

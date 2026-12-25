@@ -46,7 +46,6 @@ import {
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 import { fromWireJsonValue, h } from "../../horsies/src/engine/schema.ts";
 import { serializeWaitTarget } from "../../horsies/src/engine/serialize.ts";
-import { decodeRepeatCommandApplied } from "../../horsies/src/engine/subsurfaces.ts";
 import { problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import {
   convertTaskRunNotice,
@@ -176,13 +175,6 @@ describe("an answer of the native bridge with a missing fact is a defect", () =>
     const columns = [{ name: "amount", valueType: "INT8" }];
 
     assert.match(defectOf(() => convertDriverResultToNative([[1.9]], "AT_MOST", columns)).message, /non-integer/);
-  });
-
-  it("a repaired command answer without its answer member is a defect", () => {
-    assert.match(
-      defectOf(() => decodeRepeatCommandApplied({ call: "cancel_task_run" } as never)).message,
-      /no answer member/,
-    );
   });
 });
 
