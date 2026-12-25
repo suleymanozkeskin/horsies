@@ -275,7 +275,7 @@ impl DurableFunction for CallsWithAMap {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .publish(STOCK)
-            .waits_on(Shelf::definition())
+            .other_target(Shelf::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: MapCall) -> Result<String, RunStop<NoError>> {

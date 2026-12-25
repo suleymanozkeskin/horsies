@@ -294,7 +294,7 @@ macro_rules! async_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, RunDeadline::NoDeadline)
-                        .waits_on(WatchTask::definition())
+                        .other_target(WatchTask::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {

@@ -55,7 +55,7 @@ impl DurableFunction for Watcher {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Sleeper::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Sleeper::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
@@ -138,7 +138,7 @@ impl DurableFunction for StageWatcher {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Publisher::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Publisher::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");

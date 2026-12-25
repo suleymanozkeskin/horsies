@@ -99,7 +99,7 @@ impl DurableFunction for SenderById {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, DAY)
             .retention(Retention::days(7))
-            .waits_on(Target::definition())
+            .other_target(Target::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {

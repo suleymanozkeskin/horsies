@@ -539,7 +539,7 @@ export function program(): Program {
   const missingSendFlow = defineDurableFunction({
     name: "surface_codes_missing_send",
     ...durable,
-    waitsOn: [echo],
+    otherTargets: [echo],
   });
 
   const missingSendFlowBody = implement(missingSendFlow, async (ctx, value) => {
@@ -551,7 +551,7 @@ export function program(): Program {
   const missingHookFlow = defineDurableFunction({
     name: "surface_codes_missing_hook",
     ...durable,
-    waitsOn: [echo],
+    otherTargets: [echo],
   });
 
   const missingHookFlowBody = implement(missingHookFlow, async (ctx, value) => {
@@ -578,7 +578,7 @@ export function program(): Program {
   const missingSegmentFlow = defineDurableFunction({
     name: "surface_codes_segment_flow",
     ...durable,
-    waitsOn: [echo],
+    otherTargets: [echo],
   });
 
   const missingSegmentFlowBody = implement(missingSegmentFlow, async (ctx, value) => {
@@ -595,7 +595,7 @@ export function program(): Program {
     name: "surface_codes_cancel_task_by_run",
     ...durable,
     signals: [Go],
-    waitsOn: [drainTask],
+    otherTargets: [drainTask],
   });
 
   const cancelTaskByRunFlowBody = implement(cancelTaskByRunFlow, async (ctx, value) => {

@@ -49,7 +49,7 @@ function definitionsOf(name: string, bodyKind: "drops" | "returns") {
     execution: "SHARED_ASYNC",
     deadline: Duration.minutes(5),
     retention: Retention.days(1),
-    waitsOn: [step],
+    otherTargets: [step],
   });
 
   const noopBody = implement(noop, async () => ok(null));

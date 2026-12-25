@@ -158,6 +158,7 @@ describe("a whole-value node with a keyed run limit", () => {
       retry: Retry.none(),
       retention: Retention.days(7),
     });
+
     const keyedTask = defineTask({
       name: "keyed_whole_value",
       input: h.object({ tenant: h.string() }),
