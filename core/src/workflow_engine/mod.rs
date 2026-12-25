@@ -7,6 +7,7 @@ pub mod change_waiters;
 pub(crate) mod child_cascade;
 pub(crate) mod child_failure;
 pub mod durable;
+pub(crate) mod ended_members;
 pub mod engine;
 pub(crate) mod engine_clock;
 pub(crate) mod engine_failure;

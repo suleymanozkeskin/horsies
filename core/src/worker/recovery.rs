@@ -1846,7 +1846,7 @@ mod dead_worker_releaser_tests {
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,

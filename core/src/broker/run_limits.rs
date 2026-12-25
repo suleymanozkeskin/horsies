@@ -26,7 +26,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
-use crate::broker::registries::RunLimitWhenFull;
+use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -419,6 +419,7 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
          CASE WHEN l.place_reuse_after IS NULL THEN NULL \
               ELSE round(extract(epoch FROM l.place_reuse_after) * 1000000)::bigint \
          END AS place_reuse_after_micros, \
+         l.place_reuse_from, \
          coalesce(sum(k.holders), 0)::bigint AS total_holders, \
          coalesce(sum(k.waiters), 0)::bigint AS total_waiters, \
          count(k.key_digest)::bigint AS active_keys \
@@ -426,7 +427,7 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
      LEFT JOIN horsies.horsies_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
      WHERE l.name = $1 \
      GROUP BY l.run_limit_id, l.name, l.max_open, l.initial_max_open, l.when_full, \
-              l.place_reuse_after",
+              l.place_reuse_after, l.place_reuse_from",
     &[ParameterType::Text],
 );
 
@@ -540,7 +541,8 @@ pub struct RunLimitFacts {
     /// The `max_open` that the first registration of the limit wrote.
     pub initial_max_open: i32,
     pub when_full: RunLimitWhenFull,
-    pub place_reuse_after: Option<Duration>,
+    /// `None`: a place is free again at its holder's end.
+    pub place_reuse: Option<PlaceReuse>,
     pub total_holders: i64,
     pub total_waiters: i64,
     pub active_keys: i64,
@@ -1606,16 +1608,8 @@ pub async fn read_run_limit_facts(
         }
     };
     let reuse_micros: Option<i64> = column(row, &READ_RUN_LIMIT_FACTS, "place_reuse_after_micros")?;
-    let place_reuse_after = match reuse_micros {
-        None => None,
-        Some(us) if us > 0 => Some(Duration::from_micros(us as u64)),
-        Some(other) => {
-            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: READ_RUN_LIMIT_FACTS.name(),
-                reason: format!("non-positive place_reuse_after_micros {other}"),
-            }));
-        }
-    };
+    let reuse_from: Option<i16> = column(row, &READ_RUN_LIMIT_FACTS, "place_reuse_from")?;
+    let place_reuse = stored_place_reuse(&READ_RUN_LIMIT_FACTS, reuse_micros, reuse_from)?;
     let total_holders: i64 = column(row, &READ_RUN_LIMIT_FACTS, "total_holders")?;
     let total_waiters: i64 = column(row, &READ_RUN_LIMIT_FACTS, "total_waiters")?;
     let active_keys: i64 = column(row, &READ_RUN_LIMIT_FACTS, "active_keys")?;
@@ -1626,11 +1620,41 @@ pub async fn read_run_limit_facts(
         max_open,
         initial_max_open,
         when_full,
-        place_reuse_after,
+        place_reuse,
         total_holders,
         total_waiters,
         active_keys,
     }))
+}
+
+/// The reuse delay that a row of `horsies_run_limits` holds: its length in
+/// microseconds and the code of the point from which it counts. Pure.
+///
+/// Errors: [`BrokerError::RowDecode`] for a length that is not above 0, an
+/// unknown code, or one of the two with no other.
+pub(crate) fn stored_place_reuse(
+    statement: &TypedStatement,
+    micros: Option<i64>,
+    counts_from: Option<i16>,
+) -> Result<Option<PlaceReuse>, BrokerError> {
+    if micros.is_none() && counts_from.is_none() {
+        return Ok(None);
+    }
+    let length = micros
+        .and_then(|micros| u64::try_from(micros).ok())
+        .filter(|micros| *micros > 0);
+    match (length, counts_from.and_then(PlaceReuseStart::of_stored)) {
+        (Some(length), Some(counts_from)) => Ok(Some(PlaceReuse {
+            delay: Duration::from_micros(length),
+            counts_from,
+        })),
+        (Some(_) | None, Some(_) | None) => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!(
+                "a reuse delay of {micros:?} microseconds with the start code {counts_from:?}"
+            ),
+        })),
+    }
 }
 
 static LOCK_RUN_AND_HOOK_LIMIT_KEYS: TypedStatement = TypedStatement::new(
@@ -1769,7 +1793,7 @@ mod tests {
             .expect("wait_whole facts");
         assert_eq!(facts.max_open, 2);
         assert_eq!(facts.when_full, RunLimitWhenFull::Wait);
-        assert_eq!(facts.place_reuse_after, None);
+        assert_eq!(facts.place_reuse, None);
         assert_eq!(facts.total_holders, 2);
         assert_eq!(facts.total_waiters, 2);
         assert_eq!(facts.active_keys, 1);
@@ -2074,6 +2098,73 @@ mod tests {
         )
         .await
         .is_ok());
+    }
+
+    /// Sends one run of `wait_reuse` now, and gives its id and its place in the
+    /// limit.
+    async fn send_to_wait_reuse(fx: &TaskSendFixture) -> (Uuid, SendLimitDisposition) {
+        let mut item = TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"g".to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_reuse"));
+        item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
+        let (log, drain) = (StatementLog::Off, NoticeDrain::LeaveInOutbox);
+        let answer = send_task(&fx.core, log, drain, &prepared, SendMode::Fresh)
+            .await
+            .expect("the send");
+        match answer.item {
+            SendItemOutcome::Sent {
+                task_run_id, limit, ..
+            } => (task_run_id, limit),
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+
+    /// When the held place of `run` may be used.
+    async fn place_taken_from(fx: &TaskSendFixture, run: Uuid) -> DateTime<Utc> {
+        sql::query_scalar(
+            "SELECT taken_from FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
+        )
+        .bind(run)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("the place of the run")
+    }
+
+    /// A delay that counts from the end of the holder is a gap: the next run gets
+    /// the place the whole delay after the end, also when the run before it was
+    /// longer than the delay. A holder that ends before it may use its place
+    /// moves no time: the place stays free from the time it had.
+    #[tokio::test]
+    async fn a_reuse_delay_from_the_end_is_a_gap_after_the_end_of_each_holder() {
+        let fx = TaskSendFixture::new().await;
+        sql::query(
+            "UPDATE horsies.horsies_run_limits SET place_reuse_from = 2 WHERE name = 'wait_reuse'",
+        )
+        .execute(&fx.pool)
+        .await
+        .expect("the delay counts from the end");
+        let delay = ChronoDuration::seconds(60);
+
+        let (first, _) = send_to_wait_reuse(&fx).await;
+        let (waiting, disposition) = send_to_wait_reuse(&fx).await;
+        assert!(matches!(
+            disposition,
+            SendLimitDisposition::WaitingForPlace { .. }
+        ));
+        fx.advance_clock(Duration::from_secs(90)).await;
+        let before_end = fx.db_now().await;
+        fx.end_task_run_completed(first, fx.period_14d_class).await;
+        let after_end = fx.db_now().await;
+        let free_from = place_taken_from(&fx, waiting).await;
+        assert!(
+            (before_end + delay..=after_end + delay).contains(&free_from),
+            "the run ended between {before_end} and {after_end}; the next may run from {free_from}"
+        );
+
+        fx.end_task_run_completed(waiting, fx.period_14d_class)
+            .await;
+        let (third, _) = send_to_wait_reuse(&fx).await;
+        assert_eq!(place_taken_from(&fx, third).await, free_from);
     }
 
     /// The statements of one direct send on a key with `due` delayed runs that

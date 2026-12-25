@@ -16,18 +16,19 @@ use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
+    DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
+    DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
+    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
+    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
+    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
-    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
-    WorkflowForm,
+    ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
+    RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use serde::Deserialize;
 
@@ -149,7 +150,8 @@ pub struct DeclaredDefinitionsDto {
     #[serde(default)]
     pub workflow_published_value_sites: Option<Vec<Option<Vec<Option<SiteDto>>>>>,
     pub workflow_versions: Vec<WorkflowVersionDto>,
-    pub code_schedules: Vec<CodeScheduleDto>,
+    /// `null`: the definitions have no schedule set.
+    pub schedule_set: Option<ScheduleSetDto>,
     pub cluster_settings: ClusterSettingsDto,
     #[serde(default)]
     pub site: Option<SiteDto>,
@@ -199,10 +201,17 @@ pub struct RetentionClassDto {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PlaceReuseDto {
+    pub delay_us: WideNumber,
+    pub counts_from: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunLimitDto {
     pub name: String,
     pub initial_max_open: WideNumber,
-    pub place_reuse_after_us: Option<WideNumber>,
+    pub place_reuse: Option<PlaceReuseDto>,
     pub when_full: String,
     pub key_field: Option<String>,
     pub scope: String,
@@ -399,6 +408,15 @@ pub enum ScheduleTargetDto {
         version: WideNumber,
         retention: RetentionDto,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleSetDto {
+    pub name: String,
+    pub schedules: Vec<CodeScheduleDto>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -600,11 +618,7 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
         .into_iter()
         .map(convert_workflow_version)
         .collect::<Result<Vec<_>, _>>()?;
-    let code_schedules = dto
-        .code_schedules
-        .into_iter()
-        .map(convert_code_schedule)
-        .collect::<Result<Vec<_>, _>>()?;
+    let code_schedules = convert_schedule_set(dto.schedule_set)?;
     let error_code_sites = convert_sites(dto.error_code_sites, dto.error_codes.len())?;
     Ok(DeclaredDefinitions {
         queues: dto
@@ -689,11 +703,23 @@ fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
     Ok(DeclaredRunLimit {
         name: dto.name,
         initial_max_open: dto.initial_max_open.declared(),
-        place_reuse_after_micros: dto.place_reuse_after_us.map(WideNumber::declared),
+        place_reuse: dto.place_reuse.map(convert_place_reuse).transpose()?,
         when_full,
         key_field: dto.key_field,
         scope,
         site: convert_site(dto.site)?,
+    })
+}
+
+fn convert_place_reuse(dto: PlaceReuseDto) -> Result<DeclaredPlaceReuse, String> {
+    let counts_from = match dto.counts_from.as_str() {
+        "TAKE" => PlaceReuseStart::Take,
+        "HOLDER_END" => PlaceReuseStart::HolderEnd,
+        other => return Err(format!("unknown place reuse start {other:?}")),
+    };
+    Ok(DeclaredPlaceReuse {
+        delay_micros: dto.delay_us.declared(),
+        counts_from,
     })
 }
 
@@ -972,6 +998,21 @@ fn convert_hook_target(dto: HookTargetDto) -> DeclaredHookTarget {
     }
 }
 
+fn convert_schedule_set(dto: Option<ScheduleSetDto>) -> Result<DeclaredCodeSchedules, String> {
+    let Some(set) = dto else {
+        return Ok(DeclaredCodeSchedules::NoSet);
+    };
+    Ok(DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: set.name,
+        schedules: set
+            .schedules
+            .into_iter()
+            .map(convert_code_schedule)
+            .collect::<Result<Vec<_>, _>>()?,
+        site: convert_site(set.site)?,
+    }))
+}
+
 fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, String> {
     let target = match dto.target {
         ScheduleTargetDto::Task {
@@ -1160,7 +1201,7 @@ mod tests {
                 "queues": [{queues}], "retention_classes": [],
                 "default_retention": {{"kind": "PERIOD", "days": 7}}, "error_codes": [],
                 "run_limits": [], "tasks": [{tasks}], "workflows": [],
-                "workflow_versions": [], "code_schedules": [],
+                "workflow_versions": [], "schedule_set": null,
                 "cluster_settings": {CLUSTER_SETTINGS}
             }},
             "host_problems": [{host_problems}]
@@ -1247,7 +1288,7 @@ mod tests {
             "definitions": {"queues": [], "retention_classes": [],
                 "default_retention": {"kind": "PERIOD", "days": 7}, "error_codes": [],
                 "run_limits": [], "tasks": [], "workflows": [], "workflow_versions": [],
-                "code_schedules": [], "cluster_settings": CLUSTER},
+                "schedule_set": null, "cluster_settings": CLUSTER},
             "task_checks": []
         }"#
         .replace("CLUSTER", CLUSTER_SETTINGS);

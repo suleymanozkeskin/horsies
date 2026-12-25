@@ -40,7 +40,7 @@ async def test_a_statement_that_the_driver_of_the_caller_gives_up_on_answers_a_f
     created = await horsies.TestRuntime.create(_DEFINITIONS, url=db_url)
     assert isinstance(created, horsies.Ok), created
     async with created.value as runtime:
-        sent = await runtime.app.transaction(_DriverThatGivesUp()).send(_work, 1)
+        sent = await runtime.app.transaction(_DriverThatGivesUp()).now.send(_work, 1)
     assert isinstance(sent, horsies.NotSent), sent
     assert isinstance(sent.reason, horsies.CallerTransactionFailed), sent.reason
     assert sent.reason.cause is horsies.TransientCode.DATABASE_CONNECTION_LOST

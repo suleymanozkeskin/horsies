@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, FirstOf1, NoError, RunStop, Signal, Task, TaskSpec, Worker, WorkflowContext,
+    Execution, FirstOf1, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +25,8 @@ pub struct MoveGo {
     pub label: String,
 }
 
-pub const MOVE_GO: Signal<MoveGo, Infallible> = Signal::new("obs01_move_go", 2);
+pub const MOVE_GO: Signal<MoveGo, Infallible, MatchKeyRequired> =
+    Signal::new("obs01_move_go", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveIn {

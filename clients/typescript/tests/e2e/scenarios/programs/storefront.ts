@@ -56,6 +56,7 @@ export const GoSignal = defineSignal({
   name: "txn02_go",
   payload: h.object({ note: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Program {

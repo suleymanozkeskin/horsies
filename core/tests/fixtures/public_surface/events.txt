@@ -30,6 +30,11 @@ use FeedEventNotice
 use FeedNotice
 use FieldAccess
 use FireRefusalNotice
+use HeldCallDefinitionNotice
+use HeldCallReasonNotice
+use HeldCallRefusalNotice
+use HeldCallRunNotice
+use HeldCallVerbNotice
 use HookNotStartedNotice
 use HookNumber
 use InboxItemNotice
@@ -63,6 +68,7 @@ use NoticeName
 use OperatorCancelEnd
 use OptionalCount
 use OptionalExitKind
+use OptionalItem
 use OptionalReason
 use OptionalStep
 use OriginNotice

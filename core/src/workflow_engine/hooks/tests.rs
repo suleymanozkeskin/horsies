@@ -148,7 +148,7 @@ pub(super) fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclarat
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1134,7 +1134,8 @@ async fn assert_the_ends_are_events_with_their_causes(
             FeedEvent::WorkflowRun(_)
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_) => None,
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::HeldCallRefused(_) => None,
         })
     };
     assert_eq!(

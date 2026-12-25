@@ -119,7 +119,9 @@ async fn the_hooks_of_forty_steps_start_with_the_statements_of_one_step() {
 #[tokio::test]
 async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_of_the_hook() {
     let paced_limit = RunLimitDeclaration {
-        place_reuse_after: Some(Duration::from_secs(3_600)),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            Duration::from_secs(3_600),
+        )),
         ..limit("hooks.paced", RunLimitWhenFull::Wait)
     };
     let binding = RunLimitBinding {
@@ -197,6 +199,7 @@ fn a_hooked_task_and_a_wait_that_is_over() -> GraphBlueprint {
     let long_ago = DateTime::from_timestamp_micros(0).expect("a time");
     let wait = GraphSignalWaitNodeSpec {
         signal_name: "ping".to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         match_key_digest: None,
         until: GraphTimerTarget::Until(long_ago),
         publish_as: None,

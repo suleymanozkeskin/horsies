@@ -84,7 +84,7 @@ async fn harness() -> GraphTestHarness {
         .with_run_limit(RunLimitDeclaration {
             name: LIMIT.to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: Some(KEY_FIELD.to_owned()),
             scope: RunLimitScope::InputField,
@@ -426,6 +426,7 @@ async fn a_node_keyed_by_the_value_of_a_signal_starts_in_the_slice_that_locks_it
     h.register_builder(ORDERS, 1, |_| {
         let wait = GraphSignalWaitNodeSpec {
             signal_name: ORDER.to_owned(),
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             match_key_digest: None,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,

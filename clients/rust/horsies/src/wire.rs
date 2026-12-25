@@ -11,16 +11,17 @@ use std::any::Any;
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
-    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
-    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
-    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
+    DedupedSignalOrStartRequest, DedupedSignalWire, QueueOption, RerunTaskRunRequest,
+    RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest,
+    SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem,
+    TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
     SendOnce, TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire,
     WorkflowStartDeadline,
 };
+use horsies_core::operations::wire::match_key::MatchKeyWire;
 use horsies_core::operations::wire::scalars::{
     Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
@@ -28,7 +29,7 @@ use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
-use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
+use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
 use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};
@@ -820,6 +821,20 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     }
 }
 
+/// The match key of a send or a wait of a signal. The type of the signal ([`crate::MatchKey`]) gives a key exactly
+/// when its declaration requires one, so the key says what the declaration says.
+pub(crate) fn match_key_wire(
+    call: CallName,
+    key: Option<&str>,
+) -> Result<MatchKeyWire, InvalidCall> {
+    match key {
+        Some(key) => Ok(MatchKeyWire::Key {
+            key: text(call, "match_key", key)?,
+        }),
+        None => Ok(MatchKeyWire::NoKey {}),
+    }
+}
+
 /// The signal member of a request.
 pub(crate) fn signal_wire<P: Value, R, K>(
     call: CallName,
@@ -839,10 +854,7 @@ pub(crate) fn signal_wire<P: Value, R, K>(
     Ok(SignalWire {
         name: text(call, "signal", name)?,
         payload,
-        match_key: match_key
-            .as_deref()
-            .map(|key| text(call, "match_key", key))
-            .transpose()?,
+        match_key: match_key_wire(call, match_key.as_deref())?,
         dedup_key: dedup_key
             .as_deref()
             .map(|key| text(call, "dedup_key", key))
@@ -885,6 +897,33 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
         trace: crate::trace_context::send_trace(),
         item,
         signal,
+    })
+}
+
+/// The request of the core for `signal_or_start` of an app: its signal has a dedup key by its type.
+pub(crate) fn deduped_signal_or_start_request<S: StartCall, P: Value, R>(
+    specs: &CallSpecs,
+    call: &S,
+    key: &Once,
+    signal: SignalCall<P, R, RepairBySameCall>,
+) -> Result<DedupedSignalOrStartRequest, InvalidCall> {
+    let request = signal_or_start_request(specs, call, key, signal)?;
+    let Some(dedup_key) = request.signal.dedup_key else {
+        crate::link::defect(
+            "signal_or_start".to_owned(),
+            "the signal has the type of a signal with a dedup key, and holds none".to_owned(),
+        );
+    };
+    Ok(DedupedSignalOrStartRequest {
+        workflow: request.workflow,
+        trace: request.trace,
+        item: request.item,
+        signal: DedupedSignalWire {
+            name: request.signal.name,
+            payload: request.signal.payload,
+            match_key: request.signal.match_key,
+            dedup_key,
+        },
     })
 }
 
@@ -1328,19 +1367,28 @@ mod tests {
     #[test]
     fn a_signal_request_holds_its_name_payload_and_keys() {
         const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        const PAID_OF_ORDER: Signal<Payment, std::convert::Infallible, crate::MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
         let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(9),
         ));
         let request = signal_workflow_request(
             &run,
             "order",
-            PAID.with(payment()).match_key("o-1").dedup_key("d-1"),
+            PAID_OF_ORDER
+                .with_match_key(payment(), "o-1")
+                .dedup_key("d-1"),
         )
         .expect("built");
         assert_eq!(request.signal.name.as_str(), "paid");
-        assert!(request.signal.match_key.is_some() && request.signal.dedup_key.is_some());
+        assert!(matches!(
+            request.signal.match_key,
+            MatchKeyWire::Key { ref key } if key.as_str() == "o-1"
+        ));
+        assert!(request.signal.dedup_key.is_some());
         let bare = signal_workflow_request(&run, "order", PAID.with(payment())).expect("built");
-        assert!(bare.signal.match_key.is_none() && bare.signal.dedup_key.is_none());
+        assert_eq!(bare.signal.match_key, MatchKeyWire::NoKey {});
+        assert!(bare.signal.dedup_key.is_none());
     }
 
     #[test]
@@ -1361,6 +1409,16 @@ mod tests {
             .expect("built");
         assert!(request.item.key.is_some());
         assert_eq!(request.signal.name.as_str(), "paid");
+        assert!(request.signal.dedup_key.is_none());
+        let of_an_app = deduped_signal_or_start_request(
+            &specs(),
+            &order_call(),
+            &key,
+            PAID.with(payment()).dedup_key("payment-1"),
+        )
+        .expect("built");
+        assert!(of_an_app.item.key.is_some());
+        assert_eq!(of_an_app.signal.dedup_key.as_str(), "payment-1");
     }
 
     #[test]

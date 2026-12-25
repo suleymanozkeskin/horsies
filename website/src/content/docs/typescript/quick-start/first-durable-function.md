@@ -35,6 +35,7 @@ export const emailConfirmed = defineSignal({
   name: "email_confirmed",
   payload: h.object({ token: h.string() }),
   bufferLimit: 10,
+  matchKey: "REQUIRED",
 });
 
 export const SignupExpired = defineError("SIGNUP_EXPIRED", h.object({ userId: h.string() }));
@@ -105,7 +106,7 @@ export const definitions = Definitions({
 ```
 
 - `defineDurableFunction` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. `deadline: null` is a written choice for no deadline. `version` is from 1 to 32,767.
-- `signals: [emailConfirmed]` declares the signals that the function receives. `defineSignal({ name, payload, bufferLimit })` declares a signal. `bufferLimit` is from 1 to 10,000.
+- `signals: [emailConfirmed]` declares the signals that the function receives. `defineSignal({ name, payload, bufferLimit, matchKey })` declares a signal. `bufferLimit` is from 1 to 10,000. `matchKey: "REQUIRED"` says that each send and each wait gives a match key: the type refuses a call with none.
 - `defineError("SIGNUP_EXPIRED", schema)` declares an error. `errors: [SignupExpired]` lists the errors of the function. `WorkflowResult<Output, SignupExpired>` is the contract of the run: a value, or the declared error.
 - `ctx.runStep(task, input)` runs a task as a step and waits for its end. It returns `COMPLETED` with the value, a declared error of the task, or `NOT_COMPLETED`. The function returns a `NOT_COMPLETED` as it is. The run then ends as failed, and the step is the cause.
 - `ctx.wait(emailConfirmed.arrival({ matchKey }), { until })` waits for the first of two events: a signal with the match key, or two days. It returns `SIGNAL_RECEIVED` or `TIME_REACHED`.

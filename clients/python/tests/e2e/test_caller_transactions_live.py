@@ -44,6 +44,7 @@ from tests.e2e.caller_tx_apps import (
     tx_graph,
     tx_wait,
 )
+from tests.transaction_support import unkeyed_calls
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _ANSWER_WAIT = timedelta(seconds=30)
@@ -293,6 +294,23 @@ async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_
         drop_temp_database(app_admin_url, app_db_name)
 
 
+def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
+    """The file where the notice handler of the worker writes one line for each refused held call."""
+    return env.marker_dir.parent / 'refused-calls.log'
+
+
+async def _refused_call_lines(env: LiveEnv, run_text: str) -> list[str]:
+    """The lines of the notice handler that name `run_text`, once there is one, within the answer wait."""
+    deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
+    path = _refused_calls_file(env)
+    while True:
+        text = path.read_text(encoding='utf-8') if path.exists() else ''
+        lines = [line for line in text.splitlines() if run_text in line]
+        if lines or time.monotonic() >= deadline:
+            return lines
+        await asyncio.sleep(0.1)
+
+
 @pytest.fixture(scope='module')
 def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     admin_url, db_name, db_url = create_temp_database()
@@ -313,7 +331,11 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     try:
         with _worker_process(
             'tests.e2e.caller_tx_apps:caller_tx_app',
-            {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': app_db_url},
+            {
+                'DATABASE_URL': db_url,
+                'HORSIES_APP_DATABASE_URL': app_db_url,
+                'HORSIES_REFUSED_CALLS_FILE': str(_refused_calls_file(env)),
+            },
             folder / 'worker.log',
         ):
             asyncio.run(_wait_for_worker(env))
@@ -527,8 +549,8 @@ async def test_send_in_a_caller_transaction(live_env: LiveEnv, form: Form, keyed
 
             async def call(tx: _CallerTransaction, data: Effect = data, label: str = label) -> _TaskSendOutcome:
                 if keyed:
-                    return await tx.send_keyed(tx_effect, data, key=_key(label))
-                return await tx.send(tx_effect, data)
+                    return await tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
+                return await unkeyed_calls(tx).send(tx_effect, data)
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
             if commit:
@@ -547,13 +569,13 @@ async def test_a_keyed_send_in_two_transactions_runs_once(live_env: LiveEnv) -> 
     data = _effect(live_env, label)
     async with _app_of(live_env) as app:
         first = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.send_keyed(tx_effect, data, key=_key(label))
+            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
         )
         assert isinstance(first, horsies.SendHeld), first
         first_answer = await _answer_of(app, first.call, live_env)
         assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
         second = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.send_keyed(tx_effect, data, key=_key(label))
+            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
         )
         assert isinstance(second, horsies.SendHeld), second
         second_answer = await _answer_of(app, second.call, live_env)
@@ -570,20 +592,46 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
     label = 'send-key-conflict'
     async with _app_of(live_env) as app:
         first = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
+            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
         )
         assert isinstance(first, horsies.SendHeld), first
         first_answer = await _answer_of(app, first.call, live_env)
         assert isinstance(first_answer, horsies.Sent), first_answer
         other = _effect(live_env, f'{label}-other')
         second = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.send_keyed(tx_effect, other, key=_key(label))
+            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, other, key=_key(label))
         )
         assert isinstance(second, horsies.SendHeld), second
         answer = await _answer_of(app, second.call, live_env)
         assert isinstance(answer, horsies.KeyConflict), answer
         assert answer.run.id == first_answer.run.id
         assert _markers(live_env, f'{label}-other') == []
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', FORMS, ids=lambda form: form.name)
+async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: LiveEnv, form: Form) -> None:
+    """A held keyed send that ends in `KeyConflict` gives `on_notice` one `HeldCallRefusedEvent`; a held call that
+    horsies applied gives none."""
+    label = f'send-refused-notice-{form.name}'
+    async with _app_of(live_env) as app:
+        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredSendKeyed[horsies.AnyTaskRunRef]]] = []
+        for data in (_effect(live_env, label), _effect(live_env, f'{label}-other')):
+            outcome = await _in_psycopg_transaction(
+                app, live_env, form, True, lambda tx, data=data: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
+            )
+            assert isinstance(outcome, horsies.SendHeld), outcome
+            await _answer_of(app, outcome.call, live_env)
+            held.append(outcome)
+        applied, refused = held
+        assert isinstance(await _answer_of(app, refused.call, live_env), horsies.KeyConflict)
+        lines = await _refused_call_lines(live_env, repr(refused.run.id))
+        assert lines == [
+            f'{refused.run.id!r} SEND {horsies.HeldCallTask(name=tx_effect.name)!r} None KEY_CONFLICT'
+        ], lines
+        written = _refused_calls_file(live_env).read_text(encoding='utf-8')
+        assert repr(applied.run.id) not in written, written
 
 
 @pytest.mark.e2e
@@ -602,8 +650,8 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
                     items = [
                         horsies.KeyedSendItem(_effect(live_env, label), key=_key(label)) for label in labels
                     ]
-                    return await tx.send_batch_keyed(tx_effect, items)
-                return await tx.send_batch(tx_effect, [horsies.SendItem(_effect(live_env, label)) for label in labels])
+                    return await tx.after_commit.send_batch_keyed(tx_effect, items)
+                return await unkeyed_calls(tx).send_batch(tx_effect, [horsies.SendItem(_effect(live_env, label)) for label in labels])
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
             if isinstance(outcome, horsies.BatchSentOnCommit):
@@ -647,11 +695,11 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
             async def call(tx: _CallerTransaction, data: Effect = data, label: str = label) -> _StartOutcome:
                 if graph:
                     if keyed:
-                        return await tx.start_keyed(tx_graph, data, key=_key(label))
-                    return await tx.start(tx_graph, data)
+                        return await tx.after_commit.start_keyed(tx_graph, data, key=_key(label))
+                    return await tx.after_commit.start(tx_graph, data)
                 if keyed:
-                    return await tx.start_keyed(tx_flow, data, key=_key(label))
-                return await tx.start(tx_flow, data)
+                    return await tx.after_commit.start_keyed(tx_flow, data, key=_key(label))
+                return await tx.after_commit.start(tx_flow, data)
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartHeld), held
@@ -690,8 +738,8 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
             async def call(tx: _CallerTransaction, labels: list[str] = labels) -> _StartBatchOutcome:
                 if keyed:
                     items = [horsies.KeyedStartItem(_effect(live_env, label), key=_key(label)) for label in labels]
-                    return await tx.start_batch_keyed(tx_flow, items)
-                return await tx.start_batch(tx_flow, [horsies.StartItem(_effect(live_env, label)) for label in labels])
+                    return await tx.after_commit.start_batch_keyed(tx_flow, items)
+                return await tx.after_commit.start_batch(tx_flow, [horsies.StartItem(_effect(live_env, label)) for label in labels])
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartBatchHeld), held
@@ -737,7 +785,7 @@ async def test_signal_in_a_caller_transaction(live_env: LiveEnv, form: Form) -> 
             payload = GoSignal(note=f'note-{label}')
 
             held = await _in_psycopg_transaction(
-                app, live_env, form, commit, lambda tx: tx.signal(run, payload, match_key=label)
+                app, live_env, form, commit, lambda tx: tx.after_commit.signal(run, payload, match_key=label)
             )
             assert isinstance(held, horsies.SignalHeld), held
             assert isinstance(held.call, horsies.DeferredSignal), held.call
@@ -769,7 +817,7 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
             live_env,
             form,
             False,
-            lambda tx: tx.signal_or_start(
+            lambda tx: tx.after_commit.signal_or_start(
                 tx_wait, _effect(live_env, rolled), GoSignal(note='never'), key=_key(rolled), match_key=rolled
             ),
         )
@@ -784,7 +832,7 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
             live_env,
             form,
             True,
-            lambda tx: tx.signal_or_start(tx_wait, data, GoSignal(note=f'note-{label}'), key=_key(label), match_key=label),
+            lambda tx: tx.after_commit.signal_or_start(tx_wait, data, GoSignal(note=f'note-{label}'), key=_key(label), match_key=label),
         )
         assert isinstance(first, horsies.SignalOrStartHeld), first
         assert isinstance(first.call, horsies.DeferredSignalOrStart), first.call
@@ -831,7 +879,7 @@ async def test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_co
                 live_env,
                 HORSIES_FORM,
                 True,
-                lambda tx, data=data, note=note, label=label: tx.signal_or_start(
+                lambda tx, data=data, note=note, label=label: tx.after_commit.signal_or_start(
                     tx_wait, data, note, key=_key(label), match_key=label
                 ),
             )
@@ -885,7 +933,7 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
         async with _app_of(env) as app:
             label = 'start-held-while-no-worker-runs'
             held = await _in_psycopg_transaction(
-                app, env, HORSIES_FORM, True, lambda tx: tx.start(tx_flow, _effect(env, label))
+                app, env, HORSIES_FORM, True, lambda tx: tx.after_commit.start(tx_flow, _effect(env, label))
             )
             assert isinstance(held, horsies.StartHeld), held
             await _until_owed_notices_sent(env)
@@ -941,8 +989,8 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 tx: _CallerTransaction, source: horsies.AnyRunRef = source, label: str = label
             ) -> _RerunOutcome:
                 if keyed:
-                    return await tx.rerun_keyed(source, reason='again', key=_key(label))
-                return await tx.rerun(source, reason='again')
+                    return await tx.after_commit.rerun_keyed(source, reason='again', key=_key(label))
+                return await unkeyed_calls(tx).rerun(source, reason='again')
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
             if isinstance(outcome, horsies.RerunOnCommit):
@@ -996,9 +1044,9 @@ async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: L
         async def call(tx: _CallerTransaction, source: horsies.AnyRunRef = source) -> _RerunOutcome:
             if workflow:
                 # SAFETY: the workflow case made a durable run ref; `source` is that run's id-only ref.
-                return await tx.rerun(cast('horsies.AnyDurableRunRef', source), reason='id-only-outbox')
+                return await unkeyed_calls(tx).rerun(cast('horsies.AnyDurableRunRef', source), reason='id-only-outbox')
             # SAFETY: the task case made a task run ref; `source` is that run's id-only ref.
-            return await tx.rerun(cast('horsies.AnyTaskRunRef', source), reason='id-only-outbox')
+            return await unkeyed_calls(tx).rerun(cast('horsies.AnyTaskRunRef', source), reason='id-only-outbox')
 
         outcome = await _in_psycopg_transaction(app, live_env, OUTBOX_FORM, True, call)
         assert isinstance(outcome, horsies.RerunHeld), outcome
@@ -1047,8 +1095,8 @@ async def test_asyncpg_caller_transaction_commit_and_rollback(live_env: LiveEnv)
                 transaction = conn.transaction()
                 await transaction.start()
                 tx = app.transaction(conn)
-                sent = await tx.send(tx_effect, data)
-                held = await tx.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
+                sent = await tx.now.send(tx_effect, data)
+                held = await tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
                 if commit:
                     await transaction.commit()
                 else:
@@ -1085,8 +1133,8 @@ async def test_sqlalchemy_caller_transaction_commit_and_rollback(live_env: LiveE
                 async with engine.connect() as conn:
                     # SAFETY: the SQLAlchemy async connection is accepted by the runtime transaction adapter
                     tx = app.transaction(cast('horsies.AsyncDbConnection', conn))
-                    sent = await tx.send(tx_effect, data)
-                    held = await tx.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
+                    sent = await tx.now.send(tx_effect, data)
+                    held = await tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
                     if commit:
                         await conn.commit()
                     else:
@@ -1125,9 +1173,9 @@ def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveE
                 with conn.transaction():
                     # SAFETY: psycopg's blocking connection has the execute method of the DbConnection protocol.
                     tx = app.transaction(cast('horsies.DbConnection', conn))
-                    sent = tx.send(tx_effect, data)
-                    held = tx.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
-                    started = tx.start(tx_flow, _effect(live_env, f'{label}-flow'))
+                    sent = tx.now.send(tx_effect, data)
+                    held = tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
+                    started = tx.after_commit.start(tx_flow, _effect(live_env, f'{label}-flow'))
                     if not commit:
                         raise psycopg.Rollback()  # the transaction block rolls back and ends without an error
             assert isinstance(sent, horsies.SentOnCommit), sent
@@ -1189,13 +1237,13 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
         flow_label = f'text-{form.name}-flow'
         graph_label = f'text-{form.name}-graph'
         task_held = await _in_psycopg_transaction(
-            app, live_env, form, True, lambda tx: tx.send_keyed(tx_effect, _effect(live_env, task_label), key=_key(task_label))
+            app, live_env, form, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, task_label), key=_key(task_label))
         )
         flow_held = await _in_psycopg_transaction(
-            app, live_env, form, True, lambda tx: tx.start_keyed(tx_flow, _effect(live_env, flow_label), key=_key(flow_label))
+            app, live_env, form, True, lambda tx: tx.after_commit.start_keyed(tx_flow, _effect(live_env, flow_label), key=_key(flow_label))
         )
         graph_held = await _in_psycopg_transaction(
-            app, live_env, form, True, lambda tx: tx.start(tx_graph, _effect(live_env, graph_label))
+            app, live_env, form, True, lambda tx: tx.after_commit.start(tx_graph, _effect(live_env, graph_label))
         )
         assert isinstance(task_held, horsies.SendHeld) and isinstance(flow_held, horsies.StartHeld)
         assert isinstance(graph_held, horsies.StartHeld)
@@ -1241,7 +1289,7 @@ async def test_a_text_of_no_held_call_is_refused(live_env: LiveEnv) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('commit', [True, False], ids=['commit', 'rollback'])
 async def test_start_and_signal_in_a_database_step(live_env: LiveEnv, commit: bool) -> None:
-    """`tx.start` and `tx.signal` in a database step are held in the step transaction: a step that commits starts its
+    """`tx.after_commit.start` and `tx.after_commit.signal` in a database step are held in the step transaction: a step that commits starts its
     child and signals the waiting run once; a step that fails rolls both back."""
     async with _app_of(live_env) as app:
         label = f'dbstep-{"commit" if commit else "rollback"}'

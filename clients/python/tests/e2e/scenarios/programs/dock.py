@@ -47,7 +47,7 @@ SEATS_PER_SHARED_PROCESS: Final = 12
 DOCK: Final = horsies.RunLimit(DOCK_NAME, initial_max_open=DOCK_INITIAL_MAX_OPEN, when_full=horsies.WhenFull.WAIT)
 DOOR: Final = horsies.RunLimit(DOOR_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
 COOL: Final = horsies.RunLimit(
-    COOL_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=COOL_REUSE_DELAY
+    COOL_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=horsies.PlaceReuseDelay.from_take(COOL_REUSE_DELAY)
 )
 
 

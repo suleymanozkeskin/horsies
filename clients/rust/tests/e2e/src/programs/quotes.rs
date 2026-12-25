@@ -263,6 +263,7 @@ macro_rules! async_program {
                     .task::<Hold>()
                     .durable_function::<Seller>()
                     .durable_function::<Buyer>()
+                    .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
             }
 
             pub fn seller_call(value: SellerIn) -> DurableFunctionCall<SellerIn, Sold, NoError> {
@@ -291,7 +292,6 @@ pub fn worker(mode: Mode) -> Worker {
     match mode {
         Mode::Isolated | Mode::SharedAsync => {
             mixed_worker(&format!("sig04-{}", mode.name()), ISOLATED_PROCESSES)
-                .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
         }
         Mode::SharedThread => panic!("SIG-04 runs on isolated and shared_async seats"),
     }

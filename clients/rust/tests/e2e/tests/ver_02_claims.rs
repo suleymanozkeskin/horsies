@@ -208,11 +208,12 @@ async fn scenario(mode: Mode) {
         let sent = app
             .signal(
                 run,
-                DECISION
-                    .with(Decision {
+                DECISION.with_match_key(
+                    Decision {
                         adjuster: format!("adjuster-{claim}"),
-                    })
-                    .match_key(claim),
+                    },
+                    claim,
+                ),
             )
             .await;
         match sent {
@@ -353,11 +354,12 @@ async fn scenario(mode: Mode) {
     let sent = app
         .signal(
             runs.get(R3).expect("R3 run"),
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: format!("adjuster-{}", R3),
-                })
-                .match_key(R3),
+                },
+                R3,
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -403,11 +405,12 @@ async fn scenario(mode: Mode) {
     let sent = app
         .signal(
             runs.get(R5).expect("R5 run"),
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: format!("adjuster-{}", R5),
-                })
-                .match_key(R5),
+                },
+                R5,
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -705,11 +708,12 @@ async fn early_return(mode: Mode) {
     let sent = app
         .signal(
             &run,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "early".to_owned(),
-                })
-                .match_key("R6"),
+                },
+                "R6",
+            ),
         )
         .await;
     assert!(
@@ -921,11 +925,12 @@ async fn changed_outcome_quarantines(mode: Mode) {
     let sent = app
         .signal(
             &run,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "changed".to_owned(),
-                })
-                .match_key("R7"),
+                },
+                "R7",
+            ),
         )
         .await;
     assert!(
@@ -1449,11 +1454,12 @@ async fn unreadable_run_input(mode: Mode) {
     let sent = app
         .signal(
             &run,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "reread".to_owned(),
-                })
-                .match_key("R9"),
+                },
+                "R9",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -1540,11 +1546,12 @@ async fn compatible_output(mode: Mode) {
     let sent = app
         .signal(
             &run,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "compat".to_owned(),
-                })
-                .match_key("R8"),
+                },
+                "R8",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
@@ -1920,11 +1927,12 @@ async fn unreported_run(mode: Mode) {
     let sent = app
         .signal(
             &unreported,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "adjuster-R6".to_owned(),
-                })
-                .match_key("R6"),
+                },
+                "R6",
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");

@@ -80,7 +80,7 @@ class ProgressUnchanged:
     state: str
 
 
-type ProgressUpdate = ProgressSnapshot | ProgressUnchanged | OcrPollRefused
+type ProgressUpdate = ProgressSnapshot | ProgressUnchanged | OcrJobFinished | OcrPollRefused
 
 
 @dataclass(frozen=True)

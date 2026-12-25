@@ -113,6 +113,9 @@ impl RefusalOf for RegistrationError {
             RegistrationError::ScheduleNameOwnedByData { .. } => {
                 refused(DeployCode::ScheduleNameOwnedByData)
             }
+            RegistrationError::ScheduleNameOwnedByOtherSet { .. } => {
+                refused(DeployCode::ScheduleNameOwnedByOtherSet)
+            }
             RegistrationError::EndHookTargetMaximumReached { .. } => {
                 refused(DeployCode::EndHookTargetMaximumReached)
             }
@@ -128,20 +131,24 @@ impl RefusalOf for RegistrationError {
                 found,
                 client,
                 minimum_compatible,
-            } => {
-                let versions = crate::refusal::SchemaVersions {
-                    found,
-                    build: client,
-                    oldest_served: Some(minimum_compatible),
-                };
-                schema_newer_than_the_client(versions, &detail)
-            }
+            } => schema_newer_than_the_client(found, client, minimum_compatible, &detail),
         }
     }
 }
 
-/// The refusal of a build that the schema of the database does not serve any more.
-fn schema_newer_than_the_client(versions: crate::refusal::SchemaVersions, detail: &str) -> Failure {
+/// The refusal of a database of the schema version `found`, which this build of the version `client` cannot serve: the
+/// oldest build that it serves has the version `minimum_compatible`.
+fn schema_newer_than_the_client(
+    found: i64,
+    client: i64,
+    minimum_compatible: i64,
+    detail: &str,
+) -> Failure {
+    let versions = crate::refusal::SchemaVersions {
+        found,
+        build: client,
+        oldest_served: Some(minimum_compatible),
+    };
     Failure::refused_with_target(
         RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
         detail,

@@ -30,6 +30,7 @@ use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
+use crate::events::{HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice};
 use crate::refusal::RunId;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -40,6 +41,7 @@ pub(crate) enum FeedEvent {
     WorkflowRun(WorkflowRunEvent),
     ChildProcessIncident(ChildProcessIncident),
     ScheduleFireRefused(ScheduleFireRefused),
+    HeldCallRefused(HeldCallRefused),
 }
 
 /// What made a run.
@@ -395,4 +397,42 @@ pub(crate) struct ScheduleFireRefused {
     pub code: FireRefusalCode,
     pub refused_at: DateTime<Utc>,
     pub skipped_before: u32,
+}
+
+/// The definition that a held call names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HeldCallDefinition {
+    Task {
+        name: String,
+    },
+    Workflow {
+        name: String,
+        version: u16,
+    },
+    /// A signal: its run ref names the workflow, without the version.
+    WorkflowOfAnyVersion {
+        name: String,
+    },
+    /// No registry row has the name (and the version) of the call.
+    NotRegistered {
+        name: String,
+    },
+    /// The call holds a run ref made from an id.
+    NotNamed,
+    /// The stored call does not read.
+    NotReadable,
+}
+
+/// A held call that its apply refused. Its caller's transaction committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldCallRefused {
+    /// The id of the call.
+    pub call: Uuid,
+    pub verb: HeldCallVerbNotice,
+    pub run: HeldCallRunNotice,
+    pub definition: HeldCallDefinition,
+    /// The refused item of a batch, from 0. `None`: the whole call.
+    pub item: Option<u32>,
+    pub refusal: HeldCallRefusalNotice,
+    pub refused_at: DateTime<Utc>,
 }

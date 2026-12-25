@@ -14,7 +14,7 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 |-------|-------------|--------|-------|
 | Seats | the child process groups of `Worker` | The runs that one worker executes at once, per mode | One worker |
 | Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | The claimed or running task attempts and workflow wake-ups of one queue | All workers |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Definitions` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
 | Run limit | `RunLimit(...)` on a task or a workflow | The open runs that name the limit, or the open runs per key | All workers |
 
 Start from what you want to bound:
@@ -35,7 +35,7 @@ Start from what you want to bound:
 | Default queue | `Queue.DEFAULT` | `Queue.DEFAULT` | `Queue::DEFAULT` |
 | No cap | `Cap.UNLIMITED` | `Cap.UNLIMITED` | `Cap::Unlimited` |
 | Name the queue of a definition | `queue=` | `queue:` | `.queue(queue)` |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` | `worker: { cluster: { clusterCap: Cap.atMost(n) } }` | `Cluster::new().cluster_cap(Cap::AtMost(n))` |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` | `Definitions({ cluster: { clusterCap: Cap.atMost(n) } })` | `Cluster::new().cluster_cap(Cap::AtMost(n))` |
 | Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
 | Run limit | `RunLimit(name, initial_max_open=, when_full=WhenFull.WAIT, place_reuse_delay=)` | `RunLimit(name, { initialMaxOpen, whenFull: "WAIT", placeReuseDelay })` | `RunLimit::new(name, initial_max_open, WhenFull::Wait).place_reuse_delay(delay)` |
 | Apply one bound to all runs | `run_limit=limit` | `runLimit: limit` | `.run_limit(limit)` |
@@ -73,9 +73,13 @@ A `RunLimit` bounds the open runs that name it.
 | `name` | The name of the limit. |
 | `initial_max_open` | The seed of the live bound, 1 to 10,000. `app.limits.set_max_open` changes the live bound later. |
 | `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its deadline. `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. A delayed or caller-transaction run that arrives at a full limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. |
-| `place_reuse_delay` | A place is taken until the run ends, or until this time after it was taken, whichever is later. |
+| `place_reuse_delay` | The time for which a place stays closed: `PlaceReuseDelay.from_take(delay)` or `PlaceReuseDelay.from_end(delay)`. Without it, a place is free at the end of its run. |
 
-`place_reuse_delay` spaces the starts of one place. It counts from the take of the place, not from the end of the run. So it is the least time from the start of one run to the start of the next in the same place, and no pause after the end. For example, a run fetches a batch of variable length, and the delay is 10 s: after a batch of 4 s the next one starts 6 s later, and after a batch of 15 s the next one starts at once. For a gap from the end of one run to the start of the next, the body sleeps at its end while it still holds the place.
+`PlaceReuseDelay.from_take(delay)` is a rate: the least time from the start of one run to the start of the next in the same place. For example, a run fetches a batch of variable length, and the delay is 10 s: after a batch of 4 s the next one starts 6 s later, and after a batch of 15 s the next one starts at once.
+
+`PlaceReuseDelay.from_end(delay)` is a gap: the least time from the end of one run to the start of the next in the same place. With a delay of 10 s, the next batch starts 10 s after the end of the one before it, whatever its length. The gap also holds after a crash, a timeout or a cancel, and no worker seat waits for it.
+
+TypeScript: `PlaceReuseDelay.fromTake(duration)` and `PlaceReuseDelay.fromEnd(duration)`. Rust: `PlaceReuseDelay::FromTake(duration)` and `PlaceReuseDelay::FromEnd(duration)`. The delay and its start are part of the definition of the limit: a registration with another value is refused (`RUN_LIMIT_DEFINITION_CONFLICT`). For a change, use a new limit name.
 
 `run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(function, field="name")` applies the bound per key. `function` reads the key (a text or an integer, 1 to 255 bytes) from the input, and `field` names the top-level input field that it reads. `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 

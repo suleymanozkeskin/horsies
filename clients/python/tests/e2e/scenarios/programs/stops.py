@@ -141,7 +141,7 @@ class Report:
     shipped: bool
 
 
-@horsies.signal('mix03_approved', buffer_limit=4)
+@horsies.signal('mix03_approved', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approved(horsies.Signal):
     approver: str

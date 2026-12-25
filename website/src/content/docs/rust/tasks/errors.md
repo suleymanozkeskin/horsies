@@ -54,7 +54,8 @@ A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from
 `reason.code()` returns the closed code of a reason; `reason.retry()` returns a `RetryCondition` that says what must change before a second try works; `reason.subject()` and `reason.detail()` give the subject and optional detail. Import the `Reason` trait to call them.
 
 - `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again.
-- `RetryCondition::OnlyAsRepeat`: the call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. After a command, a schedule write or a schedule fire, `app.repeat` does not take the maybe: make the same call again. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+- `RetryCondition::OnlyAsRepeat`: the call had no key; call `app.repeat(maybe)`.
+- `RetryCondition::SameCallReadsTheState`: a command, a schedule write or a schedule fire; make the same call again. It finds the state that the first call set, or sets it now, and its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - `RetryCondition::Later`: nothing was written; the same call later can work with no other change.
 - `RetryCondition::Never`: the target is gone for good or the run ended; a retry never helps.
 - `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.

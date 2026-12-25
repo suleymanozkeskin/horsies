@@ -232,13 +232,16 @@ def test_a_queue_priority_of_any_width_is_refused_once_as_the_queue_naming_the_p
 # --- the largest cluster cap ---------------------------------------------------------------------------------------
 
 
+def _with_cluster(cluster: horsies.Cluster) -> horsies.Definitions:
+    return horsies.Definitions(tasks=_ASYNC_DEFINITIONS._tasks, cluster=cluster)
+
+
 def test_a_cluster_cap_of_the_largest_value_is_accepted() -> None:
     worker = horsies.Worker(
         'w',
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND),
-        cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(2_147_483_647)),
     )
-    assert isinstance(_create(worker, _ASYNC_DEFINITIONS), horsies.Ok)
+    assert isinstance(_create(worker, _with_cluster(horsies.Cluster(cluster_cap=horsies.Cap.at_most(2_147_483_647)))), horsies.Ok)
 
 
 # --- the compiled configuration ------------------------------------------------------------------------------------
@@ -371,11 +374,9 @@ def test_a_horizon_of_the_cluster_is_compiled_to_its_days_and_a_part_of_a_day_is
         repeat_records=timedelta(days=3, hours=12),
     )
     app_defs: Any
-    app_defs = compile_mod.compile_app_definitions(_ASYNC_DEFINITIONS, cluster=cluster)
+    app_defs = compile_mod.compile_app_definitions(_with_cluster(cluster))
     settings = app_defs['cluster_settings']
     assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14.75, 3.5)
     below_a_day: Any
-    below_a_day = compile_mod.compile_app_definitions(
-        _ASYNC_DEFINITIONS, cluster=horsies.Cluster(worker_snapshots=timedelta(hours=12))
-    )
+    below_a_day = compile_mod.compile_app_definitions(_with_cluster(horsies.Cluster(worker_snapshots=timedelta(hours=12))))
     assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0.5

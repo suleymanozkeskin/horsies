@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Cap, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, IsolatedProcesses, NoError, Queue,
-    Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, IsolatedProcesses, MatchKeyRequired,
+    NoError, Queue, Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
+    Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,8 @@ pub const STEP_LIMIT: horsies::RunLimit = horsies::RunLimit::new(
     horsies::WhenFull::Wait,
 );
 pub const STEP_QUEUE: Queue = Queue::new("flt10_churn_steps", 5).cap(Cap::AtMost(STEP_QUEUE_CAP));
-pub const FLEET_SIGNAL: Signal<FleetSignal, std::convert::Infallible> =
-    Signal::new("flt10_churn_signal", 4);
+pub const FLEET_SIGNAL: Signal<FleetSignal, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("flt10_churn_signal", 4).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetSignal {

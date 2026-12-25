@@ -80,7 +80,10 @@ fn build(
         buffer_limit: signal_bound,
     });
     request.workflows.push(workflow);
-    request.code_schedules.push(schedule(code_schedule));
+    request
+        .code_schedules
+        .listed_mut()
+        .push(schedule(code_schedule));
     request
 }
 
@@ -553,7 +556,7 @@ fn new_build_with_a_limited_task() -> RegistrationRequest {
     request.run_limits.push(RunLimitDeclaration {
         name: "per_customer".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

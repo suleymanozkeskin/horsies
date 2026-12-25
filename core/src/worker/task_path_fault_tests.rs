@@ -2875,9 +2875,15 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
         retention_class_id: fx.period_14d_class,
         catch_up: 3,
     };
-    let synced = sync_code_schedules(&fx.core, StatementLog::Off, &[sched_input], None)
-        .await
-        .expect("sync schedule");
+    let synced = sync_code_schedules(
+        &fx.core,
+        StatementLog::Off,
+        "test-set",
+        &[sched_input],
+        None,
+    )
+    .await
+    .expect("sync schedule");
     assert_eq!(synced.upserted.len(), 1);
 
     let (schedule_name_id, slot1_time): (i32, chrono::DateTime<chrono::Utc>) = sql::query_as(

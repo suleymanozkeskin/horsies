@@ -190,7 +190,7 @@ async fn declare(h: &GraphTestHarness, name: &str) {
         retention_class_id: h.task_class_id,
         catch_up: 1,
     };
-    let _synced = sync_code_schedules(&h.pool, StatementLog::Off, &[declared], None)
+    let _synced = sync_code_schedules(&h.pool, StatementLog::Off, "test-set", &[declared], None)
         .await
         .expect("sync the declared schedules");
 }

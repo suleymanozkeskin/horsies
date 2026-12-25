@@ -126,6 +126,16 @@ pub enum CheckProblemCode {
         remedy = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
     )]
     GraphSignalWaitOfEndRequest,
+    /// The check problem `SIGNAL_MATCH_KEY_MISSING`.
+    #[code_catalog(
+        remedy = "Give the signal wait a match key: the declaration of the signal requires one."
+    )]
+    SignalMatchKeyMissing,
+    /// The check problem `SIGNAL_MATCH_KEY_NOT_TAKEN`.
+    #[code_catalog(
+        remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+    )]
+    SignalMatchKeyNotTaken,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."
@@ -553,6 +563,11 @@ pub enum CheckProblemCode {
         remedy = "Rename the code schedule: an operator made a data schedule with this name."
     )]
     ScheduleNameOwnedByData,
+    /// The check problem `SCHEDULE_NAME_OWNED_BY_OTHER_SET`.
+    #[code_catalog(
+        remedy = "Rename the schedule, or deploy its old schedule set without it first: another schedule set owns this name."
+    )]
+    ScheduleNameOwnedByOtherSet,
     /// The check problem `CHILD_PROCESS_EXIT_NOT_SEEN`.
     #[code_catalog(
         remedy = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
@@ -623,6 +638,11 @@ pub enum CheckProblemCode {
         remedy = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
     )]
     WorkerHasNoDatabaseStepConnections,
+    /// The definitions list a schedule, and the app has a worker and no scheduler: a finding, because another worker can fire the schedules.
+    #[code_catalog(
+        remedy = "Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong."
+    )]
+    WorkerHasNoScheduler,
     /// The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it).
     #[code_catalog(
         remedy = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
@@ -682,9 +702,9 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, or it observes another run, without declaring the possible targets in `waits_on`.
+    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`.
     #[code_catalog(
-        remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
+        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
     )]
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
@@ -700,4 +720,19 @@ pub enum CheckProblemCode {
         remedy = "Rename the member that the detail names: its name belongs to the code of the error."
     )]
     ErrorDataMemberReserved,
+    /// A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs.
+    #[code_catalog(
+        remedy = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+    )]
+    EndedNodeRequiredByEndJoin,
+    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    #[code_catalog(
+        remedy = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
+    )]
+    WaitTargetNotNamed,
+    /// A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel.
+    #[code_catalog(
+        remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
+    )]
+    StopRequestNotRead,
 }

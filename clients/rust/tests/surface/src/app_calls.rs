@@ -47,16 +47,20 @@ impl ValueCodec for TestCodec {
 
 fn start_child_process() {}
 
-/// Every configuration builder, with every default changed once.
-pub fn config(url: &str) -> Config {
-    let cluster = Cluster::new()
+/// Every setting of the database, with every default changed once.
+pub fn cluster() -> Cluster {
+    Cluster::new()
         .stored_value_limit_bytes(1 << 20)
         .repeat_records(Duration::from_secs(86_400))
         .worker_snapshots(Duration::from_secs(86_400))
         .incident_records(Duration::from_secs(86_400))
         .batches_at_once(2)
         .lock_entries_for_other_apps(10)
-        .cluster_cap(Cap::at_most(100));
+        .cluster_cap(Cap::at_most(100))
+}
+
+/// Every configuration builder, with every default changed once.
+pub fn config(url: &str) -> Config {
     let shared_async = SharedAsyncProcesses::new(SharedProcessSpec {
         count: 1,
         seats_per_process: 8,
@@ -90,7 +94,6 @@ pub fn config(url: &str) -> Config {
             start_child_process,
             Duration::from_secs(5),
         ))
-        .cluster(cluster)
         .claim_lease(Duration::from_secs(30))
         .beat_interval(Duration::from_secs(5))
         .self_stop_after(Duration::from_secs(20))
@@ -294,7 +297,7 @@ pub async fn signals(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderErro
     let sent = match app
         .signal(
             &run,
-            APPROVAL.with(Approval { approved: true }).match_key("a"),
+            APPROVAL_OF_ORDER.with_match_key(Approval { approved: true }, "a"),
         )
         .await
     {
@@ -328,25 +331,29 @@ pub async fn caller_transaction(
     {
         let mut outbox = app.transaction_in(connection, "orders");
         let _ = outbox.connection();
-        let _: Result<horsies::DeferredCall<horsies::Sent<_>>, TransactionCallError> =
-            outbox.send(Charge::call(order.clone())).await;
-        let _ = outbox.rerun(&workflow_run, "outbox").await;
+        let _: Result<horsies::DeferredCall<horsies::Sent<_>>, TransactionCallError> = outbox
+            .after_commit()
+            .send(Charge::call(order.clone()))
+            .await;
+        let _ = outbox.after_commit().rerun(&workflow_run, "outbox").await;
     }
     let mut tx = app.transaction(connection);
     let _ = tx.connection();
-    match tx.send(Charge::call(order.clone())).await {
+    match tx.now().send(Charge::call(order.clone())).await {
         Ok(sent) => {}
         Err(refusal) => {
             refusals!(refusal, TransactionCallError::{CallerTransactionFailed, InvalidCall, DeployError, TransientError})
         }
     }
     let _: Result<horsies::DeferredCall<horsies::Started<_>>, TransactionCallError> =
-        tx.start(Fulfill::call(order.clone())).await;
+        tx.after_commit().start(Fulfill::call(order.clone())).await;
     let _ = tx
+        .after_commit()
         .send_keyed(Charge::call(order.clone()), Once::new("s", Duration::ZERO))
         .await
         .map(|call| call.to_text());
     let _ = tx
+        .after_commit()
         .signal(
             &workflow_run,
             NUDGE.with(Nudge {
@@ -355,6 +362,7 @@ pub async fn caller_transaction(
         )
         .await;
     let _ = tx
+        .after_commit()
         .signal_or_start(
             Fulfill::call(order.clone()),
             Once::new("o", Duration::ZERO),
@@ -363,7 +371,7 @@ pub async fn caller_transaction(
             }),
         )
         .await;
-    match tx.rerun(&task_run, "again").await {
+    match tx.now().rerun(&task_run, "again").await {
         Ok(sent) => {
             let _: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
         }
@@ -373,7 +381,7 @@ pub async fn caller_transaction(
             InvalidCall, DeployError, TransientError
         }),
     }
-    match tx.rerun(&workflow_run, "again").await {
+    match tx.now().rerun(&workflow_run, "again").await {
         Ok(started) => {
             let _: WorkflowRunRef<Order, Receipt, OrderError> = started.run;
         }
@@ -384,12 +392,14 @@ pub async fn caller_transaction(
         }),
     }
     let _ = (
-        tx.rerun_keyed(&task_run, Once::new("rk1", Duration::ZERO), "keyed")
+        tx.after_commit()
+            .rerun_keyed(&task_run, Once::new("rk1", Duration::ZERO), "keyed")
             .await,
-        tx.rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
+        tx.after_commit()
+            .rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
             .await,
     );
-    match tx.send_batch(vec![Charge::call(order.clone())]).await {
+    match tx.now().send_batch(vec![Charge::call(order.clone())]).await {
         Ok(sent) => {
             let _ = sent.answers;
         }
@@ -398,6 +408,7 @@ pub async fn caller_transaction(
         }
     }
     match tx
+        .after_commit()
         .send_batch_keyed(vec![(
             Charge::call(order.clone()),
             Once::new("bk", Duration::ZERO),
@@ -410,9 +421,11 @@ pub async fn caller_transaction(
         }
     }
     let _ = tx
+        .after_commit()
         .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))])
         .await;
     let call = match tx
+        .after_commit()
         .start_keyed(Fulfill::call(order), Once::new("t", Duration::ZERO))
         .await
     {
@@ -1044,6 +1057,19 @@ pub async fn queues_limits_feed(
                     horsies::FeedEvent::ScheduleFireRefused { schedule, fire } => {
                         let _ = fire.code;
                     }
+                    horsies::FeedEvent::HeldCallRefused {
+                        call_id,
+                        verb,
+                        run,
+                        definition,
+                        item,
+                        code,
+                        refused_at,
+                    } => match code {
+                        horsies::HeldCallRefusalCode::Reason(_) => {}
+                        horsies::HeldCallRefusalCode::Deploy(_) => {}
+                        horsies::HeldCallRefusalCode::InvalidCall(_) => {}
+                    },
                 }
             }
         }
@@ -1326,7 +1352,7 @@ pub async fn caller_transaction_transient(
     order: Order,
 ) -> Option<RetryCondition> {
     let mut tx = app.transaction(connection);
-    match tx.send(Charge::call(order)).await {
+    match tx.now().send(Charge::call(order)).await {
         Err(TransactionCallError::TransientError(transient)) => Some(Refusal::retry(&transient)),
         Err(
             TransactionCallError::CallerTransactionFailed(_)

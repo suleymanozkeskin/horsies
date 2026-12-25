@@ -406,19 +406,11 @@ pub(crate) fn any_refusal_parts(
         },
         RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
         RefusalKind::OutcomeUnknown { lost_call } => AnyRefusal::LostReplyRepeatable {
-            // The retry follows the keying that the core recorded with the lost call: a keyed call repeats by the same
-            // call, an unkeyed one only by `app.repeat`.
+            // The retry follows the keying that the core recorded with the lost call.
             reply: LostReply::new(
                 subject,
                 detail,
-                match lost_call.keying() {
-                    horsies_core::operations::LostCallKeying::Keyed => {
-                        RetryCondition::SameCallAgain
-                    }
-                    horsies_core::operations::LostCallKeying::Unkeyed => {
-                        RetryCondition::OnlyAsRepeat
-                    }
-                },
+                crate::mirror::retry_condition_of_core(lost_call.keying().retry()),
             )
             .with_lost_text(lost_call.text().as_str().to_owned()),
             lost_call: LostCallFacts {
@@ -1112,6 +1104,10 @@ mod tests {
         let expected = [
             (LostCallKeying::Keyed, RetryCondition::SameCallAgain),
             (LostCallKeying::Unkeyed, RetryCondition::OnlyAsRepeat),
+            (
+                LostCallKeying::ReadsTheState,
+                RetryCondition::SameCallReadsTheState,
+            ),
         ];
         for (keying, retry) in expected {
             match any_refusal(core_refusal(RefusalKind::OutcomeUnknown {
@@ -1143,7 +1139,7 @@ mod tests {
             .expect_err("a defect")
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
-        assert!(defect.cause.contains("unkeyed"), "{}", defect.cause);
+        assert!(defect.cause.contains("OnlyAsRepeat"), "{}", defect.cause);
     }
 
     #[test]

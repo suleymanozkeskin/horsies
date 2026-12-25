@@ -11,7 +11,7 @@ ORDERS = Queue("orders", priority=1)
 WORKFLOWS = Queue("order_workflows", priority=2)
 
 
-@horsies.signal("payment_confirmed", buffer_limit=10)
+@horsies.signal("payment_confirmed", buffer_limit=10, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class PaymentConfirmed(Signal[PaymentAck]):
     payment_id: str

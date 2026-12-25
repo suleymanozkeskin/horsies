@@ -28,6 +28,7 @@ use crate::broker::ops::limit_load::{
     read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
     SpanRun, SpanStanding,
 };
+use crate::broker::registries::{PlaceReuse, PlaceReuseStart};
 
 /// The chart draws the time of the runs that the Tasks page counts, and reads as
 /// many older ones. Engine tuning: with more, the start of the chart holds runs
@@ -111,9 +112,29 @@ enum SpanAt {
     Cools,
 }
 
+/// Whether a place of a limit with `reuse` still cools down at `at`, after a
+/// holder that had it from `claimed` and ended at `ended_at`. Pure.
+fn cools_at(
+    reuse: Option<PlaceReuse>,
+    claimed: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    at: DateTime<Utc>,
+) -> bool {
+    let Some(reuse) = reuse else { return false };
+    let counts_from = match reuse.counts_from {
+        PlaceReuseStart::Take => claimed,
+        PlaceReuseStart::HolderEnd => ended_at,
+    };
+    // A time past the range of the clock is never reached.
+    TimeDelta::from_std(reuse.delay)
+        .ok()
+        .and_then(|delay| counts_from.checked_add_signed(delay))
+        .is_none_or(|free| at < free)
+}
+
 fn span_at(
     span: &LimitedSpan,
-    reuse: TimeDelta,
+    reuse: Option<PlaceReuse>,
     at: DateTime<Utc>,
     as_of: DateTime<Utc>,
 ) -> SpanAt {
@@ -129,12 +150,9 @@ fn span_at(
         SpanStanding::HoldsPlace { .. } if at >= as_of => SpanAt::Nothing,
         SpanStanding::HoldsPlace { .. } => SpanAt::Waits,
         SpanStanding::Ended { ended_at } if at >= ended_at => {
-            // A time past the range of the clock is never reached.
-            let cools = span.claimed_at.is_some_and(|claimed| {
-                claimed
-                    .checked_add_signed(reuse)
-                    .is_none_or(|free| at < free)
-            });
+            let cools = span
+                .claimed_at
+                .is_some_and(|claimed| cools_at(reuse, claimed, ended_at, at));
             match cools {
                 true => SpanAt::Cools,
                 false => SpanAt::Nothing,
@@ -171,12 +189,12 @@ fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
 }
 
 /// The places that cool down now after a run that `limit` does not hold as a
-/// span, the oldest takes of each key. With them, the last point has the cooling
+/// span, the ones of each key whose delay began first. With them, the last point has the cooling
 /// places that the limit has now.
-fn other_cooling(limit: &LimitSpans, reuse: TimeDelta, as_of: DateTime<Utc>) -> Vec<CoolingPlace> {
+fn other_cooling(limit: &LimitSpans, as_of: DateTime<Utc>) -> Vec<CoolingPlace> {
     let mut after_a_span: HashMap<Uuid, usize> = HashMap::new();
     for span in &limit.spans {
-        if span_at(span, reuse, as_of, as_of) == SpanAt::Cools {
+        if span_at(span, limit.place_reuse, as_of, as_of) == SpanAt::Cools {
             *after_a_span.entry(span.key_digest).or_default() += 1;
         }
     }
@@ -187,7 +205,7 @@ fn other_cooling(limit: &LimitSpans, reuse: TimeDelta, as_of: DateTime<Utc>) -> 
     places
         .into_iter()
         .flat_map(|(key, mut places)| {
-            places.sort_unstable_by_key(|place| place.taken_at);
+            places.sort_unstable_by_key(|place| place.counts_from);
             let of_spans = after_a_span.get(&key).copied().unwrap_or(0);
             places.truncate(places.len().saturating_sub(of_spans));
             places
@@ -264,17 +282,17 @@ fn points_of(
     instants: &[DateTime<Utc>],
     as_of: DateTime<Utc>,
 ) -> Vec<LoadPointView> {
-    // A reuse time past the range of a time difference never ends.
-    let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
     let mut load = LoadCount::new(instants);
     for span in &limit.spans {
-        load.add(span.key_digest, 1, |at| span_at(span, reuse, at, as_of));
+        load.add(span.key_digest, 1, |at| {
+            span_at(span, limit.place_reuse, at, as_of)
+        });
     }
     for line in other_lines(limit) {
         load.add(line.key_digest, line.in_line, |_| SpanAt::Waits);
     }
-    for place in other_cooling(limit, reuse, as_of) {
-        load.add(place.key_digest, 1, |at| match at >= place.taken_at {
+    for place in other_cooling(limit, as_of) {
+        load.add(place.key_digest, 1, |at| match at >= place.counts_from {
             true => SpanAt::Cools,
             false => SpanAt::Nothing,
         });

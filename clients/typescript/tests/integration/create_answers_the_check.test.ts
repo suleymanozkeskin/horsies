@@ -112,15 +112,10 @@ describe("a declaration with one cause is one problem with the code of its cause
             name: "ccc-one-cause",
             sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
             workflows: { wakeUpCrashLimit: 3 },
-            ...(declaration.cluster === undefined ? {} : { cluster: declaration.cluster }),
           },
         });
 
         assert.deepEqual(problemsOf(created), expected, `Horsies.create: ${declaration.label}`);
-
-        if (declaration.cluster !== undefined) {
-          continue; // `check` and `TestRuntime.create` take no cluster settings.
-        }
 
         assert.deepEqual(problemsOf(check(declaration.definitions)), expected, `check: ${declaration.label}`);
         assert.deepEqual(problemsOf(await TestRuntime.create(declaration.definitions, { url: databaseUrl })), expected, `TestRuntime.create: ${declaration.label}`);

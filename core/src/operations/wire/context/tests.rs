@@ -2,12 +2,14 @@
 //! metadata bound, the choice texts, and the reading of call members.
 
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::{StepDatumWire, TraceWire};
 use super::requests::{
-    ChildCall, PublishCall, SendCall, SignalOrStartCall, StartStepsCall, TaskStepCall,
+    ChildCall, PublishCall, SendCall, SignalCall, SignalOrStartCall, StartStepsCall, TaskStepCall,
+    WaitAllCall, WaitFirstCall,
 };
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
@@ -22,7 +24,7 @@ use crate::workflow_engine::durable::DurableTaskBatch;
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
 /// the new number.
-const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 92_310_527;
+const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 92_910_527;
 
 /// The most bytes of the metadata of a call of `schema` alone. Test only: it
 /// leaks one variant to give the shape its static slice.
@@ -109,13 +111,13 @@ fn a_wait_all_of_the_most_members_with_escaped_texts_fits_the_metadata_bound() {
         "arrival": {
             "kind": "declared",
             "name": control_text,
-            "match_key": {"kind": "key", "key": control_text},
+            "match_key": {"declared": "REQUIRED", "key": control_text},
         },
     });
     let early = json!({
         "kind": "declared",
         "name": control_text,
-        "match_key": {"kind": "key", "key": control_text},
+        "match_key": {"declared": "REQUIRED", "key": control_text},
     });
     let meta = json!({
         "call": "wait_all",
@@ -282,6 +284,68 @@ fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
 
 /// The reason of a command that a durable function gives is checked as the one
 /// of an app call: a NUL never reaches a statement of the wake-up.
+/// The refusal of the call `R`: its code and its argument.
+fn refused_value<R: ReadArguments>(
+    members: &Value,
+    values: &[u8],
+) -> (InvalidCallCode, Option<CallField>) {
+    match R::read_arguments(&Reader::root(members, ValueArea::new(values))) {
+        Err(ReadFailure::Value(refused)) => (refused.code, refused.field),
+        Err(ReadFailure::Shape(shape)) => panic!("a value refusal was expected, got {shape:?}"),
+        Ok(_) => panic!("the call was expected to refuse a value"),
+    }
+}
+
+/// Every call of a durable body that names a signal compares the match key with
+/// the declaration of the signal.
+#[test]
+fn a_signal_or_a_wait_of_the_wrong_match_key_form_is_refused_with_the_code_of_its_cause() {
+    let until =
+        json!({"kind": "bound", "target": {"kind": "after_duration", "duration_micros": 1}});
+    for (match_key, code) in [
+        (
+            json!({"declared": "REQUIRED", "key": null}),
+            InvalidCallCode::SignalMatchKeyMissing,
+        ),
+        (
+            json!({"declared": "NOT_TAKEN", "key": "order-7"}),
+            InvalidCallCode::SignalMatchKeyNotTaken,
+        ),
+    ] {
+        let mut out = WireOut::new();
+        let payload = out.slot(b"{}");
+        let values = out.into_values();
+        let signal = json!({
+            "target": {
+                "workflow_run_id": Uuid::from_u128(1).to_string(),
+                "retention": {"kind": "not_known"},
+            },
+            "expected_workflow_name": null,
+            "signal_name": "approval",
+            "payload": payload,
+            "match_key": match_key,
+            "dedup": {"kind": "by_request_id"},
+            "request_id": Uuid::from_u128(2).to_string(),
+        });
+        assert_eq!(
+            refused_value::<SignalCall>(&signal, &values),
+            (code, Some(CallField::MatchKey))
+        );
+        let arrival = json!({"kind": "declared", "name": "approval", "match_key": match_key});
+        let wait_first = json!({
+            "members": [{"kind": "signal", "arrival": arrival}],
+            "until": until,
+            "others": "LET_RUN",
+        });
+        assert_eq!(
+            refused_value::<WaitFirstCall>(&wait_first, &[]),
+            (code, Some(CallField::Members))
+        );
+        let wait_all = json!({"members": [], "early": [arrival], "until": until});
+        assert_eq!(refused_value::<WaitAllCall>(&wait_all, &[]).0, code);
+    }
+}
+
 #[test]
 fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
     let out = WireOut::new();
@@ -381,7 +445,7 @@ fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_s
         "start": start,
         "signal_name": "s",
         "payload": payload,
-        "match_key": {"kind": "none"},
+        "match_key": {"declared": "NOT_TAKEN", "key": null},
         "dedup": {"kind": "none"},
     });
     assert_eq!(
@@ -1029,7 +1093,7 @@ fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
         "start": start_members,
         "signal_name": "ping",
         "payload": payload,
-        "match_key": {"kind": "no_key"},
+        "match_key": {"declared": "NOT_TAKEN", "key": null},
         "dedup": {"kind": "by_request_id"},
     });
     let sos =

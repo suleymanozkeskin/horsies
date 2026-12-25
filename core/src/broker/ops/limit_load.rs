@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::run_limits::decode_max_open_detail;
+use crate::broker::registries::PlaceReuse;
+use crate::broker::run_limits::{decode_max_open_detail, stored_place_reuse};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
@@ -38,8 +39,8 @@ const LIVE_ROWS_MAXIMUM: u32 = 10_000;
 ///    queue, of the places and of the ends for each; the newest `$2` are drawn;
 /// 2. the live holders of a place that parts 1 and 5 do not hold;
 /// 3. the wait line of each key;
-/// 4. each place that cools down now, with the time of its last take: it is free
-///    one reuse time after that take;
+/// 4. each place that cools down now, with the time from which its reuse delay
+///    counts: it is free one delay after that time;
 /// 5. the limited runs of the newest `$1` workflow runs: the open ones, and those
 ///    whose place was in use inside the drawn time. An ended run keeps the time of
 ///    its place itself; it has none when it ended in the line;
@@ -78,7 +79,10 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
            JOIN horsies.horsies_run_limits m ON m.run_limit_id = n.run_limit_id \
           CROSS JOIN read_window w \
           WHERE n.ended_at IS NULL \
-             OR greatest(n.ended_at, n.limit_place_taken_at + m.place_reuse_after) \
+             OR greatest(n.ended_at, \
+                         CASE m.place_reuse_from WHEN 2 THEN n.ended_at \
+                                                 ELSE n.limit_place_taken_at END \
+                             + m.place_reuse_after) \
                 >= w.oldest_sent_at \
      ), \
      parts AS ( \
@@ -144,6 +148,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
      SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
+            l.place_reuse_from, \
             s.part, s.key_digest, s.is_workflow, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
             s.claimed_at, s.ended_at, s.in_line, s.change \
        FROM read_window w \
@@ -212,8 +217,9 @@ pub(crate) struct KeyLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CoolingPlace {
     pub key_digest: Uuid,
-    /// When its last holder took it.
-    pub taken_at: DateTime<Utc>,
+    /// The time from which its reuse delay counts: the take or the end of its last
+    /// holder, as the limit declares.
+    pub counts_from: DateTime<Utc>,
 }
 
 /// One change of the bound of a limit by an operator.
@@ -231,8 +237,8 @@ pub(crate) struct LimitSpans {
     pub limit_name: String,
     /// The most open runs of a key now.
     pub max_open: i32,
-    /// How long a place stays taken from its take, at the least.
-    pub place_reuse: Duration,
+    /// `None`: a place is free at the end of its holder.
+    pub place_reuse: Option<PlaceReuse>,
     pub spans: Vec<LimitedSpan>,
     pub lines: Vec<KeyLine>,
     pub cooling: Vec<CoolingPlace>,
@@ -298,7 +304,7 @@ pub(crate) async fn read_limit_load(
             3 => limit.lines.push(line_of(row)?),
             4 => limit.cooling.push(CoolingPlace {
                 key_digest: column(row, stmt, "key_digest")?,
-                taken_at: column(row, stmt, "due_at")?,
+                counts_from: column(row, stmt, "due_at")?,
             }),
             6 => limit.changes.push(change_of(row)?),
             other => return Err(shape(&format!("the part {other} is not known"))),
@@ -323,7 +329,11 @@ fn limit_of<'a>(
         limits.push(LimitSpans {
             limit_name: name,
             max_open: column(row, &LIST_LIMITED_RUNS, "max_open")?,
-            place_reuse: reuse_of(column(row, &LIST_LIMITED_RUNS, "reuse_micros")?)?,
+            place_reuse: stored_place_reuse(
+                &LIST_LIMITED_RUNS,
+                column(row, &LIST_LIMITED_RUNS, "reuse_micros")?,
+                column(row, &LIST_LIMITED_RUNS, "place_reuse_from")?,
+            )?,
             spans: Vec::new(),
             lines: Vec::new(),
             cooling: Vec::new(),
@@ -338,13 +348,6 @@ fn shape(reason: &str) -> BrokerError {
         statement: LIST_LIMITED_RUNS.name(),
         reason: reason.to_owned(),
     })
-}
-
-/// A limit with no reuse time frees a place at the end of its holder.
-fn reuse_of(micros: Option<i64>) -> Result<Duration, BrokerError> {
-    u64::try_from(micros.unwrap_or(0))
-        .map(Duration::from_micros)
-        .map_err(|_| shape("the reuse time of a place is negative"))
 }
 
 /// The state code of an entry that waits in the line of its key. The queue of the

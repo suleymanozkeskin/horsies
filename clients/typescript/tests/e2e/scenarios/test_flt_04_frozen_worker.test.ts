@@ -175,18 +175,6 @@ async function checkStepAttempts(
   }
 }
 
-function plainAttempts(facts: readonly unknown[]): unknown {
-  /** The value of the attempt facts as plain data, for equality across two reads: IDs compare by their text and no
-   * method function takes part. */
-  return JSON.parse(JSON.stringify(facts, (_key, value: unknown) => {
-    if (value !== null && typeof value === "object" && typeof (value as { readonly toText?: unknown }).toText === "function") {
-      return (value as { toText(): string }).toText();
-    }
-
-    return value;
-  })) as unknown;
-}
-
 async function taskSnapshot(
   app: H.Horsies,
   stepRuns: ReadonlyMap<string, H.TaskRunRef<ImportIn, Imported, never>>,
@@ -194,7 +182,7 @@ async function taskSnapshot(
   const snapshot: Record<string, unknown> = {};
 
   for (const [key, run] of stepRuns) {
-    snapshot[key] = plainAttempts(await invariants.attempts(app, run));
+    snapshot[key] = invariants.plainFacts(await invariants.attempts(app, run));
   }
 
   return snapshot;
@@ -280,7 +268,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     // The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there and
     // it is begun, so only the claim fence of horsies can refuse the write.
     const attemptsAtGate = await taskSnapshot(app, stepRuns);
-    const historyAtGate = plainAttempts(await invariants.history(app, root));
+    const historyAtGate = invariants.plainFacts(await invariants.history(app, root));
     const answers: WriteAnswer[] = [];
 
     for (const claim of claimsOfW1) {
@@ -300,7 +288,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     // guarantee: RR5
     assert.deepEqual(await taskSnapshot(app, stepRuns), attemptsAtGate, "the refused end write changed an attempt");
     assert.deepEqual(
-      plainAttempts(await invariants.history(app, root)),
+      invariants.plainFacts(await invariants.history(app, root)),
       historyAtGate,
       "the refused end write changed the history of the run",
     );
@@ -558,7 +546,7 @@ describe("FLT-04 frozen inline and database steps", () => {
         assert.ok(processStopped(w1.pid), "W1 was not frozen at the recovery");
         // The late writes of the frozen wake-up, while W2 holds the wake-up claim inside the retried step: the end of its
         // inline attempt, then the end of the wake-up itself.
-        const historyAtGate = plainAttempts(await invariants.history(app, run));
+        const historyAtGate = invariants.plainFacts(await invariants.history(app, run));
         const claimOfW2 = await wakeUpClaim(url, run);
         const attemptAnswer = await endInlineAttempt(url, stampOfW1);
 
@@ -573,7 +561,7 @@ describe("FLT-04 frozen inline and database steps", () => {
         // guarantee: E1
         assert.deepEqual(await wakeUpClaim(url, run), claimOfW2, "the refused wake-up end changed the claim of W2");
         assert.deepEqual(
-          plainAttempts(await invariants.history(app, run)),
+          invariants.plainFacts(await invariants.history(app, run)),
           historyAtGate,
           "a refused late write changed the history of the run",
         );
@@ -647,8 +635,8 @@ describe("FLT-04 frozen inline and database steps", () => {
         await invariants.checkNoStuckRun(app);
         const effectsBefore = await ledger.effects(url);
         const startsBefore = await ledger.bodyStarts(url);
-        const attemptsBefore = plainAttempts(await invariants.attempts(app, stampRef));
-        const eventsBefore = plainAttempts(await invariants.history(app, run));
+        const attemptsBefore = invariants.plainFacts(await invariants.attempts(app, stampRef));
+        const eventsBefore = invariants.plainFacts(await invariants.history(app, run));
 
         w1.stopSignal("SIGCONT");
         const exitCode = await w1.waitForExit(harness.durationMs(harness.WORKER_STOP_BOUND));
@@ -661,9 +649,9 @@ describe("FLT-04 frozen inline and database steps", () => {
         assert.deepEqual(await ledger.effects(url), effectsBefore, "W1 applied an effect after it resumed");
         assert.deepEqual(await ledger.bodyStarts(url), startsBefore, "W1 started a body after it resumed");
         // guarantee: C20
-        assert.deepEqual(plainAttempts(await invariants.attempts(app, stampRef)), attemptsBefore, "W1 changed the stamp attempts after it resumed");
+        assert.deepEqual(invariants.plainFacts(await invariants.attempts(app, stampRef)), attemptsBefore, "W1 changed the stamp attempts after it resumed");
         // guarantee: E1
-        assert.deepEqual(plainAttempts(await invariants.history(app, run)), eventsBefore, "W1 committed a late event after it resumed");
+        assert.deepEqual(invariants.plainFacts(await invariants.history(app, run)), eventsBefore, "W1 committed a late event after it resumed");
         assert.deepEqual(await ledger.repeats(url), []);
         await invariants.checkEffectsOnce(url, {
           fee: new Set([FROZEN_ENTRY]), fx: new Set([FROZEN_ENTRY]), sign: new Set([FROZEN_ENTRY]),
@@ -793,8 +781,8 @@ describe("FLT-04 frozen inline and database steps", () => {
         const dbStartsBefore = await lp.dbStepStarts(url);
         const bodyBefore = await ledger.bodyStarts(url);
         const effectsBefore = await ledger.effects(url);
-        const attemptsBefore = plainAttempts(await invariants.attempts(app, postRef));
-        const eventsBefore = plainAttempts(await invariants.history(app, run));
+        const attemptsBefore = invariants.plainFacts(await invariants.attempts(app, postRef));
+        const eventsBefore = invariants.plainFacts(await invariants.history(app, run));
 
         w1.stopSignal("SIGCONT");
         const exitCode = await w1.waitForExit(harness.durationMs(harness.WORKER_STOP_BOUND));
@@ -808,8 +796,8 @@ describe("FLT-04 frozen inline and database steps", () => {
         assert.deepEqual(await lp.dbStepStarts(url), dbStartsBefore, "W1 started a database step after it resumed");
         assert.deepEqual(await ledger.bodyStarts(url), bodyBefore, "W1 started a body after it resumed");
         assert.deepEqual(await ledger.effects(url), effectsBefore, "W1 applied an effect after it resumed");
-        assert.deepEqual(plainAttempts(await invariants.attempts(app, postRef)), attemptsBefore, "W1 changed the post_entry attempts after resume");
-        assert.deepEqual(plainAttempts(await invariants.history(app, run)), eventsBefore, "W1 committed a late event after it resumed");
+        assert.deepEqual(invariants.plainFacts(await invariants.attempts(app, postRef)), attemptsBefore, "W1 changed the post_entry attempts after resume");
+        assert.deepEqual(invariants.plainFacts(await invariants.history(app, run)), eventsBefore, "W1 committed a late event after it resumed");
         const w2Exit = await w2.terminate();
 
         assert.equal(w2Exit, STOPPED_EXIT, `${String(w2Exit)}: ${w2.logTail()}`);

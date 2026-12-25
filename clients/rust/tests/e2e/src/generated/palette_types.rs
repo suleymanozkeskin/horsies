@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use horsies::{HorsiesError, Patch, PublishedValue, Signal};
+use horsies::{HorsiesError, MatchKeyRequired, Patch, PublishedValue, Signal};
 use serde::{Deserialize, Serialize};
 
 use crate::generated::views::digest_of_bound;
@@ -133,6 +133,15 @@ pub type SignalPayload = PaletteNodeValue;
 pub const GEN_NOTE: Signal<SignalPayload, Infallible> = Signal::new("gen_note", 4);
 pub const GEN_TIGHT: Signal<SignalPayload, Infallible> = Signal::new("gen_tight", 1);
 pub const GEN_ASK: Signal<SignalPayload, Infallible> = Signal::new("gen_ask", 4);
+
+/// The signals of the palette, as another program declares them: with a match key. A generated case sends and waits
+/// with a key and with none, and the engine keeps the two forms of one name apart.
+pub const KEYED_GEN_NOTE: Signal<SignalPayload, Infallible, MatchKeyRequired> =
+    GEN_NOTE.match_key_required();
+pub const KEYED_GEN_TIGHT: Signal<SignalPayload, Infallible, MatchKeyRequired> =
+    GEN_TIGHT.match_key_required();
+pub const KEYED_GEN_ASK: Signal<SignalPayload, Infallible, MatchKeyRequired> =
+    GEN_ASK.match_key_required();
 
 pub type TaskOutput = PaletteNodeValue;
 

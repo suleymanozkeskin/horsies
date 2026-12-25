@@ -123,7 +123,13 @@ def status_for(reason: Reason) -> int:
             return 409
         case RetryCondition.ONLY_AS_REPEAT | RetryCondition.RECONCILE_BY_IDS:
             return 202
-        case _:
+        case (
+            RetryCondition.LATER
+            | RetryCondition.SAME_CALL_AGAIN
+            | RetryCondition.SAME_CALL_READS_THE_STATE
+            | RetryCondition.AFTER_DEPLOYMENT_CHANGE
+            | RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
+        ):
             return 503
 
 
@@ -201,8 +207,8 @@ async def read_run(run_id: str) -> dict[str, str]:
 | `AFTER_CALL_CHANGE` | 400 | The call is wrong. |
 | `NEVER` | 410 | The target is gone for good. |
 | `AFTER_TARGET_STATE_CHANGE` | 409 | Not now: the target must change first (for example `RUN_LIMIT_FULL`). |
-| `ONLY_AS_REPEAT`, `RECONCILE_BY_IDS` | 202 | The call may have happened. |
-| `LATER`, `SAME_CALL_AGAIN`, `AFTER_DEPLOYMENT_CHANGE`, `AFTER_CALLER_TRANSACTION_RESTART` | 503 | The same call later can work. |
+| `ONLY_AS_REPEAT`, `RECONCILE_BY_IDS` | 202 | The call may have happened, and the same request again is not safe. |
+| `LATER`, `SAME_CALL_AGAIN`, `SAME_CALL_READS_THE_STATE`, `AFTER_DEPLOYMENT_CHANGE`, `AFTER_CALLER_TRANSACTION_RESTART` | 503 | The same request again is safe, and later it can work. |
 
 ## The Idempotency Key
 

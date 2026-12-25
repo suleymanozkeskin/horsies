@@ -102,7 +102,7 @@ async fn run_order(order: Order, url: &str) -> String {
     drop(worker);
     showcase.app.close().await;
     match outcome {
-        Ok(WaitAnswer::Completed(capture)) => format!("completed {}", capture.capture_id),
+        Ok(WaitAnswer::Completed(receipt)) => format!("completed {}", receipt.template),
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(error) => format!("failed: {error}"),
     }
@@ -117,7 +117,7 @@ async fn order_fulfillment_happy_path_completes_and_moves_stock() {
     let order = seed_successful_order(&store, "happy", 4, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
     assert!(
-        outcome.starts_with("completed "),
+        outcome == "completed order-confirmation",
         "happy workflow: {outcome}"
     );
     let status = store
@@ -180,15 +180,15 @@ async fn order_fulfillment_courier_retry_records_attempts_before_success() {
 
 #[tokio::test]
 #[serial]
-async fn order_fulfillment_insufficient_stock_fails_before_payment() {
+async fn order_fulfillment_insufficient_stock_ends_with_the_notice_before_payment() {
     let Some((settings, store)) = support::database().await else {
         return;
     };
     let order = seed_order(&store, "short", 0, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
-    assert!(
-        outcome.starts_with("failed: "),
-        "insufficient stock must fail the workflow: {outcome}"
+    assert_eq!(
+        outcome, "completed order-not-completed",
+        "the email runs after the refused reservation and tells the customer"
     );
     assert_eq!(
         sqlx::query_scalar::<_, i32>(

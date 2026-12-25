@@ -66,7 +66,7 @@ def _definitions() -> Any:
         catch_up=1,
     )
     definitions = horsies.Definitions(
-        tasks=(task,), workflows=(workflow,), schedules=(schedule,)
+        tasks=(task,), workflows=(workflow,), schedules=horsies.ScheduleSet('test', (schedule,))
     )
     return definitions, task, workflow, XlangValue
 

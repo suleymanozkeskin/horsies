@@ -52,7 +52,7 @@ fn refuse_limited_config() -> HarnessConfig {
         .with_run_limit(RunLimitDeclaration {
             name: "lim.end_refuse".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

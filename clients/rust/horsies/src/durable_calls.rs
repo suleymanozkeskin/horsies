@@ -20,10 +20,10 @@ use horsies_core::host::{
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
     QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
-use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
+use horsies_core::host::{OtherMembers, WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
+use horsies_core::operations::wire::context::members::HandleWire;
 use horsies_core::operations::wire::context::members::TimerWire;
-use horsies_core::operations::wire::context::members::{HandleWire, MatchKeyWire};
 use horsies_core::operations::wire::context::request_members::{
     RetryWire, SignalArrivalWire, WaitMemberWire, WaitUntilWire,
 };
@@ -1194,15 +1194,6 @@ where
 // Waits
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, InvalidCall> {
-    match key {
-        Some(key) => Ok(MatchKeyWire::Key {
-            key: crate::wire::text(call, "match_key", &key)?,
-        }),
-        None => Ok(MatchKeyWire::NoKey {}),
-    }
-}
-
 /// The wire form of the arrival of a signal or of the end request.
 ///
 /// Errors: `InvalidCall` for a signal name or a match key that the wire cannot carry.
@@ -1213,7 +1204,7 @@ pub(crate) fn signal_arrival_wire_of(
     match kind {
         SignalKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
             name: crate::wire::text(call, "signal", name)?,
-            match_key: match_key_wire(call, match_key.clone())?,
+            match_key: crate::wire::match_key_wire(call, match_key.as_deref())?,
         }),
         SignalKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
     }
@@ -1238,6 +1229,7 @@ pub(crate) async fn run_wait_first(
     inner: &DurableInner,
     members: Vec<WaitMemberWire>,
     until: Bound,
+    others: OtherMembers,
 ) -> WaitFirstAnswer {
     let call = CallName::Wait;
     let wire = WaitFirstCall {
@@ -1245,6 +1237,7 @@ pub(crate) async fn run_wait_first(
         until: WaitUntilWire::Bound {
             target: timer_wire(timer_of(call, until)),
         },
+        others: others.into(),
     };
     let answer = match inner
         .dispatch_named(call, WireContextCall::WaitFirst(wire))

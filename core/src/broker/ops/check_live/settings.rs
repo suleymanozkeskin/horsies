@@ -12,10 +12,14 @@
 
 use std::time::Duration;
 
-use super::{LiveFinding, SynchronousCommit, SynchronousReplicationGap, WakeUpTimeLimit};
+use super::{
+    live_problems_of, LiveFinding, LiveSites, SynchronousCommit, SynchronousReplicationGap,
+    WakeUpTimeLimit,
+};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::check::CheckProblem;
 use crate::db::{CorePool, TypedStatement};
 
 static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
@@ -76,6 +80,41 @@ fn parse_synchronous_commit(text: &str) -> Result<SynchronousCommit, ContractBre
     }
 }
 
+/// The finding of an `idle_in_transaction_session_timeout` that is off (zero)
+/// or not below the wake-up time limit; none for a value that a worker can run
+/// with. Pure.
+fn idle_timeout_finding(
+    idle_timeout: Duration,
+    wake_up_time_limit: WakeUpTimeLimit,
+) -> Option<LiveFinding> {
+    match (idle_timeout.is_zero(), wake_up_time_limit) {
+        (true, _) => Some(LiveFinding::IdleTransactionTimeoutOff),
+        (false, WakeUpTimeLimit::OfWorker(limit)) if idle_timeout >= limit => {
+            Some(LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
+                idle_timeout,
+                wake_up_time_limit: limit,
+            })
+        }
+        (false, WakeUpTimeLimit::OfWorker(_) | WakeUpTimeLimit::NoWorker) => None,
+    }
+}
+
+/// The problem of `idle_in_transaction_session_timeout` that the live check
+/// gives for the server of `pool`, for the start of a worker. Reads only.
+///
+/// Errors: [`BrokerError`] for a failed read or a row outside the statement.
+pub(crate) async fn idle_timeout_problem(
+    pool: &CorePool,
+    log: StatementLog,
+    wake_up_time_limit: WakeUpTimeLimit,
+) -> Result<Option<CheckProblem>, BrokerError> {
+    let settings = read_server_settings(pool, log).await?;
+    Ok(
+        idle_timeout_finding(settings.idle_timeout, wake_up_time_limit)
+            .map(|finding| live_problems_of(&finding, &LiveSites::empty())),
+    )
+}
+
 /// The findings that `settings` give, in the order: synchronous replication,
 /// idle timeout off, idle timeout not below the wake-up time limit. Pure.
 pub(super) fn findings_of_settings(
@@ -86,16 +125,10 @@ pub(super) fn findings_of_settings(
     findings.extend(
         replication_gap(settings).map(|cause| LiveFinding::SynchronousReplicationOff { cause }),
     );
-    match (settings.idle_timeout.is_zero(), wake_up_time_limit) {
-        (true, _) => findings.push(LiveFinding::IdleTransactionTimeoutOff),
-        (false, WakeUpTimeLimit::OfWorker(limit)) if settings.idle_timeout >= limit => {
-            findings.push(LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
-                idle_timeout: settings.idle_timeout,
-                wake_up_time_limit: limit,
-            });
-        }
-        (false, WakeUpTimeLimit::OfWorker(_) | WakeUpTimeLimit::NoWorker) => {}
-    }
+    findings.extend(idle_timeout_finding(
+        settings.idle_timeout,
+        wake_up_time_limit,
+    ));
     findings
 }
 
