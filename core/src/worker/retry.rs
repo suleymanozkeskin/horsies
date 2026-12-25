@@ -658,9 +658,13 @@ impl RetryRule {
         Duration::from_micros(u64::try_from(final_us).unwrap_or(MAX_RETRY_DURATION_MICROS))
     }
 
-    /// Whether the policy names the error code `error_code`.
+    /// Whether the policy retries an end with the error code `error_code`: it
+    /// names the code. A stored policy can name `RESULT_TOO_LARGE`, and no policy
+    /// retries it: the same body returns the same size again.
     pub fn names_code(&self, error_code: &str) -> bool {
-        !error_code.is_empty() && self.retry_for.iter().any(|entry| entry == error_code)
+        !error_code.is_empty()
+            && error_code != crate::catalog::BuiltInCode::ResultTooLarge.as_str()
+            && self.retry_for.iter().any(|entry| entry == error_code)
     }
 }
 

@@ -55,6 +55,8 @@ function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
     case "HOOK_INPUT_MALFORMED":
     case "ERROR_DATA_NOT_STORED":
       return "RUN_VALUE_UNREADABLE";
+    case "TEXT_ABOVE_LIMIT":
+      throw new HorsiesDefect("the read of a stored value", `a read has no text limit: ${failure.message}`);
   }
 }
 

@@ -132,6 +132,18 @@ class NestingTooDeep(_FailureOfTheWhole):
 
 @final
 @dataclass(frozen=True, slots=True)
+class TextAboveLimit(_FailureOfTheWhole):
+    """The JSON text of a value is above the limit that its walk got. Only a walk with a limit gives it."""
+
+    limit: int
+
+    @property
+    def problem(self) -> str:
+        return f'the JSON text of the value is above the limit of {self.limit} bytes'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class ObjectKeyNotText(_FailureOfAPart):
     """A mapping has a key that is not text."""
 
@@ -194,6 +206,7 @@ type EncodeFailure = (
     | DatetimeNotTimezoneAware
     | DatetimeOutsideUtcYears
     | NestingTooDeep
+    | TextAboveLimit
     | ObjectKeyNotText
     | KeyKindNotCanonical
     | CoreRefusedValue

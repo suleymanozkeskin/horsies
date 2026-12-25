@@ -826,6 +826,21 @@ export function storedInputUnreadableAnswer(failure: SchemaFailure): NativeTaskA
   };
 }
 
+/** The core puts one byte before the text of a stored value, and the limit counts it. */
+const STORED_HEADER_BYTES = 1;
+
+/** The most bytes of the JSON text of a result, so that this client can stop its encode early. `undefined`: it cannot, because
+ * the limit counts the bytes that the value codec of the app gives, and a codec can make a text shorter. The core checks the
+ * size of every value in each case. */
+export function textLimitOf(definitions: Definitions, valueCodec: ValueCodec | undefined): number | undefined {
+  // SAFETY: `Definitions` is the public handle of the internal record that this package made.
+  const { _cluster: cluster } = definitions as unknown as DefinitionsInternal;
+
+  return valueCodec === undefined
+    ? (cluster?.storedValueLimitBytes ?? CLIENT_DEFAULTS.cluster.storedValueLimitBytes) - STORED_HEADER_BYTES
+    : undefined;
+}
+
 /** The end of a body whose return value does not fit its declared type or cannot be encoded. Nothing is stored. */
 function returnTypeMismatchAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_TYPE_MISMATCH", errorMessage: message };
@@ -902,12 +917,14 @@ function extractDeclaredErrorForWire(
   return { ok: true, errorCode: code, errorMessage: msg, errorData };
 }
 
-/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. */
+/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. `textLimitBytes`:
+ * see `textLimitOf`. */
 export function encodeTaskResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
@@ -929,7 +946,11 @@ export function encodeTaskResultToNativeAnswer(
   const rec = result as Record<string, unknown>;
 
   if (rec["kind"] === "OK") {
-    const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
+    const outBytes = encodeSchemaBytes(outputSchema, rec["value"], textLimitBytes);
+
+    if (!outBytes.ok && outBytes.error.kind === "TEXT_ABOVE_LIMIT") {
+      return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: outBytes.error.message };
+    }
 
     if (!outBytes.ok) {
       return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
@@ -1210,6 +1231,7 @@ export async function runTaskBodyAttempt(options: {
       def._signature.output,
       def._signature.errors ?? [],
       ledger,
+      textLimitOf(definitions, valueCodec),
     );
   } catch (err) {
     logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
@@ -1340,6 +1362,7 @@ export function createHostCallbacks(
               def._signature.output,
               def._signature.errors ?? [],
               ledger,
+              textLimitOf(definitions, valueCodec),
             );
           } catch (err) {
             logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);

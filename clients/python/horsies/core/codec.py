@@ -16,9 +16,10 @@ import sys
 import types
 import typing
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from time import perf_counter
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, final, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
@@ -65,6 +66,7 @@ from horsies.core.codec_failures import (
     MemberMissing,
     MemberNotInType,
     NestingTooDeep,
+    TextAboveLimit,
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
@@ -399,9 +401,18 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     Failure: `Err(EncodeFailure)` names why the value cannot cross the wire. Nothing is encoded and no state changes.
     A graph placeholder in `value` is a `GraphBuildMistake` (a defect).
     """
+    return encode_value_up_to(None, value)
+
+
+# SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
+def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err[EncodeFailure]:
+    """`encode_value` for a text of at most about `text_limit` bytes (`None`: no limit).
+
+    Failure: as `encode_value`, and `TextAboveLimit` as soon as the walk knows that the text is longer. The walk counts a lower
+    bound: a text that is only a little longer than the limit is encoded, and the core refuses it by its real size."""
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
-    native = to_json_native(value, depth=0)
+    native = end_of_walk(native_in_pieces(value, EncodeWork(limit=text_limit)))
     if isinstance(native, Err):
         return native
     try:
@@ -458,6 +469,92 @@ def _parts_and_texts(part: object) -> tuple[list[tuple[str, object]], list[str]]
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeFailure]:
     """Convert a supported Python value into JSON-native objects (`None|bool|int|float|str|list|dict`)."""
+    return end_of_walk(native_in_pieces(value, EncodeWork(limit=None), depth=depth))
+
+
+type EncodeWalk = Generator[None, None, Ok[object] | Err[EncodeFailure]]
+"""A walk over a value. It pauses at each `yield`, and it returns the JSON-native value."""
+
+WALK_PAUSES_AFTER: Final[float] = 0.005
+"""Seconds. A walk pauses at the first look at the clock after this time. Engine tuning: a caller that lets its event loop
+turn at each pause holds it for about this time. A smaller value gives more pauses, and the value of the walk is the same."""
+WALK_LOOKS_EVERY: Final[int] = 64
+"""Items between two looks at the clock. Engine tuning: the read of the clock costs about as much as one item. A larger value
+makes a piece of items that take long run past `WALK_PAUSES_AFTER`."""
+
+
+@final
+class EncodeWork:
+    """What one encode has done, and where it stops. The walk writes it, and its caller reads it at a pause."""
+
+    __slots__ = ('_next_look', '_piece_began', 'items', 'limit', 'size_at_least')
+
+    items: int
+    """The items of lists and the members of records and mappings that the walk went over."""
+    size_at_least: int
+    """A lower bound of the bytes of the JSON text of what the walk went over."""
+    limit: int | None
+    """The most bytes that the JSON text may have, or `None`: the walk stops at no size."""
+
+    def __init__(self, *, limit: int | None) -> None:
+        self.items = 0
+        self.size_at_least = 0
+        self.limit = limit
+        self._next_look = WALK_LOOKS_EVERY
+        self._piece_began = perf_counter()
+
+    def add(self, size: int) -> None:
+        """Counts one item or member whose own JSON text, with its separator, has at least `size` bytes. The parts of a
+        container are counted before it."""
+        self.items += 1
+        self.size_at_least += size
+
+    def pauses_here(self) -> bool:
+        """Whether the walk pauses now: true at most once for each `WALK_PAUSES_AFTER`."""
+        if self.items < self._next_look:
+            return False
+        self._next_look = self.items + WALK_LOOKS_EVERY
+        return perf_counter() - self._piece_began >= WALK_PAUSES_AFTER
+
+    def goes_on(self) -> None:
+        """A new piece begins: the caller took the walk up again."""
+        self._piece_began = perf_counter()
+
+
+def end_of_walk(walk: EncodeWalk) -> Ok[object] | Err[EncodeFailure]:
+    """Runs a walk to its end, with nothing between its pieces."""
+    while True:
+        try:
+            next(walk)
+        except StopIteration as end:
+            # SAFETY: a `StopIteration` holds the value that the generator returned, and `EncodeWalk` names its type.
+            return cast('Ok[object] | Err[EncodeFailure]', end.value)
+
+
+# SAFETY: `value` is a JSON-native value that the walk made; the function reads its class and the length of a text.
+def _least_size(value: object) -> int:
+    """A lower bound of the bytes of the JSON text of a value that is no container, with its separator."""
+    return len(value) + 3 if type(value) is str else 2
+
+
+# SAFETY: `value` is a user value of any type, as in `to_json_native`: `_native_leaf` and `_compound_in_pieces` check its type.
+def native_in_pieces(value: object, work: EncodeWork, *, depth: int = 0) -> EncodeWalk:
+    """The JSON-native value of `value`, in pieces (`EncodeWork`).
+
+    Failure: as `to_json_native`, and `TextAboveLimit` as soon as the JSON text of what the walk went over is above the
+    limit of `work`: the rest of the value is not read."""
+    native = _native_leaf(value, depth=depth)
+    if isinstance(native, _Sentinel):
+        return (yield from _compound_in_pieces(value, work, depth=depth))
+    if isinstance(native, Err):
+        return native
+    work.add(_least_size(native.value))
+    return Err(TextAboveLimit(work.limit)) if work.limit is not None and work.size_at_least > work.limit else native
+
+
+# SAFETY: `value` is a user value of any type: the function checks its type, and answers `_NOT_HANDLED` for one that it does not know.
+def _native_leaf(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure] | _Sentinel:
+    """The JSON-native value of a value that holds no other value, or `_NOT_HANDLED` for one that can hold others."""
     if depth > MAX_ENCODE_DEPTH:
         return Err(NestingTooDeep(MAX_ENCODE_DEPTH))
     kind = type(value)
@@ -466,7 +563,7 @@ def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeF
     if isinstance(value, NodeBindingPlaceholder):
         value._reject_direct_use('serialization')
     if isinstance(value, enum.Enum):
-        return to_json_native(value.value, depth=depth + 1)
+        return _NOT_HANDLED  # its value can be a container
     if isinstance(value, str):
         return Ok(str.__str__(value))  # a subclass of `str`: the JSON value is the text itself
     if isinstance(value, int):
@@ -498,43 +595,70 @@ def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeF
         return Ok(str(value))
     if isinstance(value, timedelta):
         return Ok((value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds)
-    return _convert_compound_to_json(value, depth=depth)
+    return _NOT_HANDLED
 
 
-def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | Err[EncodeFailure]:
+# SAFETY: the items are user values of any type, as in `to_json_native`; the result holds JSON-native values.
+def _items_in_pieces(
+    items: Sequence[object], work: EncodeWork, *, depth: int
+) -> Generator[None, None, Ok[list[object]] | Err[EncodeFailure]]:
     out: list[object] = []
     for index, item in enumerate(items):
-        native = to_json_native(item, depth=depth + 1)
-        if isinstance(native, Err):
-            return Err(native.error.under(f'[{index}]'))
-        out.append(native.value)
+        kind = type(item)
+        if item is None or kind is str or kind is int or kind is bool:
+            out.append(item)
+            work.add(_least_size(item))
+        else:
+            leaf = _native_leaf(item, depth=depth + 1)
+            native = (yield from _compound_in_pieces(item, work, depth=depth + 1)) if isinstance(leaf, _Sentinel) else leaf
+            if isinstance(native, Err):
+                return Err(native.error.under(f'[{index}]'))
+            out.append(native.value)
+            work.add(_least_size(native.value))
+        if work.limit is not None and work.size_at_least > work.limit:
+            return Err(TextAboveLimit(work.limit))
+        if work.pauses_here():
+            yield
+            work.goes_on()
     return Ok(out)
 
 
 # SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
-def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
-    """The JSON members of a record. A failure names the field, which the type declares."""
-    # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that `to_json_native` made.
+def _members_in_pieces(
+    members: Iterable[tuple[str, object]], work: EncodeWork, *, depth: int, place: Callable[[int, str], str]
+) -> Generator[None, None, Ok[dict[str, object]] | Err[EncodeFailure]]:
+    """The JSON members of a record or of a mapping. `place` names a member by its position and its name, for a failure."""
+    # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that the walk made.
     out: dict[str, object] = {}
-    for name, item in fields.items():
-        native = to_json_native(item, depth=depth + 1)
-        if isinstance(native, Err):
-            return Err(native.error.under(name))
-        out[name] = native.value
+    for position, (name, item) in enumerate(members):
+        work.size_at_least += len(name) + 3
+        kind = type(item)
+        if item is None or kind is str or kind is int or kind is bool:
+            out[name] = item
+            work.add(_least_size(item))
+        else:
+            leaf = _native_leaf(item, depth=depth + 1)
+            native = (yield from _compound_in_pieces(item, work, depth=depth + 1)) if isinstance(leaf, _Sentinel) else leaf
+            if isinstance(native, Err):
+                return Err(native.error.under(place(position, name)))
+            out[name] = native.value
+            work.add(_least_size(native.value))
+        if work.limit is not None and work.size_at_least > work.limit:
+            return Err(TextAboveLimit(work.limit))
+        if work.pauses_here():
+            yield
+            work.goes_on()
     return Ok(out)
 
 
-# SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
-def _native_entries(entries: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
-    """The JSON members of a mapping. A failure names the position of the entry: its key is a part of the value."""
-    # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that `to_json_native` made.
-    out: dict[str, object] = {}
-    for position, (key, item) in enumerate(entries.items()):
-        native = to_json_native(item, depth=depth + 1)
-        if isinstance(native, Err):
-            return Err(native.error.under(entry_place(position)))
-        out[key] = native.value
-    return Ok(out)
+def _place_of_a_field(_position: int, name: str) -> str:
+    """The place of a field: its name, which the type declares."""
+    return name
+
+
+def _place_of_an_entry(position: int, _key: str) -> str:
+    """The place of an entry of a mapping: its position, because its key is a part of the value."""
+    return entry_place(position)
 
 
 # SAFETY: `items` are the user values of a set, and `native` holds the JSON-native value of each one: the function orders them and changes none.
@@ -584,7 +708,9 @@ def _workflow_run_ref_to_json(
 
 
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
-def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+def _compound_in_pieces(value: object, work: EncodeWork, *, depth: int) -> EncodeWalk:
+    if isinstance(value, enum.Enum):
+        return (yield from native_in_pieces(value.value, work, depth=depth + 1))
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
@@ -600,28 +726,28 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         # SAFETY: `isinstance(value, GraphRunRef)` above; the type arguments only exist at run time and the code reads no value of them.
         return Ok(_workflow_run_ref_to_json(cast('GraphRunRef[object, object]', value)))
     if isinstance(value, (list, tuple)):
-        # SAFETY: `isinstance(value, (list, tuple))` above; the elements go to `to_json_native`, which accepts any object.
-        return _native_items(cast('Sequence[object]', value), depth=depth)
+        # SAFETY: `isinstance(value, (list, tuple))` above; the elements go to `native_in_pieces`, which accepts any object.
+        return (yield from _items_in_pieces(cast('Sequence[object]', value), work, depth=depth))
     if isinstance(value, (frozenset, set)):
-        # SAFETY: `isinstance(value, (frozenset, set))` above; the elements go to `to_json_native`, which accepts any object.
+        # SAFETY: `isinstance(value, (frozenset, set))` above; the elements go to `native_in_pieces`, which accepts any object.
         items = list(cast('set[object] | frozenset[object]', value))
-        members = _native_items(items, depth=depth)
+        members = yield from _items_in_pieces(items, work, depth=depth)
         if isinstance(members, Err):
             return members
         return _in_text_order(items, members.value)
     if isinstance(value, Mapping):
         # SAFETY: `isinstance(value, Mapping)` above; every key is checked to be a `str` before use.
         mapping = cast('Mapping[object, object]', value)
-        # SAFETY: the values are user values of any type; `_native_entries` converts each one.
+        # SAFETY: the values are user values of any type; the walk converts each one.
         text_keyed: dict[str, object] = {}
         for k, v in mapping.items():
             if not isinstance(k, str):
                 return Err(ObjectKeyNotText(type(k).__name__))
             text_keyed[k] = v
-        return _native_entries(text_keyed, depth=depth)
+        return (yield from _members_in_pieces(text_keyed.items(), work, depth=depth, place=_place_of_an_entry))
     if isinstance(value, Completed):
-        # SAFETY: `isinstance(value, Completed)` above; the payload type is unknown here and checked by `to_json_native`.
-        inner = to_json_native(cast('Completed[object]', value).value, depth=depth + 1)
+        # SAFETY: `isinstance(value, Completed)` above; the payload type is unknown here and checked by `native_in_pieces`.
+        inner = yield from native_in_pieces(cast('Completed[object]', value).value, work, depth=depth + 1)
         if isinstance(inner, Err):
             return Err(inner.error.under('value'))
         return Ok({'kind': 'ok', 'value': inner.value})
@@ -635,10 +761,12 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         return Err(MemberNotInType(undeclared))
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
-        return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
+        fields = ((f.name, getattr(value, f.name)) for f in dataclasses.fields(value))
+        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field))
     if _is_pydantic_model_instance(value):
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
-        return _native_fields({name: getattr(value, name) for name in type(value).model_fields}, depth=depth)
+        fields = ((name, getattr(value, name)) for name in type(value).model_fields)
+        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field))
     return Err(TypeCannotCrossWire(type(value).__name__))
 
 

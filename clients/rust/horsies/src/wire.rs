@@ -1216,6 +1216,7 @@ mod tests {
                 run_limit: None,
             }],
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+            output_text_limit: crate::registry::OutputTextLimit::OfTheStoredValue,
         }
     }
 

@@ -223,6 +223,8 @@ export type SchemaFailure =
   | { readonly kind: "VALUE_DOES_NOT_FIT"; readonly path: string; readonly expected: string; readonly message: string }
   | { readonly kind: "MEMBER_MISSING"; readonly path: string; readonly member: string; readonly message: string }
   | { readonly kind: "BYTES_NOT_JSON"; readonly message: string }
+  /** The text of the value is above the limit of its encode (`TextSize`). Only an encode with a limit gives it. */
+  | { readonly kind: "TEXT_ABOVE_LIMIT"; readonly limitBytes: number; readonly message: string }
   | { readonly kind: "HOOK_INPUT_MALFORMED"; readonly message: string }
   /** A run or a step failed with a code that neither horsies nor the definition of the reader declares: another version of
    * the definition wrote it. */
@@ -230,6 +232,13 @@ export type SchemaFailure =
   /** A run or a step failed with a declared error that has data, and the record holds none: the core keeps no error data over
    * the stored value limit, and a version of the definition that declares the error with no data writes none. */
   | { readonly kind: "ERROR_DATA_NOT_STORED"; readonly code: string; readonly message: string };
+
+/** What an encode knows of the size of its JSON text, and where it stops. The walk over the value writes `atLeast`. */
+export interface TextSize {
+  /** A lower bound of the UTF-8 bytes of the text of the parts that the walk went over, each one with its separator. */
+  atLeast: number;
+  readonly limitBytes: number;
+}
 
 /** The answer of a schema function: a value, or the failure that names why the input does not fit. */
 export type SchemaResult<T> =
@@ -279,6 +288,25 @@ function memberMissing<T = never>(path: string, member: string): SchemaResult<T>
 
 function hookMalformed<T = never>(message: string): SchemaResult<T> {
   return schemaFailed({ kind: "HOOK_INPUT_MALFORMED", message });
+}
+
+/** Counts the wire value `part`, and the name `name` of a member. Gives the failure of the walk when the text is above the
+ * limit now, else `undefined`. The parts of a container are counted before it. */
+function countedPart(size: TextSize | undefined, part: unknown, name: string | undefined): SchemaResult<never> | undefined {
+  if (size === undefined) {
+    return undefined;
+  }
+
+  // A text has two quotation marks and a separator, a name has a colon, and every other value has at least one byte.
+  size.atLeast += (typeof part === "string" ? part.length + 3 : 2) + (name === undefined ? 0 : name.length + 3);
+
+  return size.atLeast - 1 > size.limitBytes
+    ? schemaFailed({
+        kind: "TEXT_ABOVE_LIMIT",
+        limitBytes: size.limitBytes,
+        message: `the JSON text of the value is above the limit of ${String(size.limitBytes)} bytes`,
+      })
+    : undefined;
 }
 
 /** The range of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`; the `i64` of the core). */
@@ -413,7 +441,7 @@ function reviveJsonValue(raw: unknown, rootPath: string): SchemaResult<unknown> 
   return schemaOk(root);
 }
 
-function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string): SchemaResult<unknown> {
+function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string, size: TextSize | undefined): SchemaResult<unknown> {
   if (!(value instanceof Map)) {
     return doesNotFit(path, "Map");
   }
@@ -431,10 +459,16 @@ function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: s
       return doesNotFit(path, `Map whose keys are ${WIRE_TEXT}`);
     }
 
-    const normalized = toWireJsonValue(valueSchema, member, entryPlace(path, keys.length));
+    const normalized = toWireJsonValue(valueSchema, member, entryPlace(path, keys.length), size);
 
     if (!normalized.ok) {
       return normalized;
+    }
+
+    const above = countedPart(size, normalized.value, key);
+
+    if (above !== undefined) {
+      return above;
     }
 
     defineMember(out, key, normalized.value);
@@ -502,8 +536,9 @@ export function memberOf(record: Record<string, unknown>, key: string): unknown 
   return Object.hasOwn(record, key) || !(key in Object.prototype) ? record[key] : undefined;
 }
 
-/** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
-export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
+/** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. With a `size` the walk
+ * stops as soon as the text is above its limit, and reads no more of the value. */
+export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$", size?: TextSize): SchemaResult<unknown> {
   const kind = asSchemaInternal(schema)._kind;
 
   switch (kind.tag) {
@@ -540,7 +575,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     case "json":
       return checkJsonValue(value, path);
     case "map":
-      return mapToWire(kind.value, value, path);
+      return mapToWire(kind.value, value, path, size);
     case "intEnum":
       return typeof value === "number" && kind.values.includes(value)
         ? schemaOk(value)
@@ -548,7 +583,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     case "none":
       return value === null ? schemaOk(null) : doesNotFit(path, "null");
     case "optional":
-      return value === undefined ? schemaOk(null) : toWireJsonValue(kind.inner, value, path);
+      return value === undefined ? schemaOk(null) : toWireJsonValue(kind.inner, value, path, size);
     case "enum":
       if (typeof value !== "string" || !kind.values.includes(value)) {
         return doesNotFit(path, `one of ${kind.values.join(", ")}`);
@@ -563,10 +598,16 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
       const items: unknown[] = [];
 
       for (const [idx, item] of value.entries()) {
-        const normalized = toWireJsonValue(kind.item, item, `${path}[${idx}]`);
+        const normalized = toWireJsonValue(kind.item, item, `${path}[${idx}]`, size);
 
         if (!normalized.ok) {
           return normalized;
+        }
+
+        const above = countedPart(size, normalized.value, undefined);
+
+        if (above !== undefined) {
+          return above;
         }
 
         items.push(normalized.value);
@@ -591,10 +632,16 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
           continue;
         }
 
-        const normalized = toWireJsonValue(fieldSchema, fieldVal, `${path}.${key}`);
+        const normalized = toWireJsonValue(fieldSchema, fieldVal, `${path}.${key}`, size);
 
         if (!normalized.ok) {
           return normalized;
+        }
+
+        const above = countedPart(size, normalized.value, key);
+
+        if (above !== undefined) {
+          return above;
         }
 
         out[key] = normalized.value;
@@ -610,11 +657,22 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     }
 
     case "union": {
+      const before = size?.atLeast ?? 0;
+
       for (const variant of kind.variants) {
-        const normalized = toWireJsonValue(variant, value, path);
+        const normalized = toWireJsonValue(variant, value, path, size);
 
         if (normalized.ok) {
           return schemaOk(normalized.value);
+        }
+
+        // The variant took the value up to the limit, and what it went over fits it.
+        if (normalized.error.kind === "TEXT_ABOVE_LIMIT") {
+          return normalized;
+        }
+
+        if (size !== undefined) {
+          size.atLeast = before;
         }
       }
 
@@ -927,12 +985,21 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
   }
 }
 
-/** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. */
-export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {
-  const normalized = toWireJsonValue(schema, value);
+/** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. With
+ * `limitBytes`, a value whose text is longer gives `TEXT_ABOVE_LIMIT` as soon as the walk knows it. The walk counts a lower
+ * bound: a text that is only a little longer is encoded, and the core refuses it by its real size. */
+export function encodeSchemaBytes<T>(schema: Schema<T>, value: T, limitBytes?: number): SchemaResult<Uint8Array> {
+  const size: TextSize | undefined = limitBytes === undefined ? undefined : { atLeast: 0, limitBytes };
+  const normalized = toWireJsonValue(schema, value, "$", size);
 
   if (!normalized.ok) {
     return normalized;
+  }
+
+  const above = countedPart(size, normalized.value, undefined);
+
+  if (above !== undefined) {
+    return above;
   }
 
   // SAFETY: `toWireJsonValue` gives a value that `writeJsonText` takes: scalars, arrays and objects of them.

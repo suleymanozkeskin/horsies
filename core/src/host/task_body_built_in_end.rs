@@ -1,9 +1,11 @@
 //! The end of a task body that names a built-in code.
 //!
-//! Three built-in codes describe a fault that only the client can judge: the
-//! value that the body returned does not fit the declared type (or cannot be
-//! encoded), the body returned no task result, or the stored input does not
-//! read as the input type. Every other built-in code is the core's to give. One
+//! Four built-in codes describe a fault that the client judges: the value that
+//! the body returned does not fit the declared type (or cannot be encoded), the
+//! body returned no task result, the stored input does not read as the input
+//! type, or the text of the returned value passed the limit of a stored value
+//! while the client encoded it. The core judges the size of every value too: the
+//! client only stops early. Every other built-in code is the core's to give. One
 //! rule for every client, so the Python and the TypeScript bridges give the
 //! same end.
 
@@ -20,7 +22,7 @@ use crate::core::task::{OperationalCode, TaskError};
 
 /// The end of a task body whose answer names the built-in code `code`.
 ///
-/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` and
+/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RESULT_TOO_LARGE` and
 /// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
 /// Any other built-in code ends it `UNHANDLED_EXCEPTION`, with a message that
 /// names the refused code: a body cannot claim an end that the core gives.
@@ -29,12 +31,12 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
     match code {
         BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ResultTooLarge
         | BuiltInCode::StoredInputUnreadable => {
             RawTaskResult::Err(TaskError::from_built_in_code(code, message))
         }
         BuiltInCode::UnhandledException
         | BuiltInCode::TaskRunRecordUnreadable
-        | BuiltInCode::ResultTooLarge
         | BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
@@ -89,10 +91,11 @@ mod tests {
     }
 
     #[test]
-    fn the_three_codes_that_a_client_judges_end_the_attempt_with_that_code() {
+    fn the_four_codes_that_a_client_judges_end_the_attempt_with_that_code() {
         for code in [
             BuiltInCode::ReturnTypeMismatch,
             BuiltInCode::ReturnNotATaskResult,
+            BuiltInCode::ResultTooLarge,
             BuiltInCode::StoredInputUnreadable,
         ] {
             let end = task_body_built_in_end(code, "why".to_owned());
