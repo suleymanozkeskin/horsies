@@ -133,13 +133,10 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
                 return None
             if not await queued_task_steps(app, rush.run, URGENT_STEPS):
                 return None
-            graphs = await app.ops.list_runs(
-                horsies.RunFilter.workflow_runs(workflow=prog.report_graph), page_size=inv.PAGE_SIZE
-            )
-            assert isinstance(graphs, horsies.Found), graphs
-            if len(graphs.value.items) != 1:
+            graphs = await inv.every_workflow_run(app, prog.report_graph)
+            if len(graphs) != 1:
                 return None
-            child_run = graphs.value.items[0].run
+            child_run = graphs[0].run
             assert isinstance(child_run, horsies.WorkflowRunId), graphs
             nodes = [
                 s for s in await inv.steps(app, prog.report_graph.ref(child_run))
@@ -176,9 +173,9 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         urgent_numbers = [s.number for s in await inv.steps(app, rush.run) if s.kind is horsies.StepKind.TASK]
         for number in urgent_numbers:
             assert await queue_of(app, rush.run, number, prog.tasks['urgent_step']) == URGENT_QUEUE
-        graphs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.report_graph), page_size=inv.PAGE_SIZE)
-        assert isinstance(graphs, horsies.Found) and len(graphs.value.items) == 1, graphs
-        child_run = graphs.value.items[0].run
+        graphs = await inv.every_workflow_run(app, prog.report_graph)
+        assert len(graphs) == 1, graphs
+        child_run = graphs[0].run
         assert isinstance(child_run, horsies.WorkflowRunId), graphs
         child = prog.report_graph.ref(child_run)
         for node_id in ('first', 'second'):
@@ -333,10 +330,8 @@ def completion_of(key: str) -> horsies.Completed[Stepped]:
 
 
 async def _graphs(app: horsies.AsyncHorsies, prog: Program) -> str:
-    graphs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.report_graph), page_size=inv.PAGE_SIZE)
-    assert isinstance(graphs, horsies.Found), graphs
     descriptions: list[str] = []
-    for item in graphs.value.items:
+    for item in await inv.every_workflow_run(app, prog.report_graph):
         child_run = item.run
         assert isinstance(child_run, horsies.WorkflowRunId), item
         descriptions.append(await describe_run(app, prog.report_graph.ref(child_run)))

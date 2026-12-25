@@ -92,7 +92,7 @@ async function checkBounds(
   app: H.Horsies,
   roots: ReadonlyMap<string, H.DurableRunRef<fc.ChurnIn, fc.ChurnOut, never>>,
 ): Promise<void> {
-  const running = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "RUNNING" }), {
+  const running = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["RUNNING"] }), {
     pageSize: invariants.PAGE_SIZE,
   });
 

@@ -217,7 +217,7 @@ async fn the_input_state_and_run_lists_read_what_the_send_stored() -> TestResult
             let page = rt
                 .app()
                 .ops()
-                .list_runs(RunFilter::task_runs(), PageRequest::first(10))
+                .list_runs(RunFilter::open_task_runs(), PageRequest::first(10))
                 .await?;
             assert_eq!(page.items.len(), 1);
             match &page.items[0] {

@@ -52,7 +52,7 @@ async function listQuarantinedForWorkflow(app: Horsies, workflowName: string): P
   }
 
   // `before` fixes the list at one moment, so the pages do not shift while the tool reads them.
-  const filter = RunFilter.quarantined({ workflow: workflowName, before: snapshot.value });
+  const filter = RunFilter.quarantinedWorkflowRuns({ workflow: workflowName, before: snapshot.value });
   const matched: RunSummary[] = [];
   let cursor: PageCursor | undefined = undefined;
 

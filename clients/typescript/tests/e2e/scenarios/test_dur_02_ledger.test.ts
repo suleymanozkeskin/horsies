@@ -803,10 +803,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             { body: lp.POST_ENTRY_OPEN, key: ENTRY, count: 2 },
           ]);
 
-          const reconcileRuns = await app.ops.listRuns(
-            H.RunFilter.workflowRuns({ workflow: prog.reconcile }),
-            { pageSize: invariants.PAGE_SIZE },
-          );
+          const reconcileRuns = await invariants.everyWorkflowRun(app, prog.reconcile);
 
           assert.equal(reconcileRuns.kind, "FOUND", JSON.stringify(reconcileRuns));
 

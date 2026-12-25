@@ -562,7 +562,6 @@ pub(super) fn examples() -> Vec<Example> {
                 next_cursor: Some("next".to_owned()),
                 has_more: true,
                 position: "fp_1".to_owned(),
-                scan_limit_reached: false,
             },
         ),
         Example::of("limitRunsPage", "LimitRunsPage", &limit_runs()),

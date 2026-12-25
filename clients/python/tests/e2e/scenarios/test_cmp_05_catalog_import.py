@@ -125,7 +125,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             ids[name] = held.id
 
         # The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child ran.
-        listed = await app.ops.list_runs(horsies.RunFilter.quarantined(), page_size=inv.PAGE_SIZE)
+        listed = await app.ops.list_runs(horsies.RunFilter.quarantined_workflow_runs(), page_size=inv.PAGE_SIZE)
         # guarantee: G10p
         assert isinstance(listed, horsies.Found), listed
         # guarantee: D34p
@@ -139,13 +139,13 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         refused_builds = frozenset({horsies.QuarantineReason.GRAPH_BUILD_REFUSED})
         refused = {children[name].id for name, reason in QUARANTINED.items() if reason in refused_builds}
         # guarantee: E01p
-        assert await quarantined_runs(horsies.RunFilter.quarantined(reasons=refused_builds)) == refused
+        assert await quarantined_runs(horsies.RunFilter.quarantined_workflow_runs(reasons=refused_builds)) == refused
         shard_children = {children['import/shards'].id, children['rebuild/shards'].id}
         # guarantee: E01p
-        assert await quarantined_runs(horsies.RunFilter.quarantined(workflow=prog.shard_index)) == shard_children
+        assert await quarantined_runs(horsies.RunFilter.quarantined_workflow_runs(workflow=prog.shard_index)) == shard_children
         unused = frozenset({horsies.QuarantineReason.JOURNAL_MISMATCH})
         # guarantee: E01p
-        assert await quarantined_runs(horsies.RunFilter.quarantined(reasons=unused)) == set[object]()
+        assert await quarantined_runs(horsies.RunFilter.quarantined_workflow_runs(reasons=unused)) == set[object]()
         for parent in (import_run, rebuild_run):
             state = await app.state(parent)
             # guarantee: R41p
