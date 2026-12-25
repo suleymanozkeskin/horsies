@@ -919,6 +919,20 @@ uses = [
 ]
 
 [[bound]]
+name = "METRICS_HOST_MAXIMUM_BYTES"
+value = 253
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest DNS name without its final dot. The host of the metrics endpoint is a name or an IP address, and an address is shorter."
+reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/telemetry/listen.rs `MAX_LISTEN_HOST_BYTES`"
+uses = [
+  { language = "core", file = "core/src/telemetry/listen.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+]
+
+[[bound]]
 name = "OTLP_ENDPOINT_MAXIMUM_BYTES"
 value = 2048
 unit = "bytes"
@@ -1115,7 +1129,7 @@ reason = "Unit factor: microseconds per second."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_context_calls.py"
-scopes = ["_parse_stop_request", "_td_us_ctx"]
+scopes = ["_stop_requested_of", "_td_us_ctx"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 

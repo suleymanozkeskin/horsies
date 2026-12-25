@@ -64,4 +64,4 @@ The series keep their Prometheus names, for example `horsies_task_attempts_total
 
 **Don't scrape two web UI routes of one database.** Each one sends each fleet series again, with a different `service.instance.id`. Scrape one route per database.
 
-**Don't point the Collector at a worker that has no `metrics_port`.** The worker serves no endpoint without it.
+**Don't point the Collector at a worker that has no `MetricsEndpoint`.** The worker serves no endpoint without it.
