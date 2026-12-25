@@ -335,6 +335,7 @@ async fn change_wait(
         )),
         answered @ (ChangeWaitOutcome::StateChanged { .. }
         | ChangeWaitOutcome::PublishedValue { .. }
+        | ChangeWaitOutcome::NoMoreValues { .. }
         | ChangeWaitOutcome::TimedOut { .. }) => Ok(answered),
     }
 }
@@ -368,6 +369,7 @@ pub(super) async fn state_answer(
         }
         ChangeWaitOutcome::TimedOut { state, .. } => Ok(StateChangeAnswer::TimedOut { state }),
         ChangeWaitOutcome::PublishedValue { .. }
+        | ChangeWaitOutcome::NoMoreValues { .. }
         | ChangeWaitOutcome::TokenOfAnotherRun { .. }
         | ChangeWaitOutcome::TokenOfAnotherFact { .. }
         | ChangeWaitOutcome::TokenOfAnotherValue { .. }
@@ -454,6 +456,9 @@ async fn wait_workflow_published(
             token,
             skipped,
         })),
+        ChangeWaitOutcome::NoMoreValues { end, .. } => {
+            Ok(WorkflowPublishedWaitAnswer::NoMoreValues { end })
+        }
         ChangeWaitOutcome::TimedOut { state, .. } => {
             Ok(WorkflowPublishedWaitAnswer::TimedOut { state })
         }

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, cast
 
-from horsies._catalog.catalog import BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind, SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause
+from horsies._catalog.catalog import BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode, InvalidCallCode, QuarantineReason, RunEndKind, SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause
 
 __all__ = [
     'EVENT_CONTRACT_VERSION',
@@ -26,6 +26,8 @@ __all__ = [
     'WorkflowRunStateCode',
     'QuarantineReason',
     'WorkflowCommand',
+    'DeployCode',
+    'InvalidCallCode',
     'SignalDeliveryNotice',
     'InboxItemNotice',
     'HookNotStartedNotice',
@@ -108,10 +110,31 @@ __all__ = [
     'WorkflowRunNoticeVersionMoved',
     'WorkflowRunNoticeVersionMoveRefused',
     'WorkflowRunNotice',
+    'OptionalItemAbsent',
+    'OptionalItemPresent',
+    'OptionalItem',
+    'HeldCallVerbNotice',
+    'HeldCallRunNoticeRun',
+    'HeldCallRunNoticeRunsOfBatch',
+    'HeldCallRunNoticeNotReadable',
+    'HeldCallRunNotice',
+    'HeldCallDefinitionNoticeTask',
+    'HeldCallDefinitionNoticeWorkflow',
+    'HeldCallDefinitionNoticeWorkflowOfAnyVersion',
+    'HeldCallDefinitionNoticeNotRegistered',
+    'HeldCallDefinitionNoticeNotNamed',
+    'HeldCallDefinitionNoticeNotReadable',
+    'HeldCallDefinitionNotice',
+    'HeldCallReasonNotice',
+    'HeldCallRefusalNoticeReason',
+    'HeldCallRefusalNoticeDeploy',
+    'HeldCallRefusalNoticeInvalidCall',
+    'HeldCallRefusalNotice',
     'FeedEventNoticeTaskRun',
     'FeedEventNoticeWorkflowRun',
     'FeedEventNoticeChildProcessIncident',
     'FeedEventNoticeScheduleFireRefused',
+    'FeedEventNoticeHeldCallRefused',
     'FeedEventNotice',
     'FeedNotice',
     'AnyEvent',
@@ -123,7 +146,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 26
+EVENT_CONTRACT_VERSION: Final = 27
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']
@@ -729,6 +752,116 @@ type WorkflowRunNotice = WorkflowRunNoticeStarted | WorkflowRunNoticeSignalAccep
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class OptionalItemAbsent:
+    """The refusal is of the whole call."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OptionalItemPresent:
+    """The value."""
+
+    value: int
+
+
+type OptionalItem = OptionalItemAbsent | OptionalItemPresent
+
+
+type HeldCallVerbNotice = Literal['SEND', 'SEND_BATCH', 'START', 'START_BATCH', 'SIGNAL', 'SIGNAL_OR_START', 'RERUN']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRunNoticeRun:
+    """The run that the call would have made, or the run that a signal was sent
+    to.
+    """
+
+    run: RunRefNotice
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRunNoticeRunsOfBatch:
+    """The call is a batch: its runs are in the call."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRunNoticeNotReadable:
+    """The stored signal does not read, so its run is not known."""
+
+
+type HeldCallRunNotice = HeldCallRunNoticeRun | HeldCallRunNoticeRunsOfBatch | HeldCallRunNoticeNotReadable
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeTask:
+    """A registered task."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeWorkflow:
+    """A registered workflow version."""
+
+    name: str
+
+    version: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeWorkflowOfAnyVersion:
+    """The workflow of a signal: its run ref does not name the version."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeNotRegistered:
+    """No registered definition has this name (and version)."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeNotNamed:
+    """The call holds a run ref made from an id, which names no definition."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallDefinitionNoticeNotReadable:
+    """The stored call does not read."""
+
+
+type HeldCallDefinitionNotice = HeldCallDefinitionNoticeTask | HeldCallDefinitionNoticeWorkflow | HeldCallDefinitionNoticeWorkflowOfAnyVersion | HeldCallDefinitionNoticeNotRegistered | HeldCallDefinitionNoticeNotNamed | HeldCallDefinitionNoticeNotReadable
+
+
+type HeldCallReasonNotice = Literal['KEY_CONFLICT', 'RUN_LIMIT_FULL', 'ID_RANGE_CLOSED', 'VALUE_ERASED', 'RERUN_REFUSED_SOURCE_COMPLETED', 'RERUN_REFUSED_SOURCE_NOT_ENDED', 'RERUN_SOURCE_IS_CHILD', 'RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_OF_ANOTHER_DEFINITION', 'RUN_ALREADY_ENDED', 'SIGNAL_REFUSED_WORKFLOW_RUN_ENDING', 'SIGNAL_BUFFER_FULL', 'SIGNAL_DEDUP_KEY_CONFLICT', 'KEY_RUN_ENDING', 'KEY_RUN_ENDED_INSIDE_WINDOW', 'KEY_RUN_ENDED_KEY_KEPT_FOREVER', 'RUN_ID_TAKEN', 'CALL_NOT_READABLE']
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRefusalNoticeReason:
+    """A refusal with a reason of its own."""
+
+    code: HeldCallReasonNotice
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRefusalNoticeDeploy:
+    """The deployment refuses the call (`ApplyRefused`)."""
+
+    code: DeployCode
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldCallRefusalNoticeInvalidCall:
+    """The call is not valid (`ApplyRefused`)."""
+
+    code: InvalidCallCode
+
+
+type HeldCallRefusalNotice = HeldCallRefusalNoticeReason | HeldCallRefusalNoticeDeploy | HeldCallRefusalNoticeInvalidCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FeedEventNoticeTaskRun:
     """An event of a task run."""
 
@@ -778,7 +911,28 @@ class FeedEventNoticeScheduleFireRefused:
     skipped_before: int
 
 
-type FeedEventNotice = FeedEventNoticeTaskRun | FeedEventNoticeWorkflowRun | FeedEventNoticeChildProcessIncident | FeedEventNoticeScheduleFireRefused
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedEventNoticeHeldCallRefused:
+    """The apply of a held call refused it. The transaction of the caller
+    committed, and nothing of the call was written.
+    """
+
+    call: uuid.UUID
+
+    verb: HeldCallVerbNotice
+
+    run: HeldCallRunNotice
+
+    definition: HeldCallDefinitionNotice
+
+    item: OptionalItem
+
+    refusal: HeldCallRefusalNotice
+
+    refused_at: datetime
+
+
+type FeedEventNotice = FeedEventNoticeTaskRun | FeedEventNoticeWorkflowRun | FeedEventNoticeChildProcessIncident | FeedEventNoticeScheduleFireRefused | FeedEventNoticeHeldCallRefused
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1078,6 +1232,32 @@ def _read_workflow_command(value: object, at: _At) -> WorkflowCommand | Malforme
     if value in _WORKFLOW_COMMAND_MEMBERS:
         return _WORKFLOW_COMMAND_MEMBERS[value]
     return at.refuse(f'WorkflowCommand has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+_DEPLOY_CODE_MEMBERS: Final[dict[str, DeployCode]] = {
+    member.value: member for catalog in (DeployCode,) for member in catalog
+}
+
+
+def _read_deploy_code(value: object, at: _At) -> DeployCode | MalformedEvent:
+    if not isinstance(value, str):
+        return at.refuse('expected a JSON string')
+    if value in _DEPLOY_CODE_MEMBERS:
+        return _DEPLOY_CODE_MEMBERS[value]
+    return at.refuse(f'DeployCode has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+_INVALID_CALL_CODE_MEMBERS: Final[dict[str, InvalidCallCode]] = {
+    member.value: member for catalog in (InvalidCallCode,) for member in catalog
+}
+
+
+def _read_invalid_call_code(value: object, at: _At) -> InvalidCallCode | MalformedEvent:
+    if not isinstance(value, str):
+        return at.refuse('expected a JSON string')
+    if value in _INVALID_CALL_CODE_MEMBERS:
+        return _INVALID_CALL_CODE_MEMBERS[value]
+    return at.refuse(f'InvalidCallCode has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
 def _read_signal_delivery_notice(value: object, at: _At) -> SignalDeliveryNotice | MalformedEvent:
@@ -2341,6 +2521,265 @@ def _read_workflow_run_notice_version_move_refused(fields: list[object], here: _
     )
 
 
+def _read_optional_item(value: object, at: _At) -> OptionalItem | MalformedEvent:
+    parsed = _read_variant(value, at, 'OptionalItem')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'Absent':
+        return _read_optional_item_absent(fields, at.inside('Absent'))
+    elif tag == 'Present':
+        return _read_optional_item_present(fields, at.inside('Present'))
+    return at.refuse(f'OptionalItem has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_optional_item_absent(fields: list[object], here: _At) -> OptionalItemAbsent | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return OptionalItemAbsent()
+
+
+def _read_optional_item_present(fields: list[object], here: _At) -> OptionalItemPresent | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_value = _read_whole_number(fields[0], here.inside('value'), 0, 4294967295)
+    if isinstance(value_value, MalformedEvent):
+        return value_value
+    return OptionalItemPresent(
+        value=value_value,
+    )
+
+
+def _read_held_call_verb_notice(value: object, at: _At) -> HeldCallVerbNotice | MalformedEvent:
+    if value == 'SEND':
+        return 'SEND'
+    elif value == 'SEND_BATCH':
+        return 'SEND_BATCH'
+    elif value == 'START':
+        return 'START'
+    elif value == 'START_BATCH':
+        return 'START_BATCH'
+    elif value == 'SIGNAL':
+        return 'SIGNAL'
+    elif value == 'SIGNAL_OR_START':
+        return 'SIGNAL_OR_START'
+    elif value == 'RERUN':
+        return 'RERUN'
+    if isinstance(value, str):
+        return at.refuse(f'HeldCallVerbNotice has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+    return at.refuse('expected a JSON string')
+
+
+def _read_held_call_run_notice(value: object, at: _At) -> HeldCallRunNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'HeldCallRunNotice')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'Run':
+        return _read_held_call_run_notice_run(fields, at.inside('Run'))
+    elif tag == 'RunsOfBatch':
+        return _read_held_call_run_notice_runs_of_batch(fields, at.inside('RunsOfBatch'))
+    elif tag == 'NotReadable':
+        return _read_held_call_run_notice_not_readable(fields, at.inside('NotReadable'))
+    return at.refuse(f'HeldCallRunNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_held_call_run_notice_run(fields: list[object], here: _At) -> HeldCallRunNoticeRun | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_run = _read_run_ref_notice(fields[0], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    return HeldCallRunNoticeRun(
+        run=value_run,
+    )
+
+
+def _read_held_call_run_notice_runs_of_batch(fields: list[object], here: _At) -> HeldCallRunNoticeRunsOfBatch | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return HeldCallRunNoticeRunsOfBatch()
+
+
+def _read_held_call_run_notice_not_readable(fields: list[object], here: _At) -> HeldCallRunNoticeNotReadable | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return HeldCallRunNoticeNotReadable()
+
+
+def _read_held_call_definition_notice(value: object, at: _At) -> HeldCallDefinitionNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'HeldCallDefinitionNotice')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'Task':
+        return _read_held_call_definition_notice_task(fields, at.inside('Task'))
+    elif tag == 'Workflow':
+        return _read_held_call_definition_notice_workflow(fields, at.inside('Workflow'))
+    elif tag == 'WorkflowOfAnyVersion':
+        return _read_held_call_definition_notice_workflow_of_any_version(fields, at.inside('WorkflowOfAnyVersion'))
+    elif tag == 'NotRegistered':
+        return _read_held_call_definition_notice_not_registered(fields, at.inside('NotRegistered'))
+    elif tag == 'NotNamed':
+        return _read_held_call_definition_notice_not_named(fields, at.inside('NotNamed'))
+    elif tag == 'NotReadable':
+        return _read_held_call_definition_notice_not_readable(fields, at.inside('NotReadable'))
+    return at.refuse(f'HeldCallDefinitionNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_held_call_definition_notice_task(fields: list[object], here: _At) -> HeldCallDefinitionNoticeTask | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_name = _read_text(fields[0], here.inside('name'), 255)
+    if isinstance(value_name, MalformedEvent):
+        return value_name
+    return HeldCallDefinitionNoticeTask(
+        name=value_name,
+    )
+
+
+def _read_held_call_definition_notice_workflow(fields: list[object], here: _At) -> HeldCallDefinitionNoticeWorkflow | MalformedEvent:
+    if len(fields) != 2:
+        return here.refuse(f'expected 2 items, found {len(fields)}')
+    value_name = _read_text(fields[0], here.inside('name'), 255)
+    if isinstance(value_name, MalformedEvent):
+        return value_name
+    value_version = _read_whole_number(fields[1], here.inside('version'), 0, 65535)
+    if isinstance(value_version, MalformedEvent):
+        return value_version
+    return HeldCallDefinitionNoticeWorkflow(
+        name=value_name,
+        version=value_version,
+    )
+
+
+def _read_held_call_definition_notice_workflow_of_any_version(fields: list[object], here: _At) -> HeldCallDefinitionNoticeWorkflowOfAnyVersion | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_name = _read_text(fields[0], here.inside('name'), 255)
+    if isinstance(value_name, MalformedEvent):
+        return value_name
+    return HeldCallDefinitionNoticeWorkflowOfAnyVersion(
+        name=value_name,
+    )
+
+
+def _read_held_call_definition_notice_not_registered(fields: list[object], here: _At) -> HeldCallDefinitionNoticeNotRegistered | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_name = _read_text(fields[0], here.inside('name'), 255)
+    if isinstance(value_name, MalformedEvent):
+        return value_name
+    return HeldCallDefinitionNoticeNotRegistered(
+        name=value_name,
+    )
+
+
+def _read_held_call_definition_notice_not_named(fields: list[object], here: _At) -> HeldCallDefinitionNoticeNotNamed | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return HeldCallDefinitionNoticeNotNamed()
+
+
+def _read_held_call_definition_notice_not_readable(fields: list[object], here: _At) -> HeldCallDefinitionNoticeNotReadable | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return HeldCallDefinitionNoticeNotReadable()
+
+
+def _read_held_call_reason_notice(value: object, at: _At) -> HeldCallReasonNotice | MalformedEvent:
+    if value == 'KEY_CONFLICT':
+        return 'KEY_CONFLICT'
+    elif value == 'RUN_LIMIT_FULL':
+        return 'RUN_LIMIT_FULL'
+    elif value == 'ID_RANGE_CLOSED':
+        return 'ID_RANGE_CLOSED'
+    elif value == 'VALUE_ERASED':
+        return 'VALUE_ERASED'
+    elif value == 'RERUN_REFUSED_SOURCE_COMPLETED':
+        return 'RERUN_REFUSED_SOURCE_COMPLETED'
+    elif value == 'RERUN_REFUSED_SOURCE_NOT_ENDED':
+        return 'RERUN_REFUSED_SOURCE_NOT_ENDED'
+    elif value == 'RERUN_SOURCE_IS_CHILD':
+        return 'RERUN_SOURCE_IS_CHILD'
+    elif value == 'RUN_NOT_FOUND':
+        return 'RUN_NOT_FOUND'
+    elif value == 'RUN_DROPPED_BY_RETENTION':
+        return 'RUN_DROPPED_BY_RETENTION'
+    elif value == 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
+        return 'RUN_NOT_FOUND_MAY_STILL_COMMIT'
+    elif value == 'RUN_OF_ANOTHER_DEFINITION':
+        return 'RUN_OF_ANOTHER_DEFINITION'
+    elif value == 'RUN_ALREADY_ENDED':
+        return 'RUN_ALREADY_ENDED'
+    elif value == 'SIGNAL_REFUSED_WORKFLOW_RUN_ENDING':
+        return 'SIGNAL_REFUSED_WORKFLOW_RUN_ENDING'
+    elif value == 'SIGNAL_BUFFER_FULL':
+        return 'SIGNAL_BUFFER_FULL'
+    elif value == 'SIGNAL_DEDUP_KEY_CONFLICT':
+        return 'SIGNAL_DEDUP_KEY_CONFLICT'
+    elif value == 'KEY_RUN_ENDING':
+        return 'KEY_RUN_ENDING'
+    elif value == 'KEY_RUN_ENDED_INSIDE_WINDOW':
+        return 'KEY_RUN_ENDED_INSIDE_WINDOW'
+    elif value == 'KEY_RUN_ENDED_KEY_KEPT_FOREVER':
+        return 'KEY_RUN_ENDED_KEY_KEPT_FOREVER'
+    elif value == 'RUN_ID_TAKEN':
+        return 'RUN_ID_TAKEN'
+    elif value == 'CALL_NOT_READABLE':
+        return 'CALL_NOT_READABLE'
+    if isinstance(value, str):
+        return at.refuse(f'HeldCallReasonNotice has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+    return at.refuse('expected a JSON string')
+
+
+def _read_held_call_refusal_notice(value: object, at: _At) -> HeldCallRefusalNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'HeldCallRefusalNotice')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'Reason':
+        return _read_held_call_refusal_notice_reason(fields, at.inside('Reason'))
+    elif tag == 'Deploy':
+        return _read_held_call_refusal_notice_deploy(fields, at.inside('Deploy'))
+    elif tag == 'InvalidCall':
+        return _read_held_call_refusal_notice_invalid_call(fields, at.inside('InvalidCall'))
+    return at.refuse(f'HeldCallRefusalNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_held_call_refusal_notice_reason(fields: list[object], here: _At) -> HeldCallRefusalNoticeReason | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_code = _read_held_call_reason_notice(fields[0], here.inside('code'))
+    if isinstance(value_code, MalformedEvent):
+        return value_code
+    return HeldCallRefusalNoticeReason(
+        code=value_code,
+    )
+
+
+def _read_held_call_refusal_notice_deploy(fields: list[object], here: _At) -> HeldCallRefusalNoticeDeploy | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_code = _read_deploy_code(fields[0], here.inside('code'))
+    if isinstance(value_code, MalformedEvent):
+        return value_code
+    return HeldCallRefusalNoticeDeploy(
+        code=value_code,
+    )
+
+
+def _read_held_call_refusal_notice_invalid_call(fields: list[object], here: _At) -> HeldCallRefusalNoticeInvalidCall | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_code = _read_invalid_call_code(fields[0], here.inside('code'))
+    if isinstance(value_code, MalformedEvent):
+        return value_code
+    return HeldCallRefusalNoticeInvalidCall(
+        code=value_code,
+    )
+
+
 def _read_feed_event_notice(value: object, at: _At) -> FeedEventNotice | MalformedEvent:
     parsed = _read_variant(value, at, 'FeedEventNotice')
     if isinstance(parsed, MalformedEvent):
@@ -2354,6 +2793,8 @@ def _read_feed_event_notice(value: object, at: _At) -> FeedEventNotice | Malform
         return _read_feed_event_notice_child_process_incident(fields, at.inside('ChildProcessIncident'))
     elif tag == 'ScheduleFireRefused':
         return _read_feed_event_notice_schedule_fire_refused(fields, at.inside('ScheduleFireRefused'))
+    elif tag == 'HeldCallRefused':
+        return _read_feed_event_notice_held_call_refused(fields, at.inside('HeldCallRefused'))
     return at.refuse(f'FeedEventNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
@@ -2442,6 +2883,41 @@ def _read_feed_event_notice_schedule_fire_refused(fields: list[object], here: _A
         code=value_code,
         refused_at=value_refused_at,
         skipped_before=value_skipped_before,
+    )
+
+
+def _read_feed_event_notice_held_call_refused(fields: list[object], here: _At) -> FeedEventNoticeHeldCallRefused | MalformedEvent:
+    if len(fields) != 7:
+        return here.refuse(f'expected 7 items, found {len(fields)}')
+    value_call = _read_uuid(fields[0], here.inside('call'))
+    if isinstance(value_call, MalformedEvent):
+        return value_call
+    value_verb = _read_held_call_verb_notice(fields[1], here.inside('verb'))
+    if isinstance(value_verb, MalformedEvent):
+        return value_verb
+    value_run = _read_held_call_run_notice(fields[2], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    value_definition = _read_held_call_definition_notice(fields[3], here.inside('definition'))
+    if isinstance(value_definition, MalformedEvent):
+        return value_definition
+    value_item = _read_optional_item(fields[4], here.inside('item'))
+    if isinstance(value_item, MalformedEvent):
+        return value_item
+    value_refusal = _read_held_call_refusal_notice(fields[5], here.inside('refusal'))
+    if isinstance(value_refusal, MalformedEvent):
+        return value_refusal
+    value_refused_at = _read_time(fields[6], here.inside('refused_at'))
+    if isinstance(value_refused_at, MalformedEvent):
+        return value_refused_at
+    return FeedEventNoticeHeldCallRefused(
+        call=value_call,
+        verb=value_verb,
+        run=value_run,
+        definition=value_definition,
+        item=value_item,
+        refusal=value_refusal,
+        refused_at=value_refused_at,
     )
 
 

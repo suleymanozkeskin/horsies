@@ -16,7 +16,7 @@ AsyncHorsies.create(
     definitions,
     database=Database(url=...),
     worker=Worker(...),
-    scheduler=Scheduler(),
+    scheduler=Scheduler(check_interval=timedelta(seconds=5)),
     app_databases=(AppDatabase(...),),
     telemetry=Telemetry(...),
     value_codec=MyCodec(),
@@ -31,10 +31,10 @@ AsyncHorsies.create(
 
 | Argument | Required | Meaning |
 |----------|----------|---------|
-| `definitions` | yes | The `Definitions` of the program: tasks, workflows and code schedules. |
+| `definitions` | yes | The `Definitions` of the program: tasks, workflows, code schedules and the `Cluster` settings of the database. |
 | `database` | yes | The horsies database: `Database(url=...)`. See [Database Config](/horsies/configuration/broker-config/). |
-| `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/), which lists the other settings of the `Worker`, the `WorkflowPolicy` and the `Cluster`. |
-| `scheduler` | no | `Scheduler(check_interval=...)` runs the schedules of the definitions inside the worker. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
+| `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/), which lists the other settings of the `Worker` and the `WorkflowPolicy`. |
+| `scheduler` | no | `Scheduler(check_interval=...)` runs the scheduler inside the worker: it fires the schedules of the code and of the database. With no `Scheduler` the worker fires none; when the definitions list a schedule, `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER`. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
 | `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
 | `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `logs=LogFormat.JSON` writes one JSON object per line. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |

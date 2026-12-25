@@ -83,7 +83,7 @@ async def _commit_send(
         async with connection.transaction():
             tx = app.transaction(connection, database=rerun_desk.PAYOUTS_DATABASE)
             await connection.execute('INSERT INTO e2e_payouts (ref) VALUES (%s)', (REF,))
-            held = await tx.send_keyed(prog.pay_out, PayoutIn(ref=REF), key=SEND_KEY)
+            held = await tx.after_commit.send_keyed(prog.pay_out, PayoutIn(ref=REF), key=SEND_KEY)
     # guarantee: O18p
     assert isinstance(held, horsies.SendHeld), held
     return held
@@ -96,7 +96,7 @@ async def _commit_rerun(
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
             tx = app.transaction(connection, database=rerun_desk.PAYOUTS_DATABASE)
-            held = await tx.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
+            held = await tx.after_commit.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
     # guarantee: S4
     assert isinstance(held, horsies.RerunHeld), held
     assert isinstance(held.call, horsies.DeferredRerunKeyed), held

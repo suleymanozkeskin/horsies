@@ -70,7 +70,7 @@ async def test_a_cancelled_send_runs_no_statement_on_the_connection_after_the_ca
             transaction = inner.transaction()
             await transaction.start()
             connection: Any = held  # SAFETY: the wrapper has the methods of an asyncpg connection that the adapter uses
-            call = asyncio.create_task(runtime.app.transaction(connection).send(_double, 1))
+            call = asyncio.create_task(runtime.app.transaction(connection).now.send(_double, 1))
             await asyncio.wait_for(held.asked.wait(), timeout=20)
             call.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -102,7 +102,7 @@ async def test_a_send_that_is_cancelled_while_the_client_connects_writes_nothing
                 await blocker.execute('LOCK TABLE horsies.horsies_migrations, horsies.horsies_installation IN ACCESS EXCLUSIVE MODE')
                 transaction = connection.transaction()
                 await transaction.start()
-                call = asyncio.create_task(app.transaction(connection).send(_double, 1))
+                call = asyncio.create_task(app.transaction(connection).now.send(_double, 1))
                 _, waiting = await asyncio.wait({call}, timeout=1.0)
                 assert waiting, f'the first call of the client did not wait for the connect: {call}'
                 call.cancel()
@@ -144,7 +144,7 @@ async def test_a_keyboard_interrupt_in_a_statement_of_a_blocking_caller_transact
         assert isinstance(created, horsies.Ok), created
         with created.value as app:
             given: Any = connection  # SAFETY: the connection has the one method that the adapter calls
-            outcomes.append(app.transaction(given).send(_double, 1))
+            outcomes.append(app.transaction(given).now.send(_double, 1))
 
     async with await open_runtime(DEFINITIONS, db_url) as runtime:
         assert isinstance(await runtime.app.send(_double, 0), horsies.Sent)

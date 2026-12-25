@@ -174,7 +174,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
             publish_as=_PROG,
             end_hooks=(EndHook.task(_g_step_hook),),
         )
-        child = g.child('child', _g_child, data, waits_for=AllOf(first.ended()), deadline=timedelta(minutes=2))
+        child = g.child('child', _g_child, data, waits_for=AllOf(first), deadline=timedelta(minutes=2))
         nap = g.sleep('nap', timedelta(seconds=5))
         sig = g.signal_wait('sig', _GoSignal, until=timedelta(minutes=1), waits_for=AnyOf(first, nap))
         join = g.join('enough', QuorumOf(2, first, child, nap, sig))
@@ -241,7 +241,7 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
         b = g.task('b', _g_step, data)
         s_non_empty = g.task('s1', _g_sum, _ListIn(items=values_of([a, b])), waits_for=AllOf(a, b))
         s_empty = g.task('s2', _g_sum, _ListIn(items=values_of([])))
-        o_non_empty = g.task('o1', _g_collect, _OutcomeListIn(outcomes=outcomes_of([a, b])), waits_for=AllOf(a.ended(), b.ended()))
+        o_non_empty = g.task('o1', _g_collect, _OutcomeListIn(outcomes=outcomes_of([a, b])), waits_for=AllOf(a, b))
         o_empty = g.task('o2', _g_collect, _OutcomeListIn(outcomes=outcomes_of([])))
         return g.end(output=s_non_empty, completes_when=AllOf(s_non_empty, s_empty, o_non_empty, o_empty))
 

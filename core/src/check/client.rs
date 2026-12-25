@@ -136,7 +136,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         definitions: count_of(
             input.definitions.tasks.len()
                 + input.definitions.workflow_versions.len()
-                + input.definitions.code_schedules.len(),
+                + input.definitions.code_schedules.listed().len(),
         ),
         builders_run: count_of(input.blueprints.len()),
         findings,
@@ -152,7 +152,9 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
 ///
 /// Errors: [`InvalidConfig`] with the problems of the config, of the
 /// definitions and of the host, in the order of [`merge_problems`]. A
-/// finding of the host does not stop it.
+/// finding does not stop it and is not in that list. The findings of the
+/// config are in the checked inputs ([`CheckedClient::config_findings`]);
+/// `check_definitions` gives the ones of the definitions and of the host.
 ///
 /// # Panics
 ///
@@ -171,7 +173,10 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         record_unions,
     } = inputs;
     let config_sites = config.sites.clone();
-    let (built, mut problems) = config_problems(&config, &definitions);
+    let (built, of_the_config) = config_problems(&config, &definitions);
+    let (config_findings, mut problems): (Vec<CheckProblem>, Vec<CheckProblem>) = of_the_config
+        .into_iter()
+        .partition(|problem| problem.severity == CheckSeverity::Finding);
     let defined = definition_problems(&DefinitionsUnderCheck {
         family,
         definitions: &definitions,
@@ -207,5 +212,6 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         code,
         definitions,
         config_sites,
+        config_findings,
     ))
 }

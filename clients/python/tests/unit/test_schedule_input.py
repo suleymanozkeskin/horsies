@@ -59,7 +59,7 @@ def _definitions(schedule_input: object) -> horsies.Definitions:
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    return horsies.Definitions(tasks=(_task,), schedules=(schedule,))
+    return horsies.Definitions(tasks=(_task,), schedules=horsies.ScheduleSet('test', (schedule,)))
 
 
 # SAFETY: the error of `create` or `check` is a union of refusals; the helper asserts that it is `InvalidConfig`
@@ -72,8 +72,8 @@ def _codes(error: object) -> list[str]:
 def _code_schedules(definitions: horsies.Definitions) -> list[dict[str, Any]]:
     # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
-    # SAFETY: the `code_schedules` entry of the app definitions is the list of compiled schedule dicts
-    return cast('list[dict[str, Any]]', app_definitions['code_schedules'])
+    # SAFETY: the `schedule_set` entry of the app definitions holds the list of compiled schedule dicts
+    return cast('list[dict[str, Any]]', app_definitions['schedule_set']['schedules'])
 
 
 def test_an_input_that_cannot_be_encoded_is_refused_at_create_and_check() -> None:
@@ -127,7 +127,7 @@ def test_schedule_without_limit_key_field_is_refused_at_check_and_create() -> No
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    definitions = horsies.Definitions(tasks=(_keyed_task,), schedules=(schedule,))
+    definitions = horsies.Definitions(tasks=(_keyed_task,), schedules=horsies.ScheduleSet('test', (schedule,)))
     checked = horsies.check(definitions)
     assert isinstance(checked, horsies.Err), checked
     assert any(p.code.value == 'SCHEDULE_LIMIT_KEY_INVALID' for p in checked.error.problems), checked.error.problems
@@ -158,7 +158,7 @@ def test_schedule_with_non_canonical_limit_key_value_is_refused_at_check() -> No
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    definitions = horsies.Definitions(tasks=(_float_keyed_task,), schedules=(schedule,))
+    definitions = horsies.Definitions(tasks=(_float_keyed_task,), schedules=horsies.ScheduleSet('test', (schedule,)))
     checked = horsies.check(definitions)
     assert isinstance(checked, horsies.Err), checked
     assert any(p.code.value == 'SCHEDULE_LIMIT_KEY_INVALID' for p in checked.error.problems), checked.error.problems

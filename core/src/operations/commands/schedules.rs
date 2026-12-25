@@ -95,7 +95,7 @@ fn codec_failure(error: &ValueCodecError) -> Failure {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one arm for each of the 31 variants of ScheduleError: a table"
+    reason = "one arm for each of the 32 variants of ScheduleError: a table"
 )]
 impl RefusalOf for ScheduleError {
     fn failure(self, site: &CallSite) -> Failure {
@@ -105,7 +105,8 @@ impl RefusalOf for ScheduleError {
             | ScheduleError::InvalidOperatorReason { .. }
             | ScheduleError::InvalidCommandId { .. } => typed_value_refused(),
             ScheduleError::DuplicateScheduleName { .. }
-            | ScheduleError::ScheduleNameOwnedByData { .. } => defect(
+            | ScheduleError::ScheduleNameOwnedByData { .. }
+            | ScheduleError::ScheduleNameOwnedByOtherSet { .. } => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::CodeScheduleSyncRefusalInScheduleCommand,
                 },

@@ -126,25 +126,29 @@ async fn commit_cart(app: &Client, app_url: &str, cart_id: &str) -> CartCalls {
             cart_id: cart_id.to_owned(),
         };
         let started = tx
+            .after_commit()
             .start(program::checkout_call(reference.clone()))
             .await
             .expect("the held start checkout");
         let sent = tx
+            .after_commit()
             .send(program::email_call(reference.clone()))
             .await
             .expect("the held send email");
         let session = tx
+            .after_commit()
             .signal_or_start(
                 program::cart_session_call(reference),
                 Once::keep(
                     format!("cart-session-{cart_id}"),
                     Duration::from_secs(60 * 60),
                 ),
-                program::GO_SIGNAL
-                    .with(GoSignal {
+                program::GO_SIGNAL.with_match_key(
+                    GoSignal {
                         note: format!("note-{cart_id}"),
-                    })
-                    .match_key(cart_id),
+                    },
+                    cart_id,
+                ),
             )
             .await
             .expect("the held signal_or_start cart_session");

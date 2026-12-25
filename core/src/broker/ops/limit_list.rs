@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::RunLimitWhenFull;
+use crate::broker::registries::{PlaceReuse, RunLimitWhenFull};
+use crate::broker::run_limits::stored_place_reuse;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
 /// The most keys in use that the counts of one limit read. Engine tuning: a
@@ -30,6 +31,7 @@ static LIST_LIMITS: TypedStatement = TypedStatement::new(
     "limit_list_page",
     "SELECT l.name, l.max_open, l.when_full, l.key_field, \
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
+            l.place_reuse_from, \
             u.keys_in_use, u.full_keys, u.held, u.cooling, u.waiting \
        FROM (SELECT * FROM horsies.horsies_run_limits \
               WHERE name > $1 ORDER BY name LIMIT $2) l \
@@ -71,7 +73,7 @@ pub(crate) struct ListedLimit {
     /// field.
     pub key_field: Option<String>,
     /// `None`: a place is free at the end of its holder.
-    pub place_reuse: Option<Duration>,
+    pub place_reuse: Option<PlaceReuse>,
     pub keys_in_use: i64,
     /// The keys whose places are all held or cooling.
     pub full_keys: i64,
@@ -113,16 +115,6 @@ pub(crate) async fn list_limits(
     rows.iter().map(listed_limit).collect()
 }
 
-fn reuse_of(micros: i64) -> Result<Duration, BrokerError> {
-    u64::try_from(micros)
-        .map(Duration::from_micros)
-        .map_err(|_| {
-            shape(format!(
-                "the reuse time of {micros} microseconds is negative"
-            ))
-        })
-}
-
 fn shape(reason: String) -> BrokerError {
     BrokerError::RowDecode(RowDecodeError::Shape {
         statement: LIST_LIMITS.name(),
@@ -142,9 +134,11 @@ fn listed_limit(row: &Row) -> Result<ListedLimit, BrokerError> {
         max_open: column(row, stmt, "max_open")?,
         when_full,
         key_field: column(row, stmt, "key_field")?,
-        place_reuse: column::<Option<i64>>(row, stmt, "reuse_micros")?
-            .map(reuse_of)
-            .transpose()?,
+        place_reuse: stored_place_reuse(
+            stmt,
+            column(row, stmt, "reuse_micros")?,
+            column(row, stmt, "place_reuse_from")?,
+        )?,
         keys_in_use: column(row, stmt, "keys_in_use")?,
         full_keys: column(row, stmt, "full_keys")?,
         held: column(row, stmt, "held")?,

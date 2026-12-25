@@ -169,9 +169,7 @@ export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
       );
     }
 
-    const reason: LostReply = spec.keyed
-      ? makeLostReply(wire.subject, wire.detail, { keyed: true, text, runs: facts.runs })
-      : makeLostReply(wire.subject, wire.detail, { keyed: false, text, runs: facts.runs });
+    const reason: LostReply = makeLostReply(wire.subject, wire.detail, { retry: expected, text, runs: facts.runs });
 
     const outcome = makeOutcome(
       spec.kinds.maybe,
@@ -209,10 +207,10 @@ export function onlyRun(runs: readonly (TaskRunId | WorkflowRunId)[], subject: s
 /** `Applied`, `AlreadyInTargetState` of a command, or the failed outcome of the command. */
 export function failedCommand(wire: WireRefusal, subject: string, ledger: LedgerSlot): object {
   if (isLostReply(wire)) {
-    if (wire.retry !== "ONLY_AS_REPEAT") {
+    if (wire.retry !== "SAME_CALL_READS_THE_STATE") {
       throw new HorsiesDefect(
         subject,
-        `expected a lost reply with retry ONLY_AS_REPEAT for MAYBE_APPLIED, got ${wire.retry}`,
+        `expected a lost reply with retry SAME_CALL_READS_THE_STATE for MAYBE_APPLIED, got ${wire.retry}`,
       );
     }
 

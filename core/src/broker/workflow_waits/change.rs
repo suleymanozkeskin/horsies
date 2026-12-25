@@ -51,7 +51,7 @@ use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunLocation,
 };
-use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -274,9 +274,15 @@ pub enum ChangeWaitOutcome {
         /// The publishes of the value between the token and this one.
         skipped: u32,
     },
-    /// No change came: the limit passed (the run was in this state at the last read), or
-    /// the run has ended and published no value newer than the token (or none, with no
-    /// token), so `state` is the ended state code and the run cannot publish again.
+    /// The run ended, and it published no value newer than the token (or none, with no
+    /// token). An ended run cannot publish, so no later wait finds a newer value. Only a
+    /// wait for a published value gives it.
+    NoMoreValues {
+        workflow_run_id: Uuid,
+        end: RunEndKind,
+    },
+    /// The limit passed with no change; the run was in this state at the last read. A wait
+    /// for a published value gives it only for an open run.
     TimedOut {
         workflow_run_id: Uuid,
         state: WorkflowRunStateCode,
@@ -642,14 +648,13 @@ async fn read_published_once(
             value_name: value_name.to_owned(),
         }),
         RunPublishedValue::NotPublishedYet | RunPublishedValue::NotNewerThanToken { .. } => {
-            let state = snapshot.state.state_code();
-            if state.is_terminal() {
-                return Ok(Read::Answer(ChangeWaitOutcome::TimedOut {
+            Ok(match snapshot.state.end_kind() {
+                Some(end) => Read::Answer(ChangeWaitOutcome::NoMoreValues {
                     workflow_run_id: id,
-                    state,
-                }));
-            }
-            Ok(Read::Pending(state))
+                    end,
+                }),
+                None => Read::Pending(snapshot.state.state_code()),
+            })
         }
     }
 }

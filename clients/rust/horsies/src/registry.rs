@@ -12,8 +12,11 @@ use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
 
+use crate::client::Cluster;
 use crate::definitions::BuiltInCode;
-use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::definitions::{
+    ExecutionKind, OnStopRequest, PlaceReuseDelay, Queue, Retention, WhenFull,
+};
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
@@ -46,7 +49,7 @@ pub struct RunLimitData {
     pub(crate) name: &'static str,
     pub(crate) initial_max_open: u32,
     pub(crate) when_full: WhenFull,
-    pub(crate) place_reuse_delay: Option<Duration>,
+    pub(crate) place_reuse_delay: Option<PlaceReuseDelay>,
     pub(crate) scope: ScopeData,
 }
 
@@ -199,16 +202,12 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) waits_on: Vec<WaitTargetData>,
     /// The patches that the body reads (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) body_patches: Vec<&'static str>,
-    /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
-    pub(crate) body_targets: Vec<WaitTargetData>,
-    /// The tasks of `body_targets` that the body runs as inline steps.
+    /// The step and child targets that the scan of the body read (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) scanned_targets: crate::definitions::ScannedTargets,
+    /// The named tasks of `scanned_targets` that the body runs as inline steps.
     pub(crate) body_inline_tasks: Vec<&'static str>,
     /// The tasks and workflows of the runs that the body starts outside itself.
     pub(crate) body_sent_targets: Vec<WaitTargetData>,
-    /// Whether the body can call a task that its call sites do not name.
-    pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
-    /// Whether the body can call a child workflow that its call sites do not name.
-    pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
     /// The definitions of the runs that the body reads or waits on, where the call writes them.
     pub(crate) body_observed_targets: Vec<WaitTargetData>,
     /// Whether the body reads another run, or waits for its change, with a call that does not write its definition.
@@ -225,11 +224,9 @@ impl DurableFunctionSpecData {
             .iter()
             .map(crate::definitions::Patch::name)
             .collect();
-        self.body_targets = facts.step_targets();
+        self.scanned_targets = facts.scanned_targets();
         self.body_inline_tasks = facts.inline_targets().to_vec();
         self.body_sent_targets = facts.sent_targets();
-        self.body_unnamed_tasks = facts.unnamed_tasks();
-        self.body_unnamed_children = facts.unnamed_children();
         self.body_observed_targets = facts.observed_targets();
         self.body_unnamed_observed = facts.unnamed_observed_runs();
         self.body_read = facts.read();
@@ -247,6 +244,8 @@ pub(crate) struct GraphSpecData {
     pub(crate) end_hooks: Vec<EndHookTargetData>,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The node targets that the scan of the builder read (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) scanned_targets: crate::definitions::ScannedTargets,
     /// How far the scan of the builder read it.
     pub(crate) body_read: crate::definitions::BodyRead,
     pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
@@ -261,6 +260,8 @@ pub(crate) struct TaskEntry {
     pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    /// What the scan of the body saw of the stop request, written by `#[horsies::task]`.
+    pub(crate) stop_request: crate::definitions::StopRequestUse,
     pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -380,11 +381,11 @@ impl WorkflowEntry {
         }
     }
 
-    /// The tasks and children that the body of a durable function names at a call site; none for a graph.
-    pub(crate) fn body_targets(&self) -> &[WaitTargetData] {
+    /// The step and child targets that the scan of a durable body read, or the node targets of a graph builder.
+    pub(crate) fn scanned_targets(&self) -> &crate::definitions::ScannedTargets {
         match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => &spec.body_targets,
-            WorkflowKindEntry::Graph { .. } => &[],
+            WorkflowKindEntry::Durable { spec, .. } => &spec.scanned_targets,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.scanned_targets,
         }
     }
 
@@ -393,22 +394,6 @@ impl WorkflowEntry {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.body_read,
             WorkflowKindEntry::Graph { spec, .. } => spec.body_read,
-        }
-    }
-
-    /// The kinds of definition that the body of a durable function can call without naming them; none for a graph.
-    pub(crate) fn body_unnamed(
-        &self,
-    ) -> (
-        crate::definitions::UnnamedTargets,
-        crate::definitions::UnnamedTargets,
-    ) {
-        use crate::definitions::UnnamedTargets;
-        match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => {
-                (spec.body_unnamed_tasks, spec.body_unnamed_children)
-            }
-            WorkflowKindEntry::Graph { .. } => (UnnamedTargets::None, UnnamedTargets::None),
         }
     }
 
@@ -451,12 +436,36 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) site: DefinitionSite,
 }
 
+/// The code schedules of the app.
+#[derive(Debug, Clone)]
+pub(crate) enum ScheduleSetEntry {
+    /// The definitions have no schedule set.
+    NoSet,
+    Set {
+        name: String,
+        schedules: Vec<CodeScheduleEntry>,
+        site: DefinitionSite,
+    },
+}
+
+impl ScheduleSetEntry {
+    /// The schedules of the set; none without a set. Pure.
+    pub(crate) fn listed(&self) -> &[CodeScheduleEntry] {
+        match self {
+            Self::NoSet => &[],
+            Self::Set { schedules, .. } => schedules,
+        }
+    }
+}
+
 /// The definitions of the app, by kind.
 pub(crate) struct Registry {
     pub(crate) tasks: Vec<TaskEntry>,
     pub(crate) database_steps: Vec<DatabaseStepEntry>,
     pub(crate) workflows: Vec<WorkflowEntry>,
-    pub(crate) schedules: Vec<CodeScheduleEntry>,
+    pub(crate) schedules: ScheduleSetEntry,
+    /// The settings of the whole database.
+    pub(crate) cluster: Cluster,
     /// The retention of a definition that names none.
     pub(crate) default_retention: DeclaredRetention,
 }
@@ -584,7 +593,8 @@ impl Registry {
             tasks: Vec::new(),
             database_steps: Vec::new(),
             workflows: Vec::new(),
-            schedules: Vec::new(),
+            schedules: ScheduleSetEntry::NoSet,
+            cluster: Cluster::new(),
             default_retention: DeclaredRetention::Default(Retention::days(
                 crate::generated_defaults::DEFAULT_RETENTION_DAYS,
             )),
@@ -603,6 +613,7 @@ impl Registry {
             )
             .chain(
                 self.schedules
+                    .listed()
                     .iter()
                     .filter_map(|entry| entry.retention.and_then(|r| r.period_days())),
             )

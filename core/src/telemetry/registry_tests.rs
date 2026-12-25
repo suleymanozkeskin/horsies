@@ -439,7 +439,7 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     assert_eq!(worker.len(), 25);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        183
+        184
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),

@@ -14,12 +14,13 @@ use std::collections::BTreeMap;
 
 use super::found::Found;
 use crate::broker::PoolProfile;
-use crate::check::declared::DeclaredDefinitions;
+use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions};
 use crate::check::CheckProblemCode;
 use crate::check::DefinitionSite;
 use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{
-    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint, WorkerChoice,
+    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint,
+    SchedulerSettings, WorkerChoice,
 };
 use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
@@ -347,6 +348,7 @@ pub(crate) fn worker_problems(
     add_setting_problems(&refusals, &config.sites, found);
     section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
     super::modes::database_step_problems(settings, defs, &config.sites.worker, found);
+    scheduler_finding(&settings.name, config, &defs.code_schedules, found);
     let (Some(connect), Some(app_databases), Some((queues, cluster)), true) =
         (connect, app_databases, definitions, refusals.is_empty())
     else {
@@ -369,6 +371,39 @@ pub(crate) fn worker_problems(
             "the worker manifest builds when each of its sections builds; it refused {refused}"
         ),
     }
+}
+
+/// `WORKER_HAS_NO_SCHEDULER`, a finding, for a worker with no scheduler whose
+/// definitions list a schedule. It blocks nothing: a worker lists every
+/// schedule of its set, because its start deletes the ones that it does not
+/// list, and another worker can be the one that fires them.
+fn scheduler_finding(
+    profile_name: &str,
+    config: &ClientConfigData,
+    code_schedules: &DeclaredCodeSchedules,
+    found: &mut Found,
+) {
+    match config.scheduler {
+        SchedulerSettings::NoScheduler => {}
+        SchedulerSettings::RunScheduler { .. } => return,
+    }
+    let DeclaredCodeSchedules::Set(set) = code_schedules else {
+        return;
+    };
+    let count = set.schedules.len();
+    if count == 0 {
+        return;
+    }
+    found.add_finding(
+        CheckProblemCode::WorkerHasNoScheduler,
+        &format!("worker profile {profile_name}"),
+        &format!(
+            "the schedule set {set_name} lists {count} schedule(s), and the app has no scheduler: \
+             they do not fire on this worker",
+            set_name = set.name,
+        ),
+        config.sites.worker.location(),
+    );
 }
 
 /// The rules of the worker that read its sections, each on the sections that

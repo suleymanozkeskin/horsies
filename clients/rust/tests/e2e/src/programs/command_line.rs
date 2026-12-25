@@ -11,6 +11,7 @@ use horsies::{
 
 use crate::flt_helpers::mixed_worker_seats;
 use crate::programs::deploy_check::{SHARED_SEATS, shared_async_worker};
+use crate::programs::schedule_sets::{self, SetBuild};
 
 /// The variable that selects the worker of the program.
 pub const WORKER_VARIABLE: &str = "E2E_CLI_WORKER";
@@ -97,6 +98,8 @@ pub enum WorkerChoice {
     /// [`REPEATED_TASK_NAME`]: the worker of [`WorkerChoice::SharedAsync`], and definitions with a problem ([`Ping`]
     /// and [`PingAgain`] have one name).
     RepeatedTaskName,
+    /// The program name of a build of the scenario SCH-03: the definitions and the config of that build.
+    ScheduleSets(SetBuild),
 }
 
 impl WorkerChoice {
@@ -106,7 +109,11 @@ impl WorkerChoice {
             Some(NO_WORKER) => WorkerChoice::NoWorker,
             Some(SHARED_AND_ISOLATED) => WorkerChoice::SharedAndIsolated,
             Some(REPEATED_TASK_NAME) => WorkerChoice::RepeatedTaskName,
-            Some(_) | None => WorkerChoice::SharedAsync,
+            Some(other) => SetBuild::ALL
+                .into_iter()
+                .find(|build| build.program_name() == other)
+                .map_or(WorkerChoice::SharedAsync, WorkerChoice::ScheduleSets),
+            None => WorkerChoice::SharedAsync,
         }
     }
 }
@@ -117,6 +124,7 @@ pub fn definitions(choice: WorkerChoice) -> Definitions {
         WorkerChoice::NoWorker | WorkerChoice::SharedAsync => Definitions::new().task::<Ping>(),
         WorkerChoice::SharedAndIsolated => Definitions::new().task::<Ping>().task::<IsolatedPing>(),
         WorkerChoice::RepeatedTaskName => Definitions::new().task::<Ping>().task::<PingAgain>(),
+        WorkerChoice::ScheduleSets(build) => schedule_sets::definitions(build),
     }
 }
 
@@ -133,5 +141,6 @@ pub fn config(choice: WorkerChoice, database_url: &str) -> Config {
             ISOLATED_PROCESSES,
             SHARED_SEATS,
         )),
+        WorkerChoice::ScheduleSets(build) => schedule_sets::config(build, database_url),
     }
 }

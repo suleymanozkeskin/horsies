@@ -82,7 +82,8 @@ pub fn definitions() -> Definitions {
 }
 ```
 
-- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
+- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedules(ScheduleSet::new(name).schedule(schedule))`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
+- The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database).
 - A definition that another definition uses must be listed. `check` and `create` refuse it otherwise: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waits_on`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
@@ -102,7 +103,7 @@ A worker has up to three groups of child processes. A task needs the group of it
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    ChildProcessStart, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
@@ -117,7 +118,6 @@ pub fn full_worker() -> Worker {
         .isolated(IsolatedProcesses::new(2).recycle_after_count(1_000))
         .workflows(WorkflowPolicy::new(3).wake_up_time_limit(Duration::from_secs(60)))
         .child_process_start(ChildProcessStart::new(warm_up, Duration::from_secs(10)))
-        .cluster(Cluster::new().stored_value_limit_bytes(8_388_608))
         .parent_cpu(ParentCpu::Shared)
 }
 ```
@@ -126,7 +126,7 @@ pub fn full_worker() -> Worker {
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit. `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
+- `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`. A client with no `worker` only sends, reads and commands.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -178,7 +178,7 @@ and their outbox is installed with `app.ops().install_outbox(name).await`. See [
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Definitions, Schedule, SchedulePattern};
+use horsies::{Definitions, Schedule, SchedulePattern, ScheduleSet};
 
 pub fn nightly_ping() -> Schedule {
     let call = ChargeCard::call(ChargeInput { account: "db-1".to_owned(), cents: 0 });
@@ -186,15 +186,18 @@ pub fn nightly_ping() -> Schedule {
 }
 
 pub fn schedule_definitions() -> Definitions {
-    Definitions::new().task::<ChargeCard>().schedule(nightly_ping())
+    Definitions::new()
+        .task::<ChargeCard>()
+        .schedules(ScheduleSet::new("billing").schedule(nightly_ping()))
 }
 ```
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`, `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone (`chrono_tz::Tz`) that you give.
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set `.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
-- Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
-- Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
+- Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+- Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 
 ## Other Config Settings
 

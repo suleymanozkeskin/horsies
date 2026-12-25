@@ -91,6 +91,7 @@ export const approved = defineSignal({
   name: "approved",
   payload: h.object({ by: h.string() }),
   bufferLimit: 5,
+  matchKey: "REQUIRED",
 });
 
 export const checkout = defineDurableFunction({
@@ -240,7 +241,7 @@ A call names a definition by the variable, or by the member of an object, that h
 
 `horsies check` and `Horsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waitsOn`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waitsOn`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 
-`horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waitsOn` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
+`horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. For a body with a `waitsOn`, `horsies check` lists each call that the scan cannot name with the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of that call. A finding does not refuse the app, and `horsies check` ends with the exit code 1.
 
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waitsOn` is empty, and when the call writes a definition that `waitsOn` does not list (`ChangeOf.end(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
 
@@ -322,12 +323,12 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
 | `ctx.wait(member, { until })` | Waits for one member (a signal arrival, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TIME_REACHED`. |
-| `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
+| `ctx.waitFirst(members, { until, others })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a `Date`. A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
 | `ctx.now()`, `ctx.newId()`, `ctx.record(schema, compute)` | Recorded values. |
-| `ctx.patchApplies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patchApplies(patch)` | Recorded: true in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `requestEnd`, `moveToVersion` | The commands of an app, recorded. A body cannot command its own run. |
 | `ctx.segmentStepsLeft()` | The calls left in the segment. |
@@ -387,7 +388,7 @@ export const recordPaymentBody = implement(recordPayment, async (tx, input): Pro
     input.cents,
     input.orderId,
   ]);
-  const sent = await tx.send(sendReceipt, input);
+  const sent = await tx.now.send(sendReceipt, input);
 
   if (sent.kind !== "SENT_ON_COMMIT") {
     return sent;
@@ -418,7 +419,7 @@ export const takePaymentBody = implement(takePayment, async (ctx, input): Promis
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.afterCommit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 
@@ -457,9 +458,27 @@ The `cause` of `DatabaseStatementFailed` has one of three kinds:
 | `CONNECTION_LOST` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
 | `REFUSED_BY_HORSIES` | horsies refused the statement or its answer. `cause.code` is `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED` or `NO_OPEN_STEP` (the body has ended). |
 
-## Open Steps When the Body Returns
+## Members That Did Not Come First
 
-A member that loses a `waitFirst` goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps(pending)`.
+`others` of `ctx.waitFirst` says what happens to the members that did not come first. When `until` passed, that is each member.
+
+| `others` | Meaning |
+|----------|---------|
+| `"LET_RUN"` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps([pending])`. |
+| `"STOP"` | The open steps and children among them are stopped, as `ctx.stopSteps` does. |
+
+<!-- ts-check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```ts
+const charge = await ctx.startStep(chargeCard, order);
+const first = await ctx.waitFirst([charge], { until: Duration.minutes(2), others: "STOP" });
+// `first.kind` is "TIME_REACHED": `chargeCard` does not run any more.
+```
+
+With `"STOP"`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal arrival and a `ChangeOf` member have nothing to stop.
+
+The history of the run shows the stop as a step of its own after the wait. The option is a part of the call: a body that changes it for an open run differs from the record of the run.
+
+## Open Steps When the Body Returns
 
 When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `startChild` follows its `whenParentEnds`. The run ends with the result of the body after the last open step ended.
 
@@ -475,7 +494,7 @@ A durable function has a `version` from 1 to 32,767. Several versions of one nam
 
 A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the schema that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
 
-A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
+A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in a run that first asks for the patch on a build that has it, and false in a run whose record already goes past that first call. So one body serves both. An open run that has not reached the call takes the new branch. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 

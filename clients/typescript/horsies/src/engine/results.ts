@@ -23,6 +23,7 @@ import type {
   NamedTarget,
   Ok,
   LostReply,
+  LostReplyRetry,
   ParseLostInvalid,
   Reason,
   ReasonSubject,
@@ -181,29 +182,18 @@ export interface LostCallFacts {
 const LOST_CALL_FACTS: WeakMap<object, LostCallFacts> = new WeakMap();
 
 /**
- * A `LostReply` reason: the reply of a write was lost after every repeat inside `giveUpAfter`. `retry` follows the
- * key of the call: `"SAME_CALL_AGAIN"` with a key, `"ONLY_AS_REPEAT"` without one. The lost call text and the
+ * A `LostReply` reason: the reply of a write was lost after every repeat inside `giveUpAfter`. The lost call text and the
  * pre-assigned run ids stay out of the reason; `lostCallOf` reads them.
  */
-export function makeLostReply(
+export function makeLostReply<R extends LostReplyRetry>(
   subject: ReasonSubject,
   detail: string,
-  options: { readonly keyed: true; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
-): LostReply<"SAME_CALL_AGAIN">;
-export function makeLostReply(
-  subject: ReasonSubject,
-  detail: string,
-  options: { readonly keyed: false; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
-): LostReply<"ONLY_AS_REPEAT">;
-export function makeLostReply(
-  subject: ReasonSubject,
-  detail: string,
-  options: { readonly keyed: boolean; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
-): LostReply {
-  const reason: LostReply = {
+  options: { readonly retry: R; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
+): LostReply<R> {
+  const reason: LostReply<R> = {
     kind: "LOST_REPLY",
     code: "LOST_REPLY",
-    retry: options.keyed ? "SAME_CALL_AGAIN" : "ONLY_AS_REPEAT",
+    retry: options.retry,
     subject,
     detail,
   };
@@ -1024,19 +1014,21 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
 
       switch (rawKeying) {
         case "KEYED":
-          return makeLostReply(subject, detail, { keyed: true, text, runs });
+          return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN", text, runs });
         case "UNKEYED":
-          return makeLostReply(subject, detail, { keyed: false, text, runs });
+          return makeLostReply(subject, detail, { retry: "ONLY_AS_REPEAT", text, runs });
+        case "READS_THE_STATE":
+          return makeLostReply(subject, detail, { retry: "SAME_CALL_READS_THE_STATE", text, runs });
         default:
           throw new HorsiesDefect(
             REFUSAL_SUBJECT,
-            `core fact unknown: the lost call keying ${rawKeying} is neither KEYED nor UNKEYED`,
+            `core fact unknown: the lost call keying ${rawKeying} is none of KEYED, UNKEYED and READS_THE_STATE`,
           );
       }
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
-      return makeLostReply(subject, detail, { keyed: true });
+      return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN" });
     case "OUTCOME_UNKNOWABLE": {
       const rawRunIds = recordObject(p, "run_ids");
       const runIdsKind = recordText(rawRunIds, "kind");

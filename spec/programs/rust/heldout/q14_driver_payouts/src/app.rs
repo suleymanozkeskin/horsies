@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, Scheduler, SharedAsyncProcesses,
-    SharedProcessSpec, Worker,
+    Client, Config, Database, Definitions, InvalidConfig, ScheduleSet, Scheduler,
+    SharedAsyncProcesses, SharedProcessSpec, Worker,
 };
 
 use super::schedules::weekly_payout_schedule;
@@ -15,7 +15,7 @@ pub fn definitions() -> Definitions {
     Definitions::new()
         .task::<PayDriver>()
         .task::<DispatchWeeklyPayouts>()
-        .schedule(weekly_payout_schedule())
+        .schedules(ScheduleSet::new("driver-payouts").schedule(weekly_payout_schedule()))
 }
 
 /// Builds one of the high-availability scheduler + worker nodes. Horsies fires each Monday 06:00 fire time once

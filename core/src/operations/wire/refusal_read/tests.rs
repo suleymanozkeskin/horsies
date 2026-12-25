@@ -237,6 +237,7 @@ fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
     for (keying, retry) in [
         (LostCallKeying::Keyed, "SAME_CALL_AGAIN"),
         (LostCallKeying::Unkeyed, "ONLY_AS_REPEAT"),
+        (LostCallKeying::ReadsTheState, "SAME_CALL_READS_THE_STATE"),
     ] {
         let lost_call = LostCallRecord::new(
             CallName::Send,

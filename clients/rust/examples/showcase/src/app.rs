@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Client, Config, Database, Definitions, IsolatedProcesses, Schedule, SchedulePattern, Scheduler,
-    SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker, WorkflowPolicy,
+    Client, Config, Database, Definitions, IsolatedProcesses, Schedule, SchedulePattern,
+    ScheduleSet, Scheduler, SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker,
+    WorkflowPolicy,
 };
 
 use crate::settings::{resolve_database_settings, SettingsError};
@@ -164,9 +165,10 @@ pub fn definitions() -> Definitions {
         .graph::<Restock>()
         .graph::<SeasonalMarkdown>()
         .graph::<WarehouseTransfer>();
-    schedules()
+    let set = schedules()
         .into_iter()
-        .fold(definitions, |acc, schedule| acc.schedule(schedule))
+        .fold(ScheduleSet::new("showcase"), ScheduleSet::schedule);
+    definitions.schedules(set)
 }
 
 fn interval_seconds(seconds: u64) -> SchedulePattern {

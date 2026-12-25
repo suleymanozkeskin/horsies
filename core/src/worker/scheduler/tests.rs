@@ -140,7 +140,9 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
             catch_up: 3,
         },
     ];
-    svc1.sync_code_schedules(&schedules, None).await.unwrap();
+    svc1.sync_code_schedules("test-set", &schedules, None)
+        .await
+        .unwrap();
 
     // Advance 35 seconds -> 3 due slots per schedule = 9 total expected runs.
     fx.advance_clock(Duration::from_secs(35)).await;
@@ -516,9 +518,15 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
         catch_up: 1,
     })
     .collect();
-    crate::broker::schedules::sync_code_schedules(&fx.core, StatementLog::Off, &schedules, None)
-        .await
-        .unwrap();
+    crate::broker::schedules::sync_code_schedules(
+        &fx.core,
+        StatementLog::Off,
+        "test-set",
+        &schedules,
+        None,
+    )
+    .await
+    .unwrap();
     let (service, watched) = watched_scheduler(&fx, &["refused.nightly", "served.hourly"]);
     fx.advance_clock(Duration::from_secs(65)).await;
 
@@ -617,7 +625,7 @@ async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedul
             catch_up: 1,
         },
     ];
-    svc.sync_code_schedules(&schedules, None)
+    svc.sync_code_schedules("test-set", &schedules, None)
         .await
         .expect("sync");
 
@@ -670,7 +678,7 @@ async fn a_schedule_pattern_with_no_computable_next_fire_is_refused() {
     };
 
     let err = svc
-        .sync_code_schedules(&[uncomputable], None)
+        .sync_code_schedules("test-set", &[uncomputable], None)
         .await
         .expect_err("uncomputable pattern must be refused");
     assert!(
@@ -713,6 +721,7 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
     )
     .expect("service");
     svc.sync_code_schedules(
+        "test-set",
         &[CodeScheduleInput {
             name: "sched.with_opts".to_owned(),
             pattern: interval_pattern(60),
@@ -852,7 +861,7 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
         retention_class_id: fx.period_14d_class,
         catch_up: 1,
     };
-    svc.sync_code_schedules(&[first], None)
+    svc.sync_code_schedules("test-set", &[first], None)
         .await
         .expect("first sync");
     fx.advance_clock(Duration::from_secs(65)).await;
@@ -877,7 +886,7 @@ async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record(
         catch_up: 1,
     };
     let synced = svc
-        .sync_code_schedules(&[updated], None)
+        .sync_code_schedules("test-set", &[updated], None)
         .await
         .expect("second sync");
     assert_eq!(synced.upserted.len(), 1);

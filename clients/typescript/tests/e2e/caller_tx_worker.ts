@@ -1,5 +1,7 @@
 // The worker process of the live caller-transaction tests: serves `DEFINITIONS` and relays the outbox of one app database.
 
+import { appendFileSync } from "node:fs";
+
 import { Duration, Horsies } from "../../horsies/src/index.ts";
 import { APP_DATABASE_NAME, DEFINITIONS } from "../support/caller_tx_defs.ts";
 
@@ -30,6 +32,19 @@ if (created.kind !== "OK") {
   process.stderr.write(`create failed: ${JSON.stringify(created.error.problems)}\n`);
   process.exit(2);
 }
+
+const refusedCallsPath = process.env["HORSIES_E2E_REFUSED_CALLS"] ?? "";
+
+created.value.ops.onNotice((event) => {
+  if (event.kind === "HELD_CALL_REFUSED_EVENT" && refusedCallsPath !== "") {
+    const run = event.run.kind === "TASK_RUN" || event.run.kind === "WORKFLOW_RUN" ? event.run.id.toText() : event.run.kind;
+
+    appendFileSync(
+      refusedCallsPath,
+      `${JSON.stringify({ run, verb: event.verb, definition: event.definition, hasItem: "item" in event, code: event.code })}\n`,
+    );
+  }
+});
 
 const stopped = await created.value.serve();
 

@@ -55,6 +55,7 @@ export const Evidence = defineSignal({
   name: "evidence",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface Program {

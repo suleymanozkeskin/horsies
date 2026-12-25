@@ -486,8 +486,8 @@ mod tests {
         GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
     };
     use crate::workflow_engine::signals::{
-        prepare_signal, send_signal, signal_match_key_digest, SignalDedup, SignalMatchKey,
-        SignalSendAnswer, SignalSendRequest, SignalSender,
+        prepare_signal, send_signal, signal_match_key_digest, MatchKeyRule, SignalDedup,
+        SignalMatchKey, SignalSendAnswer, SignalSendRequest, SignalSender,
     };
     use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
     use crate::workflow_engine::wake_up::{
@@ -571,6 +571,10 @@ mod tests {
         match_key: Option<&str>,
     ) {
         let signal_name = signal_name.to_owned();
+        let match_key_rule = match match_key {
+            Some(_) => MatchKeyRule::Required,
+            None => MatchKeyRule::NotTaken,
+        };
         let match_key_digest = match_key.map(signal_match_key_digest);
         harness.register_builder(workflow, 1, move |_| {
             Ok(GraphBlueprint {
@@ -579,6 +583,7 @@ mod tests {
                     "wait",
                     GraphSignalWaitNodeSpec {
                         signal_name: signal_name.clone(),
+                        match_key_rule,
                         match_key_digest,
                         until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(
                             3_600,
@@ -1195,6 +1200,7 @@ mod tests {
                         "wait",
                         GraphSignalWaitNodeSpec {
                             signal_name: "approval".to_owned(),
+                            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                             match_key_digest: None,
                             until: GraphTimerTarget::after_duration(
                                 std::time::Duration::from_secs(3_600),

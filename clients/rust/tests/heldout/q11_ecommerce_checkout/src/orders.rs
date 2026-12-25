@@ -83,7 +83,11 @@ pub async fn save_order_and_start_checkout<C: CallerConnection>(
     // On a separate app database every call is held: horsies applies it after the commit. A failed call leaves the
     // caller transaction able only to roll back.
     let mut tx = app.transaction_in(conn, ORDERS_APP_DATABASE);
-    let held = match tx.start_keyed(CheckoutWorkflow::call(input), key).await {
+    let held = match tx
+        .after_commit()
+        .start_keyed(CheckoutWorkflow::call(input), key)
+        .await
+    {
         Ok(held) => held,
         Err(reason) => return Err(to_ops_error(&reason)),
     };

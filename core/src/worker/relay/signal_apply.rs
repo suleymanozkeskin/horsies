@@ -47,10 +47,9 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
-    decode_held_signal_payload, encode_refused_answer, encode_run_started_with_signal_answer,
-    encode_signal_sent_answer, encode_signaled_open_run_answer, CallRefusedAtApply,
-    CallerCommandAnswerCode, HeldCallOrigin, HeldMatchKey, HeldSignalCommand, HeldSignalKind,
-    HeldSignalValues, SignalRefusedAtApply,
+    decode_held_signal_payload, encode_run_started_with_signal_answer, encode_signal_sent_answer,
+    encode_signaled_open_run_answer, CallRefusedAtApply, CallerCommandAnswerCode, HeldCallOrigin,
+    HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues, SignalRefusedAtApply,
 };
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
@@ -120,7 +119,9 @@ pub(super) async fn apply_held_signal_command(
     payload: &[u8],
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Ok((command, origin)) = decode_held_signal_payload(apply.kind, payload) else {
-        return refused(&CallRefusedAtApply::PayloadMalformed);
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     apply_signal_command(tx, apply, command, origin).await
 }
@@ -136,7 +137,7 @@ pub(super) async fn apply_signal_command(
     fix_signal_command(&mut command);
     let call = match plain_call(apply.codec, apply.command_id, command, origin) {
         Ok(call) => call,
-        Err(ValueFailure::Refused(refusal)) => return refused(&refusal),
+        Err(ValueFailure::Refused(refusal)) => return Ok(InnerTxApplyResult::Refused(refusal)),
         Err(ValueFailure::StaysQueued(failure)) => return Err(failure),
     };
     run_script(tx, apply, &SAVEPOINT_RELAY_APPLY).await?;
@@ -160,7 +161,7 @@ pub(super) async fn apply_signal_command(
         ApplyDisposition::Refused(refusal) => {
             roll_back_to_savepoint(tx, apply).await?;
             run_script(tx, apply, &RELEASE_SAVEPOINT_RELAY_APPLY).await?;
-            refused(&refusal)
+            Ok(InnerTxApplyResult::Refused(refusal))
         }
         ApplyDisposition::RangeNotOpen {
             new_run,
@@ -197,14 +198,6 @@ async fn roll_back_to_savepoint(
         .await
         .map_err(BrokerError::from)?;
     Ok(())
-}
-
-fn refused(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
-    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
-    Ok(InnerTxApplyResult::Refused {
-        answer_code,
-        answer_detail,
-    })
 }
 
 fn answered(encoded: (CallerCommandAnswerCode, Vec<u8>), poke_notices: bool) -> ApplyDisposition {

@@ -182,6 +182,7 @@ impl Step {
             Self::SignalWait => {
                 let spec = GraphSignalWaitNodeSpec {
                     signal_name: GO.to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(A_MINUTE),
                     publish_as: None,
@@ -550,7 +551,7 @@ fn one_place(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

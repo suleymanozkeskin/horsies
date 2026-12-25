@@ -116,20 +116,22 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -925,7 +927,7 @@ attempt_not_failure_from!(
 );
 
 /// Why the body of a database step gives no output. The body returns `Result<T, DatabaseStepStop<E>>`: a declared error
-/// becomes a stop with `.into()` or `?`, and so does the refusal of a call of its transaction (`tx.send(..).await?`). The
+/// becomes a stop with `.into()` or `?`, and so does the refusal of a call of its transaction (`tx.now().send(..).await?`). The
 /// transaction of the step rolls back. The retry policy then decides: a declared error by its code, a returned call
 /// failure by `BuiltInCode::FailedOutcomeReturned`.
 #[derive(Debug, Clone)]
@@ -1234,7 +1236,7 @@ impl WorkflowContext {
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -1242,7 +1244,8 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
@@ -1270,7 +1273,7 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A wait never stops work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
     pub async fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1278,8 +1281,8 @@ impl WorkflowContext {
     ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
-    /// stops work: the other members stay as they are.
+    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
+    /// on: `wait_first_and_stop_others` stops them.
     pub async fn wait_first<M: WaitFirstMembers>(
         &self,
         members: M,
@@ -1287,9 +1290,28 @@ impl WorkflowContext {
     ) -> M::Answer {
         unimplemented!("API design crate")
     }
+    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
+    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
+    /// beside one.
+    pub async fn wait_first_and_stop_others<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
+        unimplemented!("API design crate")
+    }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). A wait never stops work: the other members stay as they are.
+    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        unimplemented!("API design crate")
+    }
+    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
+    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,
@@ -1370,8 +1392,9 @@ impl WorkflowContext {
     pub async fn new_id(&self) -> uuid::Uuid {
         unimplemented!("API design crate")
     }
-    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
-    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
+    /// Records and answers whether `patch` applies to this run: true in a run that first asks for it after the deploy
+    /// that adds the patch, false in a run that passed that first call before the deploy. The first call decides: each
+    /// later call gives the same answer, until a new segment.
     pub async fn patch_applies(&self, patch: Patch) -> bool {
         unimplemented!("API design crate")
     }

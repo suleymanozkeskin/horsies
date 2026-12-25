@@ -304,7 +304,7 @@ describe("an argument that the wire cannot carry", () => {
       const key = Once.forever("k");
 
       const signalOrStart = (options: { readonly priority?: number; readonly retention?: Retention; readonly delay?: Date }) =>
-        app.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, ...options });
+        app.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, dedupKey: "d", ...options });
 
       await assertRefused({
         "send, priority": [() => app.send(work, { label: "a" }, { priority: 2 ** 53 }), "NOT_SENT", "COUNT_OUT_OF_RANGE", "priority"],
@@ -338,14 +338,14 @@ describe("an argument that the wire cannot carry", () => {
       try {
         const ended = await app.inTransaction(pg, async (tx) =>
           assertRefused({
-            "tx.send, deadline": [
-              () => tx.send(work, { label: "a" }, { deadline: Deadline.firstAttempt({ startBy: NO_TIME }) }),
+            "tx.now.send, deadline": [
+              () => tx.now.send(work, { label: "a" }, { deadline: Deadline.firstAttempt({ startBy: NO_TIME }) }),
               "NOT_SENT",
               "DUE_TIME_OVER_MAXIMUM",
               "deadline",
             ],
-            "tx.signalOrStart, priority": [
-              () => tx.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, priority: 1.5 }),
+            "tx.afterCommit.signalOrStart, priority": [
+              () => tx.afterCommit.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, priority: 1.5 }),
               "NOT_SIGNALED_OR_STARTED",
               "COUNT_OUT_OF_RANGE",
               "priority",
@@ -380,8 +380,8 @@ describe("an argument that the wire cannot carry", () => {
       try {
         const ended = await app.inTransaction(pg, async (tx) =>
           assertRefused({
-            "tx.send": refused(() => tx.send(metered, { amount: 1.5 }), "NOT_SENT"),
-            "tx.start": refused(() => tx.start(meteredFlow, { amount: 1.5 }), "NOT_STARTED"),
+            "tx.now.send": refused(() => tx.now.send(metered, { amount: 1.5 }), "NOT_SENT"),
+            "tx.afterCommit.start": refused(() => tx.afterCommit.start(meteredFlow, { amount: 1.5 }), "NOT_STARTED"),
           }));
 
         assert.equal(ended.kind, "ROLLED_BACK");

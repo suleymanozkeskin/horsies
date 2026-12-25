@@ -512,6 +512,7 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::NoComputableNextFire { .. }
         | ScheduleError::ScheduleOwnedByCode { .. }
         | ScheduleError::ScheduleNameOwnedByData { .. }
+        | ScheduleError::ScheduleNameOwnedByOtherSet { .. }
         | ScheduleError::ScheduleNameTaken { .. }
         | ScheduleError::ScheduleTargetNotRegistered { .. }
         | ScheduleError::ScheduleTargetNotQueued { .. }

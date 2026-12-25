@@ -319,7 +319,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -408,7 +408,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {
@@ -1489,17 +1489,20 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     let upstream = resolve_pg_addr(db.url()).await;
     let proxy = TcpFaultProxy::start(upstream).await;
     let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+    // A beat fails when it does not end within one beat interval, and the first beat also
+    // opens its connection. So the interval is long: no beat fails before the outage.
     let timing = WorkerLivenessTiming::new(
-        Duration::from_millis(120),
-        Duration::from_millis(900),
+        Duration::from_secs(1),
+        Duration::from_secs(60),
         Duration::from_millis(300),
         Duration::from_millis(150),
     )
     .expect("valid timing");
     let regains = crate::worker::reconnect_flush::LockRegains::new();
+    let liveness = LivenessState::new(CancellationToken::new());
     let runtime = WorkerBeatRuntime::start(
         beat_pool,
-        LivenessState::new(CancellationToken::new()),
+        liveness.clone(),
         WorkerBeatRuntimeConfig {
             watch_interval: Duration::from_millis(25),
             self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
@@ -1514,32 +1517,28 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     )
     .expect("start beat runtime");
 
-    let count_before =
-        wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
+    let _beats = wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(30)).await;
     assert_eq!(
         regains.last(),
         crate::worker::reconnect_flush::LastRegain::NotRegained,
         "committed beats after committed beats note no regain"
     );
     proxy.set_mode(ProxyMode::ResetPeer);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while liveness.failed_beats() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a beat fails while the connection is reset");
     proxy.set_mode(ProxyMode::PassThrough);
-    let _count_after = wait_for_db_beat_count(
-        &client,
-        ids.worker_id,
-        count_before + 3,
-        Duration::from_secs(5),
-    )
-    .await;
-
-    assert!(
-        matches!(
-            regains.last(),
-            crate::worker::reconnect_flush::LastRegain::Regained { .. }
-        ),
-        "the first beat after the failed ones noted a regain: {:?}",
-        regains.last()
-    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while regains.last() == crate::worker::reconnect_flush::LastRegain::NotRegained {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first beat after the failed ones notes a regain");
     runtime.stop();
 }
 

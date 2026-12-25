@@ -68,6 +68,7 @@ export const PaymentConfirmed = defineSignal({
   payload: h.object({ paymentId: h.string() }),
   reply: h.object({ recordedAt: h.instant() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface OrderInput {

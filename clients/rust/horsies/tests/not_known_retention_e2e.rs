@@ -229,9 +229,10 @@ async fn rerun_of_id_only_workflow_ref_inside_caller_transaction_locates_by_id()
             let mut pg_tx = pg_client.transaction().await.expect("begin tx");
             {
                 let mut caller = app.transaction(&mut pg_tx);
-                let tx_wf = caller.rerun(&by_id, "tx-wf").await;
+                let tx_wf = caller.now().rerun(&by_id, "tx-wf").await;
                 assert!(tx_wf.is_ok(), "expected RerunOnCommit, got {tx_wf:?}");
                 let tx_wf_keyed = caller
+                    .after_commit()
                     .rerun_keyed(
                         &by_id,
                         horsies::Once::forever("nk-rust-wf-rerun"),

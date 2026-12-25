@@ -24,6 +24,12 @@ const FLOW = { version: 1, input: h.int(), output: h.int(), execution: "SHARED_A
 const NAMED: Readonly<Record<string, readonly [source: string, name: string]>> = {
   "a constant": ["export const sendEmail = ¦defineTask({})", "sendEmail"],
   "a constant with its type": ["const sendEmail: TaskDefinition<number, number, never> = ¦defineTask({})", "sendEmail"],
+  "a constant whose type is one name": ["const left: Single = ¦defineGraph({})", "left"],
+  "a constant whose type is a name of a namespace": ["const left: shapes.Single = ¦defineGraph({})", "left"],
+  "a constant whose type ends with a name": ["const left: Double | Single = ¦defineGraph({})", "left"],
+  "a constant with its type on the next line": ["const left:\n  Single = ¦defineGraph({})", "left"],
+  "a variable that is set after a typed one": ["let first: Single;\nleft = ¦defineGraph({})", "left"],
+  "a typed member of a class": ["class Graphs {\n  static readonly left: Single = ¦defineGraph({});\n}", "left"],
   "a constant with a function in its type": ["const sendEmail: Made<() => number> = ¦defineTask({})", "sendEmail"],
   "a constant with the call on the next line": ["const sendEmail =\n  ¦defineTask({})", "sendEmail"],
   "a call through a namespace": ["const sendEmail = horsies.¦defineTask({})", "sendEmail"],
@@ -42,6 +48,7 @@ const NAMED: Readonly<Record<string, readonly [source: string, name: string]>> =
 };
 
 const NOT_KNOWN: Readonly<Record<string, string>> = {
+  "a typed member of a class with no other word": "class Graphs {\n  left: Single = ¦defineGraph({});\n}",
   "a returned value": "function make(name) { return ¦defineTask({ name }) }",
   "the value of an arrow function": "const make = (name) => ¦defineTask({ name })",
   "an argument": "const sendEmail = Object.freeze(¦defineTask({}))",

@@ -24,7 +24,7 @@ use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::EndingTaskPolicy;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::operations::ops::DrainWorker;
-use crate::operations::{CallName, CoreOperation, LostReplyRepair};
+use crate::operations::{CallName, CoreOperation, LostCallKeying, LostReplyRepair};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -76,6 +76,7 @@ fn record_of<O: CoreOperation>(op: &O, call: CallName) -> (String, String) {
         panic!("a command is repaired by a repeat")
     };
     assert_eq!(record.call(), call);
+    assert_eq!(record.keying(), LostCallKeying::ReadsTheState);
     let payload = decode_text_form(TextFormKind::OutcomeUnknown, record.text().as_str())
         .expect("the text form decodes");
     let object: Value = serde_json::from_slice(&payload).expect("a JSON object");

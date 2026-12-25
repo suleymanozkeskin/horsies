@@ -6,6 +6,7 @@
 import {
   Duration,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineTask,
   h,
@@ -86,7 +87,7 @@ export function program(which: Which): Program {
     catchUp: which === "atomic" ? 2 : 1,
   });
 
-  const made: Program = { definitions: scenarioDefinitions({ tasks: [body], workflows: [], schedules: [schedule] }), task };
+  const made: Program = { definitions: scenarioDefinitions({ tasks: [body], workflows: [], schedules: ScheduleSet({ name: "test", schedules: [schedule] }) }), task };
 
   cached.set(which, made);
 

@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
-use crate::client::CallerTransaction;
+use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, DatabaseStepStop, EndRequested, GraphRunEndHookInput, RunEndHookInput,
@@ -29,9 +29,9 @@ use crate::reasons::*;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
     DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
-    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetData, ScheduleTargetKind,
-    ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData, WaitTargetData,
-    WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
+    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetData,
+    ScheduleTargetKind, ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData,
+    WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
 };
 use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
@@ -597,16 +597,25 @@ pub enum WhenFull {
     Refuse,
 }
 
+/// When a place of a run limit may be taken again, beyond the end of its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceReuseDelay {
+    /// The least time from one take of the place to the next, a rate. A run longer than the delay is followed at once.
+    FromTake(Duration),
+    /// The least time from the end of a run to the next take, a gap, also after a crash or a timeout.
+    FromEnd(Duration),
+}
+
 /// A bound on the open runs that name this limit. `initial_max_open` (1 to 10,000) is the first value only; the
-/// live value is in the database. A place taken at time t is free again at the run's end, and not before
-/// t + `place_reuse_delay` when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
+/// live value is in the database. A place is free again at the run's end, and not before its
+/// `place_reuse_delay` passed when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
 /// (`LimitedWorkflowWithoutDeadline`).
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimit {
     name: &'static str,
     initial_max_open: u32,
     when_full: WhenFull,
-    place_reuse_delay: Option<Duration>,
+    place_reuse_delay: Option<PlaceReuseDelay>,
 }
 
 impl RunLimit {
@@ -618,8 +627,8 @@ impl RunLimit {
             place_reuse_delay: None,
         }
     }
-    /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
-    pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
+    /// A place is free again no earlier than this delay (above 0, whole microseconds).
+    pub const fn place_reuse_delay(self, delay: PlaceReuseDelay) -> RunLimit {
         RunLimit {
             place_reuse_delay: Some(delay),
             ..self
@@ -771,14 +780,33 @@ impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
 // Signals, the end request, patches, definition values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
-/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
-/// so neither compiles for a signal with no reply.
+/// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
+/// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
+/// that has another key. Sealed.
+pub trait MatchKey: Sealed {}
+
+/// No send and no wait of the signal gives a match key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyNotTaken {}
+
+/// Each send and each wait of the signal gives a match key; a wait takes only the signals of its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyRequired {}
+
+impl Sealed for MatchKeyNotTaken {}
+impl MatchKey for MatchKeyNotTaken {}
+impl Sealed for MatchKeyRequired {}
+impl MatchKey for MatchKeyRequired {}
+
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
+/// may wait in one run's buffer (1 to 10,000), and whether each send and each wait of it gives a match key (`M`, a
+/// [`MatchKey`]). `reply` and `wait_reply` take only a reply type that crosses the wire, so neither compiles for a
+/// signal with no reply.
 #[derive(Debug)]
-pub struct Signal<P, R> {
+pub struct Signal<P, R, M = MatchKeyNotTaken> {
     name: &'static str,
     buffer_limit: u32,
-    types: PhantomData<fn(P, R) -> (P, R)>,
+    types: PhantomData<fn(P, R, M) -> (P, R)>,
 }
 
 impl<P, R> Signal<P, R> {
@@ -789,8 +817,13 @@ impl<P, R> Signal<P, R> {
             types: PhantomData,
         }
     }
-    pub fn name(&self) -> &'static str {
-        self.name
+    /// The signal whose sends and waits each give a match key.
+    pub const fn match_key_required(self) -> Signal<P, R, MatchKeyRequired> {
+        Signal {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            types: PhantomData,
+        }
     }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
@@ -804,26 +837,48 @@ impl<P, R> Signal<P, R> {
     }
 }
 
+impl<P, R, M> Signal<P, R, M> {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<P, R> Signal<P, R, MatchKeyRequired> {
+    /// A send of this signal with `payload` and its match key (1 to 255 bytes): only a wait with this key takes it.
+    pub fn with_match_key(&self, payload: P, match_key: impl Into<String>) -> SignalCall<P, R> {
+        SignalCall {
+            name: self.name,
+            payload,
+            match_key: Some(match_key.into()),
+            dedup_key: None,
+            types: PhantomData,
+        }
+    }
+}
+
 impl<P: Value, R: 'static> Signal<P, R> {
-    /// A wait member: the next signal of this name sent without a `match_key`.
+    /// A wait member: the next signal of this name.
     pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
         SignalArrival::of_signal(self.name, None)
     }
+}
+
+impl<P: Value, R: 'static> Signal<P, R, MatchKeyRequired> {
     /// A wait member: the next signal of this name with this match key.
     pub fn arrival_matching(&self, match_key: &str) -> SignalArrival<SignalReceived<P, R>> {
         SignalArrival::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
 
-impl<P, R> Clone for Signal<P, R> {
+impl<P, R, M> Clone for Signal<P, R, M> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P, R> Copy for Signal<P, R> {}
+impl<P, R, M> Copy for Signal<P, R, M> {}
 
-/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
 /// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
@@ -850,13 +905,6 @@ where
             dedup_key: self.dedup_key.clone(),
             types: PhantomData,
         }
-    }
-}
-
-impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
-    pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R, K> {
-        self.match_key = Some(key.into());
-        self
     }
 }
 
@@ -955,6 +1003,86 @@ pub(crate) enum BodyRead {
     CutShort { depth_limit: usize },
 }
 
+/// A place in the source file of an impl: the line and the column, both from 1. Only the attributes write it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceInFile {
+    pub(crate) line: u32,
+    pub(crate) column: u32,
+}
+
+impl PlaceInFile {
+    #[doc(hidden)]
+    pub const fn new(line: u32, column: u32) -> PlaceInFile {
+        PlaceInFile { line, column }
+    }
+}
+
+/// The kind of the definition that a step, child or node call names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CalledKind {
+    Task,
+    Workflow,
+}
+
+/// A step, child or node call whose target the scan cannot name. Only `#[horsies::workflow]` writes it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnnamedCall {
+    pub(crate) called: CalledKind,
+    /// The method of the context or of the builder: `run_step`, `task_after`.
+    pub(crate) method: &'static str,
+    pub(crate) place: PlaceInFile,
+}
+
+impl UnnamedCall {
+    /// A call of a method that names a task.
+    #[doc(hidden)]
+    pub const fn task(method: &'static str, line: u32, column: u32) -> UnnamedCall {
+        UnnamedCall {
+            called: CalledKind::Task,
+            method,
+            place: PlaceInFile::new(line, column),
+        }
+    }
+
+    /// A call of a method that names a child workflow.
+    #[doc(hidden)]
+    pub const fn workflow(method: &'static str, line: u32, column: u32) -> UnnamedCall {
+        UnnamedCall {
+            called: CalledKind::Workflow,
+            method,
+            place: PlaceInFile::new(line, column),
+        }
+    }
+}
+
+/// The step, child and node targets that the scan of a body or of a builder read, and what hides a target from it.
+#[derive(Debug, Clone)]
+pub(crate) struct ScannedTargets {
+    /// The tasks and the child workflows that the call sites name.
+    pub(crate) named: Vec<WaitTargetData>,
+    /// Whether the body can call a task that its call sites do not name.
+    pub(crate) unnamed_tasks: UnnamedTargets,
+    /// Whether the body can call a child workflow that its call sites do not name.
+    pub(crate) unnamed_children: UnnamedTargets,
+    /// The calls whose target the scan cannot name.
+    pub(crate) unnamed_calls: &'static [UnnamedCall],
+    /// The places where the body gives its context or its builder to other code.
+    pub(crate) passed_on: &'static [PlaceInFile],
+}
+
+impl ScannedTargets {
+    /// The targets of a definition whose body is not read yet.
+    pub(crate) const NONE: ScannedTargets = ScannedTargets {
+        named: Vec::new(),
+        unnamed_tasks: UnnamedTargets::None,
+        unnamed_children: UnnamedTargets::None,
+        unnamed_calls: &[],
+        passed_on: &[],
+    };
+}
+
 /// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
 /// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
@@ -969,9 +1097,9 @@ pub struct BodyFacts {
     sent_tasks: &'static [&'static str],
     /// The names of the workflows that the body starts with no wait for them.
     started_workflows: &'static [&'static str],
-    unresolved_task_sites: usize,
-    unresolved_child_sites: usize,
-    context_passed_on: usize,
+    unnamed_calls: &'static [UnnamedCall],
+    /// The places where the body gives its context or its builder to other code.
+    passed_on: &'static [PlaceInFile],
     /// The definitions of the runs that the body reads or waits on, where the call writes them.
     observed_definitions: &'static [fn() -> DefinitionRef<uuid::Uuid>],
     /// The calls that read another run or wait for its change and do not write its definition.
@@ -990,27 +1118,25 @@ impl BodyFacts {
             child_targets: &[],
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites: 0,
-            unresolved_child_sites: 0,
-            context_passed_on: 0,
+            unnamed_calls: &[],
+            passed_on: &[],
             observed_definitions: &[],
             unnamed_observing_sites: 0,
         }
     }
 
     /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
-    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, the ones of these that the
-    /// body runs as inline steps, and the `NAME` of each child workflow that `run_child` or `start_child` names as
-    /// `X::call(..)`.
+    /// the `NAME` of each task or database step that a step method or a node method names as `X::call(..)`, the ones of
+    /// these that the body runs as inline steps, the `NAME` of each child workflow that a child method or a node method
+    /// names so, and the places that hide a target from the scan.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute_with(
         patches: &'static [Patch],
         task_targets: &'static [&'static str],
         inline_targets: &'static [&'static str],
         child_targets: &'static [&'static str],
-        unresolved_task_sites: usize,
-        unresolved_child_sites: usize,
-        context_passed_on: usize,
+        unnamed_calls: &'static [UnnamedCall],
+        passed_on: &'static [PlaceInFile],
     ) -> BodyFacts {
         BodyFacts {
             read: BodyRead::Finished,
@@ -1020,9 +1146,8 @@ impl BodyFacts {
             child_targets,
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites,
-            unresolved_child_sites,
-            context_passed_on,
+            unnamed_calls,
+            passed_on,
             observed_definitions: &[],
             unnamed_observing_sites: 0,
         }
@@ -1047,9 +1172,8 @@ impl BodyFacts {
             child_targets,
             sent_tasks: &[],
             started_workflows: &[],
-            unresolved_task_sites: 0,
-            unresolved_child_sites: 0,
-            context_passed_on: 0,
+            unnamed_calls: &[],
+            passed_on: &[],
             observed_definitions: &[],
             unnamed_observing_sites: 0,
         }
@@ -1145,29 +1269,31 @@ impl BodyFacts {
         self.inline_targets
     }
 
-    /// Whether the body can call a task that it does not name: a step method with another argument, or a context
-    /// that the body passes on.
-    pub(crate) fn unnamed_tasks(&self) -> UnnamedTargets {
+    /// Whether the body can call a definition of `kind` that it does not name: a method with another argument, or a
+    /// context or a builder that the body passes on.
+    fn unnamed(&self, kind: CalledKind) -> UnnamedTargets {
         match self.read {
             BodyRead::Finished => {
-                UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+                let calls = self.unnamed_calls.iter().filter(|call| call.called == kind);
+                UnnamedTargets::of(calls.count() + self.passed_on.len())
             }
             BodyRead::CutShort { .. } => UnnamedTargets::Some,
         }
     }
 
-    /// As `unnamed_tasks`, for child workflows.
-    pub(crate) fn unnamed_children(&self) -> UnnamedTargets {
-        match self.read {
-            BodyRead::Finished => {
-                UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
-            }
-            BodyRead::CutShort { .. } => UnnamedTargets::Some,
+    /// The step, child and node targets of the body, and what hides a target from the scan.
+    pub(crate) fn scanned_targets(&self) -> ScannedTargets {
+        ScannedTargets {
+            named: self.step_targets(),
+            unnamed_tasks: self.unnamed(CalledKind::Task),
+            unnamed_children: self.unnamed(CalledKind::Workflow),
+            unnamed_calls: self.unnamed_calls,
+            passed_on: self.passed_on,
         }
     }
 
     /// The tasks and children that the body names at a call site, as wait targets of its version.
-    pub(crate) fn step_targets(&self) -> Vec<WaitTargetData> {
+    fn step_targets(&self) -> Vec<WaitTargetData> {
         let tasks = self.task_targets.iter().copied().map(WaitTargetData::Task);
         let children = self
             .child_targets
@@ -1181,6 +1307,32 @@ impl BodyFacts {
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------------------------------------------------
+
+/// What the scan of `#[horsies::task]` saw of the stop request in a task body.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopRequestUse {
+    /// The body calls `stop_request`.
+    Read,
+    /// The body does not call `stop_request`, and gives its attempt to code that the scan does not read.
+    AttemptPassedOn,
+    /// The body does not call `stop_request`, and keeps its attempt.
+    NotRead,
+}
+
+/// What `#[horsies::task]` records about the body of a task. Only the attribute writes it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct TaskBodyFacts {
+    pub(crate) stop_request: StopRequestUse,
+}
+
+impl TaskBodyFacts {
+    #[doc(hidden)]
+    pub const fn written_by_task_attribute(stop_request: StopRequestUse) -> TaskBodyFacts {
+        TaskBodyFacts { stop_request }
+    }
+}
 
 /// A task with an `async fn` body (a shared async seat or an isolated child process). The impl takes
 /// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to
@@ -1196,7 +1348,7 @@ pub trait Task: Sized + Send + Sync + 'static {
     type Error: HorsiesError;
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
-    const TASK_ATTRIBUTE: ();
+    const TASK_ATTRIBUTE: TaskBodyFacts;
     #[doc(hidden)]
     const SITE_FILE: &'static str = "";
     #[doc(hidden)]
@@ -1242,7 +1394,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     type Error: HorsiesError;
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
-    const TASK_ATTRIBUTE: ();
+    const TASK_ATTRIBUTE: TaskBodyFacts;
     #[doc(hidden)]
     const SITE_FILE: &'static str = "";
     #[doc(hidden)]
@@ -1868,7 +2020,10 @@ macro_rules! durable_function_spec {
                 self.draft.shared.retention = Some(retention);
                 self
             }
-            pub fn signal<P: Value, R: Send + 'static>(mut self, signal: Signal<P, R>) -> $spec<D> {
+            pub fn signal<P: Value, R: Send + 'static, M: MatchKey>(
+                mut self,
+                signal: Signal<P, R, M>,
+            ) -> $spec<D> {
                 self.draft
                     .shared
                     .add_signal(signal.name(), signal.buffer_limit());
@@ -2006,7 +2161,10 @@ impl<D: Graph> GraphSpec<D> {
         self
     }
     /// A graph signal takes no reply (`Infallible`).
-    pub fn signal<P: Value>(mut self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+    pub fn signal<P: Value, M: MatchKey>(
+        mut self,
+        signal: Signal<P, std::convert::Infallible, M>,
+    ) -> GraphSpec<D> {
         self.draft
             .shared
             .add_signal(signal.name(), signal.buffer_limit());
@@ -2125,7 +2283,7 @@ impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
 impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
 impl<In, T> ScheduleTarget for GraphCall<In, T> {}
 
-/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// A schedule: the same value for a code schedule (in a [`ScheduleSet`]) and a data schedule
 /// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
 /// 2,147,483,647).
 #[derive(Debug)]
@@ -2178,8 +2336,42 @@ impl Schedule {
     }
 }
 
-/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
-/// list sizes: `DefinitionListAboveMaximum`).
+/// The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+/// schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+/// set lists no more. It never touches a schedule of another set. A set with no schedule removes every schedule of the
+/// set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+/// (`ScheduleNameOwnedByOtherSet`).
+#[derive(Debug)]
+pub struct ScheduleSet {
+    name: String,
+    schedules: Vec<CodeScheduleEntry>,
+    site: DefinitionSite,
+}
+
+impl ScheduleSet {
+    /// The set `name` with no schedule.
+    #[track_caller]
+    pub fn new(name: impl Into<String>) -> ScheduleSet {
+        let location = std::panic::Location::caller();
+        ScheduleSet {
+            name: name.into(),
+            schedules: Vec::new(),
+            site: site_of(location.file(), location.line(), location.column()),
+        }
+    }
+    /// Adds a schedule to the set.
+    pub fn schedule(mut self, schedule: Schedule) -> ScheduleSet {
+        self.schedules.push(schedule.into_entry());
+        self
+    }
+}
+
+/// The registry of an app: every task, workflow and code schedule, the retention default of the app, and the settings
+/// of the whole database (bounded list sizes: `DefinitionListAboveMaximum`).
+///
+/// The workers of one database share one registry in the database. Each worker writes its definitions there at its
+/// start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+/// settings, are those of the newest worker.
 pub struct Definitions {
     names: Vec<String>,
     registry: Registry,
@@ -2207,6 +2399,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
+                stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2229,6 +2422,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+                stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2321,6 +2515,7 @@ impl Definitions {
         crate::error_codec::register_error::<NoError>();
         let mut resolved = D::spec().into_resolved(self.registry.default_retention.resolved());
         resolved.data.body_read = D::BODY_FACTS.read();
+        resolved.data.scanned_targets = D::BODY_FACTS.scanned_targets();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2339,9 +2534,18 @@ impl Definitions {
         );
         self
     }
-    pub fn schedule(mut self, schedule: Schedule) -> Definitions {
-        self.names.push(schedule.name().to_owned());
-        self.registry.schedules.push(schedule.into_entry());
+    /// The code schedules of this app. No call: it owns none, and a worker deletes none. A second call replaces the set.
+    pub fn schedules(mut self, set: ScheduleSet) -> Definitions {
+        self.registry.schedules = ScheduleSetEntry::Set {
+            name: set.name,
+            schedules: set.schedules,
+            site: set.site,
+        };
+        self
+    }
+    /// The settings of the whole database. No call: `Cluster::new()`.
+    pub fn cluster(mut self, cluster: Cluster) -> Definitions {
+        self.registry.cluster = cluster;
         self
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
@@ -2374,7 +2578,7 @@ impl Definitions {
         self.registry
     }
 
-    /// The names of every task, workflow and schedule, in the order they were listed.
+    /// The names of every task and workflow, in the order they were listed.
     pub(crate) fn names(&self) -> &[String] {
         &self.names
     }
@@ -2402,6 +2606,7 @@ impl std::fmt::Debug for Definitions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Definitions")
             .field("names", &self.names)
+            .field("schedules", &self.registry.schedules)
             .finish()
     }
 }
@@ -2650,11 +2855,9 @@ impl DurableDraft {
                 max_steps_per_segment: self.max_steps_per_segment,
                 waits_on: shared.waits_on,
                 body_patches: Vec::new(),
-                body_targets: Vec::new(),
+                scanned_targets: ScannedTargets::NONE,
                 body_inline_tasks: Vec::new(),
                 body_sent_targets: Vec::new(),
-                body_unnamed_tasks: UnnamedTargets::None,
-                body_unnamed_children: UnnamedTargets::None,
                 body_observed_targets: Vec::new(),
                 body_unnamed_observed: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
@@ -2704,6 +2907,7 @@ impl GraphDraft {
                 end_hooks: shared.end_hooks,
                 run_limit: shared.run_limit,
                 waits_on: shared.waits_on,
+                scanned_targets: ScannedTargets::NONE,
                 body_read: BodyRead::Finished,
                 check_inputs: self.check_inputs,
             },
@@ -2953,7 +3157,7 @@ impl<I> EndHook<I> {
     }
 }
 
-impl<P, R> Signal<P, R> {
+impl<P, R, M> Signal<P, R, M> {
     /// How many signals of this name may wait in one run's buffer.
     pub(crate) fn buffer_limit(&self) -> u32 {
         self.buffer_limit
@@ -3297,13 +3501,16 @@ mod tests {
 
     #[test]
     fn a_whole_run_limit_holds_its_settings() {
-        let limit =
-            RunLimit::new("gateway", 3, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(2));
+        let limit = RunLimit::new("gateway", 3, WhenFull::Refuse)
+            .place_reuse_delay(PlaceReuseDelay::FromTake(Duration::from_secs(2)));
         let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
         assert_eq!(data.name, "gateway");
         assert_eq!(data.initial_max_open, 3);
         assert_eq!(data.when_full, WhenFull::Refuse);
-        assert_eq!(data.place_reuse_delay, Some(Duration::from_secs(2)));
+        assert_eq!(
+            data.place_reuse_delay,
+            Some(PlaceReuseDelay::FromTake(Duration::from_secs(2)))
+        );
         assert!(matches!(data.scope, ScopeData::WholeLimit));
     }
 
@@ -3573,8 +3780,9 @@ mod tests {
 
     #[test]
     fn a_signal_call_keeps_its_keys_and_a_dedup_key_changes_its_repair() {
-        const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
-        let call = PAID.with(order()).match_key("order-7").dedup_key("pay-1");
+        const PAID: Signal<Order, std::convert::Infallible, MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
+        let call = PAID.with_match_key(order(), "order-7").dedup_key("pay-1");
         let copy = call.clone();
         let (name, payload, match_key, dedup_key) = copy.parts();
         assert_eq!((name, payload), ("paid", order()));
@@ -3588,6 +3796,8 @@ mod tests {
     #[test]
     fn a_signal_arrival_waits_for_its_name_and_match_key() {
         const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
+        const PAID_OF_ORDER: Signal<Order, std::convert::Infallible, MatchKeyRequired> =
+            Signal::new("paid", 8).match_key_required();
         let any = PAID.arrival();
         assert!(matches!(
             any.kind,
@@ -3596,7 +3806,7 @@ mod tests {
                 match_key: None
             }
         ));
-        let keyed = PAID.arrival_matching("order-7");
+        let keyed = PAID_OF_ORDER.arrival_matching("order-7");
         assert!(
             matches!(keyed.kind, crate::context::SignalKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
         );

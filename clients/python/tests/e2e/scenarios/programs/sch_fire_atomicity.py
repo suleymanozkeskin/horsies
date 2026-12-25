@@ -84,10 +84,10 @@ def program() -> Program:
         timezone=UTC,
         catch_up=1,
     )
-    atomic_definitions = horsies.Definitions(tasks=(atomic_task,), schedules=(atomic_schedule,))
-    daily_definitions = horsies.Definitions(tasks=(daily_task,), schedules=(daily_schedule,))
+    atomic_definitions = horsies.Definitions(tasks=(atomic_task,), schedules=horsies.ScheduleSet('test', (atomic_schedule,)))
+    daily_definitions = horsies.Definitions(tasks=(daily_task,), schedules=horsies.ScheduleSet('test', (daily_schedule,)))
     definitions = horsies.Definitions(
-        tasks=(atomic_task, daily_task), schedules=(atomic_schedule, daily_schedule)
+        tasks=(atomic_task, daily_task), schedules=horsies.ScheduleSet('test', (atomic_schedule, daily_schedule))
     )
     return Program(
         definitions=definitions,

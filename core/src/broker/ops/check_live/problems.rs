@@ -211,6 +211,19 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             "the name belongs to a schedule that an operator made",
             sites.schedule(schedule),
         ),
+        RegistryConflict::ScheduleNameOwnedByOtherSet {
+            schedule,
+            declared_set,
+            owner_set,
+        } => problem(
+            CheckProblemCode::ScheduleNameOwnedByOtherSet,
+            schedule,
+            &format!(
+                "this build lists it in the schedule set `{declared_set}`; it belongs to the \
+                 schedule set `{owner_set}`"
+            ),
+            sites.schedule(schedule),
+        ),
         RegistryConflict::WorkflowForm {
             workflow,
             stored,
