@@ -38,7 +38,6 @@ from horsies import (
 from .. import tuning
 from ..domain import (
     FraudReviewError,
-    OrderNotFound,
     PaymentRefund,
     RefundDecisionExpired,
     RefundRefused,
@@ -110,10 +109,8 @@ def fraud_review(
                     return Err(RefundDecisionExpired(order_id=order_id))
 
     payment = PaymentInput(order_id=order_id, amount_cents=params.amount_cents)
-    match ctx.run_step(refund_payment, payment):
+    match ctx.run_step(refund_payment, payment).passed_up():
         case Completed(refund):
             return Ok(refund)
-        case NotCompleted() as failure:
+        case failure:
             return failure
-        case OrderNotFound() | StoreUnavailable() as declared:
-            return Err(declared)
