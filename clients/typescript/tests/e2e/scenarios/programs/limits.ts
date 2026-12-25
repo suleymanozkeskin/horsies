@@ -144,7 +144,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     signals: [Resume],
-    waitsOn: [callVendor, vendorSession],
+    otherTargets: [callVendor, vendorSession],
     retention: RETENTION,
   });
 
@@ -155,7 +155,7 @@ export function program(mode: Mode): Program {
     output: h.string(),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [callVendor],
+    otherTargets: [callVendor],
     retention: RETENTION,
   });
 

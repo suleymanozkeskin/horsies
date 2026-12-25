@@ -83,7 +83,7 @@ def program() -> Program:
         return horsies.Ok(StepDone(key=value.key))
 
     @horsies.durable_function(
-        'parked_run', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, waits_on=(step,)
+        'parked_run', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, other_targets=(step,)
     )
     async def parked(ctx: horsies.AsyncWorkflowContext, value: ClaimIn) -> horsies.WorkflowResult[StepDone]:
         outcome = await ctx.start_step(step, value)
@@ -98,7 +98,7 @@ def program() -> Program:
 
     @horsies.durable_function(
         'parked_due_retry', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
-        waits_on=(retry_step,),
+        other_targets=(retry_step,),
     )
     async def due_retry(ctx: horsies.AsyncWorkflowContext, value: ClaimIn) -> horsies.WorkflowResult[StepDone]:
         match await ctx.run_step(retry_step, value):
