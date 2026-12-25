@@ -1108,6 +1108,7 @@ class CtxRunStepReq(WireRecord):
     limit_key: bytes | None = None
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
     deadline: CtxRunStepReqDeadline | None = None
+    among: Sequence[str] | None = None
 
 
 class CtxRunStepAnsSucceeded(WireRecord):
@@ -1155,6 +1156,7 @@ class CtxStartStepsReq(WireRecord):
     task_name: str
     items: Sequence[CtxStartStepsReqItemsItem]
     items_after: int
+    among: Sequence[str] | None = None
 
 
 class CtxStartStepsAnsItem(WireRecord):
@@ -1197,6 +1199,7 @@ class CtxRunInlineStepReq(WireRecord):
     plain_input: bytes
     config: CtxRunInlineStepReqConfig
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
+    among: Sequence[str] | None = None
 
 
 class CtxRunDatabaseStepReqConfig(WireRecord):
@@ -1210,6 +1213,7 @@ class CtxRunDatabaseStepReq(WireRecord):
     plain_input: bytes
     config: CtxRunDatabaseStepReqConfig
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
+    among: Sequence[str] | None = None
 
 
 class CtxStepStatementReqStatementParamsItemNull(WireRecord):
@@ -1379,6 +1383,7 @@ class CtxRunChildReq(WireRecord):
     limit_key: bytes | None = None
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
     deadline: CtxRunChildReqDeadline | None = None
+    among: Sequence[str] | None = None
 
 
 class CtxStartChildAnsRefused(WireRecord):
@@ -3721,6 +3726,8 @@ def _enc_CtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder) -> dict[str, object
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_CtxRunStepReqDeadline(v, enc)
+    if (v := val.among) is not None:
+        obj['among'] = [item_0 for item_0 in v]
     return obj
 
 
@@ -3843,6 +3850,8 @@ def _enc_CtxStartStepsReq(val: CtxStartStepsReq, enc: WireEncoder) -> dict[str, 
     obj['task_name'] = val.task_name
     obj['items'] = [_enc_CtxStartStepsReqItemsItem(item_0, enc) for item_0 in val.items]
     obj['items_after'] = val.items_after
+    if (v := val.among) is not None:
+        obj['among'] = [item_0 for item_0 in v]
     return obj
 
 
@@ -3925,6 +3934,8 @@ def _enc_CtxRunInlineStepReq(val: CtxRunInlineStepReq, enc: WireEncoder) -> dict
     obj['plain_input'] = enc.slot(val.plain_input)
     obj['config'] = _enc_CtxRunInlineStepReqConfig(val.config, enc)
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
+    if (v := val.among) is not None:
+        obj['among'] = [item_0 for item_0 in v]
     return obj
 
 
@@ -3943,6 +3954,8 @@ def _enc_CtxRunDatabaseStepReq(val: CtxRunDatabaseStepReq, enc: WireEncoder) -> 
     obj['plain_input'] = enc.slot(val.plain_input)
     obj['config'] = _enc_CtxRunDatabaseStepReqConfig(val.config, enc)
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
+    if (v := val.among) is not None:
+        obj['among'] = [item_0 for item_0 in v]
     return obj
 
 
@@ -4385,6 +4398,8 @@ def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, obje
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
     if (v := val.deadline) is not None:
         obj['deadline'] = _enc_CtxRunChildReqDeadline(v, enc)
+    if (v := val.among) is not None:
+        obj['among'] = [item_0 for item_0 in v]
     return obj
 
 

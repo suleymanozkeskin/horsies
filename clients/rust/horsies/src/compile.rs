@@ -673,31 +673,53 @@ fn version_subject(entry: &WorkflowEntry) -> CheckSubject {
     }
 }
 
-/// The problems of the step, child and node targets that the scan of `entry` cannot name: `WAIT_TARGETS_NOT_DECLARED`,
-/// one time, when `waits_on` is empty, and `WAIT_TARGET_NOT_NAMED` for each place beside a `waits_on`. Pure.
+/// The problems of the step, child and node targets that the scan of `entry` cannot name: `WAIT_TARGETS_NOT_DECLARED` for
+/// each call, also beside a `waits_on`, and the ones of the calls that the scan cannot see. Pure.
 fn wait_target_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
+    let mut problems = unnamed_call_problems(entry);
     match entry.waits_on().is_empty() {
-        true => wait_targets_not_declared_problem(entry)
-            .into_iter()
-            .collect(),
-        false => unnamed_target_findings(entry),
+        true => problems.extend(hidden_calls_problem(entry)),
+        false => problems.extend(passed_on_findings(entry)),
     }
+    problems
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for a version whose body or builder has a call that names no target, a cut-short scan, or
-/// passes its context or its builder on, without declaring any target in `waits_on`.
-fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
-    use crate::definitions::UnnamedTargets;
-    let targets = entry.scanned_targets();
-    let kind = match (targets.unnamed_tasks, targets.unnamed_children) {
-        (UnnamedTargets::Some, UnnamedTargets::Some) => "task or child",
-        (UnnamedTargets::Some, UnnamedTargets::None) => "task",
-        (UnnamedTargets::None, UnnamedTargets::Some) => "child",
-        (UnnamedTargets::None, UnnamedTargets::None) => return None,
-    };
+/// `WAIT_TARGETS_NOT_DECLARED` for each call of the body or of the builder whose target the scan cannot name. A `waits_on`
+/// does not replace the list of the call.
+fn unnamed_call_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
+    use crate::definitions::CalledKind;
+    let function = scanned_function(entry);
+    let calls = entry.scanned_targets().unnamed_calls.iter();
+    calls
+        .map(|call| {
+            let word = match call.called {
+                CalledKind::Task => "task",
+                CalledKind::Workflow => "workflow",
+            };
+            let detail = format!(
+                "the {function} calls `{}` with an argument that names no {word}; list the definition of each {word} \
+                 that this call can start in its `.among([..])`",
+                call.method
+            );
+            let code = ClientCheckCode::WaitTargetsNotDeclared;
+            ClientCheckProblem::new(code, version_subject(entry), &detail)
+                .with_location(location_in_impl(entry, call.place))
+        })
+        .collect()
+}
+
+/// `WAIT_TARGETS_NOT_DECLARED` for a version with no `waits_on` whose scan stopped at its bound, or whose body or builder
+/// gives its context or its builder object to other code: calls that the scan cannot see may exist.
+fn hidden_calls_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
+    let is_cut_short = matches!(
+        entry.body_read(),
+        crate::definitions::BodyRead::CutShort { .. }
+    );
+    if entry.scanned_targets().passed_on.is_empty() && !is_cut_short {
+        return None;
+    }
     let detail = format!(
-        "the {} has unresolved {kind} targets and declares no waits_on; \
-         name every target directly at its call site or declare the possible targets in waits_on",
+        "the check cannot read each call of the {}, and it declares no waits_on; list the possible targets in waits_on",
         scanned_function(entry)
     );
     let code = ClientCheckCode::WaitTargetsNotDeclared;
@@ -719,42 +741,27 @@ fn location_in_impl(
         .map_or_else(|| site.location(), ProblemLocation::AtSource)
 }
 
-/// `WAIT_TARGET_NOT_NAMED` for each call of the body or of the builder that names no target, and for each place that gives
-/// the context or the builder to other code: the check cannot compare these with `waits_on`. A scan that stopped at its
-/// bound has its own finding (`BODY_SCAN_BOUND_REACHED`).
-fn unnamed_target_findings(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
-    use crate::definitions::{CalledKind, PlaceInFile};
+/// `WAIT_TARGET_NOT_NAMED` for each place that gives the context or the builder object to other code: the check cannot
+/// compare the calls of that code with `waits_on`. A scan that stopped at its bound has its own finding
+/// (`BODY_SCAN_BOUND_REACHED`).
+fn passed_on_findings(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     let function = scanned_function(entry);
-    let targets = entry.scanned_targets();
-    let finding = |place: PlaceInFile, detail: String| {
-        let code = ClientCheckCode::WaitTargetNotNamed;
-        ClientCheckProblem::new(code, version_subject(entry), &detail)
-            .with_location(location_in_impl(entry, place))
+    let parameter = match &entry.kind {
+        WorkflowKindEntry::Durable { .. } => "context",
+        WorkflowKindEntry::Graph { .. } => "builder object",
     };
-    let calls = targets.unnamed_calls.iter().map(|call| {
-        let word = match call.called {
-            CalledKind::Task => "task",
-            CalledKind::Workflow => "workflow",
-        };
-        let detail = format!(
-            "the {function} calls `{}` with an argument that names no {word}; waits_on must list each {word} that \
-             this call can have, or the run is quarantined",
-            call.method
-        );
-        finding(call.place, detail)
-    });
-    let passed_on = targets.passed_on.iter().map(|place| {
-        let parameter = match &entry.kind {
-            WorkflowKindEntry::Durable { .. } => "context",
-            WorkflowKindEntry::Graph { .. } => "builder object",
-        };
-        let detail = format!(
-            "the {function} gives its {parameter} to code that the check does not read; waits_on must list each task \
-             and workflow that this code can call, or the run is quarantined"
-        );
-        finding(*place, detail)
-    });
-    calls.chain(passed_on).collect()
+    let detail = format!(
+        "the {function} gives its {parameter} to code that the check does not read; waits_on must list each task and \
+         workflow that this code can call, or the run is quarantined"
+    );
+    let places = entry.scanned_targets().passed_on.iter();
+    places
+        .map(|place| {
+            let code = ClientCheckCode::WaitTargetNotNamed;
+            ClientCheckProblem::new(code, version_subject(entry), &detail)
+                .with_location(location_in_impl(entry, *place))
+        })
+        .collect()
 }
 
 /// `STOP_REQUEST_NOT_READ` for each isolated task that leaves a stop request to its body
