@@ -230,7 +230,7 @@ pub(crate) async fn record_durable_step_change_in(
     }
 }
 
-/// Writes one event "child step released" for each of `released` (the step and its
+/// Writes one event "child step kept running" for each of `released` (the step and its
 /// child run, which goes on), in their order, at the time `at`, with one feed group
 /// for each [`FEED_GROUP_EVENTS_MAXIMUM`] events.
 ///

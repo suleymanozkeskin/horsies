@@ -837,7 +837,7 @@ fn decode_task_run_end(task_run: Uuid, row: &Row) -> Result<Option<TaskRunEndFac
 }
 
 /// Why the ended step `step_state` ended: its task run end, or the ending
-/// event of its child run (read here), or its release.
+/// event of its child run (read here), or its state "kept running".
 ///
 /// Errors (outer): a failed statement; a broken end of the work. The inner one
 /// says why the reference does not resolve.
@@ -859,7 +859,7 @@ async fn step_end_cause_in(
     match work {
         StepWorkRow::TaskRun { id, .. } if released => Err(ContractBreach::impossible(
             format!("task run {id} of workflow run {}", run.workflow_run_id),
-            "its step is released, which only the step of a child run can be",
+            "its step is a kept running child, which only the step of a child run can be",
         )
         .into()),
         StepWorkRow::TaskRun { id, end, .. } => {

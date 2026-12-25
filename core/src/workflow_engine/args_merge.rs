@@ -446,7 +446,7 @@ pub enum UpstreamStepOutcome {
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
     },
-    /// Upstream child workflow step was released (`ChildStepKeptRunning`): the
+    /// Upstream child workflow step was kept running (`ChildStepKeptRunning`): the
     /// parent ended and the child run keeps running.
     KeptRunning {
         node_id: String,
