@@ -483,7 +483,6 @@ core/src/core/history/rerun/workflow.rs	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	MAX_SUSPECT_COUNT	u8	2	no
 core/src/core/lifecycle/attempt.rs	MAX_TASK_ATTEMPTS	i16	32_767	no
-core/src/core/task/crash_rule.rs	MAX_ATTEMPTS	u32	MAX_RETRIES + 1	no
 core/src/core/task/error.rs	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
 core/src/core/task/error.rs	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
 core/src/core/task/exception_text.rs	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024	no
