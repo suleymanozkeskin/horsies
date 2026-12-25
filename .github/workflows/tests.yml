@@ -630,6 +630,9 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version
+      - name: Planted failure
+        run: exit 1
+
       - name: Check formatting of every crate, the core included
         run: cargo fmt --all --check
 
