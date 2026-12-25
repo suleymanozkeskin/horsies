@@ -10,7 +10,8 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter, type CallerTransaction } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter } from "../../horsies/src/index.ts";
+import type { CallerTransaction } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -343,26 +344,31 @@ describe("a live worker ends and refuses as the spec says", () => {
       await pg.connect();
 
       try {
-        const ended: CallerTransaction<Client>[] = [];
+        let committed: CallerTransaction<Client> | undefined;
+        let rolledBack: CallerTransaction<Client> | undefined;
 
         ignore(await client.inTransaction(pg, async (tx) => {
-          ended.push(tx);
+          committed = tx;
         }));
         await assert.rejects(
           client.inTransaction(pg, async (tx) => {
-            ended.push(tx);
+            rolledBack = tx;
             throw new Error("rolled back");
           }),
         );
-        assert.equal(ended.length, 2, "one transaction committed and one rolled back");
 
         const before = Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n);
 
-        for (const tx of ended) {
-          const late = await tx.now.send(ECHO, 1);
+        for (const tx of [committed, rolledBack]) {
+          assert.ok(tx !== undefined, "the body of the transaction ran");
 
-          assert.ok(late.kind === "NOT_SENT", late.kind);
-          assert.equal(late.reason.code, "CALLER_TRANSACTION_NOT_OPEN");
+          const inTheTransaction = await tx.now.send(ECHO, 1);
+          const afterIt = await tx.afterCommit.sendKeyed(ECHO, 1, { key: Once.forever("live-late-call") });
+
+          for (const late of [inTheTransaction, afterIt]) {
+            assert.equal(late.kind, "NOT_SENT", JSON.stringify(late));
+            assert.equal(late.kind === "NOT_SENT" ? late.reason.code : undefined, "CALLER_TRANSACTION_NOT_OPEN");
+          }
         }
 
         assert.equal(Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n), before);
