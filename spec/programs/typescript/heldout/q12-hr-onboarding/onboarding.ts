@@ -26,14 +26,14 @@ import type {
   NotApplied,
   Reason,
   TaskResult,
-  TaskRunStatus,
+  TaskRunState,
   WorkflowResult,
-  WorkflowRunStatus,
+  WorkflowRunState,
 } from "horsies";
 import type { DirectoryClient, EquipmentVendorClient, OnboardingMailClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
-function stateText(status: TaskRunStatus | WorkflowRunStatus): string {
+function stateText(status: TaskRunState | WorkflowRunState): string {
   switch (status.kind) {
     case "OPEN":
     case "QUARANTINED":

@@ -1,7 +1,7 @@
 use horsies::{
     Client, DurableFunction, DurableRunRef, EncodedError, EncodedValue, PageRequest,
     QuarantineReason, Reason, VersionMoveOutcome, WorkflowRunEvent, WorkflowRunId,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 
 use crate::domain::{LogisticsOpsError, QuarantineSummary, VersionMoveStatus};
@@ -62,9 +62,9 @@ pub async fn inspect_quarantined_run(
         .map_err(|reason| to_ops_error(&reason))?;
 
     let quarantine = match state.state {
-        WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine),
-        WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => Some(quarantined.quarantine),
-        WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {
+        WorkflowRunState::Quarantined(quarantined) => Some(quarantined.quarantine),
+        WorkflowRunState::QuarantinedWhilePaused(quarantined) => Some(quarantined.quarantine),
+        WorkflowRunState::Open(_) | WorkflowRunState::Paused(_) | WorkflowRunState::Ended(_) => {
             None
         }
     };
