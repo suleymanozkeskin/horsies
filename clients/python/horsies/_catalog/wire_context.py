@@ -93,7 +93,7 @@ __all__ = [
     'CtxRunStepAnsSucceeded',
     'CtxRunStepAnsFailed',
     'CtxRunStepAnsCancelled',
-    'CtxRunStepAnsReleased',
+    'CtxRunStepAnsKeptRunning',
     'CtxRunStepAns',
     'CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline',
@@ -123,7 +123,7 @@ __all__ = [
     'CtxAwaitStepAnsSucceeded',
     'CtxAwaitStepAnsFailed',
     'CtxAwaitStepAnsCancelled',
-    'CtxAwaitStepAnsReleased',
+    'CtxAwaitStepAnsKeptRunning',
     'CtxAwaitStepAns',
     'CtxRunInlineStepReqConfigRetryNoRetry',
     'CtxRunInlineStepReqConfigRetryByTaskOptions',
@@ -139,7 +139,7 @@ __all__ = [
     'CtxRunInlineStepAnsSucceeded',
     'CtxRunInlineStepAnsFailed',
     'CtxRunInlineStepAnsCancelled',
-    'CtxRunInlineStepAnsReleased',
+    'CtxRunInlineStepAnsKeptRunning',
     'CtxRunInlineStepAns',
     'CtxRunDatabaseStepReqConfigRetryNoRetry',
     'CtxRunDatabaseStepReqConfigRetryByTaskOptions',
@@ -155,7 +155,7 @@ __all__ = [
     'CtxRunDatabaseStepAnsSucceeded',
     'CtxRunDatabaseStepAnsFailed',
     'CtxRunDatabaseStepAnsCancelled',
-    'CtxRunDatabaseStepAnsReleased',
+    'CtxRunDatabaseStepAnsKeptRunning',
     'CtxRunDatabaseStepAns',
     'CtxStepStatementReqStatementParamsItemNull',
     'CtxStepStatementReqStatementParamsItemText',
@@ -208,7 +208,7 @@ __all__ = [
     'CtxRunChildAnsSucceeded',
     'CtxRunChildAnsFailed',
     'CtxRunChildAnsCancelled',
-    'CtxRunChildAnsReleased',
+    'CtxRunChildAnsKeptRunning',
     'CtxRunChildAns',
     'CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline',
@@ -235,7 +235,7 @@ __all__ = [
     'CtxRecordBeginAnsRecordedOutcomeSucceeded',
     'CtxRecordBeginAnsRecordedOutcomeFailed',
     'CtxRecordBeginAnsRecordedOutcomeCancelled',
-    'CtxRecordBeginAnsRecordedOutcomeReleased',
+    'CtxRecordBeginAnsRecordedOutcomeKeptRunning',
     'CtxRecordBeginAnsRecordedOutcome',
     'CtxRecordBeginAnsRecorded',
     'CtxRecordBeginAnsComputeNow',
@@ -247,7 +247,7 @@ __all__ = [
     'CtxRecordFinishAnsSucceeded',
     'CtxRecordFinishAnsFailed',
     'CtxRecordFinishAnsCancelled',
-    'CtxRecordFinishAnsReleased',
+    'CtxRecordFinishAnsKeptRunning',
     'CtxRecordFinishAns',
     'CtxPatchAppliesReq',
     'CtxNowReq',
@@ -743,7 +743,7 @@ __all__ = [
     'CtxWaitFirstAnsStepEndedOutcomeSucceeded',
     'CtxWaitFirstAnsStepEndedOutcomeFailed',
     'CtxWaitFirstAnsStepEndedOutcomeCancelled',
-    'CtxWaitFirstAnsStepEndedOutcomeReleased',
+    'CtxWaitFirstAnsStepEndedOutcomeKeptRunning',
     'CtxWaitFirstAnsStepEndedOutcome',
     'CtxWaitFirstAnsStepEnded',
     'CtxWaitFirstAnsSignalReceivedSignal',
@@ -911,7 +911,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled',
-    'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased',
+    'CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcome',
     'CtxWaitAllAnsAllEndedMembersItemStep',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven',
@@ -1129,12 +1129,12 @@ class CtxRunStepAnsCancelled(WireRecord):
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
 
 
-class CtxRunStepAnsReleased(WireRecord):
+class CtxRunStepAnsKeptRunning(WireRecord):
     child_run: uuid.UUID
     released_at: datetime
 
 
-type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsReleased
+type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsKeptRunning
 
 
 class CtxStartStepAns(WireRecord):
@@ -1452,12 +1452,12 @@ class CtxRecordBeginAnsRecordedOutcomeCancelled(WireRecord):
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
 
 
-class CtxRecordBeginAnsRecordedOutcomeReleased(WireRecord):
+class CtxRecordBeginAnsRecordedOutcomeKeptRunning(WireRecord):
     child_run: uuid.UUID
     released_at: datetime
 
 
-type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeReleased
+type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeKeptRunning
 
 
 class CtxRecordBeginAnsRecorded(WireRecord):
@@ -3104,7 +3104,7 @@ CtxStartStepsReqItemsItemDeadline = CtxRunStepReqDeadline
 CtxAwaitStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxAwaitStepAnsFailed = CtxRunStepAnsFailed
 CtxAwaitStepAnsCancelled = CtxRunStepAnsCancelled
-CtxAwaitStepAnsReleased = CtxRunStepAnsReleased
+CtxAwaitStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxAwaitStepAns = CtxRunStepAns
 CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxRunInlineStepReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
@@ -3115,7 +3115,7 @@ CtxRunInlineStepReqEndHooksItem = CtxRunStepReqEndHooksItem
 CtxRunInlineStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunInlineStepAnsFailed = CtxRunStepAnsFailed
 CtxRunInlineStepAnsCancelled = CtxRunStepAnsCancelled
-CtxRunInlineStepAnsReleased = CtxRunStepAnsReleased
+CtxRunInlineStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunInlineStepAns = CtxRunStepAns
 CtxRunDatabaseStepReqConfigRetryNoRetry = CtxRunInlineStepReqConfigRetryNoRetry
 CtxRunDatabaseStepReqConfigRetryByTaskOptions = CtxRunInlineStepReqConfigRetryByTaskOptions
@@ -3129,7 +3129,7 @@ CtxRunDatabaseStepReqEndHooksItem = CtxRunStepReqEndHooksItem
 CtxRunDatabaseStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunDatabaseStepAnsFailed = CtxRunStepAnsFailed
 CtxRunDatabaseStepAnsCancelled = CtxRunStepAnsCancelled
-CtxRunDatabaseStepAnsReleased = CtxRunStepAnsReleased
+CtxRunDatabaseStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunDatabaseStepAns = CtxRunStepAns
 CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
@@ -3141,7 +3141,7 @@ CtxRunChildReqDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadli
 CtxRunChildAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunChildAnsFailed = CtxRunStepAnsFailed
 CtxRunChildAnsCancelled = CtxRunStepAnsCancelled
-CtxRunChildAnsReleased = CtxRunStepAnsReleased
+CtxRunChildAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunChildAns = CtxRunStepAns
 CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
@@ -3158,7 +3158,7 @@ CtxStopStepsAns = CtxSleepAns
 CtxRecordFinishAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRecordFinishAnsFailed = CtxRunStepAnsFailed
 CtxRecordFinishAnsCancelled = CtxRunStepAnsCancelled
-CtxRecordFinishAnsReleased = CtxRunStepAnsReleased
+CtxRecordFinishAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRecordFinishAns = CtxRunStepAns
 CtxNowReq = CtxRecordBeginReq
 CtxNewIdReq = CtxRecordBeginReq
@@ -3395,7 +3395,7 @@ CtxWaitFirstReqUntilBoundTarget = CtxSleepReqTarget
 CtxWaitFirstAnsStepEndedOutcomeSucceeded = CtxRecordBeginAnsRecordedOutcomeSucceeded
 CtxWaitFirstAnsStepEndedOutcomeFailed = CtxRecordBeginAnsRecordedOutcomeFailed
 CtxWaitFirstAnsStepEndedOutcomeCancelled = CtxRecordBeginAnsRecordedOutcomeCancelled
-CtxWaitFirstAnsStepEndedOutcomeReleased = CtxRecordBeginAnsRecordedOutcomeReleased
+CtxWaitFirstAnsStepEndedOutcomeKeptRunning = CtxRecordBeginAnsRecordedOutcomeKeptRunning
 CtxWaitFirstAnsStepEndedOutcome = CtxRecordBeginAnsRecordedOutcome
 CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginSentByCaller = CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByCaller
 CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginScheduledFire = CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire
@@ -3529,7 +3529,7 @@ CtxWaitAllReqUntil = CtxWaitFirstReqUntil
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded = CtxRecordBeginAnsRecordedOutcomeSucceeded
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed = CtxRecordBeginAnsRecordedOutcomeFailed
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled = CtxRecordBeginAnsRecordedOutcomeCancelled
-CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased = CtxRecordBeginAnsRecordedOutcomeReleased
+CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning = CtxRecordBeginAnsRecordedOutcomeKeptRunning
 CtxWaitAllAnsAllEndedMembersItemStepOutcome = CtxRecordBeginAnsRecordedOutcome
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven
@@ -3780,17 +3780,17 @@ def _dec_CtxRunStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunStepAnsC
     )
 
 
-def _dec_CtxRunStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunStepAnsReleased:
-    obj = dec.expect_dict(raw, 'CtxRunStepAnsReleased')
+def _dec_CtxRunStepAnsKeptRunning(raw: object, dec: WireDecoder) -> CtxRunStepAnsKeptRunning:
+    obj = dec.expect_dict(raw, 'CtxRunStepAnsKeptRunning')
     if 'child_run' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.child_run'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.child_run'))
     raw_v = obj['child_run']
-    f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsReleased.child_run')
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsKeptRunning.child_run')
     if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.released_at'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.released_at'))
     raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsReleased.released_at')
-    return CtxRunStepAnsReleased(
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsKeptRunning.released_at')
+    return CtxRunStepAnsKeptRunning(
         child_run=f_child_run,
         released_at=f_released_at,
     )
@@ -3805,8 +3805,8 @@ def _dec_CtxRunStepAns(raw: object, dec: WireDecoder) -> CtxRunStepAns:
         return _dec_CtxRunStepAnsFailed(obj, dec)
     elif tag_val == 'cancelled':
         return _dec_CtxRunStepAnsCancelled(obj, dec)
-    elif tag_val == 'released':
-        return _dec_CtxRunStepAnsReleased(obj, dec)
+    elif tag_val == 'kept_running':
+        return _dec_CtxRunStepAnsKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRunStepAns'))
 
 
@@ -4553,17 +4553,17 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(raw: object, dec: WireDecoder
     )
 
 
-def _dec_CtxRecordBeginAnsRecordedOutcomeReleased(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeReleased:
-    obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeReleased')
+def _dec_CtxRecordBeginAnsRecordedOutcomeKeptRunning(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeKeptRunning:
+    obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning')
     if 'child_run' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run'))
     raw_v = obj['child_run']
-    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run')
     if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at'))
     raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
-    return CtxRecordBeginAnsRecordedOutcomeReleased(
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at')
+    return CtxRecordBeginAnsRecordedOutcomeKeptRunning(
         child_run=f_child_run,
         released_at=f_released_at,
     )
@@ -4578,8 +4578,8 @@ def _dec_CtxRecordBeginAnsRecordedOutcome(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxRecordBeginAnsRecordedOutcomeFailed(obj, dec)
     elif tag_val == 'cancelled':
         return _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(obj, dec)
-    elif tag_val == 'released':
-        return _dec_CtxRecordBeginAnsRecordedOutcomeReleased(obj, dec)
+    elif tag_val == 'kept_running':
+        return _dec_CtxRecordBeginAnsRecordedOutcomeKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRecordBeginAnsRecordedOutcome'))
 
 

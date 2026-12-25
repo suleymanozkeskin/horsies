@@ -8280,8 +8280,8 @@ export interface ReadStepsAnsItemsItemOutcomeNodeSkipped {
   readonly node: string;
 }
 
-export interface ReadStepsAnsItemsItemOutcomeChildStepReleased {
-  readonly kind: "child_step_released";
+export interface ReadStepsAnsItemsItemOutcomeChildStepKeptRunning {
+  readonly kind: "child_step_kept_running";
   readonly child: string;
   readonly releasedAt: number;
 }
@@ -8296,7 +8296,7 @@ export type ReadStepsAnsItemsItemOutcome =
   | ReadStepsAnsItemsItemOutcomeEndJoinNotMet
   | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased
   | ReadStepsAnsItemsItemOutcomeNodeSkipped
-  | ReadStepsAnsItemsItemOutcomeChildStepReleased;
+  | ReadStepsAnsItemsItemOutcomeChildStepKeptRunning;
 
 export interface ReadStepsAnsItemsItem {
   readonly workflowRunId: string;
@@ -8581,8 +8581,8 @@ export interface ReadStepAnsOutcomeNodeSkipped {
   readonly node: string;
 }
 
-export interface ReadStepAnsOutcomeChildStepReleased {
-  readonly kind: "child_step_released";
+export interface ReadStepAnsOutcomeChildStepKeptRunning {
+  readonly kind: "child_step_kept_running";
   readonly child: string;
   readonly releasedAt: number;
 }
@@ -8597,7 +8597,7 @@ export type ReadStepAnsOutcome =
   | ReadStepAnsOutcomeEndJoinNotMet
   | ReadStepAnsOutcomeEndJoinNotMetErased
   | ReadStepAnsOutcomeNodeSkipped
-  | ReadStepAnsOutcomeChildStepReleased;
+  | ReadStepAnsOutcomeChildStepKeptRunning;
 
 export interface ReadStepAns {
   readonly workflowRunId: string;
@@ -33246,25 +33246,25 @@ function decReadStepsAnsItemsItemOutcomeNodeSkipped(raw: WireJson | undefined, d
   };
 }
 
-function decReadStepsAnsItemsItemOutcomeChildStepReleased(raw: WireJson | undefined, dec: WireDecoder): ReadStepsAnsItemsItemOutcomeChildStepReleased {
-  const obj = dec.expectObject(raw, "ReadStepsAnsItemsItemOutcomeChildStepReleased");
+function decReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: WireJson | undefined, dec: WireDecoder): ReadStepsAnsItemsItemOutcomeChildStepKeptRunning {
+  const obj = dec.expectObject(raw, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning");
 
   if (!Object.hasOwn(obj, "child")) {
-    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child");
+    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child");
   }
 
   const rawChild = obj["child"];
-  const fChild = dec.expectUuid(rawChild, "ReadStepsAnsItemsItemOutcomeChildStepReleased.child");
+  const fChild = dec.expectUuid(rawChild, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child");
 
   if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at");
+    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at");
   }
 
   const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at");
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at");
 
   return {
-    kind: "child_step_released",
+    kind: "child_step_kept_running",
     child: fChild,
     releasedAt: fReleasedAt,
   };
@@ -33293,8 +33293,8 @@ function decReadStepsAnsItemsItemOutcome(raw: WireJson | undefined, dec: WireDec
       return decReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(obj, dec);
     case "node_skipped":
       return decReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec);
-    case "child_step_released":
-      return decReadStepsAnsItemsItemOutcomeChildStepReleased(obj, dec);
+    case "child_step_kept_running":
+      return decReadStepsAnsItemsItemOutcomeChildStepKeptRunning(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadStepsAnsItemsItemOutcome`);
   }
@@ -34219,25 +34219,25 @@ function decReadStepAnsOutcomeNodeSkipped(raw: WireJson | undefined, dec: WireDe
   };
 }
 
-function decReadStepAnsOutcomeChildStepReleased(raw: WireJson | undefined, dec: WireDecoder): ReadStepAnsOutcomeChildStepReleased {
-  const obj = dec.expectObject(raw, "ReadStepAnsOutcomeChildStepReleased");
+function decReadStepAnsOutcomeChildStepKeptRunning(raw: WireJson | undefined, dec: WireDecoder): ReadStepAnsOutcomeChildStepKeptRunning {
+  const obj = dec.expectObject(raw, "ReadStepAnsOutcomeChildStepKeptRunning");
 
   if (!Object.hasOwn(obj, "child")) {
-    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepReleased.child");
+    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.child");
   }
 
   const rawChild = obj["child"];
-  const fChild = dec.expectUuid(rawChild, "ReadStepAnsOutcomeChildStepReleased.child");
+  const fChild = dec.expectUuid(rawChild, "ReadStepAnsOutcomeChildStepKeptRunning.child");
 
   if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepReleased.released_at");
+    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.released_at");
   }
 
   const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepAnsOutcomeChildStepReleased.released_at");
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepAnsOutcomeChildStepKeptRunning.released_at");
 
   return {
-    kind: "child_step_released",
+    kind: "child_step_kept_running",
     child: fChild,
     releasedAt: fReleasedAt,
   };
@@ -34266,8 +34266,8 @@ function decReadStepAnsOutcome(raw: WireJson | undefined, dec: WireDecoder): Rea
       return decReadStepAnsOutcomeEndJoinNotMetErased(obj, dec);
     case "node_skipped":
       return decReadStepAnsOutcomeNodeSkipped(obj, dec);
-    case "child_step_released":
-      return decReadStepAnsOutcomeChildStepReleased(obj, dec);
+    case "child_step_kept_running":
+      return decReadStepAnsOutcomeChildStepKeptRunning(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadStepAnsOutcome`);
   }

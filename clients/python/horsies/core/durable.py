@@ -554,7 +554,7 @@ def decode_step_outcome_fields(
                     reason_subject=_subject(CallName.STEP),
                 ),
             )
-        case wc.CtxRunStepAnsReleased(child_run=child, released_at=at):
+        case wc.CtxRunStepAnsKeptRunning(child_run=child, released_at=at):
             # SAFETY: a released child step is the released variant of a child workflow step outcome.
             return cast('_StepOrChildOutcome', _child_step_kept_running(WorkflowRunId._from_uuid(child), at))
         case _:
@@ -672,7 +672,7 @@ def _decode_wait_step_outcome(
                 deadline_cause=outcome.deadline_cause,
                 reason_subject=_subject(CallName.STEP),
             )
-        case wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at):
+        case wc.CtxWaitFirstAnsStepEndedOutcomeKeptRunning(child_run=child, released_at=at):
             return _child_step_kept_running(WorkflowRunId._from_uuid(child), at)
         case _:
             assert_never(outcome)
@@ -2786,10 +2786,10 @@ def decode_recorded_value(outcome: _RecordedOutcome, declared: object) -> Ok[obj
         case (
             wc.CtxRecordBeginAnsRecordedOutcomeFailed()
             | wc.CtxRecordBeginAnsRecordedOutcomeCancelled()
-            | wc.CtxRecordBeginAnsRecordedOutcomeReleased()
+            | wc.CtxRecordBeginAnsRecordedOutcomeKeptRunning()
             | wc.CtxRecordFinishAnsFailed()
             | wc.CtxRecordFinishAnsCancelled()
-            | wc.CtxRecordFinishAnsReleased()
+            | wc.CtxRecordFinishAnsKeptRunning()
         ):
             raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {type(outcome).__name__}')
         case _:

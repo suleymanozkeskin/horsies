@@ -1,5 +1,5 @@
 {
-  "contract_version": 27,
+  "contract_version": 28,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -650,7 +650,7 @@
       ]
     },
     {
-      "name": "workflow_child_step_released",
+      "name": "workflow_child_step_kept_running",
       "wire": [
         "FeedNotice",
         [

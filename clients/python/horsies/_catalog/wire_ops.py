@@ -1668,7 +1668,7 @@ __all__ = [
     'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased',
     'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased',
     'ReadStepsAnsItemsItemOutcomeNodeSkipped',
-    'ReadStepsAnsItemsItemOutcomeChildStepReleased',
+    'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning',
     'ReadStepsAnsItemsItemOutcome',
     'ReadStepsAnsItemsItem',
     'ReadStepsAns',
@@ -1722,7 +1722,7 @@ __all__ = [
     'ReadStepAnsOutcomeEndJoinNotMetErasedErased',
     'ReadStepAnsOutcomeEndJoinNotMetErased',
     'ReadStepAnsOutcomeNodeSkipped',
-    'ReadStepAnsOutcomeChildStepReleased',
+    'ReadStepAnsOutcomeChildStepKeptRunning',
     'ReadStepAnsOutcome',
     'ReadStepAns',
     'ReadRunEndHooksReq',
@@ -4675,12 +4675,12 @@ class ReadStepsAnsItemsItemOutcomeNodeSkipped(WireRecord):
     node: str
 
 
-class ReadStepsAnsItemsItemOutcomeChildStepReleased(WireRecord):
+class ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(WireRecord):
     child: uuid.UUID
     released_at: datetime
 
 
-type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepReleased
+type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepKeptRunning
 
 
 class ReadStepsAnsItemsItem(WireRecord):
@@ -7223,7 +7223,7 @@ ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot = ReadTaskStateAnsRunIdempotency
 ReadStepAnsOutcomeEndJoinNotMetErasedErased = ReadTaskStateAnsRunIdempotencyKeyErasedErased
 ReadStepAnsOutcomeEndJoinNotMetErased = ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased
 ReadStepAnsOutcomeNodeSkipped = ReadStepsAnsItemsItemOutcomeNodeSkipped
-ReadStepAnsOutcomeChildStepReleased = ReadStepsAnsItemsItemOutcomeChildStepReleased
+ReadStepAnsOutcomeChildStepKeptRunning = ReadStepsAnsItemsItemOutcomeChildStepKeptRunning
 ReadStepAnsOutcome = ReadStepsAnsItemsItemOutcome
 ReadRunEndHooksReq = ReadWorkflowStateReq
 ReadStepEndHooksReqStepNode = ReadStepReqStepNode
@@ -12030,17 +12030,17 @@ def _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(raw: object, dec: WireDecoder) 
     )
 
 
-def _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeChildStepReleased:
-    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeChildStepReleased')
+def _dec_ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeChildStepKeptRunning:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning')
     if 'child' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child'))
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child'))
     raw_v = obj['child']
-    f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.child')
+    f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child')
     if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at'))
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at'))
     raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at')
-    return ReadStepsAnsItemsItemOutcomeChildStepReleased(
+    f_released_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at')
+    return ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(
         child=f_child,
         released_at=f_released_at,
     )
@@ -12067,8 +12067,8 @@ def _dec_ReadStepsAnsItemsItemOutcome(raw: object, dec: WireDecoder) -> ReadStep
         return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(obj, dec)
     elif tag_val == 'node_skipped':
         return _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec)
-    elif tag_val == 'child_step_released':
-        return _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(obj, dec)
+    elif tag_val == 'child_step_kept_running':
+        return _dec_ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcome'))
 
 
