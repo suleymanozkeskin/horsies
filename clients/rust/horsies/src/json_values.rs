@@ -6,6 +6,7 @@
 //! `null`, and a value that was written reads back. An object keeps its members in the order in which the value gives
 //! them, so two `HashMap`s with the same entries can have two texts.
 
+use horsies_core::host::end_path_step;
 use horsies_core::values::{JsonText, to_json_writer_strict};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,11 +34,18 @@ pub(crate) enum OutputRefused {
     NotJson(String),
 }
 
-/// Takes the bytes of a JSON text up to a limit, and refuses the first write that passes it.
+/// The bytes of a JSON text between two counts of its progress. Engine tuning: a smaller value counts more often, and
+/// the text is the same.
+const COUNTED_BYTES: usize = 64 * 1024;
+
+/// Takes the bytes of a JSON text up to a limit, and refuses the first write that passes it. After each
+/// `COUNTED_BYTES` it counts the work for the core: a run whose body returned must show progress until its end is
+/// written.
 struct BytesUpTo {
     bytes: Vec<u8>,
     limit: Option<usize>,
     is_above: bool,
+    not_counted: usize,
 }
 
 impl std::io::Write for BytesUpTo {
@@ -48,6 +56,13 @@ impl std::io::Write for BytesUpTo {
             return Err(std::io::Error::other("the text is above its limit"));
         }
         self.bytes.extend_from_slice(part);
+        self.not_counted = self.not_counted.saturating_add(part.len());
+        if self.not_counted >= COUNTED_BYTES {
+            // A stop changes nothing here: the core drops what the encode gives. A body that a test calls outside a
+            // run has no count.
+            let _stop_or_no_run = end_path_step(self.not_counted as u64);
+            self.not_counted = 0;
+        }
         Ok(part.len())
     }
 
@@ -67,6 +82,7 @@ pub(crate) fn output_bytes_up_to<V: Serialize + ?Sized>(
         bytes: Vec::new(),
         limit,
         is_above: false,
+        not_counted: 0,
     };
     let written = to_json_writer_strict(value, &mut taken);
     match (written, limit) {

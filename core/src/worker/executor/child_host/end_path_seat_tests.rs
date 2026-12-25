@@ -82,11 +82,15 @@ impl EndPathLog {
     /// One block of work: add one, and note the answer.
     fn step(&self) -> EndPathStep {
         let step = end_path_step(1).expect("a body steps in its run");
+        self.note_step(step);
+        step
+    }
+
+    fn note_step(&self, step: EndPathStep) {
         self.steps
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(step);
-        step
     }
 
     fn entries(&self) -> Vec<EndPathEntry> {
@@ -251,10 +255,11 @@ impl BlockingTaskFn for ReturnsOnAThreadOfItsHost {
     fn execute(&self, _args: &[u8]) -> RawTaskResult {
         let Self(script) = self;
         let latch = end_path_latch().expect("the thread of the seat is in its run");
-        let entry = std::thread::spawn(move || latch.enter())
+        let (entry, step) = std::thread::spawn(move || (latch.enter(), latch.step(1)))
             .join()
             .expect("the thread of the host ends");
         let _entry = script.log.note(entry);
+        script.log.note_step(step);
         script.work_until_released()
     }
 }
@@ -487,21 +492,26 @@ async fn a_deadline_after_the_return_of_an_async_body_keeps_the_result() {
 /// Latch, thread gate: the same for a thread run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_return_of_a_thread_body_keeps_the_result() {
-    a_thread_run_keeps_its_result_past_the_deadline(blocking_task).await;
+    let _log = a_thread_run_keeps_its_result_past_the_deadline(blocking_task).await;
 }
 
 /// Latch, thread gate, asked from a thread of the host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_return_of_a_body_on_a_thread_of_its_host_keeps_the_result() {
-    a_thread_run_keeps_its_result_past_the_deadline(|script| {
+    let log = a_thread_run_keeps_its_result_past_the_deadline(|script| {
         blocking_task(ReturnsOnAThreadOfItsHost(script))
     })
     .await;
+    assert_eq!(
+        log.steps(),
+        vec![EndPathStep::Continue; 3],
+        "one step on the thread of the host, two on the thread of the seat"
+    );
 }
 
 async fn a_thread_run_keeps_its_result_past_the_deadline(
     task_of: impl FnOnce(ThreadWorksInItsEndPath) -> RegisteredTask,
-) {
+) -> EndPathLog {
     let log = EndPathLog::default();
     let (grow, grow_receiver) = thread_release();
     let (release, release_receiver) = thread_release();
@@ -525,6 +535,7 @@ async fn a_thread_run_keeps_its_result_past_the_deadline(
     )
     .await;
     assert_eq!(log.entries(), vec![EndPathEntry::Latched]);
+    log
 }
 
 /// Latch lost, async, deadline: the deadline fires while the body is held
