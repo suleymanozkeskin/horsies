@@ -258,7 +258,7 @@ slow_fetch: TASK_TIMEOUT
 
 A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).
 
-After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. They wait until a worker with an `isolated` group serves the queue, so give at least one worker such a group. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `isolated` group keeps every shared seat for the other runs. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 
 ## Next Steps
 
