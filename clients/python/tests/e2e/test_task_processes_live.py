@@ -432,7 +432,7 @@ async def test_a_begin_that_the_database_refuses_is_not_charged_and_holds_back_n
                 def claims_and_state() -> tuple[int, int, int]:
                     row = connection.execute(
                         'SELECT claims, attempt, failed_begins FROM horsies.horsies_attempt_queue WHERE task_run_id = %s',
-                        (str(run.id),),
+                        (run.id._uuid,),
                     ).fetchone()
                     # guarantee: X1
                     assert row is not None, 'the refused run left the queue'
