@@ -301,9 +301,9 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
 
-### Wait in Short Parts
+### Wait for a Stop Request
 
-`attempt.stop_request()` is a read. No call waits for a stop request, and a request does not interrupt an `await` or a `time.sleep`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them:
+`attempt.stop_request()` is a read, and a request does not interrupt an `await` or a `time.sleep`. An `async def` body waits for a request with `await attempt.wait_stop_request()`. The wait ends with `StopRequested` when a request reaches the attempt, and at once when one reached it before. Run the wait beside the work. A body that sleeps, for example for the time of a `Retry-After` header, then wakes at the request:
 
 <!-- check: alone -->
 ```python
@@ -312,23 +312,17 @@ from datetime import timedelta
 
 from horsies import AsyncAttempt, NoStopRequest, StopRequested
 
-PART = timedelta(seconds=1)  # the body sees a stop request at most this long after it
-
 
 async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequested | NoStopRequest:
-    left = length
-    while left > timedelta(0):
-        match attempt.stop_request():
-            case StopRequested() as stop:
-                return stop
-            case NoStopRequest():
-                part = min(left, PART)
-                await asyncio.sleep(part.total_seconds())
-                left -= part
-    return attempt.stop_request()
+    try:
+        return await asyncio.wait_for(attempt.wait_stop_request(), length.total_seconds())
+    except TimeoutError:  # the full length passed with no stop request
+        return NoStopRequest()
 ```
 
-The body returns the `StopRequested` value that it gets. Without the short parts, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+- The body returns the `StopRequested` value that it gets. Without the wait, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+- With no stop request, the wait ends with the body: horsies cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
+- A `def` body has no such wait. It sleeps in short parts, and it calls `attempt.stop_request()` between them.
 
 ## Cancel a Task Run
 

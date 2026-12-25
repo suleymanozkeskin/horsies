@@ -64,6 +64,7 @@ def _attempt(*, task_run_id: str | None = str(_TASK_RUN)) -> SimpleNamespace:
         origin={'kind': 'SENT_BY_CALLER'},
         root_origin={'kind': 'SENT_BY_CALLER'},
         enter_end_path=lambda: 'ENTERED',
+        end_stop_waits=lambda: None,
     )
 
 

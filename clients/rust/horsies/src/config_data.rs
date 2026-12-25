@@ -5,18 +5,21 @@ use std::collections::BTreeMap;
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
-    LogFormat as CoreLogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema,
-    ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
-    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    LogFormat as CoreLogFormat, MetricsEndpoint as CoreMetricsEndpoint, OtlpEndpoint,
+    OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit,
+    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::{PoolSize, core_database_url};
+use horsies_core::telemetry::listen::{ListenHost, ListenPort};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 use crate::client::{
-    AppDatabase, CheckProblemCode, Config, Database, LogFormat, ParentCpu, RelayWake, Worker,
+    AppDatabase, CheckProblemCode, Config, Database, LogFormat, MetricsEndpoint, ParentCpu,
+    RelayWake, Worker,
 };
 
 /// Why a config value is refused: the text that names the field and the cause.
@@ -73,20 +76,32 @@ fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefu
     Ok(settings)
 }
 
+/// The metrics endpoint of the core for `endpoint`. Pure.
+///
+/// Errors: `ValueOutOfBound` for port 0, and for a host that is empty or longer than the core's bound.
+fn metrics_endpoint(endpoint: &MetricsEndpoint) -> Result<CoreMetricsEndpoint, ConfigRefusal> {
+    let port = ListenPort::try_from(u32::from(endpoint.port)).map_err(|refused| {
+        ConfigRefusal::new(
+            CheckProblemCode::ValueOutOfBound,
+            "telemetry.metrics.port",
+            refused,
+        )
+    })?;
+    let host = ListenHost::try_from(endpoint.host.clone()).map_err(|refused| {
+        ConfigRefusal::new(
+            CheckProblemCode::ValueOutOfBound,
+            "telemetry.metrics.host",
+            refused,
+        )
+    })?;
+    Ok(CoreMetricsEndpoint::ListenAddress { host, port })
+}
+
 fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusal> {
     let telemetry = &config.telemetry;
-    let metrics = match telemetry.metrics_port {
-        None => MetricsPort::Off,
-        Some(port) => match std::num::NonZeroU16::new(port) {
-            Some(port) => MetricsPort::Port(port),
-            None => {
-                return Err(ConfigRefusal::new(
-                    CheckProblemCode::ValueOutOfBound,
-                    "telemetry.metrics_port",
-                    "metrics_port is 0; it is 1 to 65535",
-                ));
-            }
-        },
+    let metrics = match &telemetry.metrics {
+        None => CoreMetricsEndpoint::NoMetricsEndpoint,
+        Some(endpoint) => metrics_endpoint(endpoint)?,
     };
     let otlp_trace = match &telemetry.otlp_trace_endpoint {
         None => OtlpEndpoint::Off,
@@ -309,6 +324,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use horsies_core::telemetry::listen::{ListenAddress, MAX_LISTEN_HOST_BYTES};
+
     use crate::client::{
         ChildProcessStart, IsolatedProcesses, Scheduler, SharedAsyncProcesses, SharedProcessSpec,
         Telemetry, WorkflowPolicy,
@@ -405,13 +422,50 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_port_zero_is_refused_and_another_port_is_an_endpoint() {
-        let refused = refusal(&base().telemetry(Telemetry::new().metrics_port(0)));
-        assert_eq!(refused.subject, "telemetry.metrics_port");
-        let off = accepted(&base());
-        assert!(matches!(off.telemetry.metrics, MetricsPort::Off));
-        let on = accepted(&base().telemetry(Telemetry::new().metrics_port(9100)));
-        assert!(matches!(on.telemetry.metrics, MetricsPort::Port(port) if port.get() == 9100));
+    fn no_metrics_endpoint_is_set_by_default() {
+        assert_eq!(
+            accepted(&base()).telemetry.metrics,
+            CoreMetricsEndpoint::NoMetricsEndpoint
+        );
+    }
+
+    #[test]
+    fn a_metrics_endpoint_listens_on_localhost_or_on_the_host_that_it_names() {
+        for (endpoint, address) in [
+            (MetricsEndpoint::new(9100), "localhost:9100"),
+            (MetricsEndpoint::new(1).host("0.0.0.0"), "0.0.0.0:1"),
+            (MetricsEndpoint::new(65_535).host("::1"), "[::1]:65535"),
+        ] {
+            let data = accepted(&base().telemetry(Telemetry::new().metrics(endpoint)));
+            let address = ListenAddress::parse(address).expect("a listen address");
+            assert_eq!(
+                data.telemetry.metrics,
+                CoreMetricsEndpoint::of_address(address)
+            );
+        }
+    }
+
+    #[test]
+    fn a_metrics_endpoint_outside_its_bounds_is_refused_with_its_field() {
+        for (endpoint, subject) in [
+            (MetricsEndpoint::new(0), "telemetry.metrics.port"),
+            (
+                MetricsEndpoint::new(9100).host(""),
+                "telemetry.metrics.host",
+            ),
+            (
+                MetricsEndpoint::new(9100).host("h".repeat(MAX_LISTEN_HOST_BYTES + 1)),
+                "telemetry.metrics.host",
+            ),
+        ] {
+            let refused = refusal(&base().telemetry(Telemetry::new().metrics(endpoint)));
+            assert_eq!(refused.subject, subject);
+            assert_eq!(refused.code, CheckProblemCode::ValueOutOfBound);
+        }
+    }
+
+    #[test]
+    fn the_log_format_reaches_the_core_and_no_trace_export_is_the_default() {
         let json = accepted(&base().telemetry(Telemetry::new().logs(LogFormat::Json)));
         assert!(matches!(json.telemetry.logs, CoreLogFormat::Json));
         assert!(matches!(
