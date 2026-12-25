@@ -19,8 +19,8 @@ use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
     FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
     LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
-    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
-    WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
+    SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
@@ -230,6 +230,7 @@ pub enum MetricId {
     TaskRecordDuration,
     TaskRetries,
     TaskClaimsReleased,
+    TaskBeginsRefused,
     EndPathRetries,
     EndPathHeldBytes,
     EndPathHeldEnds,
@@ -294,7 +295,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 69] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -303,6 +304,7 @@ impl MetricId {
         Self::TaskRecordDuration,
         Self::TaskRetries,
         Self::TaskClaimsReleased,
+        Self::TaskBeginsRefused,
         Self::EndPathRetries,
         Self::EndPathHeldBytes,
         Self::EndPathHeldEnds,
@@ -376,6 +378,7 @@ impl MetricId {
             Self::TaskRecordDuration => &TASK_RECORD_DURATION,
             Self::TaskRetries => &TASK_RETRIES,
             Self::TaskClaimsReleased => &TASK_CLAIMS_RELEASED,
+            Self::TaskBeginsRefused => &TASK_BEGINS_REFUSED,
             Self::EndPathRetries => &END_PATH_RETRIES,
             Self::EndPathHeldBytes => &END_PATH_HELD_BYTES,
             Self::EndPathHeldEnds => &END_PATH_HELD_ENDS,
@@ -562,6 +565,18 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
     labels: &[LabelSpec {
         name: LabelName::Reason,
         values: <ClaimReleaseReason as LabelValue>::VALUES,
+    }],
+};
+
+static TASK_BEGINS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.task.begins.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Begins of claimed attempts that the database refused for a cause that is not of their run, by SQLSTATE. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.",
+    labels: &[LabelSpec {
+        name: LabelName::Sqlstate,
+        values: <RefusedBeginState as LabelValue>::VALUES,
     }],
 };
 
