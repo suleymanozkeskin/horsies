@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Never
+from typing import Never, cast
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -37,11 +37,7 @@ class _Go(horsies.Signal[Never]):
 
 @dataclass(frozen=True)
 class _ForTenant:
-    tenant: str | None
-
-
-def _tenant(value: _ForTenant) -> str:
-    return value.tenant or 'none'
+    tenant: str
 
 
 @shared_task('refusals_echo', retention=WEEK)
@@ -53,7 +49,7 @@ async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult
 @shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(field='tenant'))
 async def _per_tenant(attempt: horsies.AsyncAttempt, value: _ForTenant) -> horsies.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(_tenant(value))
+    return horsies.Ok(value.tenant)
 
 
 @shared_task('refusals_next_build')
@@ -419,9 +415,11 @@ async def test_a_send_to_a_queue_name_above_its_bound_names_the_unregistered_que
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_fire_whose_stored_input_has_no_key_of_the_run_limit_is_refused_for_the_input(db_url: str) -> None:
+    # SAFETY: the type refuses this value; a caller without a type checker writes it, and the stored input has no key then.
+    no_tenant = _ForTenant(tenant=cast('str', None))
     async with await _open(db_url) as rt:
         created = await rt.app.schedules.create(
-            'tenants', _per_tenant, _ForTenant(tenant=None), pattern=horsies.SchedulePattern.hourly(minute=0),
+            'tenants', _per_tenant, no_tenant, pattern=horsies.SchedulePattern.hourly(minute=0),
             timezone=UTC_ZONE, catch_up=1, reason='one run for each tenant',
         )
         assert isinstance(created, horsies.ScheduleCreated), created

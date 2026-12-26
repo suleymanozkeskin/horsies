@@ -172,7 +172,6 @@ import type {
   DurableChildOutcome,
   DurableRunRef,
   Err,
-  First,
   FirstOf,
   FirstOfList,
   NamedWaitMembers,
@@ -3291,11 +3290,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   /** The answer of the core to a wait for the first of `members`, which the core knows by their positions. */
   async #waitFirstAt(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
     const unfinished = options.unfinished ?? DEFAULT_UNFINISHED;
+
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
       others: unfinished,
     });
+
     const ans = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
     if (unfinished === "STOP") {
