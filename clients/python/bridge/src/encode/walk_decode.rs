@@ -3890,16 +3890,14 @@ fn unwrap_py_ok_err(_py: Python<'_>, res: &Bound<'_, PyAny>) -> Result<Py<PyAny>
         return Ok(res.getattr("value")?.unbind());
     }
     let err_obj = res.getattr("error")?;
-    let problem: String = err_obj.getattr("problem")?.extract()?;
-    let path: String = err_obj
-        .getattr("path")
-        .and_then(|p| p.extract())
-        .unwrap_or_default();
-    let mut fail = WalkFailure::decode(FailureKind::Prebuilt {
+    let msg: String = err_obj
+        .getattr("message")
+        .and_then(|m| m.extract())
+        .or_else(|_| err_obj.getattr("problem").and_then(|p| p.extract()))?;
+    let fail = WalkFailure::decode(FailureKind::Prebuilt {
         py_failure: Arc::new(err_obj.unbind()),
-        problem_text: problem,
+        problem_text: msg,
     });
-    fail.path = path;
     Err(WalkError::Failure(fail))
 }
 

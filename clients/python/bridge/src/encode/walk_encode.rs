@@ -1708,16 +1708,14 @@ impl EncodeState {
             let ty_name = res.get_type().name()?;
             if ty_name != "Ok" {
                 let err_obj = res.getattr("error")?;
-                let problem: String = err_obj.getattr("problem")?.extract()?;
-                let path: String = err_obj
-                    .getattr("path")
-                    .and_then(|p| p.extract())
-                    .unwrap_or_default();
-                let mut f = WalkFailure::encode(FailureKind::Prebuilt {
+                let msg: String = err_obj
+                    .getattr("message")
+                    .and_then(|m| m.extract())
+                    .or_else(|_| err_obj.getattr("problem").and_then(|p| p.extract()))?;
+                let f = WalkFailure::encode(FailureKind::Prebuilt {
                     py_failure: Arc::new(err_obj.unbind()),
-                    problem_text: problem,
+                    problem_text: msg,
                 });
-                f.path = path;
                 return Err(WalkError::Failure(f.with_path(&self.current_path())));
             }
             let native = res.getattr("value")?;
@@ -3463,16 +3461,14 @@ fn encode_any_into_at_depth(
                 .call1((reason, depth + 1))?;
             if res.get_type().name()? != "Ok" {
                 let err_obj = res.getattr("error")?;
-                let problem: String = err_obj.getattr("problem")?.extract()?;
-                let path: String = err_obj
-                    .getattr("path")
-                    .and_then(|p| p.extract())
-                    .unwrap_or_default();
-                let mut f = WalkFailure::encode(FailureKind::Prebuilt {
+                let msg: String = err_obj
+                    .getattr("message")
+                    .and_then(|m| m.extract())
+                    .or_else(|_| err_obj.getattr("problem").and_then(|p| p.extract()))?;
+                let f = WalkFailure::encode(FailureKind::Prebuilt {
                     py_failure: Arc::new(err_obj.unbind()),
-                    problem_text: problem,
+                    problem_text: msg,
                 });
-                f.path = path;
                 return Err(WalkError::Failure(f));
             }
             let native = res.getattr("value")?;
