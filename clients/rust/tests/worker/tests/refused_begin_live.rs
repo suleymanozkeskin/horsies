@@ -1,12 +1,17 @@
-//! A begin that the database refuses for good (42501) on a live Rust worker: it charges no attempt and holds back no
-//! other task, in each execution mode.
+//! A begin that the database refuses on a live Rust worker, in each execution mode. For a missing permission (42501) it
+//! charges no attempt and holds back no other task. For a value of the row of its run (23514) it counts beside a run that
+//! begins, and it ends the run.
 
+use std::fmt::Debug;
 use std::time::Duration;
 
-use horsies::{BlockingTask, NoError, Task, TaskRunRef};
+use horsies::{
+    BlockingTask, HorsiesError, NoError, NotCompleted, Task, TaskCall, TaskRunEndFailure,
+    TaskRunEndReason, TaskRunRef, Value, WaitError,
+};
 use horsies_test_support::poll;
 use horsies_test_support::tokio_postgres::Client as Connection;
-use horsies_test_worker::harness::{Must, Suite, succeeded};
+use horsies_test_worker::harness::{Must, Suite, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{Pid, PidInput};
 use horsies_test_worker::tasks::classes::{MillisInput, SharedSleep, ThreadSleep};
@@ -185,4 +190,99 @@ async fn a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_othe
 async fn a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task_shared_thread()
  {
     a_refused_begin_charges_nothing(Mode::SharedThread).await;
+}
+
+/// The priority that marks the refused run: no other run of this file has it.
+const REFUSED_PRIORITY: u8 = 7;
+
+/// The database refuses each begin of a run of [`REFUSED_PRIORITY`], with a code that a value of its row gives (23514).
+async fn refuse_the_begins_with_the_marked_priority(connection: &Connection) {
+    connection
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.refuse_the_marked_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             RAISE EXCEPTION 'the row of the run is refused' USING ERRCODE = '23514'; END $$; \
+             CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW \
+             WHEN (OLD.state = 2 AND NEW.state = 3 AND NEW.priority = {REFUSED_PRIORITY}) \
+             EXECUTE FUNCTION public.refuse_the_marked_run()"
+        ))
+        .await
+        .must("refuse the begins of the marked run");
+}
+
+/// A batch commits as one, so one claim pass takes both runs. The begin of the other run shows that the cause belongs to the
+/// refused run: the refusal counts, and the run ends at its maximum of one attempt with no attempt made.
+///
+/// The worker of `profile` has two free seats for the task of `call`.
+async fn a_counted_refusal_ends_the_run<In, T, E>(
+    profile: Profile,
+    call: impl Fn() -> TaskCall<In, T, E>,
+) where
+    In: Value,
+    T: Value + Debug,
+    E: HorsiesError + Debug,
+{
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(profile).await;
+    let first = suite.app.send(call()).await.must("send the first run");
+    // guarantee: X1
+    let _ready = succeeded(&suite.app, &first.run, RESULT_WAIT).await;
+    let connection = suite.client().await;
+    refuse_the_begins_with_the_marked_priority(&connection).await;
+
+    let batch = suite
+        .app
+        .send_batch(vec![call().priority(REFUSED_PRIORITY), call()])
+        .await
+        .must("send the batch");
+    let [refused, beside] = batch.answers.as_slice() else {
+        panic!("one answer for each item, got {}", batch.answers.len());
+    };
+
+    // guarantee: X1
+    let _completed = succeeded(&suite.app, &beside.run, RESULT_WAIT).await;
+    let end = failed(&suite.app, &refused.run, RESULT_WAIT).await;
+    let WaitError::NotCompleted(NotCompleted {
+        reason: TaskRunEndReason::BuiltInFailure(failure),
+        ..
+    }) = &end
+    else {
+        panic!("the refused run ended in another way: {end:?}");
+    };
+    assert_eq!(failure.code, TaskRunEndFailure::TaskRunBeginRefused);
+    let detail = failure.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("SQLSTATE 23514: the row of the run is refused"),
+        "{detail}"
+    );
+    // guarantee: R15
+    let attempts = suite.app.attempts(&refused.run).await.must("attempts");
+    assert!(attempts.is_empty(), "{attempts:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_isolated()
+ {
+    a_counted_refusal_ends_the_run(Profile::Isolated2, || Pid::call(PidInput { sleep_ms: 0 }))
+        .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_shared_async()
+ {
+    a_counted_refusal_ends_the_run(Profile::SplitAll1x4, || {
+        SharedSleep::call(MillisInput { milliseconds: 0 })
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_shared_thread()
+ {
+    a_counted_refusal_ends_the_run(Profile::SplitAll1x4, || {
+        ThreadSleep::call(MillisInput { milliseconds: 0 })
+    })
+    .await;
 }
