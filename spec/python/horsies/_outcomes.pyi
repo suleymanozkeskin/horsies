@@ -33,7 +33,7 @@ from ._codes import (
     RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
-    RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy,
+    RepeatSignalDeploy, RepeatSignalInvalid, RepeatSignalOrStartDeploy, RepeatSignalOrStartInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy,
     RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy,
     TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient,
     WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid,
@@ -249,14 +249,15 @@ class NotSignaledOrStarted[R: Reason = Reason]:
 
 @final
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason]:
-    """The call may have committed. `run` is the run a start would make. After a lost reply (`retry` is
-    `SAME_CALL_AGAIN`) the same call again is safe: its dedup key stops a second signal, and a signal that was written
-    answers `SignalDelivery.DUPLICATE`."""
+    """The call may have committed. `run` is the run a start would make. `retry` is `SAME_CALL_AGAIN` with a dedup key:
+    the same call again is safe, and a signal that was written answers `SignalDelivery.DUPLICATE`. Without one it is
+    `ONLY_AS_REPEAT`: `app.repeat` repairs it."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> M: ...
     @property
     def run(self) -> R: ...
+    def to_text(self: MaybeSignaledOrStarted[R, S, LostReply]) -> str: ...
     def _sent_type(self) -> S: ...
 
 # --- rerun, rerun_keyed
@@ -1059,7 +1060,7 @@ type KeyedBatchStartOutcome[R] = (
     | NotStarted[TransientError[KeyedBatchStartTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
 )
 
-# signal (the lost reply follows the dedup key), signal_or_start (always keyed)
+# signal, signal_or_start (the lost reply follows the dedup key)
 type SignalOutcome[S] = (
     Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]]
     | NotSignaled[DeployError[SignalDeploy]]
@@ -1071,6 +1072,15 @@ type DedupSignalOutcome[S] = (
     | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyCallAgain]
 )
 type SignalOrStartOutcome[R, S] = (
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
+    | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
+    | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
+    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]]
+    | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
+    | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
+)
+type DedupSignalOrStartOutcome[R, S] = (
     SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
@@ -1092,11 +1102,13 @@ type NoWaitKeyedBatchStartOutcome[R] = KeyedBatchStartOutcome[R] | NotStarted[At
 type NoWaitSignalOutcome[S] = SignalOutcome[S] | NotSignaled[AttemptLostClaim]
 type NoWaitDedupSignalOutcome[S] = DedupSignalOutcome[S] | NotSignaled[AttemptLostClaim]
 type NoWaitSignalOrStartOutcome[R, S] = SignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
+type NoWaitDedupSignalOrStartOutcome[R, S] = DedupSignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
 type NoWaitRepeatSendOutcome[R] = RepeatSendOutcome[R] | NotSent[AttemptLostClaim]
 type NoWaitRepeatBatchSendOutcome[R] = RepeatBatchSendOutcome[R] | NotSent[AttemptLostClaim]
 type NoWaitRepeatStartOutcome[R] = RepeatStartOutcome[R] | NotStarted[AttemptLostClaim]
 type NoWaitRepeatBatchStartOutcome[R] = RepeatBatchStartOutcome[R] | NotStarted[AttemptLostClaim]
 type NoWaitRepeatSignalOutcome[S] = RepeatSignalOutcome[S] | NotSignaled[AttemptLostClaim]
+type NoWaitRepeatSignalOrStartOutcome[R, S] = RepeatSignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
 
 # rerun, rerun_keyed
 type TaskRerunOutcome[R] = (
@@ -1148,6 +1160,15 @@ type RepeatSignalOutcome[S] = (
     | NotSignaled[InvalidCall[RepeatSignalInvalid]] | NotSignaled[DeployError[RepeatSignalDeploy]]
     | MaybeSignaled[S, LostReplyOnlyAsRepeat] | MaybeSignaled[S, OutcomeUnknowable]
 )
+type RepeatSignalOrStartOutcome[R, S] = (
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R]
+    | NotSignaledOrStarted[RepeatRefusedFirstCallNotCommitted] | NotSignaledOrStarted[KeyRunEnding]
+    | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
+    | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
+    | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[RepeatSignalOrStartInvalid]]
+    | NotSignaledOrStarted[DeployError[RepeatSignalOrStartDeploy]]
+    | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat] | MaybeSignaledOrStarted[R, S, OutcomeUnknowable]
+)
 type RepeatTaskRerunOutcome[R] = (
     Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RunLimitFull]
     | NotRerun[DeployError[RepeatTaskRerunDeploy]]
@@ -1162,6 +1183,7 @@ type LostCall = (
     MaybeSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeBatchSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat]
     | MaybeStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat]
     | MaybeBatchStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat] | MaybeSignaled[SignalSent, LostReplyOnlyAsRepeat]
+    | MaybeSignaledOrStarted[EncodedWorkflowRunRef, SignalSent, LostReplyOnlyAsRepeat]
     | MaybeRerun[EncodedTaskRunRef, LostReplyOnlyAsRepeat]
     | MaybeRerun[DurableRunRef[EncodedValue, EncodedValue, EncodedError], LostReplyOnlyAsRepeat]
     | MaybeRerun[GraphRunRef[EncodedValue, EncodedValue], LostReplyOnlyAsRepeat]

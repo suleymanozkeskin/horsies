@@ -201,6 +201,8 @@ fn lost_call_text(lost: &LostCall) -> String {
         LostCall::StartBatchDurable(lost) => lost.to_text(),
         LostCall::StartBatchGraph(lost) => lost.to_text(),
         LostCall::Signal(lost) => lost.to_text(),
+        LostCall::SignalOrStartDurable(lost) => lost.to_text(),
+        LostCall::SignalOrStartGraph(lost) => lost.to_text(),
         LostCall::RerunTask(lost) => lost.to_text(),
         LostCall::RerunDurable(lost) => lost.to_text(),
         LostCall::RerunGraph(lost) => lost.to_text(),
