@@ -1634,7 +1634,10 @@ expect = "fail"
 
 
 @pytest.fixture
-def scoped_repository(tmp_path: Path) -> tuple[Path, str, str]:
+def scoped_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str]:
+    # Set in the environment, they name another repository than the one of the test.
+    monkeypatch.delenv('GIT_DIR', raising=False)
+    monkeypatch.delenv('GIT_WORK_TREE', raising=False)
     repository = tmp_path / 'repo'
     repository.mkdir()
     _git(repository, 'init', '-q', '-b', 'main')

@@ -7,11 +7,11 @@
 # names) mutated text that no longer exists. A new check for a current mechanism is added with the mechanism.
 
 [[check]]
-id = "leaf-create-lock-steps-cover-the-loss-move"
+id = "a-leaf-creation-has-a-lock-wait-for-each-of-its-statements"
 file = "core/src/core/history/maintenance/coverage.rs"
 find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
 replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {"
-command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::leaf_creation_bound_tests::the_lock_steps_are_the_waiting_statements_of_the_leaf_function --exact'
+command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -48,7 +48,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "capability-grace-release-reason-label"
+id = "each-release-reason-has-its-own-label"
 file = "core/src/telemetry/labels.rs"
 find = '''
             Self::AwaitingCapableWorker => 9,
@@ -56,7 +56,7 @@ find = '''
 replace = '''
             Self::AwaitingCapableWorker => 8,
 '''
-command = 'cargo test -p horsies-core --lib -- worker::claim_pass::tests::an_awaiting_row_is_returned_released_once_and_learned --exact'
+command = 'cargo test -p horsies-core --lib -- telemetry::labels::tests::each_label_enum_has_one_value_per_variant_at_its_position --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -114,8 +114,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpoke_" }
 [[check]]
 id = "owed-notices-close-drains"
 file = "core/src/broker/pools.rs"
-find = '                    RunDeadline::Shared(WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND)),'
-replace = '                    RunDeadline::Shared(WorkDeadline::caller_work(Duration::ZERO)),'
+find = '        let drains_end = WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND);'
+replace = '        let drains_end = WorkDeadline::caller_work(Duration::ZERO);'
 command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_close_of_a_handle_drains_the_owed_notices --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -148,22 +148,21 @@ timeout_minutes = 45
 [[check]]
 id = "run-names-contract-lists-the-run-done-channel"
 file = "tools/contract-check/src/lib.rs"
-find = '''        channel: NotifyChannel::Exact("horsies_run_done"),'''
-replace = '''        channel: NotifyChannel::Exact("workflow_done"),'''
-command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+find = '        channel: NotifyChannel::Exact("run_done"),'
+replace = '        channel: NotifyChannel::Exact("workflow_done"),'
+command = 'cargo test -p horsies-contract-check --lib -- tests::every_notice_channel_of_the_schema_and_of_the_core_is_listed --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "run-names-contract-reads-the-functions-in-force"
 file = "tools/contract-check/src/tests.rs"
-find = '''    let mut found: Vec<NotifyChannel> = live_function_texts(&files)
-        .values()
-        .flat_map(|text| notify_channels(text))'''
-replace = '''    let mut found: Vec<NotifyChannel> = files
-        .iter()
-        .flat_map(|(_, _, text)| notify_channels(text))'''
-command = 'cargo test -p horsies-contract-check --lib -- tests::every_pg_notify_channel_of_the_chain_is_listed --exact'
+find = '''                    let replaced = live.insert(key.clone(), &text[position..end]);
+'''
+replace = '''                    let replaced = live.get(&key).copied();
+                    live.entry(key.clone()).or_insert(&text[position..end]);
+'''
+command = 'cargo test -p horsies-contract-check --lib -- tests::the_function_scan_keys_each_overload_by_its_argument_types --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -176,16 +175,6 @@ command = 'cargo test -p horsies-contract-check --lib -- tests::the_function_sca
 expect = "fail"
 timeout_minutes = 45
 
-[[check]]
-id = "run-names-contract-check-finds-an-added-advance-migration"
-file = "tools/contract-check/src/lib.rs"
-find = '''            ContractItem::AdvanceMigration { version } => {
-                Some(ContractChange::AdvanceMigrationAdded { version })
-            }'''
-replace = '''            ContractItem::AdvanceMigration { .. } => None,'''
-command = 'cargo test -p horsies-contract-check --lib -- tests::each_change_of_the_contract_is_found --exact'
-expect = "fail"
-timeout_minutes = 45
 # ---- Revert-check gate: a helper function that its own migration drops is not stale ----
 # The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
 # helper of the same name.
@@ -308,20 +297,14 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_renamed_without_an_argument_list_and_created_again_is_refused'
 expect = "fail"
 timeout_minutes = 10
-# ---- Contract check: a program commit compares with its checkpoint tag ----
-# The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
+# ---- Contract check: a program commit checks its committed snapshot ----
+# The mutation compiles the contract tool and compares nothing.
 [[check]]
-id = "contract-check-base-is-the-program-checkpoint"
+id = "a-program-commit-checks-its-contract-snapshot"
 file = ".github/workflows/group-verify.yml"
-find = '''
-          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
-            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
-            base="$checkpoint"
-          fi
-'''
-replace = '''
-'''
-command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
+find = '        run: group-verify-step.sh contract-check .github/scripts/contract-check.sh'
+replace = '        run: group-verify-step.sh contract-check cargo check -p horsies-contract-check'
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_checks_the_snapshot_of_the_commit'
 expect = "fail"
 timeout_minutes = 10
 
@@ -536,23 +519,12 @@ timeout_minutes = 45
 [[check]]
 id = "python-json-child-starts-its-log-bridge"
 file = "clients/python/bridge/src/child.rs"
-find = '''
-        RecordOutput::JsonLines => match logging::started_log() {
-            Ok(log) => {
-                let _earlier_default_kept =
-                    tracing::dispatcher::set_global_default(log.dispatch().clone());
-            }
-            Err(failure) => {
-                let _write_failure_ignored = writeln!(
-                    std::io::stderr(),
-                    "horsies: the log forwarder of this child could not start: {}",
-                    failure.cause
-                );
-            }
-        },
+find = '''        Ok(log) => {
+            let _earlier_default_kept =
+                tracing::dispatcher::set_global_default(log.dispatch().clone());
+        }
 '''
-replace = '''
-        RecordOutput::JsonLines => {}
+replace = '''        Ok(_log) => {}
 '''
 command = '''cargo test -p horsies-python --lib -- child::tests::a_json_child_writes_the_record_of_a_thread_with_no_dispatcher_as_a_json_line --exact'''
 expect = "fail"
@@ -561,19 +533,18 @@ timeout_minutes = 45
 [[check]]
 id = "python-json-worker-writes-core-json-lines"
 file = "clients/python/bridge/src/client.rs"
-find = '''
-        set_record_output(RecordOutput::of_format(self.log_format));
+find = '''        set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
-        let target = self.target.clone();
+        let client = self.client();
         call_service_async(py, core, "CoreClient.serve_async", stop, async move {
 '''
 replace = '''
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
-        let target = self.target.clone();
+        let client = self.client();
         call_service_async(py, core, "CoreClient.serve_async", stop, async move {
 '''
 command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_log_format_live.py' '''
@@ -634,7 +605,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-list-form-of-the-send-statement-writes-only-at-read-committed"
+id = "the-send-of-a-list-writes-only-at-read-committed"
 file = "core/src/broker/send_in_one_statement.rs"
 find = '''         WHERE ", runs_at_read_committed!(), " \'''
 replace = '''         WHERE (", runs_at_read_committed!(), " OR true) \'''
@@ -643,7 +614,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-one-item-form-of-the-send-statement-writes-only-at-read-committed"
+id = "the-send-of-one-item-writes-only-at-read-committed"
 file = "core/src/broker/send_in_one_statement/one_item.rs"
 find = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \'''
 replace = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), " OR true) THEN false \'''
@@ -736,7 +707,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-repeated-inline-end-that-left-a-retry-waits-for-the-next-attempt"
+id = "a-repeated-inline-end-with-a-retry-waits-for-the-next-attempt"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "            next_attempt: None,"
 replace = "            next_attempt: _,"
@@ -745,7 +716,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-inline-begin-writes-its-step-row-beside-a-task-run-that-is-there"
+id = "an-inline-begin-writes-its-step-row-beside-a-present-task-run"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = '''             ) VALUES ( \
                  $2, $1, $12, \
@@ -775,7 +746,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-begin-of-a-new-inline-step-asks-no-function-for-the-wake-up-span"
+id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = '''                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
                  $18, \'''
@@ -889,7 +860,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "no-statement-that-writes-a-step-row-asks-a-function-for-the-span-of-its-wake-up"
+id = "no-write-of-a-step-row-asks-a-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/frontier.rs"
 find = '''5::smallint, 3::smallint, $7, $8 \'''
 replace = '''5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \'''
@@ -916,7 +887,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-hook-task-run-of-a-run-end-has-its-carrier-under-the-span-of-the-run"
+id = "a-hook-task-run-of-a-run-end-is-under-the-span-of-the-run"
 file = "core/src/workflow_engine/hooks/start.rs"
 find = "ELSE $20 END)"
 replace = "ELSE 1::bigint END)"
@@ -925,7 +896,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-hook-workflow-run-of-a-run-end-has-its-carrier-under-the-span-of-the-run"
+id = "a-hook-workflow-run-of-a-run-end-is-under-the-span-of-the-run"
 file = "core/src/workflow_engine/hooks/start.rs"
 find = "ELSE $21 END)"
 replace = "ELSE 1::bigint END)"
@@ -970,7 +941,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-begin-of-an-inline-step-rolls-back-when-the-leaf-of-its-run-is-gone"
+id = "an-inline-begin-rolls-back-when-the-leaf-of-its-run-is-gone"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "        Ok(InlineBeginStatus::RunAbsent) => {"
 replace = "        Ok(InlineBeginStatus::RunAbsent) if false => {"
@@ -979,7 +950,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-begin-of-an-inline-step-ends-when-the-leaf-of-its-attempts-is-gone"
+id = "an-inline-begin-ends-when-the-leaf-of-its-attempts-is-gone"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "        Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),"
 replace = "        Err(err) if is_undefined_table(&err) => return Ok(AttemptsBefore::NONE),"
@@ -1104,7 +1075,7 @@ id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/src/broker/send_in_one_statement/one_item.rs"
 find = "WHEN pg_try_advisory_xact_lock($29::integer, hashtext($1::uuid::text)) \\"
 replace = "WHEN $29::integer > 0 \\"
-command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_nothing_is_written --exact'
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1118,11 +1089,11 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-repeat-takes-the-lock-of-its-call-before-it-commits"
+id = "a-repeat-waits-for-the-lock-of-its-call-in-its-first-statement"
 file = "core/src/broker/enqueue_task.rs"
-find = "    if let CallLockState::HeldByAnotherCopy(first_id) = applied.call_lock {"
-replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState::NotAsked {"
-command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
+find = "              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \\"
+replace = "              ELSE pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) \\"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::two_repeats_of_one_call_give_one_run_and_no_false_refusal --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1174,7 +1145,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-deploy-of-the-test-runtime-drops-the-earlier-code-after-its-lock"
+id = "a-test-runtime-deploy-drops-the-earlier-code-after-its-lock"
 file = "core/src/test_runtime/mod.rs"
 find = '''        let earlier = std::mem::replace(
             &mut *self.code.lock().unwrap_or_else(PoisonError::into_inner),
@@ -1211,11 +1182,38 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "each-module-with-a-process-of-its-own-has-a-database-tag-of-its-own"
+id = "each-module-in-a-process-of-its-own-has-its-own-database-tag"
 file = "core/src/workflow_engine/durable/inline_step_count_tests.rs"
 find = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");'''
 replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");'''
 command = 'cargo test -p horsies-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-run-of-another-end"
+file = "core/src/broker/terminalization.rs"
+find = "            Self::AnswerAfter(wait) => Some(i32::try_from(wait.as_millis()).unwrap_or(i32::MAX)),"
+replace = "            Self::AnswerAfter(wait) => i32::try_from(wait.as_millis()).ok().filter(|_| false),"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_runs_of_other_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-of-a-held-run-waits-for-the-lock-with-its-first-send"
+file = "core/src/worker/finalize_batch.rs"
+find = "            RowBatching::AfterHeldLock => Self::OnlyTry,"
+replace = "            RowBatching::AfterHeldLock => Self::WaitShortly,"
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::many_ends_of_a_held_run_hold_up_no_end_of_another_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-limit-key-of-another-end"
+file = "core/baseline/0004_task_functions.sql"
+find = "              AND NOT horsies_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN"
+replace = "              AND pg_advisory_xact_lock(1213354828, v_lock_key) IS NULL THEN"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_limit_key_of_another_end --exact'
 expect = "fail"
 timeout_minutes = 45
 

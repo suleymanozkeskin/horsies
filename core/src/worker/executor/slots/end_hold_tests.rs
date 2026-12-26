@@ -115,6 +115,7 @@ impl EndBatchWriter for NotingWrite {
                     )
                 })
                 .collect(),
+            held: Vec::new(),
             emitted_notices: false,
             waited_for_replication: false,
         })
