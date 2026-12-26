@@ -1331,6 +1331,8 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "WAKE_UP_ROUTE_NOT_REGISTERED",
   "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
+  "DATABASE_PASSWORD_MISSING",
+  "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
 ]);
 
 function readDeployCode(value: EventWireValue | undefined): FieldResult<DeployCode> {

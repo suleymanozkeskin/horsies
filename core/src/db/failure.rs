@@ -362,6 +362,28 @@ pub enum ConnectFailure {
     /// authentication, or too many connections).
     #[error("the server refused the connection: {}", DbErrorText(.0))]
     ServerRefused(Box<DbError>),
+    /// The server asked for a password, and the connection plan has none. The
+    /// driver stopped before the server answered, so there is no SQLSTATE.
+    /// The text holds the kind of the driver error only.
+    #[error(
+        "the server asks for a password and the connection has none ({0}); set the password \
+         in the URL, in PGPASSWORD or in ~/.pgpass"
+    )]
+    PasswordMissing(tokio_postgres::Error),
+    /// The client could not complete the login exchange the server asked for:
+    /// a login method that the driver does not have, a channel binding that
+    /// the URL requires and the server does not use, or a wrong SCRAM proof
+    /// of the server. The text holds the kind of the driver error only.
+    #[error(
+        "the client could not complete the login exchange the server asked for ({0}); check \
+         the login method of the server and the channel_binding of the URL, and check the \
+         identity of the server and the password"
+    )]
+    AuthenticationFailedInClient(tokio_postgres::Error),
+    /// The driver refused its connection configuration for another reason
+    /// than a missing password.
+    #[error("the driver refused the connection settings ({0})")]
+    SettingsRefusedByDriver(tokio_postgres::Error),
     /// The socket, the TLS handshake or the protocol failed, or the driver
     /// refused a server that takes no writes for a connection that asks for
     /// one (`target_session_attrs=read-write`: "database does not allow
@@ -381,25 +403,80 @@ pub enum ConnectFailure {
     RuntimeUnavailable(ProcessRuntimeRefusal),
 }
 
+/// Whether the driver configuration of an attempt holds a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfiguredPassword {
+    Present,
+    Absent,
+}
+
+/// The kinds of a driver error that have their own cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DriverErrorKind {
+    Authentication,
+    InvalidConfiguration,
+    Other,
+}
+
+/// The kind of `error`. tokio-postgres keeps its kind private, and its
+/// `Display` writes one fixed text for each kind, never the cause. This is the
+/// one place that reads that text; the driver version is pinned, and the tests
+/// of each cause fail when a text changes. The cause of the error is not read.
+/// Pure.
+fn driver_error_kind(error: &tokio_postgres::Error) -> DriverErrorKind {
+    match error.to_string().as_str() {
+        "authentication error" => DriverErrorKind::Authentication,
+        "invalid configuration" => DriverErrorKind::InvalidConfiguration,
+        _ => DriverErrorKind::Other,
+    }
+}
+
+/// The cause of a driver error that carries no server error. With no password,
+/// "invalid configuration" is the missing password: the driver gives it also for
+/// host and port lists of unequal length, and the connection plan sets one host
+/// and one port. Pure.
+fn client_side_cause(password: ConfiguredPassword, error: tokio_postgres::Error) -> ConnectFailure {
+    match (driver_error_kind(&error), password) {
+        (DriverErrorKind::Authentication, _) => ConnectFailure::AuthenticationFailedInClient(error),
+        (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Absent) => {
+            ConnectFailure::PasswordMissing(error)
+        }
+        (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Present) => {
+            ConnectFailure::SettingsRefusedByDriver(error)
+        }
+        (DriverErrorKind::Other, _) => ConnectFailure::TransportFailed(error),
+    }
+}
+
 impl ConnectError {
-    /// Classifies a driver error of a connection attempt.
-    pub(crate) fn from_driver(masked_url: MaskedUrl, error: tokio_postgres::Error) -> Self {
+    /// Classifies a driver error of a connection attempt whose configuration
+    /// holds `password`.
+    pub(crate) fn from_driver(
+        masked_url: MaskedUrl,
+        password: ConfiguredPassword,
+        error: tokio_postgres::Error,
+    ) -> Self {
         let server_error = error.as_db_error().cloned();
         let cause = match server_error {
             Some(server_error) => ConnectFailure::ServerRefused(Box::new(server_error)),
-            None => ConnectFailure::TransportFailed(error),
+            None => client_side_cause(password, error),
         };
         ConnectError { masked_url, cause }
     }
 
     /// Whether the failure may clear. A refused server certificate is
-    /// permanent; other transport failures are transient; a server refusal
-    /// and a failed session setup follow the SQLSTATE class (a setup failure
-    /// with no server error is transient).
+    /// permanent, and so are a missing password, a login that the client
+    /// cannot complete and settings that the driver refuses; other transport
+    /// failures are transient; a server refusal and a failed session setup
+    /// follow the SQLSTATE class (a setup failure with no server error is
+    /// transient).
     pub fn transience(&self) -> Transience {
         match &self.cause {
             ConnectFailure::TimedOut { .. } => Transience::Transient,
             ConnectFailure::ServerRefused(error) => sqlstate_transience(error.code()),
+            ConnectFailure::PasswordMissing(_)
+            | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
             ConnectFailure::TransportFailed(error) => match tls_failure(error) {
                 TlsFailure::CertificateRefused => Transience::Permanent,
                 TlsFailure::OtherTls | TlsFailure::NotTls => Transience::Transient,
@@ -426,6 +503,9 @@ impl ConnectError {
                 TlsFailure::NotTls => PlainRetry::NotAllowed,
             },
             ConnectFailure::TimedOut { .. }
+            | ConnectFailure::PasswordMissing(_)
+            | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::SettingsRefusedByDriver(_)
             | ConnectFailure::SessionSetupFailed { .. }
             | ConnectFailure::RuntimeUnavailable(_) => PlainRetry::NotAllowed,
         }
