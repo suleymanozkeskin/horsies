@@ -27,7 +27,7 @@ class EntryNotRerunnable(StrEnum):
     SCRIPT_PATH_NOT_FOUND = 'SCRIPT_PATH_NOT_FOUND'
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScriptEntry:
     """`python <interpreter_options> <path> <arguments>`."""
 
@@ -36,7 +36,7 @@ class ScriptEntry:
     arguments: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleEntry:
     """`python <interpreter_options> -m <module> <arguments>`."""
 
@@ -45,7 +45,7 @@ class ModuleEntry:
     arguments: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NotRerunnableEntry:
     """A command line that no child can run again; `detail` names the entry as the worker received it."""
 
