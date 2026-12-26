@@ -142,7 +142,7 @@ function RunFacts({ detail, onOpen }: { detail: TaskDetail; onOpen: (run: RunToO
       <Fact name="sent by">
         <Starter by={run.started_by} onOpen={onOpen} />
       </Fact>
-      {run.deadline !== null && <Fact name="deadline">{formatTime(run.deadline)}</Fact>}
+      {run.start_by !== null && <Fact name="start by">{formatTime(run.start_by)}</Fact>}
       {run.lifecycle.kind === 'live' ? (
         <LiveFacts live={run.lifecycle} />
       ) : (
