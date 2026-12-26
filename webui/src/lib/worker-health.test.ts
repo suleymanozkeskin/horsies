@@ -9,9 +9,9 @@ const NOW_MS = Date.parse('2026-12-23T10:01:00Z');
 /** An answer that the page has just got. */
 const NOW: ReadClock = { readMs: NOW_MS, nowMs: NOW_MS };
 const base: Worker = workerFacts.workers.find(each => each.snapshot !== null)!;
-const serving: ChildFacts = { pid: 11, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } };
+const serving: ChildFacts = { pid: 11, execution: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } };
 const stuck: ChildFacts = { ...serving, pid: 12, state: 'DRAINING', stuck: 1, drain: { kind: 'running', started_at: '2026-12-23T10:00:00Z', deadline: '2026-12-23T10:01:25Z' } };
-const closing: ChildFacts = { ...serving, pid: 13, mode: 'ISOLATED', state: 'CLOSING' };
+const closing: ChildFacts = { ...serving, pid: 13, execution: 'ISOLATED', state: 'CLOSING' };
 
 const worker = (children: ChildFacts[], changes: { beatAt?: string; liveness?: WorkerLiveness; snapshot?: Partial<WorkerSnapshot>; down?: number } = {}): Worker => ({
   ...base,

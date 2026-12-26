@@ -255,7 +255,8 @@ export interface TaskEntry {
   max_attempts: number;
   sent_at: Instant;
   due_at: Instant;
-  deadline: Instant | null;
+  /** The latest time at which an attempt of the run may begin. */
+  start_by: Instant | null;
   state: TaskRunState;
   end_outcome: RunEndKind | null;
   ended_at: Instant | null;
@@ -326,7 +327,8 @@ export interface TaskRun {
   trace_id: string | null;
   sent_at: Instant;
   due_at: Instant;
-  deadline: Instant | null;
+  /** The latest time at which an attempt of the run may begin. */
+  start_by: Instant | null;
   lifecycle: LiveAttempt | EndedRun;
 }
 
@@ -851,7 +853,7 @@ export type ChildDrain =
 
 export interface ChildFacts {
   pid: number;
-  mode: ExecutionMode;
+  execution: ExecutionMode;
   state: ChildState;
   occupants: number;
   stuck: number;
