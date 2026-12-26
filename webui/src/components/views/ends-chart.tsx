@@ -19,7 +19,7 @@ const STACK: { field: EndField; item: KeyItem }[] = [
   { field: 'cancelled', item: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The run was cancelled.' } },
   {
     field: 'deadline_passed',
-    item: { label: 'deadline passed', color: 'var(--warning-dark)', hint: 'The deadline passed before the run ended.' },
+    item: { label: 'deadline passed', color: 'var(--warning-dark)', hint: 'An attempt did not begin by its latest start.' },
   },
 ];
 

@@ -51,7 +51,7 @@ fn waiting_entry() -> TaskEntryView {
         max_attempts: 3,
         sent_at: at_second(0),
         due_at: at_second(0),
-        deadline: Some(at_second(3_600)),
+        start_by: Some(at_second(3_600)),
         state: TaskRunStateCode::Waiting,
         end_outcome: None,
         ended_at: None,
@@ -68,7 +68,7 @@ fn failed_rerun_entry() -> TaskEntryView {
         began_at: Some(at_second(81)),
         error_code: Some("CARD_DECLINED".to_owned()),
         origin: TaskRunOrigin::Rerun,
-        deadline: None,
+        start_by: None,
         state: TaskRunStateCode::Ended,
         end_outcome: Some(RunEndKind::Failed),
         ended_at: Some(at_second(90)),
@@ -223,7 +223,7 @@ fn step_task_run(lifecycle: LifecycleView) -> TaskRunView {
         trace_id: Some(run_id(90)),
         sent_at: at_second(0),
         due_at: at_second(0),
-        deadline: Some(at_second(3_600)),
+        start_by: Some(at_second(3_600)),
         lifecycle,
     }
 }
@@ -239,7 +239,7 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
         rerun_of_task_run_id: Some(run_id(2)),
         rerun_root_task_run_id: Some(run_id(2)),
         trace_id: None,
-        deadline: None,
+        start_by: None,
         ..step_task_run(lifecycle)
     }
 }

@@ -39,7 +39,7 @@ function childMark(child: ChildFacts, nowMs: number): HealthMark | null {
     key: `child ${child.pid}`,
     kind: 'child',
     tone: isLost ? 'error' : 'warning',
-    words: `${MODE_WORDS[child.mode]} ${child.pid}: ${state}${end}`,
+    words: `${MODE_WORDS[child.execution]} ${child.pid}: ${state}${end}`,
     short: `${state}${end}`,
     hint: isLost
       ? 'An occupant of this child process did not end in time. The worker kills the process and starts a new one.'
@@ -133,4 +133,4 @@ export function memoryText({ snapshot }: Worker): string | null {
 
 /** The stuck occupants of the seats of `execution`. */
 export const stuckOf = ({ snapshot }: Worker, execution: ExecutionMode): number =>
-  (snapshot?.children ?? []).filter(child => child.mode === execution).reduce((sum, child) => sum + child.stuck, 0);
+  (snapshot?.children ?? []).filter(child => child.execution === execution).reduce((sum, child) => sum + child.stuck, 0);
