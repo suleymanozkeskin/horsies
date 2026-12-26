@@ -1341,7 +1341,7 @@ mod tests {
         text
     }
 
-    /// `HORSIES_UPDATE_METRIC_CATALOG=1` writes the snapshot in place of the comparison.
+    /// `HORSIES_UPDATE_METRIC_CATALOG=1` writes the snapshot and compares nothing.
     #[test]
     fn the_catalog_is_its_snapshot() {
         let text = catalog_text();
