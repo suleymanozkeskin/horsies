@@ -2881,7 +2881,7 @@ async fn end_success_in(
             Ok(rows) => rows,
             Err(err) if is_undefined_table(&err) => {
                 return Ok(EndTaskRunItemOutcome::MissingLeaf {
-                    leaf: begun.ends_leaf.to_owned(),
+                    leaf_name: begun.ends_leaf.to_owned(),
                 });
             }
             Err(err) => return Err(BrokerError::from(err)),
@@ -2891,6 +2891,7 @@ async fn end_success_in(
                 ended_at,
                 next_attempt: None,
                 retry_due_at: None,
+                converted_to_result_too_large: false,
             });
         }
     }

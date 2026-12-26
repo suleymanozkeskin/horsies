@@ -587,7 +587,7 @@ mod target_counts {
         .outcome;
         assert!(
             matches!(outcome, DurableTurnOutcome::Completed { .. }),
-            "wait_first_alone_on expected Completed, got {outcome:?}"
+            "run_one_inline_step_with_metrics expected Completed, got {outcome:?}"
         );
         let metrics = recorded.lock().expect("metrics").clone();
         (run, metrics)
@@ -2389,7 +2389,7 @@ mod commit_bell_and_gating_tests {
         .outcome;
         assert!(
             matches!(outcome, DurableTurnOutcome::Completed { .. }),
-            "wait_first_alone_on expected Completed, got {outcome:?}"
+            "feed_tap wake-up expected Completed, got {outcome:?}"
         );
 
         let groups = tap.take();
