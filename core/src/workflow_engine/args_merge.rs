@@ -29,8 +29,9 @@ use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_bytes, check_json_text, object_members};
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM,
+    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
+    CodecRole, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+    STORED_WRAPPER_MAXIMUM,
 };
 
 /// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
@@ -644,8 +645,8 @@ fn named_fields_text(
     let mut object = ObjectText::new();
     if let Some(stored) = static_input {
         let context = encoding.context(CodecRole::Input);
-        let plain =
-            decode_stored_bytes(encoding.codec, stored, &context).map_err(ArgsMergeError::Codec)?;
+        let plain = decode_stored_bytes_borrowed(encoding.codec, stored, &context)
+            .map_err(ArgsMergeError::Codec)?;
         write_static_members(&mut object, &plain)?;
     }
     for binding in bindings {

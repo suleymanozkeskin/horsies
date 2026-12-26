@@ -53,8 +53,8 @@ use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyText};
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError,
+    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
+    CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -904,7 +904,7 @@ fn output_of_payload(
 ) -> Result<Vec<u8>, ValueRefusal> {
     let as_payload = CodecContext::new(CodecRole::SignalPayload, tree_root);
     let what = || format!("the output of step {output_step_seq}, a signal payload,");
-    let plain = match decode_stored_bytes(codec, payload, &as_payload) {
+    let plain = match decode_stored_bytes_borrowed(codec, payload, &as_payload) {
         Ok(plain) => plain,
         Err(ValueCodecError::Erased(_)) => return Ok(payload.to_vec()),
         Err(
