@@ -677,9 +677,7 @@ impl CoreForm for ChangeRefusalWire {
             Self::RunNotFound {} => ChangeMemberRefusal::RunNotFound,
             Self::RunNotFoundMayStillCommit {} => ChangeMemberRefusal::RunNotFoundMayStillCommit,
             Self::RunDroppedByRetention {} => ChangeMemberRefusal::RunDroppedByRetention,
-            Self::RunDroppedOutsideRetention {} => {
-                ChangeMemberRefusal::RunDroppedOutsideRetention
-            }
+            Self::RunDroppedOutsideRetention {} => ChangeMemberRefusal::RunDroppedOutsideRetention,
             Self::WaitTargetRunsInsideWakeUp {} => ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
             Self::RunOfAnotherDefinition { found } => ChangeMemberRefusal::RunOfAnotherDefinition {
                 found: name_of(found),

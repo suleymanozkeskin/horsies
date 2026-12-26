@@ -21,17 +21,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use uuid::Uuid;
 
-use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::broker::claims::load_retention_classes_in;
 use crate::broker::core_rows::{column, query_in, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{load_candidate_classes_in, retention_family_of_task_run_id};
+use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::{
-      TaskAbsenceReason,
-};
+use crate::core::history::reads::TaskAbsenceReason;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::leaves::{groups_by_leaf, hold_leaves_in, LeafGroup};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
@@ -533,7 +531,12 @@ async fn absence_reasons_in(
             {
                 continue;
             }
-            ranges.entry(id).or_default().push(RangeSeen::of_row(row, &COVERING_RANGES_OF_IDS, id, |class_id| { without_leaf.contains(&(id, class_id)) })?);
+            ranges.entry(id).or_default().push(RangeSeen::of_row(
+                row,
+                &COVERING_RANGES_OF_IDS,
+                id,
+                |class_id| without_leaf.contains(&(id, class_id)),
+            )?);
         }
     }
     let mut reasons = HashMap::with_capacity(ids.len());

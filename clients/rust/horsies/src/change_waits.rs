@@ -481,11 +481,13 @@ pub(crate) fn decode_reply<R: Value>(
             receiver,
             ChangeMemberRefusal::RunDroppedByRetention,
         )),
-        ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedOutsideRetention) => Err(refused_member(
-            CallName::WaitReply,
-            receiver,
-            ChangeMemberRefusal::RunDroppedOutsideRetention,
-        )),
+        ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedOutsideRetention) => {
+            Err(refused_member(
+                CallName::WaitReply,
+                receiver,
+                ChangeMemberRefusal::RunDroppedOutsideRetention,
+            ))
+        }
         other @ (ChangeAnswer::Observed(_)
         | ChangeAnswer::Refused(
             ChangeMemberRefusal::RunNotFound
