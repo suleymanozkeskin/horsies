@@ -419,16 +419,16 @@ impl EncodeState {
                     None => {
                         self.out.push_byte(b']').map_err(|_| self.over_bound())?;
                         let _ = self.frames.pop();
-                        return Ok(());
+                        Ok(())
                     }
-                    Some(Err(err)) => return Err(WalkError::Py(err)),
+                    Some(Err(err)) => Err(WalkError::Py(err)),
                     Some(Ok(item)) => {
                         let i = *index;
                         *index += 1;
                         if i > 0 {
                             self.out.push_byte(b',').map_err(|_| self.over_bound())?;
                         }
-                        return self.encode_value_step(py, helpers, elem_node, &item);
+                        self.encode_value_step(py, helpers, elem_node, &item)
                     }
                 }
             }
@@ -452,10 +452,10 @@ impl EncodeState {
                 if i > 0 {
                     self.out.push_byte(b',').map_err(|_| self.over_bound())?;
                 }
-                let elem_node = match &self.nodes[node_id] {
-                    PlanNode::TupleFixed { elems } => elems[i],
-                    _ => unreachable!("TupleFixed node"),
+                let PlanNode::TupleFixed { elems } = &self.nodes[node_id] else {
+                    unreachable!("TupleFixed node");
                 };
+                let elem_node = elems[i];
                 let item = seq_get_item(py, seq_ref.bind(py), is_tup, false, i)?;
                 self.encode_value_step(py, helpers, elem_node, &item)
             }
@@ -482,9 +482,7 @@ impl EncodeState {
                     self.out.push_byte(b',').map_err(|_| self.over_bound())?;
                 }
                 let k_bound = k.bind(py);
-                if let Err(e) = self.write_dict_key(py, helpers, kn, plain_str, k_bound, i) {
-                    return Err(e);
-                }
+                self.write_dict_key(py, helpers, kn, plain_str, k_bound, i)?;
                 self.out.push_byte(b':').map_err(|_| self.over_bound())?;
                 self.encode_value_step(py, helpers, vn, v.bind(py))
             }
@@ -611,9 +609,9 @@ impl EncodeState {
                     None => {
                         self.out.push_byte(b']').map_err(|_| self.over_bound())?;
                         let _ = self.frames.pop();
-                        return Ok(());
+                        Ok(())
                     }
-                    Some(Err(err)) => return Err(WalkError::Py(err)),
+                    Some(Err(err)) => Err(WalkError::Py(err)),
                     Some(Ok(item)) => {
                         let i = *index;
                         *index += 1;
@@ -690,16 +688,18 @@ impl EncodeState {
         helpers: &CodecHelpers,
         deadline: Option<Instant>,
     ) -> Result<bool, WalkError> {
-        let (elem_node, seq_ref, is_pylist, start_idx, len) = match self.frames.last() {
-            Some(EncodeFrame::List {
-                elem,
-                seq,
-                is_pylist,
-                index,
-                len,
-            }) => (*elem, seq.clone_ref(py), *is_pylist, *index, *len),
-            _ => unreachable!("expected List frame"),
+        let Some(EncodeFrame::List {
+            elem,
+            seq,
+            is_pylist,
+            index,
+            len,
+        }) = self.frames.last()
+        else {
+            unreachable!("expected List frame");
         };
+        let (elem_node, seq_ref, is_pylist, start_idx, len) =
+            (*elem, seq.clone_ref(py), *is_pylist, *index, *len);
 
         let seq_bound = seq_ref.bind(py);
         let depth = self.frames.len();
@@ -1008,7 +1008,7 @@ impl EncodeState {
                     let mut seen = vec![false; spec.fields.len()];
                     let mut entries: Vec<(String, usize, Py<PyAny>)> =
                         Vec::with_capacity(dict.len());
-                    for (_pos, (k, v)) in dict.iter().enumerate() {
+                    for (k, v) in dict.iter() {
                         let Ok(k_str) = k.cast::<PyString>() else {
                             let key_type = py_type_name(&k)?;
                             return Err(WalkError::Failure(
@@ -1284,8 +1284,7 @@ impl EncodeState {
             return Ok(false);
         }
         // Snapshot position only if we hit a cross-type (rare); otherwise stream directly!
-        let mut idx = 0usize;
-        for (k, v) in dict.iter() {
+        for (idx, (k, v)) in dict.iter().enumerate() {
             let Ok(k_str) = k.cast::<PyString>() else {
                 let key_type = py_type_name(&k)?;
                 return Err(WalkError::Failure(
@@ -1359,7 +1358,6 @@ impl EncodeState {
                     });
                 }
             }
-            idx += 1;
         }
         self.out.push_byte(b'}').map_err(|_| self.over_bound())?;
         Ok(true)
@@ -1772,7 +1770,7 @@ impl EncodeState {
                     if let Ok(dict) = dict_any.cast::<PyDict>() {
                         for (k, _) in dict.iter() {
                             let k_str: String = k.extract()?;
-                            if !declared.iter().any(|n| n == &k_str) {
+                            if !declared.contains(&k_str) {
                                 let mut path = self.current_path();
                                 path.push(PathSeg::Entry(pos));
                                 return Err(WalkError::Failure(
@@ -1788,7 +1786,7 @@ impl EncodeState {
                     if let Ok(extra) = extra_any.cast::<PyDict>() {
                         for (k, _) in extra.iter() {
                             let k_str: String = k.extract()?;
-                            if !declared.iter().any(|n| n == &k_str) {
+                            if !declared.contains(&k_str) {
                                 let mut path = self.current_path();
                                 path.push(PathSeg::Entry(pos));
                                 return Err(WalkError::Failure(
@@ -2072,7 +2070,7 @@ fn try_encode_flat_dataclass(
         let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
         for (i, f) in spec.fields.iter().enumerate() {
             let fv = val.getattr(f.py_name.bind(py))?;
-            if !can_fast_encode_one(py, helpers, nodes, f.node, &fv) {
+            if !can_fast_encode_one(helpers, nodes, f.node, &fv) {
                 return Ok(false);
             }
             vals[i] = Some(fv);
@@ -2115,7 +2113,7 @@ fn can_fast_encode_fields(
 ) -> bool {
     for (i, f) in spec.fields.iter().enumerate() {
         let borrowed = unsafe { Bound::from_borrowed_ptr(py, ptrs[i]) };
-        if !can_fast_encode_one(py, helpers, nodes, f.node, &borrowed) {
+        if !can_fast_encode_one(helpers, nodes, f.node, &borrowed) {
             return false;
         }
     }
@@ -2124,7 +2122,6 @@ fn can_fast_encode_fields(
 
 #[inline]
 fn can_fast_encode_one(
-    py: Python<'_>,
     helpers: &CodecHelpers,
     nodes: &[PlanNode],
     node_id: NodeId,
@@ -2156,7 +2153,7 @@ fn can_fast_encode_one(
             ffi::Py_TYPE(val.as_ptr()) == helpers.py_decimal.as_ptr().cast::<ffi::PyTypeObject>()
         },
         PlanNode::Optional { inner } => {
-            val.is_none() || can_fast_encode_one(py, helpers, nodes, *inner, val)
+            val.is_none() || can_fast_encode_one(helpers, nodes, *inner, val)
         }
         PlanNode::Enum(spec) => unsafe {
             ffi::Py_TYPE(val.as_ptr()) == spec.cls.as_ptr().cast::<ffi::PyTypeObject>()
@@ -3505,7 +3502,7 @@ fn encode_any_into_at_depth(
                     if let Ok(dict) = dict_any.cast::<PyDict>() {
                         for (k, _) in dict.iter() {
                             let k_str: String = k.extract()?;
-                            if !declared.iter().any(|n| n == &k_str) {
+                            if !declared.contains(&k_str) {
                                 return Err(WalkError::Failure(
                                     WalkFailure::encode(FailureKind::MemberNotInType)
                                         .with_path(&[PathSeg::Entry(pos)]),
@@ -3519,7 +3516,7 @@ fn encode_any_into_at_depth(
                     if let Ok(extra) = extra_any.cast::<PyDict>() {
                         for (k, _) in extra.iter() {
                             let k_str: String = k.extract()?;
-                            if !declared.iter().any(|n| n == &k_str) {
+                            if !declared.contains(&k_str) {
                                 return Err(WalkError::Failure(
                                     WalkFailure::encode(FailureKind::MemberNotInType)
                                         .with_path(&[PathSeg::Entry(pos)]),

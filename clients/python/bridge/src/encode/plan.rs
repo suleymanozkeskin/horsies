@@ -734,13 +734,13 @@ fn parse_plan_node(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<PlanNode> 
     }
 }
 
-fn parse_precompiled_members(
-    list: &Bound<'_, PyList>,
-) -> PyResult<(
+type PrecompiledMembers = (
     Vec<PrecompiledMember>,
     HashMap<String, usize>,
     HashMap<i64, usize>,
-)> {
+);
+
+fn parse_precompiled_members(list: &Bound<'_, PyList>) -> PyResult<PrecompiledMembers> {
     let mut members = Vec::with_capacity(list.len());
     let mut by_str = HashMap::new();
     let mut by_i64 = HashMap::new();

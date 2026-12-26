@@ -39,9 +39,7 @@ pub(super) fn format_path(segments: &[PathSeg]) -> String {
     let mut out = String::new();
     for seg in segments {
         let piece = seg.format_segment();
-        if out.is_empty() {
-            out.push_str(&piece);
-        } else if piece.starts_with('[') {
+        if out.is_empty() || piece.starts_with('[') {
             out.push_str(&piece);
         } else {
             out.push('.');

@@ -79,7 +79,7 @@ impl EncodedOutput {
                 "EncodedOutput has already been consumed",
             ));
         };
-        result_blocks_into_pybytes(py, blocks)
+        result_blocks_into_pybytes(py, &blocks)
     }
 
     /// Copy into a Python `bytes` object without consuming the blocks.
@@ -95,7 +95,7 @@ impl EncodedOutput {
 /// intermediate joined `Vec<u8>`.
 pub(crate) fn result_blocks_into_pybytes<'py>(
     py: Python<'py>,
-    blocks: ResultBlocks,
+    blocks: &ResultBlocks,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let total = blocks.len();
     PyBytes::new_with(py, total, |dst| {

@@ -293,9 +293,9 @@ fn first_control_byte(slice: &[u8]) -> Option<usize> {
         ]);
         let masked = word & MASK_TOP3;
         if (masked.wrapping_sub(LO_BITS) & !masked & HI_BITS) != 0 {
-            for j in i..i + 8 {
-                if slice[j] < 0x20 {
-                    return Some(j);
+            for (offset, &byte) in slice[i..i + 8].iter().enumerate() {
+                if byte < 0x20 {
+                    return Some(i + offset);
                 }
             }
         }

@@ -234,7 +234,7 @@ fn validate_base64(text: &str) -> Result<(usize, usize), Base64DecodeError> {
     if len == 0 {
         return Ok((0, 0));
     }
-    if len % 4 != 0 {
+    if !len.is_multiple_of(4) {
         return Err(Base64DecodeError::InvalidSyntax(
             "invalid base64 bytes: Incorrect padding",
         ));
@@ -460,7 +460,7 @@ mod tests {
             (0.3, "0.3"),
             (1.5, "1.5"),
             (1e-4, "0.0001"),
-            (9.999999999999999e15, "9999999999999999.0"),
+            (9_999_999_999_999_998.0, "9999999999999998.0"),
             (1.23e100, "1.23e+100"),
             (1.23e-100, "1.23e-100"),
         ] {

@@ -826,7 +826,7 @@ impl DecodeState {
                         let Some(DecodeFrame::Set { frozen, out, .. }) = self.frames.pop() else {
                             unreachable!("top frame was Set");
                         };
-                        return self.finish_set(py, frozen, out);
+                        return self.finish_set(py, frozen, &out);
                     }
                     return Err(scan_to_walk(ScanError::new(format!(
                         "Expecting ',' or ']' at byte {}",
@@ -837,7 +837,7 @@ impl DecodeState {
                     let Some(DecodeFrame::Set { frozen, out, .. }) = self.frames.pop() else {
                         unreachable!("top frame was Set");
                     };
-                    return self.finish_set(py, frozen, out);
+                    return self.finish_set(py, frozen, &out);
                 }
                 *need_comma = true;
                 Ok(FrameStep::DecodeChild(elem_node))
@@ -1002,7 +1002,7 @@ impl DecodeState {
         &self,
         py: Python<'_>,
         frozen: bool,
-        out: Vec<Py<PyAny>>,
+        out: &[Py<PyAny>],
     ) -> Result<FrameStep, WalkError> {
         let name = if frozen { "frozenset" } else { "set" };
         let res: PyResult<Py<PyAny>> = if frozen {
@@ -1032,16 +1032,18 @@ impl DecodeState {
         helpers: &CodecHelpers,
         scanner: &mut JsonScanner<'_>,
     ) -> Result<FrameStep, WalkError> {
-        let (node_id, need_comma, entry_pos, has_deferred) = match self.frames.last_mut() {
-            Some(DecodeFrame::Dataclass {
-                node,
-                need_comma,
-                entry_pos,
-                deferred_err,
-                ..
-            }) => (*node, *need_comma, *entry_pos, deferred_err.is_some()),
-            _ => unreachable!("expected Dataclass frame"),
+        let Some(DecodeFrame::Dataclass {
+            node,
+            need_comma,
+            entry_pos,
+            deferred_err,
+            ..
+        }) = self.frames.last_mut()
+        else {
+            unreachable!("expected Dataclass frame");
         };
+        let (node_id, need_comma, entry_pos, has_deferred) =
+            (*node, *need_comma, *entry_pos, deferred_err.is_some());
 
         let is_end = if need_comma {
             if scanner.consume_byte(b',') {
@@ -1251,16 +1253,18 @@ impl DecodeState {
         helpers: &CodecHelpers,
         scanner: &mut JsonScanner<'_>,
     ) -> Result<FrameStep, WalkError> {
-        let (node_id, need_comma, entry_pos, has_deferred) = match self.frames.last_mut() {
-            Some(DecodeFrame::TypedDict {
-                node,
-                need_comma,
-                entry_pos,
-                deferred_err,
-                ..
-            }) => (*node, *need_comma, *entry_pos, deferred_err.is_some()),
-            _ => unreachable!("expected TypedDict frame"),
+        let Some(DecodeFrame::TypedDict {
+            node,
+            need_comma,
+            entry_pos,
+            deferred_err,
+            ..
+        }) = self.frames.last_mut()
+        else {
+            unreachable!("expected TypedDict frame");
         };
+        let (node_id, need_comma, entry_pos, has_deferred) =
+            (*node, *need_comma, *entry_pos, deferred_err.is_some());
 
         let is_end = if need_comma {
             if scanner.consume_byte(b',') {
@@ -1404,16 +1408,18 @@ impl DecodeState {
         helpers: &CodecHelpers,
         scanner: &mut JsonScanner<'_>,
     ) -> Result<FrameStep, WalkError> {
-        let (node_id, need_comma, entry_pos, has_deferred) = match self.frames.last_mut() {
-            Some(DecodeFrame::Pydantic {
-                node,
-                need_comma,
-                entry_pos,
-                deferred_err,
-                ..
-            }) => (*node, *need_comma, *entry_pos, deferred_err.is_some()),
-            _ => unreachable!("expected Pydantic frame"),
+        let Some(DecodeFrame::Pydantic {
+            node,
+            need_comma,
+            entry_pos,
+            deferred_err,
+            ..
+        }) = self.frames.last_mut()
+        else {
+            unreachable!("expected Pydantic frame");
         };
+        let (node_id, need_comma, entry_pos, has_deferred) =
+            (*node, *need_comma, *entry_pos, deferred_err.is_some());
 
         let is_end = if need_comma {
             if scanner.consume_byte(b',') {
@@ -2519,7 +2525,7 @@ fn decode_datetime(
         // sub-microsecond nanoseconds (Python truncates/refuses via fromisoformat).
         let year = chrono::Datelike::year(&dt);
         let subsec_nanos = chrono::Timelike::nanosecond(&dt);
-        if (1..=9999).contains(&year) && subsec_nanos % 1000 == 0 {
+        if (1..=9999).contains(&year) && subsec_nanos.is_multiple_of(1000) {
             return Ok(dt.into_pyobject(py)?.into_any().unbind());
         }
     }
