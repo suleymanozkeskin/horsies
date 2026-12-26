@@ -611,7 +611,7 @@ test("surface_codes_serialization_and_paused_timer_causes", async () => {
       const serialized = await helpers.waitForEnd(app, sent.run, { bound: STEP_BOUND });
 
       // guarantee: X4
-      assert.equal(reasonOf(serialized), "NOT_COMPLETED BUILT_IN_FAILURE WORKER_SERIALIZATION_ERROR", `cause of the damaged stored options: ${JSON.stringify(serialized)}`);
+      assert.equal(reasonOf(serialized), "NOT_COMPLETED BUILT_IN_FAILURE TASK_RUN_RECORD_UNREADABLE", `cause of the damaged stored options: ${JSON.stringify(serialized)}`);
 
       await setQueue(app, sc.PAUSED_QUEUE, "PAUSED", "hold the wake-up");
       const sleeper = await started(() => app.start(prog.pausedSleep, { label: "window" }));

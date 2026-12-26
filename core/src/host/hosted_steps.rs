@@ -421,7 +421,7 @@ mod end_of_a_task_body_tests {
             else {
                 panic!("the step ends with a built-in code: {failed:?}")
             };
-            assert_eq!(error_code.as_str(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error_code.as_str(), "RESULT_TOO_LARGE");
             assert_eq!(
                 error_message,
                 Some(format!(
