@@ -1128,6 +1128,70 @@ fn end_batch_write_error_retryability_follows_its_cause() {
     .is_retryable());
 }
 
+/// The refusal of an end batch with the SQLSTATE `code`.
+fn refused_with(code: &str, transience: Transience) -> EndBatchWriteError {
+    EndBatchWriteError::Refused {
+        transience,
+        detail: "refused".to_owned(),
+        sqlstate: Some(code.to_owned()),
+        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
+            code,
+            "refused".to_owned(),
+        )),
+    }
+}
+
+#[test]
+fn the_same_send_of_a_batch_can_work_after_a_wait_in_the_server_or_a_conflict() {
+    for (error, can_work) in [
+        (EndBatchWriteError::CancelledAtDeadline, true),
+        (refused_with("55P03", Transience::Transient), true),
+        (refused_with("40P01", Transience::Transient), true),
+        (refused_with("40001", Transience::Transient), true),
+        (refused_with("40003", Transience::Transient), false),
+        (refused_with("23505", Transience::Permanent), false),
+        (
+            EndBatchWriteError::NotSent {
+                transience: Transience::Transient,
+                detail: "pool timeout".to_owned(),
+                cause: FailureCause::Connection,
+            },
+            false,
+        ),
+        (
+            EndBatchWriteError::OutcomeUnknown {
+                detail: "lost reply".to_owned(),
+                cause: FailureCause::Connection,
+            },
+            false,
+        ),
+        (
+            EndBatchWriteError::RowUnstorable {
+                fault: RowFault::ContentRefused,
+                detail: "refused".to_owned(),
+            },
+            false,
+        ),
+        (
+            EndBatchWriteError::Validation("duplicate id".to_owned()),
+            false,
+        ),
+        (
+            EndBatchWriteError::ContractBroken {
+                subject: "task".to_owned(),
+                cause: "wrong count".to_owned(),
+            },
+            false,
+        ),
+    ] {
+        assert_eq!(
+            error.database_answered_and_same_send_can_work(),
+            can_work,
+            "{error:?}"
+        );
+    }
+}
+
 enum BadWriterMode {
     TooFew,
     TooMany,

@@ -43,16 +43,18 @@
 //!   worker to stop by the liveness rule ([`HeldEndWrite::ReachedSelfStop`]):
 //!   it is never dropped silently, and the reaper recovers its row after the
 //!   stop.
-//! - A send that waited in the database until it was cancelled, or that gave up
-//!   its wait for a lock, is an answer: the time of `T_self` starts again
-//!   ([`HeldEnd::send_waited`]). A transaction that holds the workflow run of a
-//!   step, or a DDL statement on the table of the ends, stops no worker: the
-//!   end is written once the lock is gone.
+//! - A send that waited in the database until it was cancelled, that gave up
+//!   its wait for a lock, or that PostgreSQL ended to break a deadlock or for a
+//!   serialization failure, is an answer: the time of `T_self` starts again
+//!   ([`HeldEnd::count_self_stop_again`]). A transaction that holds the workflow
+//!   run of a step, or a DDL statement on the table of the ends, stops no
+//!   worker: the end is written once the lock is gone.
 //! - An end that waited in the queue of the batcher up to its self-stop instant
 //!   had no send, so it cannot say that the database is silent. The time of
-//!   `T_self` counts from the last batch of the worker that the database wrote or
-//!   held back ([`LastAnswer`]): while other ends get such answers, the end goes
-//!   to the queue again.
+//!   `T_self` counts from the last batch of the worker that the database wrote,
+//!   held back, or ended for a deadlock or a serialization failure
+//!   ([`LastAnswer`]): while other ends get such answers, the end goes to the
+//!   queue again.
 //! - An end whose workflow run or limit key another transaction holds comes back
 //!   after a short wait ([`SubmitOutcome::LockHeld`]), and the other ends of its
 //!   batch are written. It is such an answer too, and it is sent again by the
@@ -225,13 +227,17 @@ impl ResendCause {
         }
     }
 
-    /// Whether the last send waited in the database until it was cancelled, or
-    /// for a lock that is still held. A full queue sent nothing. Pure.
-    fn send_waited(&self) -> bool {
+    /// What the last send says of the database. A send that found a lock held had
+    /// an answer: the database wrote its batch without the end. A full queue sent
+    /// nothing. Pure.
+    fn database_seen(&self) -> DatabaseSeen {
         match self {
-            Self::Failed(error) => error.send_waited(),
-            Self::LockHeld => true,
-            Self::QueueFull => false,
+            Self::Failed(error) => DatabaseSeen::of(
+                error.database_answered_and_same_send_can_work(),
+                error.send_waited(),
+            ),
+            Self::LockHeld => DatabaseSeen::Works(HeldBackBy::Wait),
+            Self::QueueFull => DatabaseSeen::NoSuchAnswer,
         }
     }
 
@@ -254,6 +260,60 @@ impl std::fmt::Display for ResendCause {
             }
             Self::QueueFull => formatter.write_str("the end batch queue is full"),
         }
+    }
+}
+
+/// What a failed send says of the database, for the self-stop time of its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatabaseSeen {
+    /// The database answered, and the same send can work.
+    Works(HeldBackBy),
+    /// The send had no answer of this kind: the self-stop time runs on.
+    NoSuchAnswer,
+}
+
+/// What held a send back in a database that works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldBackBy {
+    /// The send waited until its deadline, gave up its wait for a lock, or came
+    /// back because another transaction holds a lock that the end needs.
+    Wait,
+    /// The database ended the send for a deadlock or a serialization failure.
+    Conflict,
+}
+
+impl DatabaseSeen {
+    /// What a failed send says, given whether the database answered it and the
+    /// same send can work, and whether it waited in the server. Pure.
+    const fn of(answered_and_can_work: bool, waited: bool) -> Self {
+        match (answered_and_can_work, waited) {
+            (true, true) => Self::Works(HeldBackBy::Wait),
+            (true, false) => Self::Works(HeldBackBy::Conflict),
+            (false, _) => Self::NoSuchAnswer,
+        }
+    }
+
+    /// Starts the self-stop time of `held` again when the database works.
+    fn note_for(self, held: &HeldEnd) {
+        match self {
+            Self::Works(by) => note_held_back(held, by),
+            Self::NoSuchAnswer => {}
+        }
+    }
+}
+
+impl std::fmt::Display for HeldBackBy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Wait => {
+                "its last send waited in the database: another transaction holds its workflow \
+                 run, or a DDL statement holds the table of the ends"
+            }
+            Self::Conflict => {
+                "the database ended its last send for a conflict with another transaction, a \
+                 deadlock or a serialization failure"
+            }
+        })
     }
 }
 
@@ -485,9 +545,7 @@ impl HeldSends<'_> {
         self.so_far.left = left_after(self.so_far.left, this_send);
         self.so_far.sends = self.so_far.sends.saturating_add(cause.sends_taken());
         self.so_far.may_clear = self.so_far.may_clear.saturating_add(1);
-        if cause.send_waited() {
-            note_send_waited(self.held);
-        }
+        cause.database_seen().note_for(self.held);
         match self.place.take(self.held, cause) {
             Ok(()) => {}
             Err(at_bound) => {
@@ -579,20 +637,20 @@ fn note_replaced(held: &HeldEnd, replacement: &EndTaskRunItem, detail: &str) {
     );
 }
 
-/// The last send of `held` waited in the database until it was cancelled: its
-/// self-stop time starts again ([`HeldEnd::send_waited`]). Each time that the
-/// hold passed one more `T_self`, one warning names what can hold it back.
-fn note_send_waited(held: &HeldEnd) {
-    match held.send_waited(Instant::now()) {
+/// The database works, and `by` held the last send of `held` back: its self-stop
+/// time starts again ([`HeldEnd::count_self_stop_again`]). Each time that the
+/// hold passed one more `T_self`, one warning names `by`.
+fn note_held_back(held: &HeldEnd, by: HeldBackBy) {
+    match held.count_self_stop_again(Instant::now()) {
         LongHold::NoneMore => {}
         LongHold::PassedOneMore { held_for } => {
             let subject = held.subject();
             tracing::warn!(
                 subject = %subject,
                 held_seconds = held_for.as_secs(),
-                "the end of {subject} waits in the database for {}s: another transaction holds \
-                 its workflow run, or a DDL statement holds the table of the ends; the worker \
-                 keeps the end and writes it once the lock is gone",
+                cause = %by,
+                "the end of {subject} is not written for {}s: {by}; the worker keeps the end and \
+                 sends it again until it is written",
                 held_for.as_secs(),
             );
         }
@@ -612,8 +670,8 @@ fn note_queue_wait(held: &HeldEnd, answered_at: Instant) {
                 subject = %subject,
                 held_seconds = held_for.as_secs(),
                 "the end of {subject} waits for {}s behind the writes of other ends, which the \
-                 database answers slowly or holds back for a lock; the worker keeps the end and \
-                 writes it after them",
+                 database answers slowly, holds back for a lock, or ends for a conflict with \
+                 another transaction; the worker keeps the end and writes it after them",
                 held_for.as_secs(),
             );
         }
@@ -734,9 +792,7 @@ where
         match send().await {
             Ok(answer) => return HeldStatementWrite::Written(answer),
             Err(error) if error.is_retryable() => {
-                if error.waited_in_the_server() {
-                    note_send_waited(&held);
-                }
+                database_seen_by(&error).note_for(&held);
                 match place.take(&held, &error) {
                     Ok(()) => note_failed_send(&held, sends, sends, &error),
                     Err(at_bound) => {
@@ -759,6 +815,18 @@ where
             }
         };
     }
+}
+
+/// What the failure `error` of a held statement says of the database. Only the
+/// failure of a statement can be such an answer. Pure.
+fn database_seen_by(error: &BrokerError) -> DatabaseSeen {
+    let BrokerError::Statement(failure) = error else {
+        return DatabaseSeen::NoSuchAnswer;
+    };
+    DatabaseSeen::of(
+        failure.database_answered_and_same_send_can_work(),
+        failure.waited_in_the_server(),
+    )
 }
 
 /// What one answer of the batcher means for the resend rule; `batching` is

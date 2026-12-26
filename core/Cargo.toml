@@ -35,6 +35,10 @@ name = "public_surface"
 path = "tests/public_surface.rs"
 
 [[test]]
+name = "permit_return_order"
+path = "tests/permit_return_order.rs"
+
+[[test]]
 name = "user_value_text"
 path = "tests/user_value_text.rs"
 

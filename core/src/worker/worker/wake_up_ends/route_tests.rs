@@ -85,7 +85,7 @@ async fn fixture() -> GraphTestHarness {
 }
 
 /// The worker of `h`, which serves every version on every wake-up route.
-fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
+pub(super) fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
     coordinator_holding_in(h, test_held_ends())
 }
 
@@ -215,7 +215,7 @@ async fn blame_the_death_of_its_child(worker: &WorkerCoordinator, wake_up: Prepa
     );
 }
 
-async fn stop(worker: WorkerCoordinator, h: GraphTestHarness) {
+pub(super) async fn stop(worker: WorkerCoordinator, h: GraphTestHarness) {
     assert_eq!(
         worker.shutdown().await.batcher,
         CloseReport::FlushersDrained

@@ -2509,3 +2509,146 @@ replace = "                Err(BrokerError::Statement(failure)) if false && is_u
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_events_leaf_is_gone_answers_that_the_run_is_gone --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-claim-whose-give-back-failed-is-kept-for-its-next-try"
+file = "core/src/worker/worker.rs"
+find = '''                self.kept_claims
+                    .keep_until(claim, StdInstant::now() + delay);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_run_wakes_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-stop-of-a-worker-releases-a-kept-wake-up-claim"
+file = "core/src/worker/from_manifest/serve.rs"
+find = "    if !(reconcile_needed || coordinator.keeps_a_wake_up_claim()) {"
+replace = "    if !reconcile_needed {"
+command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::the_stop_of_a_worker_releases_a_claim_whose_give_back_failed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "each-claim-step-gives-the-kept-wake-up-claims-back"
+file = "core/src/worker/from_manifest/serve.rs"
+find = '''    serving
+        .coordinator
+        .give_back_kept_wake_up_claims(stop)
+        .await;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::from_manifest::kept_claim_tests::a_served_worker_gives_a_kept_claim_back_while_no_seat_is_free --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-sends-of-an-end-ask-whether-the-same-send-can-work"
+file = "core/src/worker/end_write_span.rs"
+find = " error.database_answered_and_same_send_can_work(),"
+replace = " error.send_waited(),"
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::what_a_failed_send_says_of_the_database_follows_its_error --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-sends-of-a-held-statement-ask-if-the-same-send-can-work"
+file = "core/src/worker/end_write_span.rs"
+find = " failure.database_answered_and_same_send_can_work(),"
+replace = " failure.waited_in_the_server(),"
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-an-end-batch-starts-the-self-stop-time-again"
+file = "core/src/worker/finalize_batch.rs"
+find = "Some(SqlState::T_R_DEADLOCK_DETECTED.code())"
+replace = "Some(SqlState::LOCK_NOT_AVAILABLE.code())"
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::the_same_send_of_a_batch_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-an-end-batch-is-an-answer-for-the-ends-behind-it"
+file = "core/src/worker/finalize_batch.rs"
+find = "            if error.database_answered_and_same_send_can_work() {"
+replace = "            if error.send_waited() {"
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-a-held-statement-starts-the-self-stop-time-again"
+file = "core/src/db/failure.rs"
+find = "|| *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED"
+replace = "|| *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE"
+command = 'cargo test -p horsies-core --lib -- db::failure::tests::the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-task-run-returns-its-permits-as-its-last-lock"
+file = "core/baseline/0004_task_functions.sql"
+find = '''        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+replace = '''        IF v_has_permits THEN
+            PERFORM horsies_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+            v_has_permits := false;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-wake-up-claim-expiry-pass-returns-its-permits-in-one-call"
+file = "core/baseline/0005_workflow_functions.sql"
+find = '''        v_held_routes := array_append(v_held_routes, v_entry.route_id);
+        v_held_queue_stripes := array_append(v_held_queue_stripes, v_entry.queue_stripe);
+        v_held_cluster_stripes := array_append(v_held_cluster_stripes, v_entry.cluster_stripe);
+'''
+replace = '''        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::kept_claim_tests::the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending_order --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-isolated-route-release-returns-its-permit-as-its-last-lock"
+file = "core/baseline/0004_task_functions.sql"
+find = '''        INSERT INTO horsies_route_priorities (route_id, priority)
+        VALUES (v_route_id, v_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
+    RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+'''
+replace = '''        PERFORM horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+        INSERT INTO horsies_route_priorities (route_id, priority)
+        VALUES (v_route_id, v_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
+    RETURN 'RELEASED';
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::permit_return_tests::the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_the_route_priority --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-two-parts-of-the-lease-expiry-pass-are-two-transactions"
+file = "core/src/broker/expiry_and_orphans.rs"
+find = '''    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
+'''
+replace = '''    "SELECT horsies.horsies_lease_expiry_pass($1) \
+         + horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::permit_return_tests::the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_those_of_wake_ups --exact'
+expect = "fail"
+timeout_minutes = 45
