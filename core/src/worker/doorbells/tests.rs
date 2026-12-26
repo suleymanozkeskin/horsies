@@ -212,3 +212,75 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
 
     database.drop().await;
 }
+
+/// WK-08 exact-count test: `RungTurns` tracks all three execution modes in
+/// `u8` bitmasks with 0 heap allocations.
+#[test]
+fn wk08_rung_turns_uses_zero_heap_allocs_for_all_modes() {
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    assert!(std::mem::size_of::<RungTurns>() <= 4);
+    let before = alloc_count_of_this_thread();
+    for _ in 0..1_000 {
+        let mut rung = RungTurns::default();
+        for mode in ExecutionMode::ALL {
+            assert!(!rung.attempt_rang(mode));
+            assert!(!rung.wake_up_rang(mode));
+            rung.note_attempt_of(mode);
+            rung.note_wake_up_of(mode);
+            assert!(rung.attempt_rang(mode));
+            assert!(rung.wake_up_rang(mode));
+        }
+        assert!(!rung.asks_every_turn());
+        rung.note_every_turn();
+        assert!(rung.asks_every_turn());
+    }
+    let allocs = alloc_count_of_this_thread() - before;
+    assert_eq!(
+        allocs, 0,
+        "1,000 RungTurns cycles across all execution modes must make 0 heap allocations, got {allocs}"
+    );
+}
+
+/// WK-08 exact-count test: `ClaimWakes::next` polls subscriptions directly
+/// without allocating a `Vec` or `Box::pin` per channel on each wake.
+#[tokio::test(flavor = "current_thread")]
+async fn wk08_claim_wakes_next_allocates_zero_heap_blocks_across_many_wakes() {
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    let database = TestDatabase::create_empty().await;
+    let listener = listener_on(&database);
+    let routes: BTreeMap<i32, RingDemand> = (1..=16)
+        .map(|route_id| (route_id, RingDemand::AttemptOf(ExecutionMode::Isolated)))
+        .collect();
+    let wakes = ClaimWakes::subscribe(&listener, &routes, &[])
+        .await
+        .expect("subscribe 16 routes");
+    let marker = listener
+        .subscribe_wake(fixed_channel(MARKER_CHANNEL), PayloadFilter::AnyPayload)
+        .await
+        .expect("subscribe marker");
+
+    // Pre-notify all 16 routes so each of 16 `wakes.next()` calls resolves
+    // across the 17 subscriptions (16 routes + queue pause notice).
+    let channels: Vec<String> = (1..=16).map(|id| format!("horsies_route_{id}")).collect();
+    let channel_refs: Vec<&str> = channels.iter().map(String::as_str).collect();
+    notify_then_mark(&database, &channel_refs, &marker).await;
+
+    let before = alloc_count_of_this_thread();
+    for _ in 0..16 {
+        let wake = wakes.next().await;
+        assert_eq!(
+            wake,
+            ClaimWake::Rang(RingDemand::AttemptOf(ExecutionMode::Isolated))
+        );
+    }
+    let allocs = alloc_count_of_this_thread() - before;
+    assert_eq!(
+        allocs, 0,
+        "16 ClaimWakes::next() calls across 17 subscriptions must make 0 heap allocations, got {allocs}"
+    );
+
+    drop((wakes, marker, listener));
+    database.drop().await;
+}

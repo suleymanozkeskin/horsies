@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::sync::{oneshot, Notify};
@@ -292,24 +293,30 @@ enum WakeState {
     Stopped,
 }
 
+struct WakeSlotState {
+    state: WakeState,
+    waker: Option<Waker>,
+}
+
 /// At most one pending signal; a gap replaces a pending notification.
 struct WakeSlot {
-    state: Mutex<WakeState>,
-    notify: Notify,
+    inner: Mutex<WakeSlotState>,
 }
 
 impl WakeSlot {
     fn new() -> WakeSlot {
         WakeSlot {
-            state: Mutex::new(WakeState::Empty),
-            notify: Notify::new(),
+            inner: Mutex::new(WakeSlotState {
+                state: WakeState::Empty,
+                waker: None,
+            }),
         }
     }
 
     fn push(&self, signal: WakeSignal) {
-        {
-            let mut state = lock(&self.state);
-            *state = match (*state, signal) {
+        let waker = {
+            let mut inner = lock(&self.inner);
+            inner.state = match (inner.state, signal) {
                 (WakeState::Stopped, _) => WakeState::Stopped,
                 (WakeState::Pending(WakeSignal::Gap), _) | (_, WakeSignal::Gap) => {
                     WakeState::Pending(WakeSignal::Gap)
@@ -319,40 +326,66 @@ impl WakeSlot {
                     WakeSignal::Notified,
                 ) => WakeState::Pending(WakeSignal::Notified),
             };
+            inner.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
-        self.notify.notify_one();
     }
 
     fn stop(&self) {
-        *lock(&self.state) = WakeState::Stopped;
-        self.notify.notify_one();
+        let waker = {
+            let mut inner = lock(&self.inner);
+            inner.state = WakeState::Stopped;
+            inner.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 
-    /// Waits for the next event. Each loop turn either returns or waits for
-    /// one wake of `notify`.
-    async fn recv(&self) -> WakeEvent {
-        loop {
-            let notified = self.notify.notified();
-            match self.take() {
-                PendingWake::Taken(event) => return event,
-                PendingWake::NothingPending => notified.await,
+    /// Polls for the next event without allocating a wait future.
+    fn poll_recv(&self, context: &mut Context<'_>) -> Poll<WakeEvent> {
+        let mut inner = lock(&self.inner);
+        match take_wake_state(&mut inner.state) {
+            PendingWake::Taken(event) => Poll::Ready(event),
+            PendingWake::NothingPending => {
+                register_waker(&mut inner.waker, context.waker());
+                Poll::Pending
             }
         }
     }
 
+    /// Waits for the next event.
+    async fn recv(&self) -> WakeEvent {
+        std::future::poll_fn(|context| self.poll_recv(context)).await
+    }
+
     /// Takes the pending event, with no wait. A stopped slot stays stopped.
     fn take(&self) -> PendingWake {
-        let mut state = lock(&self.state);
-        let current = *state;
-        if let WakeState::Pending(_) = current {
-            *state = WakeState::Empty;
-        }
-        match current {
-            WakeState::Pending(WakeSignal::Notified) => PendingWake::Taken(WakeEvent::Notified),
-            WakeState::Pending(WakeSignal::Gap) => PendingWake::Taken(WakeEvent::Gap),
-            WakeState::Stopped => PendingWake::Taken(WakeEvent::Stopped),
-            WakeState::Empty => PendingWake::NothingPending,
-        }
+        take_wake_state(&mut lock(&self.inner).state)
+    }
+}
+
+fn take_wake_state(state: &mut WakeState) -> PendingWake {
+    let current = *state;
+    if let WakeState::Pending(_) = current {
+        *state = WakeState::Empty;
+    }
+    match current {
+        WakeState::Pending(WakeSignal::Notified) => PendingWake::Taken(WakeEvent::Notified),
+        WakeState::Pending(WakeSignal::Gap) => PendingWake::Taken(WakeEvent::Gap),
+        WakeState::Stopped => PendingWake::Taken(WakeEvent::Stopped),
+        WakeState::Empty => PendingWake::NothingPending,
+    }
+}
+
+fn register_waker(slot: &mut Option<Waker>, waker: &Waker) {
+    if slot
+        .as_ref()
+        .is_none_or(|existing| !existing.will_wake(waker))
+    {
+        *slot = Some(waker.clone());
     }
 }
 
@@ -373,12 +406,12 @@ struct PayloadQueueState {
     overflowed: Mark,
     gap: Mark,
     lifecycle: QueueLifecycle,
+    waker: Option<Waker>,
 }
 
 /// A bounded payload queue that drops its oldest entry when full.
 struct PayloadQueue {
     state: Mutex<PayloadQueueState>,
-    notify: Notify,
     capacity: usize,
 }
 
@@ -390,14 +423,14 @@ impl PayloadQueue {
                 overflowed: Mark::Clear,
                 gap: Mark::Clear,
                 lifecycle: QueueLifecycle::Open,
+                waker: None,
             }),
-            notify: Notify::new(),
             capacity: capacity.get(),
         }
     }
 
     fn push_payload(&self, payload: &str) {
-        {
+        let waker = {
             let mut state = lock(&self.state);
             match state.lifecycle {
                 QueueLifecycle::Stopped => return,
@@ -408,31 +441,51 @@ impl PayloadQueue {
                 state.overflowed = Mark::Pending;
             }
             state.entries.push_back(payload.to_owned());
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
-        self.notify.notify_one();
     }
 
     fn push_gap(&self) {
-        lock(&self.state).gap = Mark::Pending;
-        self.notify.notify_one();
+        let waker = {
+            let mut state = lock(&self.state);
+            state.gap = Mark::Pending;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 
     fn stop(&self) {
-        lock(&self.state).lifecycle = QueueLifecycle::Stopped;
-        self.notify.notify_one();
+        let waker = {
+            let mut state = lock(&self.state);
+            state.lifecycle = QueueLifecycle::Stopped;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Polls for the next event without allocating a wait future.
+    fn poll_recv(&self, context: &mut Context<'_>) -> Poll<PayloadEvent> {
+        let mut state = lock(&self.state);
+        match take_event(&mut state) {
+            Some(event) => Poll::Ready(event),
+            None => {
+                register_waker(&mut state.waker, context.waker());
+                Poll::Pending
+            }
+        }
     }
 
     /// Waits for the next event: an overflow first, then a gap, then the
     /// oldest payload, then `Stopped` once the queue is empty and stopped.
     async fn recv(&self) -> PayloadEvent {
-        loop {
-            let notified = self.notify.notified();
-            let event = take_event(&mut lock(&self.state));
-            match event {
-                Some(event) => return event,
-                None => notified.await,
-            }
-        }
+        std::future::poll_fn(|context| self.poll_recv(context)).await
     }
 }
 
@@ -924,6 +977,11 @@ pub struct WakeSubscription {
 }
 
 impl WakeSubscription {
+    /// Polls for the next event without allocating a wait future.
+    pub(crate) fn poll_recv(&self, context: &mut Context<'_>) -> Poll<WakeEvent> {
+        self.slot.poll_recv(context)
+    }
+
     /// Waits for the next event.
     pub async fn recv(&self) -> WakeEvent {
         self.slot.recv().await
@@ -944,6 +1002,11 @@ pub struct PayloadSubscription {
 }
 
 impl PayloadSubscription {
+    /// Polls for the next event without allocating a wait future.
+    pub(crate) fn poll_recv(&self, context: &mut Context<'_>) -> Poll<PayloadEvent> {
+        self.queue.poll_recv(context)
+    }
+
     /// Waits for the next event.
     pub async fn recv(&self) -> PayloadEvent {
         self.queue.recv().await
