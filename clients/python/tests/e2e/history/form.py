@@ -10,7 +10,7 @@ import json
 from dataclasses import asdict, dataclass, fields
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, TypeGuard
 
 # SAFETY: a raw value from a scenario capture, ledger row, or recorded client answer; each reader checks its shape before use.
 type RawValue = object
@@ -455,13 +455,24 @@ def record_json(record: Record) -> RawRecord:
     }
 
 
+def is_raw_record(value: RawValue) -> TypeGuard[RawRecord]:
+    """Whether the JSON value is an object. The keys of a JSON object are text."""
+    return isinstance(value, dict)
+
+
+def is_raw_list(value: RawValue) -> TypeGuard[list[RawValue]]:
+    """Whether the JSON value is an array."""
+    return isinstance(value, list)
+
+
 def _build_detail(raw: RawValue) -> Detail:
-    assert isinstance(raw, dict), raw
+    assert is_raw_record(raw), raw
     name = raw.get('type')
     if not isinstance(name, str) or name not in DETAIL_TYPES:
         raise ValueError(f'unknown detail type: {name!r}')
     cls = DETAIL_TYPES[name]
-    values = {key: value for key, value in raw.items() if key != 'type'}
+    # SAFETY: the names are checked against the fields of `cls` below; the values of a history file have no static type.
+    values: dict[str, Any] = {key: value for key, value in raw.items() if key != 'type'}
     expected = {field.name for field in fields(cls)}
     if set(values) != expected:
         raise ValueError(f'{name}: fields {sorted(values)} do not match {sorted(expected)}')
@@ -470,7 +481,7 @@ def _build_detail(raw: RawValue) -> Detail:
 
 def record_from_json(raw: RawValue) -> Record:
     """Read one record from its JSON object; raises ValueError on an unknown shape."""
-    if not isinstance(raw, dict):
+    if not is_raw_record(raw):
         raise ValueError('record is not an object')
     kind = raw.get('kind')
     scenario = raw.get('scenario')

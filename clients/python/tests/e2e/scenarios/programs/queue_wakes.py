@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Final
 
 import horsies
-from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
