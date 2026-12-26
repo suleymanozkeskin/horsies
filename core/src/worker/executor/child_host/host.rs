@@ -184,6 +184,56 @@ pub struct NamedChildStartHook {
     pub start: Box<dyn FnOnce(ChildStartFacts) -> ChildStartFuture + Send + Sync>,
 }
 
+/// The future of [`SeatPreparation::Prepare`].
+pub type SeatPreparationFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What the host language makes for the seats of a task child before the child
+/// reports ready. A host whose seat has a start of its own (a thread that loads
+/// the program of the user) makes the seats here: a run that waits for that
+/// start loses the time from its timeout.
+///
+/// It runs once, after the start hooks, for at most [`SEAT_PREPARATION_BOUND`].
+/// It has no failure: a seat that is not made is made by the first run that
+/// needs it, with the end that such a start has there.
+pub enum SeatPreparation {
+    /// A seat of this host needs no start.
+    NothingToPrepare,
+    Prepare(Box<dyn FnOnce(ChildStartFacts) -> SeatPreparationFuture + Send + Sync>),
+}
+
+/// The longest wait of a child for its [`SeatPreparation`]. Engine tuning: a
+/// longer wait only delays the ready frame, and a child that waited this long
+/// serves with the seats that it has. It is below the time that the worker
+/// gives a child to report ready (`CHILD_READY_TIMEOUT`).
+const SEAT_PREPARATION_BOUND: Duration = Duration::from_secs(30);
+
+/// Runs `preparation` on `runtime` with `facts`, for at most `bound`. A
+/// preparation that panics or passes the bound is logged, and the child goes on.
+fn prepare_seats(
+    runtime: &tokio::runtime::Runtime,
+    preparation: SeatPreparation,
+    facts: ChildStartFacts,
+    bound: Duration,
+) {
+    let prepare = match preparation {
+        SeatPreparation::NothingToPrepare => return,
+        SeatPreparation::Prepare(prepare) => prepare,
+    };
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let _preparation = runtime.spawn(async move {
+        prepare(facts).await;
+        // The receiver is gone only after the bound passed.
+        let _sent = sender.send(());
+    });
+    if let Err(cause) = receiver.recv_timeout(bound) {
+        tracing::warn!(
+            pid = std::process::id(),
+            "the seats of the child were not all made before it reports ready ({cause}); a first \
+             run on a missing seat waits for its start",
+        );
+    }
+}
+
 /// The kind of the child that a start hook runs in, read from its init
 /// frame before the first hook: a host that starts its own seats in a hook
 /// (for example one isolate per seat of a shared thread child) reads the
@@ -1191,6 +1241,12 @@ fn boot_and_serve_tasks(
         }
         Err(TaskStartHookError::Failed(failed)) => return start_hook_failed(socket, &failed),
     }
+    prepare_seats(
+        runtime,
+        app.code.take_seat_preparation(),
+        task_start_facts(kind),
+        SEAT_PREPARATION_BOUND,
+    );
     let held_runs = HeldRuns::default();
     let (writer, relay, serving, mut frames) = match start_threads(
         socket,
@@ -1425,6 +1481,34 @@ mod tests {
             start_hook_failed(&gone, &failed),
             ChildHostExit::ChildHookFailed
         );
+    }
+
+    /// The seats are made before the child goes on, with the facts of the child.
+    /// A preparation that panics or passes its bound does not end the child.
+    #[test]
+    fn a_child_waits_for_its_seats_and_goes_on_without_them_after_the_bound() {
+        let runtime = small_runtime();
+        let long = Duration::from_secs(30);
+        let (made, seen) = std::sync::mpsc::channel();
+        let prepares = SeatPreparation::Prepare(Box::new(move |facts| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                made.send(facts).expect("the test reads the facts");
+            })
+        }));
+        prepare_seats(&runtime, prepares, ChildStartFacts::Isolated, long);
+        assert_eq!(seen.try_recv(), Ok(ChildStartFacts::Isolated));
+
+        let began = std::time::Instant::now();
+        let panics = SeatPreparation::Prepare(Box::new(|_facts| {
+            Box::pin(async { panic!("no seat can be made") })
+        }));
+        prepare_seats(&runtime, panics, ChildStartFacts::Isolated, long);
+        let never = SeatPreparation::Prepare(Box::new(|_facts| Box::pin(std::future::pending())));
+        let short = Duration::from_millis(50);
+        prepare_seats(&runtime, never, ChildStartFacts::Isolated, short);
+        assert!(began.elapsed() < long, "neither holds the child");
+        runtime.shutdown_background();
     }
 
     /// An isolated task child for the tests of the start hook limit.

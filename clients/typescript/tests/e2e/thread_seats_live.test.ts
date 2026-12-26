@@ -30,8 +30,9 @@ const HOLD_INPUT = "h.object({ seconds: h.float(), path: h.string() })";
 const HOLD_OUTPUT = "h.object({ pid: h.int(), thread: h.int() })";
 const TASK_TIMEOUT = Duration.seconds(2);
 
-/** The worker script of a mixed child profile: isolated, shared async and shared thread seats. */
-function workerScript(): string {
+/** The worker script of a mixed child profile: isolated, shared async and shared thread seats. `seatLoadMs`: how long a seat
+ * thread holds at the load of the script. */
+function workerScript(seatLoadMs: number): string {
   const profile = [
     "{",
     `  name: "thread-seats-worker",`,
@@ -46,12 +47,13 @@ function workerScript(): string {
 
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { threadId } from "node:worker_threads";`,
+    `import { isMainThread, threadId } from "node:worker_threads";`,
     `import { Definitions, Duration, Horsies, Queue, Retention, Retry, TaskRunId, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     ``,
     `const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, Math.floor(seconds * 1000)));`,
     `const append = (file, text) => appendFileSync(file, text + "\\n");`,
     `const waitCell = new Int32Array(new SharedArrayBuffer(4));`,
+    `if (!isMainThread) { Atomics.wait(waitCell, 0, 0, ${String(seatLoadMs)}); }`,
     `const options = { execution: "SHARED_THREAD", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) };`,
     `const holdInput = ${HOLD_INPUT};`,
     `const holdOutput = ${HOLD_OUTPUT};`,
@@ -185,6 +187,7 @@ async function withThreadWorker(
   label: string,
   runtimePath: string,
   body: (client: Horsies, directory: string) => Promise<void>,
+  seatLoadMs = 0,
 ): Promise<void> {
   const directory = mkdtempSync(path.join(tmpdir(), "horsies-thread-seats-"));
 
@@ -192,7 +195,7 @@ async function withThreadWorker(
     await withTempDatabase(label, async (databaseUrl) => {
       const scriptPath = path.join(directory, "worker_script.ts");
 
-      writeFileSync(scriptPath, workerScript(), "utf8");
+      writeFileSync(scriptPath, workerScript(seatLoadMs), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
       const created = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
@@ -258,6 +261,19 @@ describe("thread seats of a shared child, on a live worker", () => {
       assert.equal(neighbourValue.pid, culpritPid, "the two thread tasks ran in different children");
       assert.notEqual(neighbourValue.thread, 0);
     });
+  }, TIMEOUT_MS);
+
+  test("the load of a seat thread takes no time from the timeout of its first run", async () => {
+    // The load takes 3 s, and the timeout of the task is 2 s. Two runs at once take both seats of the child.
+    await withThreadWorker("thread_slow_load", WORKER_RUNTIME, async (client, directory) => {
+      const ends = await Promise.all(
+        ["first", "second"].map((name) => sendAndWait(client, THREAD_HOLD, { seconds: 0.1, path: path.join(directory, name) })),
+      );
+
+      for (const end of ends) {
+        assert.equal(end["kind"], "COMPLETED", JSON.stringify(end));
+      }
+    }, 3_000);
   }, TIMEOUT_MS);
 
   test("a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child", async () => {

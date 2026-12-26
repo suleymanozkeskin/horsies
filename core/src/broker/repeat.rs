@@ -595,6 +595,12 @@ impl QuarantineIdText {
         let bytes = decode_text_form(TextFormKind::QuarantineId, text)?;
         let mut r = BinaryReader::new(&bytes, TextFormKind::QuarantineId);
         let event_seq = r.read_i64()?;
+        if event_seq < 1 {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::QuarantineId,
+                reason: "the event number is below 1",
+            });
+        }
         let has_run = r.read_u8()?;
         let workflow_run_id = match has_run {
             0 => None,
@@ -2283,6 +2289,7 @@ pub(crate) fn end_of_send(ended: &SendTaskError) -> EndOfRepeat {
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
         | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }
@@ -3366,6 +3373,8 @@ pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
         | StartWorkflowError::BatchTooLarge { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
@@ -4267,6 +4276,19 @@ mod tests {
             QuarantineIdText::parse(&qr2.to_text().unwrap()).unwrap(),
             qr2
         );
+        for event_seq in [0, -1, i64::MIN] {
+            let no_event = QuarantineIdText {
+                event_seq,
+                workflow_run_id: None,
+            };
+            assert!(
+                matches!(
+                    QuarantineIdText::parse(&no_event.to_text().unwrap()),
+                    Err(TextFormError::Malformed { .. })
+                ),
+                "the feed counts its events from 1, not from {event_seq}"
+            );
+        }
 
         // 4. WorkerId
         let wk = WorkerIdText(12345);

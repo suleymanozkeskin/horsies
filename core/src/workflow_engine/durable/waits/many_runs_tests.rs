@@ -283,7 +283,9 @@ async fn send_ask(h: &GraphTestHarness, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: Some(WAITER.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            WAITER.to_owned(),
+        ),
         signal_name: "ask".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
