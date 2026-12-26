@@ -2918,3 +2918,14 @@ replace = '        format!("(false AND {})", stop_accepted_expression(run_leaf))
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-record-read-with-the-look-is-in-the-list-of-held-texts"
+file = "core/src/db/leaf_statements.rs"
+find = '''
+    "durable_record_read_clock_and_stop",
+'''
+replace = ''
+command = 'cargo test -p horsies-core --test held_leaf_statements -- each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
