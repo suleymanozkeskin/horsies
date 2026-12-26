@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::db::{
-    parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, SessionLocks,
-    TypedStatement, DEFAULT_SOCKET_SETTINGS,
+    parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, PermitReturns,
+    SessionLocks, TypedStatement, DEFAULT_SOCKET_SETTINGS,
 };
 use crate::test_support::{test_deadline, TestDatabase};
 
@@ -217,7 +217,7 @@ async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
 #[tokio::test(start_paused = true)]
 async fn only_a_begin_that_must_set_the_bound_carries_it() {
     let deadline = WorkDeadline::caller_work(Duration::from_secs(30));
-    let begin = TransactionCommand::Begin(IsolationLevel::ReadCommitted);
+    let begin = TransactionCommand::Begin(IsolationLevel::ReadCommitted, PermitReturns::AtOnce);
     let alone = "BEGIN ISOLATION LEVEL READ COMMITTED";
     let with_the_bound = "BEGIN ISOLATION LEVEL READ COMMITTED; \
                           SET LOCAL idle_in_transaction_session_timeout = '40000ms'";
@@ -233,12 +233,29 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
         assert_eq!(begin.text(idle, deadline), text, "{idle:?}");
     }
     for command in [
-        TransactionCommand::Commit,
+        TransactionCommand::Commit(PermitReturns::AtOnce),
+        TransactionCommand::Commit(PermitReturns::OwedUntilCommit),
         TransactionCommand::Rollback(SessionLocks::Kept),
         TransactionCommand::Rollback(SessionLocks::Released),
     ] {
         assert_eq!(command.text(server(0), deadline), command.sql());
     }
+    // A begin that owes its permit returns carries the bound after its own setting.
+    let owing = TransactionCommand::Begin(
+        IsolationLevel::ReadCommitted,
+        PermitReturns::OwedUntilCommit,
+    );
+    assert_eq!(
+        owing.text(server(0), deadline),
+        format!(
+            "{}; SET LOCAL idle_in_transaction_session_timeout = '40000ms'",
+            owing.sql()
+        ),
+    );
+    assert_eq!(
+        owing.text(IdleBoundAtBegin::HeldBySession, deadline),
+        owing.sql()
+    );
 }
 
 /// On a pool for a transaction pooler, the `SET LOCAL` of the `BEGIN` takes no snapshot:

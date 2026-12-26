@@ -5,6 +5,11 @@
 //! pre-assigned run id) and the record that repairs a lost reply. Neither
 //! operation checks the guards of the client or the `SendsAndStarts` rule: the
 //! client does, before dispatch.
+//!
+//! One start is one call with one retention class: the first copy and every
+//! repeat write this class, and the lost call record names it. When the
+//! registry no longer gives a class that the process remembered, the start
+//! writes nothing and asks its call for a new build ([`ClassOfStart`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -18,13 +23,21 @@
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    repeat_workflow_start_batch_with_lineage, repeat_workflow_start_with_lineage,
+    repeat_workflow_start_batch_with_lineage, LeftOutOptions, RepeatOutcome,
 };
 use crate::client::Connected;
+use crate::operations::dispatch::new_build_asked_where_none_follows;
+use crate::operations::operation::Tried;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::made_ids::MadeIds;
+use crate::operations::sends::task_send::made_with::{
+    tried_of_repeat_in_call, AfterFirstStatement,
+};
 use crate::operations::sends::workflow_start::answered::Answered;
+use crate::operations::sends::workflow_start::class_of_version::{
+    first_copy_statement, repeated, ClassOfStart,
+};
 use crate::operations::sends::workflow_start::lost::{batch_record, repeat_answer, start_record};
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
@@ -62,6 +75,9 @@ fn start_lineage_of(origin: CallOrigin) -> StartLineage {
 #[derive(Debug, Clone)]
 pub struct StartWorkflow {
     prepared: PreparedWorkflowStart,
+    /// Where the retention class of `prepared` comes from. The lost call record
+    /// says the same ([`ClassOfStart::in_the_record`]).
+    class: ClassOfStart,
     record: LostCallRecord,
     ids: MadeIds,
 }
@@ -89,8 +105,8 @@ impl StartWorkflow {
         Self::of_prepared(prepared, form)
     }
 
-    /// The start of a prepared start of a workflow of the form `form`: the
-    /// repeat of a lost call decodes its text into one.
+    /// The start of a prepared start of a workflow of the form `form`, whose
+    /// retention class the caller gave or the call read from the registry.
     ///
     /// Errors: the invalid-call refusal for a start whose repair text is over
     /// its size bound.
@@ -98,12 +114,50 @@ impl StartWorkflow {
         prepared: PreparedWorkflowStart,
         form: WorkflowForm,
     ) -> Result<Self, Refusal> {
+        Self::with_class(prepared, form, ClassOfStart::GivenOrRead)
+    }
+
+    /// The start of [`StartWorkflow::of_prepared`] whose retention class the
+    /// pool remembered for its version. The lost call record of the start says
+    /// that no statement compared it.
+    ///
+    /// Errors: as [`StartWorkflow::of_prepared`].
+    pub(crate) fn of_remembered(
+        prepared: PreparedWorkflowStart,
+        form: WorkflowForm,
+    ) -> Result<Self, Refusal> {
+        Self::with_class(prepared, form, ClassOfStart::Remembered)
+    }
+
+    /// The start that the text of a lost call holds: the call `repeat` decodes
+    /// the text into one. `class` says whether the process that lost the call
+    /// remembered the retention class.
+    ///
+    /// Errors: as [`StartWorkflow::of_prepared`].
+    pub(crate) fn of_lost_call(
+        prepared: PreparedWorkflowStart,
+        form: WorkflowForm,
+        class: LeftOutOptions,
+    ) -> Result<Self, Refusal> {
+        Self::with_class(prepared, form, ClassOfStart::of_lost_call(class))
+    }
+
+    /// The start of `prepared`, whose retention class comes from `class`, and its
+    /// lost call record.
+    ///
+    /// Errors: as [`StartWorkflow::of_prepared`].
+    fn with_class(
+        prepared: PreparedWorkflowStart,
+        form: WorkflowForm,
+        class: ClassOfStart,
+    ) -> Result<Self, Refusal> {
         let target = run_target(&prepared);
-        let record = start_record(&prepared, form).map_err(|failure| {
+        let record = start_record(&prepared, form, class.in_the_record()).map_err(|failure| {
             refusal_at_prepare(CallName::Start, target, failure, Self::REFUSALS)
         })?;
         Ok(Self {
             prepared,
+            class,
             record,
             ids: MadeIds::now(),
         })
@@ -176,11 +230,33 @@ impl CoreOperation for StartWorkflow {
         LostReplyRepair::Repeat(self.record.clone())
     }
 
+    /// Starts the run as [`StartWorkflow::apply_or_build_again`] does, in a call
+    /// that cannot build the start again: a value that was made with a remembered
+    /// class and asks for a new build is a defect there.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
+        let tried = self.apply_or_build_again(on, mode);
+        Box::pin(async move {
+            match tried.await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
+    /// Starts the run on the main pool, or, for a repeat, finds the first copy by
+    /// the pre-assigned run id.
+    fn apply_or_build_again<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<Self::Answer>> {
         Box::pin(async move {
             match mode.copy {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => self.apply_repeat(on, mode.origin).await,
+                CallCopy::Repeat => {
+                    let outcome = self.repeat_outcome(on, mode.origin).await?;
+                    tried_of_repeat_in_call(outcome, |outcome| self.answer_of_repeat(outcome))
+                }
             }
         })
     }
@@ -195,9 +271,41 @@ impl StartWorkflow {
         }
     }
 
-    /// Starts the run. A start whose run id is only old, because the call
-    /// retried for long, goes on with no test of the clock.
+    /// Starts the run: in one statement when the statement serves this start,
+    /// else with the transaction, which also answers a start that the statement
+    /// did not write.
+    ///
+    /// A start with a remembered class writes it only after a compare with the
+    /// registry: by the statement, or, when the statement writes nothing, by a
+    /// read before the transaction. When the registry gives another class, the
+    /// start writes nothing: the pool forgets the class of the version, and the
+    /// answer is [`Tried::BuildAgain`] ([`first_copy_statement`]).
     async fn apply_first(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Tried<Answered<StartWorkflowAnswer>>, Failure> {
+        let site = self.site();
+        let lineage = start_lineage_of(origin);
+        match first_copy_statement(on, &site, &self.prepared, self.class, lineage).await? {
+            AfterFirstStatement::Written(answer) => {
+                Ok(Tried::Answered(Answered::first_copy(answer)))
+            }
+            AfterFirstStatement::NewBuild => Ok(Tried::BuildAgain),
+            AfterFirstStatement::Transaction => self
+                .start_by_transaction(on, origin)
+                .await
+                .map(Tried::Answered),
+        }
+    }
+
+    /// Starts the run in one transaction on the main pool. A start whose run id
+    /// is only old, because the call retried for long, goes on with no test of
+    /// the clock; the statement writes no such start.
+    ///
+    /// Errors: the failure of the start. After a lost reply the transaction may
+    /// have committed.
+    async fn start_by_transaction(
         &self,
         on: &Connected,
         origin: CallOrigin,
@@ -225,23 +333,47 @@ impl StartWorkflow {
             .map_err(|error| error.failure(&site))
     }
 
-    /// Finds the first copy by the pre-assigned run id, or starts the run now.
-    async fn apply_repeat(
+    /// Finds the first copy by the pre-assigned run id and the class of this
+    /// value, or starts the run now as a call from `origin`: the call `repeat`
+    /// takes this.
+    ///
+    /// The repeat never takes another class. It looks for the first copy first.
+    /// Only when it finds none and its class was remembered, it reads the
+    /// registry, and it writes only when the registry still gives the class
+    /// ([`repeated`]).
+    ///
+    /// Errors: the failure of the repeat (`RepeatRefusedFirstCallNotCommitted`,
+    /// `OutcomeUnknowable`, or the failure of the statements).
+    pub(crate) async fn apply_repeat(
         &self,
         on: &Connected,
         origin: CallOrigin,
     ) -> Result<Answered<StartWorkflowAnswer>, Failure> {
+        let outcome = self.repeat_outcome(on, origin).await?;
+        self.answer_of_repeat(outcome)
+    }
+
+    /// The outcome of the repeat of this start as a call from `origin`.
+    ///
+    /// Errors: the failure of the look, of the compare or of the write of the
+    /// repeat ([`repeated`]).
+    async fn repeat_outcome(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<RepeatOutcome<StartWorkflowAnswer>, Failure> {
         let site = self.site();
-        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-        let outcome = repeat_workflow_start_with_lineage(
-            pools.main(),
-            on.statement_log(),
-            NoticeDrain::Pump(&pools),
-            &self.prepared,
-            start_lineage_of(origin),
-        )
-        .await
-        .map_err(|error| error.failure(&site))?;
+        let lineage = start_lineage_of(origin);
+        repeated(on, &site, &self.prepared, self.class, lineage).await
+    }
+
+    /// The answer of a repeat of this start that ended with `outcome`. Pure.
+    ///
+    /// Errors: as [`repeat_answer`].
+    fn answer_of_repeat(
+        &self,
+        outcome: RepeatOutcome<StartWorkflowAnswer>,
+    ) -> Result<Answered<StartWorkflowAnswer>, Failure> {
         let (answer, committed) = repeat_answer(outcome, &self.record)?;
         Ok(Answered::repeated(answer, committed))
     }

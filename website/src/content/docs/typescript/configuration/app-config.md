@@ -104,6 +104,7 @@ horsies worker app.ts
 check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task build_report): none (at most one attempt)
 [DEFAULT] cancel_grace (task build_report): 5 s
+[DEFAULT] output_limit (task build_report): 1 GiB
 [WORKER] a lost worker is declared dead after 160 s (self_stop_after 120 s + beat_interval 5 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 185 s (+ beat_interval 5 s + kill of the children 5 s + 3 recovery turns of 5 s)
 ```
 

@@ -148,7 +148,10 @@ impl Cluster {
 }
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value: the
-/// wake-up crashes in a row that quarantine a run, and the wake-ups in a row whose statement the database refuses.
+/// count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event
+/// loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses
+/// for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker
+/// and a database failure that can clear do not count. A wake-up that ran well starts the count again.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
 /// `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that
 /// finds no free seat takes the seat at once.
@@ -555,6 +558,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
@@ -579,6 +583,7 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     SignalNameRepeated,
     SignalBufferLimitConflict,
+    SignalMatchKeyRuleConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -621,6 +626,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
@@ -803,10 +809,12 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         unimplemented!("API design crate")
     }

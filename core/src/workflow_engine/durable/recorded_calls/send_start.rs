@@ -494,7 +494,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let write = RecordedStepWrite {
@@ -525,7 +527,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = [Some(SendTaskLineage::SentByDurableRun(
@@ -597,7 +601,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         let _run = self.fence_with_run_locks(&mut tx, &[], deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
         let lineage = StartLineage::StartedByDurableRun {
@@ -870,7 +876,8 @@ fn send_refusal(
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_cause_end(
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }) => Err(deployment_cause_end(
             step_seq,
             StepCallKind::Send,
             deployment_code_of(step_seq, CallName::Send, deployment),
@@ -981,7 +988,8 @@ pub(super) fn start_refusal(
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
-        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => {
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }) => {
             Err(start_deployment_end(step_seq, call, deployment))
         }
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),

@@ -138,8 +138,10 @@ def _durable(
     return body
 
 
-def _signal(name: str, buffer_limit: int) -> type[horsies.AnySignal]:
-    @horsies.signal(name, buffer_limit=buffer_limit)
+def _signal(
+    name: str, buffer_limit: int, match_key: horsies.MatchKey = horsies.MatchKey.NOT_TAKEN
+) -> type[horsies.AnySignal]:
+    @horsies.signal(name, buffer_limit=buffer_limit, match_key=match_key)
     @dataclass(frozen=True)
     class Sig(horsies.Signal):
         note: str
@@ -184,8 +186,28 @@ def test_a_signal_with_two_buffer_limits_on_two_versions_is_two_entries_and_one_
     v2 = _durable('rcd_signals', version=2, signals=(_signal('rcd.s', 3),))
     definitions = horsies.Definitions(workflows=(v1, v2))
     (workflow,) = _compiled(definitions)['workflows']
-    assert workflow['signals'] == [{'name': 'rcd.s', 'buffer_limit': 2}, {'name': 'rcd.s', 'buffer_limit': 3}]
+    assert workflow['signals'] == [
+        {'name': 'rcd.s', 'buffer_limit': 2, 'match_key_rule': 'NOT_TAKEN'},
+        {'name': 'rcd.s', 'buffer_limit': 3, 'match_key_rule': 'NOT_TAKEN'},
+    ]
     assert _codes(horsies.check(definitions)) == [horsies.CheckProblemCode.SIGNAL_BUFFER_LIMIT_CONFLICT]
+
+
+def test_a_signal_with_two_match_key_rules_on_two_versions_is_one_conflict() -> None:
+    v1 = _durable('rcd_rules', version=1, signals=(_signal('rcd.s', 2),))
+    v2 = _durable('rcd_rules', version=2, signals=(_signal('rcd.s', 2, horsies.MatchKey.REQUIRED),))
+    ((code, subject, detail),) = _check_and_create(horsies.Definitions(workflows=(v1, v2)))[0]
+    assert (code, subject) == (horsies.CheckProblemCode.SIGNAL_MATCH_KEY_RULE_CONFLICT, 'workflow rcd_rules')
+    assert detail == 'signal `rcd.s` is declared with the match key rules [NOT_TAKEN, REQUIRED]'
+
+
+def test_a_signal_that_differs_in_the_limit_and_in_the_rule_is_two_conflicts() -> None:
+    v1 = _durable('rcd_both', version=1, signals=(_signal('rcd.s', 2),))
+    v2 = _durable('rcd_both', version=2, signals=(_signal('rcd.s', 3, horsies.MatchKey.REQUIRED),))
+    assert _codes(horsies.check(horsies.Definitions(workflows=(v1, v2)))) == [
+        horsies.CheckProblemCode.SIGNAL_BUFFER_LIMIT_CONFLICT,
+        horsies.CheckProblemCode.SIGNAL_MATCH_KEY_RULE_CONFLICT,
+    ]
 
 
 def test_one_signal_pair_on_two_versions_is_one_entry() -> None:
@@ -193,7 +215,7 @@ def test_one_signal_pair_on_two_versions_is_one_entry() -> None:
     v2 = _durable('rcd_same_signal', version=2, signals=(_signal('rcd.same', 2),))
     definitions = horsies.Definitions(workflows=(v1, v2))
     (workflow,) = _compiled(definitions)['workflows']
-    assert workflow['signals'] == [{'name': 'rcd.same', 'buffer_limit': 2}]
+    assert workflow['signals'] == [{'name': 'rcd.same', 'buffer_limit': 2, 'match_key_rule': 'NOT_TAKEN'}]
     assert isinstance(horsies.check(definitions), horsies.Ok)
 
 

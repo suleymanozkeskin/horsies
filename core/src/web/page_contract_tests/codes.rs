@@ -182,7 +182,8 @@ fn run_lists() -> Vec<CodeList> {
     ]
 }
 
-/// The wake-up ends that count against the crash limit of a run.
+/// The wake-up ends that the engine blames on the code of the run. They count
+/// against its crash limit.
 fn blamed_wake_up_ends() -> Vec<WakeUpEndCode> {
     WakeUpEndCode::ALL
         .into_iter()

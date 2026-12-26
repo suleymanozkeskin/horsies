@@ -225,6 +225,57 @@ async fn roll_back_with_a_session_lock(steps: &CorePool, at_the_rollback: Sessio
     assert!(matches!(ended, RollbackOutcome::RolledBack), "{ended:?}");
 }
 
+/// The mode and the list of the permit returns that a transaction owes.
+static READ_OWED_RETURNS: TypedStatement = TypedStatement::new(
+    "test_read_owed_returns",
+    "SELECT current_setting('horsies.permit_returns') AS mode, \
+            current_setting('horsies.permit_returns_owed') AS owed",
+    &[],
+);
+
+/// A call of the body can end a claim, and the step then owes a permit return: an entry of a list
+/// that is a setting of the transaction. The script after the body resets the settings and keeps
+/// that list, for the commit command.
+#[tokio::test]
+async fn the_script_after_the_body_keeps_the_permit_returns_that_the_step_owes() {
+    let fx = DurableFixture::new().await;
+    let steps = handle_for_test_url(fx.db.url())
+        .database_step_pool(NonZeroU32::MIN, false)
+        .expect("the settings of a test database are accepted");
+    let deadline = steps.caller_work_deadline();
+    let mut connection = steps
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the only connection of the steps");
+    let mut tx = connection
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let _owed = tx
+        .execute_unnamed(
+            "test_owe_a_return",
+            "SELECT set_config('horsies.permit_returns_owed', '1:2:3,', true)",
+            &[],
+            &[],
+            deadline,
+        )
+        .await
+        .expect("owe a return");
+    let script = engine_session_sql(tx.session_setup());
+    tx.run_script_text("test_script_after_the_body", &script, deadline)
+        .await
+        .expect("the script after the body");
+    let rows = tx
+        .query(&READ_OWED_RETURNS.bind().finish(), deadline)
+        .await
+        .expect("read the owed returns");
+    let row = rows.first().expect("one row");
+    let kept: (&str, &str) = (row.get("mode"), row.get("owed"));
+    assert_eq!(kept, ("owed", "1:2:3,"));
+    let ended = tx.rollback(deadline).await;
+    assert!(matches!(ended, RollbackOutcome::RolledBack), "{ended:?}");
+}
+
 /// The session comes back in the script that each step sends after its body: one script and one
 /// commit, and the same statements as a step whose body sets nothing.
 #[tokio::test]
@@ -253,6 +304,6 @@ fn the_script_of_a_shared_server_session_sets_no_session_setting() {
         );
     }
     let kept = engine_session_sql(&SessionSetup::Ran("SET jit = off".into()));
-    let released = "RESET ALL; SELECT pg_catalog.pg_advisory_unlock_all(); SET jit = off; ";
+    let released = "END $reset$; SELECT pg_catalog.pg_advisory_unlock_all(); SET jit = off; ";
     assert!(kept.contains(released), "{kept}");
 }

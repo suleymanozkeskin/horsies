@@ -122,6 +122,8 @@ NEW_ID: Final = 'inv0'
 SECOND_NEW_ID: Final = 'inv1'
 NODE_ID_MAX_BYTES: Final = 255
 """`GRAPH_NODE_ID_MAX_BYTES` of the core (`graph_runtime.rs`): the longest node id."""
+MATCH_KEY_MAXIMUM_BYTES: Final = 255
+"""`MATCH_KEY_PLAIN_MAXIMUM` of the core (`core/src/core/value_codec.rs`)."""
 NODE_COUNT_MAXIMUM: Final = 10_000
 """`GRAPH_NODE_COUNT_MAXIMUM` of the core (`core/src/core/defaults.rs`)."""
 STORED_VALUE_LIMIT_BYTES: Final = 8_388_608
@@ -224,6 +226,10 @@ def sleep_of_zero(graph: Graph) -> Graph:
 
 def signal_wait_of_zero(graph: Graph) -> Graph:
     return with_sink(graph, SignalWaitNode(NEW_ID, 'GenNote', None, 0, after_output(graph)))
+
+
+def signal_wait_with_a_match_key_above_the_maximum(graph: Graph) -> Graph:
+    return with_sink(graph, SignalWaitNode(NEW_ID, 'GenNote', 'k' * (MATCH_KEY_MAXIMUM_BYTES + 1), 1, after_output(graph)))
 
 
 def too_many_nodes(graph: Graph) -> Graph:
@@ -371,6 +377,12 @@ def _timer_and_size_mutations() -> tuple[GraphMutation, ...]:
             signal_wait_of_zero,
             check_refuses('DURATION_NOT_ABOVE_ZERO'),
             refused_at_build('GRAPH_TIMER_DURATION_NOT_POSITIVE'),
+        ),
+        mutation(
+            'signal_wait_with_a_match_key_above_the_maximum',
+            signal_wait_with_a_match_key_above_the_maximum,
+            check_refuses('SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'),
+            refused_at_build('SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'),
         ),
         mutation(
             'node_input_above_the_stored_limit',

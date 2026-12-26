@@ -127,7 +127,10 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_statement_settings, server_statement_settings, SessionSetup};
+use crate::db::{
+    core_statement_settings, owe_permit_returns, reset_all_but_owed_returns,
+    server_statement_settings, SessionSetup,
+};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -272,6 +275,10 @@ const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
 /// An advisory lock that the body took for the session ends here too, before the commit: the
 /// release is not part of the transaction. A lock of the transaction stays up to the commit.
 ///
+/// The transaction owes its permit returns up to the commit, and both the mode and the list
+/// are settings. The reset keeps the list, for a claim that a call of the body ended, and the
+/// last statement sets the mode again, also after a `RESET ALL` of the body.
+///
 /// Behind PgBouncer in transaction mode the server session is shared. There the settings
 /// hold for the transaction only, and a session setting of the body stays on the server
 /// session, as for every client of such a pooler. Pure.
@@ -279,8 +286,9 @@ pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
     let settings = match setup {
         SessionSetup::Ran(script) => {
             format!(
-                "RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; \
-                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}"
+                "RESET SESSION AUTHORIZATION; RESET ROLE; {}; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}",
+                reset_all_but_owed_returns!()
             )
         }
         SessionSetup::SharedSession => {
@@ -288,7 +296,9 @@ pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
         }
     };
     format!(
-        "{settings}; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'"
+        "{settings}; SET LOCAL statement_timeout = '30000ms'; \
+         SET LOCAL lock_timeout = '10000ms'; {}",
+        owe_permit_returns!()
     )
 }
 
@@ -1104,7 +1114,7 @@ where
     let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let opened = open_attempt_in(&mut tx, call, step, deadline).await;

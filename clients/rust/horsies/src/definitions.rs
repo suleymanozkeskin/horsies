@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies_core::check::{DefinitionSite, SourceLocation};
+use horsies_core::host::MatchKeyRule;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -38,7 +39,7 @@ use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
     WorkflowRunId,
 };
-use crate::sealed::Sealed;
+use crate::sealed::{MatchKeyRuleSource, Sealed};
 
 /// A value that crosses the wire: an input, an output, a payload, a reply, a published value.
 pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
@@ -174,6 +175,15 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
     ExecutionKind::SharedAsync,
     ExecutionKind::SharedThread,
 ];
+
+/// How much live output one attempt of a task stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputLimit {
+    /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
+    AtMost(u64),
+    /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
+    Unlimited,
+}
 
 /// What an isolated task body does at a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -795,7 +805,7 @@ impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
 /// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
 /// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
 /// that has another key. Sealed.
-pub trait MatchKey: Sealed {}
+pub trait MatchKey: Sealed + MatchKeyRuleSource {}
 
 /// No send and no wait of the signal gives a match key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -806,8 +816,14 @@ pub enum MatchKeyNotTaken {}
 pub enum MatchKeyRequired {}
 
 impl Sealed for MatchKeyNotTaken {}
+impl MatchKeyRuleSource for MatchKeyNotTaken {
+    const RULE: MatchKeyRule = MatchKeyRule::NotTaken;
+}
 impl MatchKey for MatchKeyNotTaken {}
 impl Sealed for MatchKeyRequired {}
+impl MatchKeyRuleSource for MatchKeyRequired {
+    const RULE: MatchKeyRule = MatchKeyRule::Required;
+}
 impl MatchKey for MatchKeyRequired {}
 
 /// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
@@ -1597,6 +1613,12 @@ impl<D: Task> TaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(mut self, limit: OutputLimit) -> TaskSpec<D> {
+        self.draft.output_limit = Some(limit);
+        self
+    }
     /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
     /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
@@ -1648,6 +1670,12 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
     pub fn cancel_grace(mut self, grace: Duration) -> BlockingTaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
+        self
+    }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(mut self, limit: OutputLimit) -> BlockingTaskSpec<D> {
+        self.draft.output_limit = Some(limit);
         self
     }
     /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
@@ -2357,9 +2385,7 @@ macro_rules! durable_function_spec {
                 mut self,
                 signal: Signal<P, R, M>,
             ) -> $spec<D> {
-                self.draft
-                    .shared
-                    .add_signal(signal.name(), signal.buffer_limit());
+                self.draft.shared.add_signal(signal.spec_data());
                 self
             }
             pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> $spec<D> {
@@ -2507,9 +2533,7 @@ impl<D: Graph> GraphSpec<D> {
         mut self,
         signal: Signal<P, std::convert::Infallible, M>,
     ) -> GraphSpec<D> {
-        self.draft
-            .shared
-            .add_signal(signal.name(), signal.buffer_limit());
+        self.draft.shared.add_signal(signal.spec_data());
         self
     }
     pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> GraphSpec<D> {
@@ -3010,6 +3034,7 @@ pub(crate) struct TaskDraft {
     cancel_grace: Option<Duration>,
     on_stop_request: OnStopRequest,
     on_stop_request_set: bool,
+    output_limit: Option<OutputLimit>,
     published: Vec<&'static str>,
     run_limit: Option<RunLimitData>,
 }
@@ -3031,6 +3056,7 @@ impl TaskDraft {
             cancel_grace: None,
             on_stop_request: OnStopRequest::KillAfterGrace,
             on_stop_request_set: false,
+            output_limit: None,
             published: Vec::new(),
             run_limit: None,
         }
@@ -3073,6 +3099,7 @@ impl TaskDraft {
                 retry: self.retry,
                 retry_set: self.retry_set,
                 retention,
+                output_limit: self.output_limit,
                 published: self.published,
                 run_limit: self.run_limit,
             },
@@ -3145,8 +3172,8 @@ impl WorkflowShared {
         }
     }
 
-    fn add_signal(&mut self, name: &'static str, buffer_limit: u32) {
-        self.signals.push(SignalSpecData { name, buffer_limit });
+    fn add_signal(&mut self, signal: SignalSpecData) {
+        self.signals.push(signal);
     }
 
     fn deadline_length(&self) -> Option<Duration> {
@@ -3574,6 +3601,17 @@ impl<P, R, M> Signal<P, R, M> {
     /// How many signals of this name may wait in one run's buffer.
     pub(crate) fn buffer_limit(&self) -> u32 {
         self.buffer_limit
+    }
+}
+
+impl<P, R, M: MatchKey> Signal<P, R, M> {
+    /// The declaration of this signal in a workflow, as plain data.
+    pub(crate) fn spec_data(&self) -> SignalSpecData {
+        SignalSpecData {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            match_key_rule: M::RULE,
+        }
     }
 }
 

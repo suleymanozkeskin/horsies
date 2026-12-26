@@ -326,7 +326,8 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
-        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => refusal_by_code(other),
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }) => refusal_by_code(other),
     }
 }
 
@@ -349,6 +350,7 @@ fn refusal_by_code(error: StartWorkflowError) -> StartApplyFailure {
         StartWorkflowError::Validation(_)
         | StartWorkflowError::ClusterSettingsNotRegistered
         | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }
         | StartWorkflowError::WorkflowRunIdConflict { .. }
         | StartWorkflowError::OutcomeUnknown { .. }
         | StartWorkflowError::Broker(_) => 0,

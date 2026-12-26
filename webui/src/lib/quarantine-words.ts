@@ -6,7 +6,7 @@ export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
   WORKFLOW_CODE_RAISED: 'the code raised an error',
   JOURNAL_MISMATCH: 'the code differs from the record',
   STEP_INPUT_CHANGED: 'the input of a step changed',
-  WAKE_UP_CRASH_LIMIT_REACHED: 'the code stopped its process too often',
+  WAKE_UP_CRASH_LIMIT_REACHED: 'the count of failed turns reached the crash limit',
   STEP_NOT_IN_DEFINITIONS: 'the target of a step is not registered',
   SENT_RUN_NOT_IN_DEFINITIONS: 'the target of a sent run is not registered',
   OBSERVED_RUN_NOT_IN_DEFINITIONS: 'the target of a watched run is not registered',

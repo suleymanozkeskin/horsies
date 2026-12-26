@@ -210,7 +210,7 @@ The keys differ between steps and are equal between the attempts of one step.
 | A step that had ended | Nothing. The record holds its outcome. |
 | A step in flight | The attempt ends with a process-loss code. The retry policy decides: with `PROCESS_LOSS_CODES` in `on`, a new attempt runs on a live worker with the same operation key. |
 | The wake-up of the workflow | The next wake-up replays the record and goes on. |
-| A run whose own code ends its wake-ups `wake_up_crash_limit` times in a row | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. |
+| A run whose own code ends its wake-ups `wake_up_crash_limit` times, with no wake-up between them that ran well | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear do not count. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
 
 A graph behaves the same way: each node is a recorded step. The retry policy of its task decides whether a node that was in flight runs again.
 

@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::client::Connected;
 use crate::core::history::enqueue::{OptionSource, TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
@@ -28,6 +29,7 @@ use crate::operations::reads::{ExpectedDefinition, ExpectedForm, ExpectedWorkflo
 use crate::operations::sends::task_send::made_with::MadeWith;
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
+use crate::operations::sends::workflow_start::StartWorkflow;
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
     SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
@@ -35,13 +37,14 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::{
     build_site, holding_class_of_workflow_calls, id_source, mint_failure,
-    remembered_task_send_defaults, resolve_task_retention_classes,
+    remembered_task_send_defaults, remembered_workflow_class, resolve_task_retention_classes,
     resolve_workflow_retention_classes, retention_class_id, send_config, start_config,
     task_default_retention_class_id, task_rerun_source, task_send_defaults,
-    workflow_default_retention_class_id, workflow_definition, workflow_location, IdSource,
-    TaskSendDefaults,
+    workflow_default_retention_class_id, workflow_definition, workflow_location, DefaultsOrigin,
+    IdSource, TaskSendDefaults,
 };
-use crate::operations::wire::families::sends::values::TraceWire;
+use crate::operations::wire::families::sends::values::{RetentionWire, TraceWire};
+pub(crate) use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
 use crate::refusal::{
@@ -174,18 +177,8 @@ fn item_id(ids: IdSource, given: Option<Uuid>, call: CallName) -> Result<Option<
         .map_err(|error| mint_failure(error, call))
 }
 
-/// Where the defaults of a send come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DefaultsFrom {
-    /// A read of the registry for this call: for a send in the caller's transaction,
-    /// which compares nothing before it writes.
-    TheRegistry,
-    /// What the pool remembers, when it does: for a send on the own pool, which compares
-    /// it with the registry in the statement that writes.
-    TheMemoryOfThePool,
-}
-
-/// The defaults of a send of `task_name` with the queues `queues`.
+/// The defaults of a send of `task_name` with the queues `queues`, and whether the pool
+/// remembered them or the registry gave them for this call.
 ///
 /// Errors: as [`task_send_defaults`].
 async fn defaults_from(
@@ -193,10 +186,12 @@ async fn defaults_from(
     context: &BuildContext<'_>,
     call: CallName,
     (task_name, queues): (&str, &[&str]),
-) -> Result<TaskSendDefaults, Failure> {
+) -> Result<(TaskSendDefaults, DefaultsOrigin), Failure> {
     let on = context.connected;
     match from {
-        DefaultsFrom::TheRegistry => task_send_defaults(on, call, task_name, queues).await,
+        DefaultsFrom::TheRegistry => task_send_defaults(on, call, task_name, queues)
+            .await
+            .map(|defaults| (defaults, DefaultsOrigin::ReadForThisCall)),
         DefaultsFrom::TheMemoryOfThePool => {
             remembered_task_send_defaults(on, call, task_name, queues).await
         }
@@ -221,7 +216,7 @@ pub(crate) async fn task_send(
         .map(|queue| queue.0.as_str())
         .collect();
     let target = (request.task.name.as_str(), queues.as_slice());
-    let defaults = defaults_from(from, context, call, target).await?;
+    let (defaults, origin) = defaults_from(from, context, call, target).await?;
     let class = match request.item.retention {
         Some(retention) => {
             retention_class_id(context.connected, call, RetentionFamily::Task, retention).await?
@@ -241,9 +236,14 @@ pub(crate) async fn task_send(
         class,
         run,
     );
-    SendTask::prepare(&item, &send_config(context))
-        .map(|send| send.made_with(MadeWith::of([&item], defaults)))
-        .map_err(BuildFailure::Refused)
+    let config = send_config(context);
+    let send = match origin {
+        DefaultsOrigin::ReadForThisCall => SendTask::prepare(&item, &config),
+        DefaultsOrigin::Remembered => {
+            SendTask::prepare_remembered(&item, &config, MadeWith::of([&item], defaults))
+        }
+    };
+    send.map_err(BuildFailure::Refused)
 }
 
 /// The task send batch of `request`, prepared.
@@ -263,7 +263,7 @@ pub(crate) async fn task_send_batch(
         .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
         .collect();
     let target = (request.task.name.as_str(), queues.as_slice());
-    let defaults = defaults_from(from, context, call, target).await?;
+    let (defaults, origin) = defaults_from(from, context, call, target).await?;
     let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
     let classes = resolve_task_retention_classes(
         context.connected,
@@ -287,12 +287,42 @@ pub(crate) async fn task_send_batch(
         ));
     }
     let made_with = MadeWith::of(&items, defaults);
-    SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(context))
-        .map(|batch| batch.made_with(made_with))
-        .map_err(BuildFailure::Refused)
+    let (batch, config) = (TaskSendBatch::new(items), send_config(context));
+    let prepared = match origin {
+        DefaultsOrigin::ReadForThisCall => SendTaskBatch::prepare(&batch, &config),
+        DefaultsOrigin::Remembered => SendTaskBatch::prepare_remembered(&batch, &config, made_with),
+    };
+    prepared.map_err(BuildFailure::Refused)
 }
 
-/// The workflow start of `request`, prepared, for the call `contract`.
+/// The operation that starts the one run of `request`, for the call `contract`. The
+/// class of a run that names no retention comes from `from`.
+///
+/// Errors: as [`task_send`].
+pub(crate) async fn start_workflow(
+    request: StartWorkflowRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+    from: DefaultsFrom,
+) -> Result<StartWorkflow, BuildFailure> {
+    let form = request.workflow.form;
+    let (prepared, origin) = start_of(
+        request.workflow,
+        request.trace,
+        request.item,
+        (context, from),
+        contract,
+    )
+    .await?;
+    let start = match origin {
+        DefaultsOrigin::ReadForThisCall => StartWorkflow::of_prepared(prepared, form),
+        DefaultsOrigin::Remembered => StartWorkflow::of_remembered(prepared, form),
+    };
+    start.map_err(BuildFailure::Refused)
+}
+
+/// The workflow start of `request`, prepared, for the call `contract`. The class of a
+/// run that names no retention is read from the registry for this call.
 ///
 /// Errors: as [`task_send`].
 pub(crate) async fn workflow_start(
@@ -304,42 +334,57 @@ pub(crate) async fn workflow_start(
         request.workflow,
         request.trace,
         request.item,
-        context,
+        (context, DefaultsFrom::TheRegistry),
         contract,
     )
     .await
+    .map(|(start, _read_for_this_call)| start)
 }
 
-/// The start of one workflow run.
+/// The retention class of a run of `workflow`: the class of `retention`, which its
+/// caller names, or the class of the version, from `from`. With it, whether the pool
+/// remembered it. A class that the caller names is never a guess.
+///
+/// Errors: a retention or a version that is not registered; the failure of the read.
+async fn class_of_start(
+    from: DefaultsFrom,
+    on: &Connected,
+    call: CallName,
+    (workflow, retention): (&WorkflowTarget, Option<RetentionWire>),
+) -> Result<(i16, DefaultsOrigin), Failure> {
+    let (name, version) = (workflow.name.as_str(), narrow(workflow.version.0));
+    match (retention, from) {
+        (Some(retention), DefaultsFrom::TheRegistry | DefaultsFrom::TheMemoryOfThePool) => {
+            retention_class_id(on, call, RetentionFamily::Workflow, retention)
+                .await
+                .map(|class| (class, DefaultsOrigin::ReadForThisCall))
+        }
+        (None, DefaultsFrom::TheRegistry) => {
+            workflow_default_retention_class_id(on, call, name, version)
+                .await
+                .map(|class| (class, DefaultsOrigin::ReadForThisCall))
+        }
+        (None, DefaultsFrom::TheMemoryOfThePool) => {
+            remembered_workflow_class(on, call, name, version).await
+        }
+    }
+}
+
+/// The start of one workflow run, and where its class comes from when the caller names
+/// no retention.
+///
+/// Errors: as [`task_send`].
 async fn start_of(
     workflow: WorkflowTarget,
     trace: Option<TraceWire>,
     item: WorkflowItem,
-    context: &BuildContext<'_>,
+    (context, from): (&BuildContext<'_>, DefaultsFrom),
     contract: CallContract,
-) -> Result<PreparedWorkflowStart, BuildFailure> {
+) -> Result<(PreparedWorkflowStart, DefaultsOrigin), BuildFailure> {
     let call = contract.call;
     let ids = id_source(context, call).await?;
-    let class = match item.retention {
-        Some(retention) => {
-            retention_class_id(
-                context.connected,
-                call,
-                RetentionFamily::Workflow,
-                retention,
-            )
-            .await?
-        }
-        None => {
-            workflow_default_retention_class_id(
-                context.connected,
-                call,
-                workflow.name.as_str(),
-                narrow(workflow.version.0),
-            )
-            .await?
-        }
-    };
+    let named = (&workflow, item.retention);
+    let (class, origin) = class_of_start(from, context.connected, call, named).await?;
     let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
     let item = workflow_start_item(
         &workflow,
@@ -349,9 +394,11 @@ async fn start_of(
         class,
         run,
     );
-    prepare_workflow_start(&item, &start_config(context)).map_err(|error| {
-        contract.refused(SubjectTarget::NoTarget, error.failure(&build_site(call)))
-    })
+    prepare_workflow_start(&item, &start_config(context))
+        .map(|start| (start, origin))
+        .map_err(|error| {
+            contract.refused(SubjectTarget::NoTarget, error.failure(&build_site(call)))
+        })
 }
 
 /// The workflow start batch of `request`, prepared, for the call `contract`.
@@ -596,7 +643,8 @@ pub(crate) async fn signal_in_caller(
 }
 
 /// The signal-or-start request of `request`: its start prepared (the id of
-/// the new run is the request id of the call).
+/// the new run is the request id of the call). The class of a run that names no
+/// retention is read from the registry for this call.
 ///
 /// Errors: as [`workflow_start`].
 pub(crate) async fn signal_or_start(
@@ -605,11 +653,11 @@ pub(crate) async fn signal_or_start(
     contract: CallContract,
 ) -> Result<SignalOrStartRequest, BuildFailure> {
     let (match_key, dedup) = signal_keys(&request.signal);
-    let start = start_of(
+    let (start, _read_for_this_call) = start_of(
         request.workflow,
         request.trace,
         request.item,
-        context,
+        (context, DefaultsFrom::TheRegistry),
         contract,
     )
     .await?;

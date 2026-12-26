@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub(crate) struct SentOfPool(Arc<Mutex<BTreeMap<&'static str, u64>>>);
 
 impl SentOfPool {
-    /// Counts one round trip of `statement`.
+    /// Counts `statement` once: the pool sends it to the server now. A statement and its
+    /// follower that go in one round trip count once each.
     pub(super) fn record(&self, statement: &'static str) {
         *self.counts().entry(statement).or_insert(0) += 1;
     }
