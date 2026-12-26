@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::oracle::{checked_text_of, python_float_text};
+use super::oracle::{checked_text_of, python_float_text, shortest_text};
 use super::*;
 use crate::core::codec::{to_json_bytes, to_json_string, JsonText, MAX_JSON_DEPTH};
 
@@ -276,22 +276,6 @@ impl Dice {
     }
 }
 
-/// Asserts that two texts of one float have the same form. Their last digit can differ: where a float lies in the middle of
-/// two shortest texts, Rust's formatter takes the upper one, and Python takes the even one
-/// ([`a_float_in_the_middle_of_two_texts_has_the_text_of_python`]).
-#[track_caller]
-fn assert_same_digits(text: &str, of_rust: &str) {
-    if text == of_rust {
-        return;
-    }
-    assert_eq!(text.len(), of_rust.len(), "{text} and {of_rust}");
-    let differing = text
-        .bytes()
-        .zip(of_rust.bytes())
-        .filter(|(ours, theirs)| ours != theirs);
-    assert_eq!(differing.count(), 1, "{text} and {of_rust}");
-}
-
 /// Python's `repr` of floats that lie in the middle of two shortest texts: the text with the even last digit.
 #[test]
 fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
@@ -307,6 +291,11 @@ fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
     ];
     for (float, python) in table {
         assert_eq!(to_json_string(&float).expect("finite"), python);
+        assert_eq!(
+            python_float_text(&shortest_text(float)),
+            python,
+            "the oracle"
+        );
         assert_eq!(serde_json::from_str::<f64>(python).expect("reads"), float);
     }
 }
@@ -355,13 +344,13 @@ fn a_random_float_has_the_text_of_python() {
         .filter(|float| float.is_finite())
     {
         let text = written(&|text| push_float(text, float));
-        assert_same_digits(&text, &python_float_text(&format!("{float:e}")));
+        assert_eq!(text, python_float_text(&shortest_text(float)));
         let back: f64 = serde_json::from_str(&text).expect("the text of a float reads");
         assert_eq!(back.to_bits(), float.to_bits(), "{text}");
         let narrow = float as f32;
         if narrow.is_finite() {
             let text = written(&|text| push_float(text, narrow));
-            assert_same_digits(&text, &python_float_text(&format!("{narrow:e}")));
+            assert_eq!(text, python_float_text(&shortest_text(narrow)));
             let back: f32 = serde_json::from_str(&text).expect("the text of a float reads");
             assert_eq!(back.to_bits(), narrow.to_bits(), "{text}");
         }
