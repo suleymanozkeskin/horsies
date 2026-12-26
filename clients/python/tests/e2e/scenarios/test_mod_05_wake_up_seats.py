@@ -41,7 +41,7 @@ async def kinds_of_children(app: horsies.AsyncHorsies, worker_pid: int) -> dict[
         assert isinstance(health, horsies.Found), health
         for facts in health.value.workers:
             if isinstance(facts, horsies.WorkerFacts) and facts.pid == worker_pid and len(facts.child_processes) == CHILDREN:
-                return {child.pid: child.mode for child in facts.child_processes}
+                return {child.pid: child.execution for child in facts.child_processes}
         return None
 
     return await wait_until(read, bound=SNAPSHOT_BOUND, what=f'the {CHILDREN} child processes of worker {worker_pid}')

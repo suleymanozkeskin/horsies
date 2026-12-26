@@ -125,9 +125,9 @@ export function program(mode: Mode, versions: readonly number[]): Program {
   const screen = stepTask("ver03_screen", "screen", execution);
 
   const awaitGo = async (ctx: WorkflowContext, value: Label): Promise<void> => {
-    const waited = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: GO_WINDOW });
+    const waited = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: GO_WINDOW });
 
-    if (waited.kind === "FIRST") {
+    if (waited.kind === "SIGNAL_RECEIVED") {
       return;
     }
 
@@ -225,13 +225,13 @@ export function program(mode: Mode, versions: readonly number[]): Program {
   });
 
   const familyBody = implement(priceFamily, async (ctx, value) => {
-    const begun = await ctx.waitFirst([Begin.arrival({ matchKey: value.label })], { until: GO_WINDOW });
+    const begun = await ctx.wait(Begin.arrival({ matchKey: value.label }),{ until: GO_WINDOW });
 
     if (begun.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Begin within the window`);
     }
 
-    if (begun.kind !== "FIRST") {
+    if (begun.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.label}: unexpected Begin wait ${JSON.stringify(begun)}`);
     }
 

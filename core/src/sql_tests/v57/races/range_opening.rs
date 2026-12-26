@@ -151,7 +151,11 @@ async fn a_relay_applies_its_call_after_another_relay_opened_the_same_closed_id_
             }
         });
 
-        assert_eq!((pass.applied, pass.refused), (1, 0), "{end:?}: {pass:?}");
+        assert_eq!(
+            (pass.applied, pass.refused.len()),
+            (1, 0),
+            "{end:?}: {pass:?}"
+        );
         assert_eq!(late.range().await.state, RangeState::Open, "{end:?}");
         late.h.teardown().await;
     }
@@ -183,7 +187,7 @@ async fn a_relay_refuses_its_call_after_a_drop_took_the_closed_id_range_first() 
         drop_pass.commit().await;
     });
 
-    assert_eq!((pass.applied, pass.refused), (0, 1), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (0, 1), "{pass:?}");
     let state = late.range().await.state;
     assert!(
         matches!(state, RangeState::Detaching { .. }),

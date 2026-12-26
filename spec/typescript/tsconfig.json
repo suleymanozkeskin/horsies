@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.base.json",
-  "files": ["horsies.d.ts"]
+  "files": ["horsies.d.ts", "sets.d.ts"]
 }

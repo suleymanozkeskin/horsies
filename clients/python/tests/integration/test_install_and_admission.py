@@ -118,7 +118,7 @@ async def test_a_fresh_install_with_no_worker_cancels_a_pending_task_and_expires
         assert isinstance(again, horsies.NotApplied) and isinstance(again.reason, horsies.RunAlreadyEnded), again
         assert again.reason.end is horsies.RunEndKind.CANCELLED, again
 
-        expired = await rt.app.send(_double, 2, deadline=horsies.Deadline.first_attempt(timedelta(seconds=5)))
+        expired = await rt.app.send(_double, 2, start_by=horsies.FirstAttempt(timedelta(seconds=5)))
         assert isinstance(expired, horsies.Sent), expired
         advanced = await rt.clock.advance(timedelta(seconds=30))
         assert isinstance(advanced, horsies.Ok), advanced

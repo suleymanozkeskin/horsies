@@ -27,10 +27,9 @@ from horsies import (
     EndRequest,
     Execution,
     First,
+    Named,
     Ok,
-    Second,
     Signal,
-    SignalReceived,
     TimeReached,
     WorkflowResult,
 )
@@ -64,14 +63,14 @@ async def basket(ctx: AsyncWorkflowContext, input: BasketInput) -> WorkflowResul
     items: list[str] = []
     while len(items) < input.size:
         match await ctx.wait_first(
-            AddItem.arrival(match_key=input.basket_id),
-            EndRequest.arrival(),
+            Named("item", AddItem.arrival(match_key=input.basket_id)),
+            Named("end_request", EndRequest.arrival()),
             until=timedelta(minutes=5),
         ):
-            case First(SignalReceived(payload=AddItem(item=item)) as received):
-                items.append(item)
+            case First("item", received):
+                items.append(received.payload.item)
                 await ctx.reply(received, ItemAck(position=len(items)))
-            case Second(requested):
+            case First("end_request", requested):
                 return requested.end_run_cancelled()
             case TimeReached():
                 break

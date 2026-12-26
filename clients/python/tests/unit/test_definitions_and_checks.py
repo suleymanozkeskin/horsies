@@ -25,7 +25,8 @@ from horsies import (
     CheckPassed,
     CheckProblemCode,
     DatabaseStepResult,
-    Deadline,
+    EveryAttempt,
+    FirstAttempt,
     Definitions,
     EndHook,
     Err,
@@ -109,21 +110,10 @@ class _JobInput:
     value: int
 
 
-def key_of_job_input(x: _JobInput) -> str:
-    return x.tenant_id
-
-
-def key_of_hook_input(h: RunEndHookInput[_JobInput, int, object]) -> str:
-    return h.input.tenant_id
-
-
 def test_full_valid_definitions_pass_static_check() -> None:
     """Task, database step, durable function, graph, and schedule pass `horsies.check` together."""
     limit = RunLimit('per_tenant', initial_max_open=5, when_full=WhenFull.WAIT)
-    def key_of_input(x: _JobInput) -> str:
-        return x.tenant_id
-
-    keyed = limit.per_key(key_of_input, field='tenant_id')
+    keyed = limit.per_key(field='tenant_id')
     progress = PublishedValue('progress', int)
     patch = Patch('v2_path')
 
@@ -175,7 +165,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         check_inputs=(_JobInput(tenant_id='t1', value=10),),
     )
     def fan_graph(b: GraphBuilder, data: _JobInput) -> GraphEnd[int]:
-        n1 = b.task('step1', compute, data, deadline=Deadline.first_attempt(timedelta(minutes=5)))
+        n1 = b.task('step1', compute, data, start_by=FirstAttempt(timedelta(minutes=5)))
         return b.end(output=n1, completes_when=AllOf(n1))
 
     # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
@@ -286,8 +276,8 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
     [
         pytest.param(horsies.Once('k1', keep=timedelta(milliseconds=250)), '_keep', timedelta(milliseconds=250), id='once_window_micros'),
         pytest.param(horsies.Once.forever('k2'), '_keep', None, id='once_forever'),
-        pytest.param(Deadline.first_attempt(timedelta(seconds=5)), '_scope', 'FIRST_ATTEMPT', id='deadline_first_attempt'),
-        pytest.param(Deadline.every_attempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_scope', 'EVERY_ATTEMPT', id='deadline_every_attempt'),
+        pytest.param(FirstAttempt(timedelta(seconds=5)), '_time', timedelta(seconds=5), id='start_by_first_attempt'),
+        pytest.param(EveryAttempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_time', datetime(2027, 1, 1, tzinfo=timezone.utc), id='start_by_every_attempt'),
         pytest.param(Retry.fixed(max_attempts=4, delay=timedelta(seconds=1, milliseconds=250), on=(_UpstreamErr,), jitter_pct=25), '_jitter_pct', 25, id='retry_fixed'),
         pytest.param(Retry.exponential(max_attempts=3, base=timedelta(seconds=1), max_delay=timedelta(seconds=10), jitter_pct=10, on=(_UpstreamErr,)), '_max_attempts', 3, id='retry_exponential'),
         pytest.param(Retry.none(), '_max_attempts', 1, id='retry_none'),
@@ -297,9 +287,11 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
     ],
 )
 def test_definition_value_objects_preserve_fields(
-    value_obj: horsies.Once | Deadline | Retry | Retention | horsies.KeyedRunLimit, attr: str, expected: timedelta | str | int | None
+    value_obj: horsies.Once | horsies.StartBy | Retry | Retention | horsies.KeyedRunLimit,
+    attr: str,
+    expected: timedelta | datetime | str | int | None,
 ) -> None:
-    """`Once`, `Deadline`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
+    """`Once`, `StartBy`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
     # kein-slop: ignore[no-dynamic-getattr] -- the parameter list names the private field of each value object that the test pins
     assert getattr(value_obj, attr) == expected
 
@@ -478,7 +470,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=shared_limit.per_key(key_of_job_input, field='tenant_id'),
+        run_limit=shared_limit.per_key(field='tenant_id'),
     )
     async def lim_input(attempt: AsyncAttempt, d: _JobInput) -> TaskResult[int]:
         _ = attempt
@@ -524,7 +516,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=hook_limit.per_key(key_of_hook_input, field='run'),
+        run_limit=hook_limit.per_key(field='run'),
     )
     async def lim_keyed_hook(attempt: AsyncAttempt, h: RunEndHookInput[_JobInput, int, object]) -> TaskResult[None]:
         _ = (attempt, h)

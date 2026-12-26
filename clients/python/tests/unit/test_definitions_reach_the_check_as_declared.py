@@ -564,13 +564,9 @@ class _Keyed:
     account: str
 
 
-def _account_of(data: _Keyed) -> str:
-    return data.account
-
-
 def _run_limit_key_field() -> Unreadable:
     limit = horsies.RunLimit('rcd_keyed', initial_max_open=1, when_full=horsies.WhenFull.WAIT)
-    keyed = limit.per_key(_account_of, field=f'acc{SURROGATE}')
+    keyed = limit.per_key(field=f'acc{SURROGATE}')
 
     @horsies.task(
         'rcd_keyed_task',
@@ -746,7 +742,7 @@ def _negative_run_deadline() -> tuple[horsies.Definitions, str, str]:
 
 
 def _negative_hook_deadline() -> tuple[horsies.Definitions, str, str]:
-    workflow = _durable('rcd_hook_deadline', end_hooks=(horsies.EndHook.task(_hook_task, deadline=NEGATIVE),))
+    workflow = _durable('rcd_hook_deadline', end_hooks=(horsies.EndHook.task(_hook_task, start_within=NEGATIVE),))
     definitions = horsies.Definitions(tasks=(_hook_task,), workflows=(workflow,))
     return definitions, 'workflow rcd_hook_deadline version 1', 'hook rcd_hook_task deadline'
 
@@ -759,9 +755,9 @@ def _negative_schedule_deadline() -> tuple[horsies.Definitions, str, str]:
         pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
         catch_up=1,
-        deadline_after=NEGATIVE,
+        start_within=NEGATIVE,
     )
-    return horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule rcd_schedule_deadline', 'deadline_after'
+    return horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule rcd_schedule_deadline', 'start_within'
 
 
 @pytest.mark.parametrize(

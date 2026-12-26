@@ -7,7 +7,15 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
-`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `sendBatch`, `startBatch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.afterCommit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+
+`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -188,7 +196,7 @@ if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
 
 ## Read the Answer of a Held Call
 
-`app.callAnswer(call)` reads what the apply of a held call did. It takes one held verb at a time.
+`app.heldAnswer(call)` reads what the apply of a held call did. It takes one held verb at a time.
 
 | Answer | Meaning |
 |--------|---------|
@@ -204,7 +212,7 @@ A delay and a relative deadline of a held call count from the time of the call. 
 
 When the apply refuses a held call, horsies writes a `HELD_CALL_REFUSED_EVENT` in the transaction that writes the answer. The [feed](/horsies/typescript/monitoring/event-handlers/) holds it, and an `onNotice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
-`call.id` is the id of a held call. It is a UUID text, it is read-only, and a call that `DeferredCall.parse` read back has the same id. The event of a refusal has it as `callId`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+`call.id` is the id of a held call. It is a UUID text, it is read-only, and a call that `HeldCall.parse` read back has the same id. The event of a refusal has it as `callId`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
 <!-- ts-check: skip partial -- uses app, client, db, charge and invoices -->
 ```ts
@@ -235,6 +243,17 @@ app.ops.onNotice(async (event) => {
 `onNotice` can drop an event. When each refusal must reach your row, read the same event from the [feed](/horsies/typescript/monitoring/event-handlers/).
 
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
+
+### Name the Type of an Outcome
+
+A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `horsies/sets`. The entry `horsies` does not export these names.
+
+<!-- ts-check: skip partial -- shows the imports of a larger program -->
+```ts
+import type { HeldKeyedSendAnswer, TxKeyedSendOutcome, TxKeyedSendReason } from "horsies/sets";
+```
+
+Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`, then `Batch`, then the call, then `Outcome`, `Reason` or `Answer`. The codes of a reason have the name of the call and the kind of the reason, for example `TxSendDeploy`.
 
 ## Isolation Level
 
@@ -308,7 +327,7 @@ try {
 
   // The relay applies the held call after the commit. Read its answer until it is no longer pending.
   for (let tries = 0; tries < 50; tries += 1) {
-    const answer = await app.callAnswer(held.value.call);
+    const answer = await app.heldAnswer(held.value.call);
     if (answer.kind === "CALL_NOT_COMMITTED_YET" || answer.kind === "CALL_NOT_YET_APPLIED") {
       await new Promise((resolve) => setTimeout(resolve, 200));
       continue;

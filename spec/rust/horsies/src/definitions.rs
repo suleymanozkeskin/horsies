@@ -364,21 +364,14 @@ impl TimeBound for Duration {}
 impl Sealed for Timestamp {}
 impl TimeBound for Timestamp {}
 
-/// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
-#[derive(Debug, Clone)]
-pub struct Deadline {
-    every_attempt: bool,
-}
-
-impl Deadline {
-    /// Only the first attempt must begin by `start_by`.
-    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API design crate")
-    }
-    /// Every attempt, retries too, must begin by `start_by`.
-    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API design crate")
-    }
+/// The latest time at which an attempt of a task run may begin: a `Duration` from the due time of the run, or a
+/// `Timestamp`. A workflow run has a `deadline`: its latest end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBy<B> {
+    /// Only the first attempt must begin by then.
+    FirstAttempt(B),
+    /// Every attempt, retries too, must begin by then.
+    EveryAttempt(B),
 }
 
 /// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
@@ -477,43 +470,32 @@ impl RunLimit {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
-    /// top-level input field that `key` reads (1 to 255 bytes).
-    pub fn per_key<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> String + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
-        unimplemented!("API design crate")
-    }
-    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
-    pub fn per_key_int<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> i64 + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
-        unimplemented!("API design crate")
+    /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
+    /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
+    /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
+    pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
+        panic!("API design crate")
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
-    pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
-        unimplemented!("API design crate")
+    pub const fn per_creating_run(self) -> KeyedRunLimit {
+        panic!("API design crate")
     }
 }
 
 /// A run limit applied per key.
 #[derive(Debug, Clone, Copy)]
-pub struct KeyedRunLimit<In> {
+pub struct KeyedRunLimit {
     limit: RunLimit,
-    input: PhantomData<fn(&In)>,
 }
 
 /// A run limit as a spec takes it: the whole limit, or one key per run.
-pub trait RunLimitScope<In>: Sealed {}
+pub trait RunLimitScope: Sealed {}
 
 impl Sealed for RunLimit {}
-impl<In> RunLimitScope<In> for RunLimit {}
-impl<In> Sealed for KeyedRunLimit<In> {}
-impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
+impl RunLimitScope for RunLimit {}
+impl Sealed for KeyedRunLimit {}
+impl RunLimitScope for KeyedRunLimit {}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Signals, the end request, patches, definition values
@@ -808,8 +790,9 @@ where
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
-    /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
-    pub fn deadline(self, deadline: Deadline) -> TaskCall<In, T, E> {
+    /// The latest start of an attempt of the task run (no call: no bound). Refused on schedules (use
+    /// `Schedule::start_within`).
+    pub fn start_by<B: TimeBound>(self, start_by: StartBy<B>) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
@@ -843,8 +826,8 @@ pub struct StepCall<In, T, E> {
 }
 
 impl<In, T, E> StepCall<In, T, E> {
-    /// The deadline of the step (no call: no deadline).
-    pub fn deadline(self, deadline: Deadline) -> StepCall<In, T, E> {
+    /// The time that bounds the start of the step (no call: no bound).
+    pub fn start_by<B: TimeBound>(self, start_by: StartBy<B>) -> StepCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The priority of the step, 1 (highest) to 100 (no call: the queue's priority).
@@ -925,7 +908,7 @@ impl<D: Task> TaskSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
 }
@@ -968,7 +951,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
 }
@@ -1235,8 +1218,8 @@ pub struct NodeCall<In, T, E> {
 }
 
 impl<In, T, E> NodeCall<In, T, E> {
-    /// The deadline of the node (no call: no deadline).
-    pub fn deadline(self, deadline: Deadline) -> NodeCall<In, T, E> {
+    /// The time that bounds the start of the node (no call: no bound).
+    pub fn start_by<B: TimeBound>(self, start_by: StartBy<B>) -> NodeCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The priority of the node, 1 (highest) to 100 (no call: the queue's priority).
@@ -1347,10 +1330,11 @@ pub struct EndHook<I> {
 }
 
 impl<I> EndHook<I> {
-    /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
+    /// A task end hook. `start_within`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
+    /// step in which every attempt, retries too, must begin, or `None` (no bound).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
-        deadline: Option<Duration>,
+        start_within: Option<Duration>,
     ) -> EndHook<I> {
         unimplemented!("API design crate")
     }
@@ -1403,7 +1387,7 @@ macro_rules! durable_function_spec {
             ) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
+            pub fn run_limit(self, limit: impl RunLimitScope) -> $spec<D> {
                 unimplemented!("API design crate")
             }
             pub fn patch(self, patch: Patch) -> $spec<D> {
@@ -1509,7 +1493,7 @@ impl<D: Graph> GraphSpec<D> {
     ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     /// Declares a task or a workflow of a node that the check cannot see: the builder adds the node through a helper, or
@@ -1613,8 +1597,9 @@ impl Schedule {
     pub fn retention(self, retention: Retention) -> Schedule {
         unimplemented!("API design crate")
     }
-    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
-    pub fn deadline_after(self, deadline_after: Duration) -> Schedule {
+    /// Task targets only: the length after each fire in which every attempt, retries too, must begin (above 0, no
+    /// maximum).
+    pub fn start_within(self, start_within: Duration) -> Schedule {
         unimplemented!("API design crate")
     }
     /// Task targets only: priority 1 (highest) to 100.

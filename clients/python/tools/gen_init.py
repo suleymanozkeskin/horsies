@@ -1,4 +1,5 @@
-"""Writes horsies/__init__.py: every public name of the spec stubs, imported from the module of the same name.
+"""Writes horsies/__init__.py: every public name of the spec stubs, imported from the module of the same name; and
+horsies/sets.py: the exact sets of the caller transactions, which the root does not export.
 
 Usage: python tools/gen_init.py <stub directory> <package directory>
 Exit 0: the file is written. Exit 2: a public name of a stub is missing in its module of the package (listed).
@@ -16,6 +17,9 @@ PYPROJECT = Path(__file__).resolve().parent.parent / 'pyproject.toml'
 MODULES = (
     '_app', '_blocking', '_codes', '_context', '_definitions', '_outcomes', '_reasons', '_runs', '_testing',
 )
+
+
+SETS_MODULES = ('_transaction_codes', '_transaction_outcomes')
 
 
 def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
@@ -36,6 +40,26 @@ def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
             case _:
                 pass
     return sorted({n for n in names if not n.startswith('_')})
+
+
+def sets_module_text(stubs: Path) -> str:
+    """The source of `horsies/sets.py`: the names of the stubs of `SETS_MODULES`."""
+    names = {module: public_names_of(ast.parse((stubs / f'{module}.pyi').read_text()), own_only=True) for module in SETS_MODULES}
+    lines = [
+        '"""The exact sets of the calls of a caller transaction: the outcomes of each call (`TxSendOutcome`), the answers of held',
+        'calls (`HeldSendAnswer`) and the codes of each reason (`TxSendDeploy`). A program names one of them to type a value that',
+        'it passes on. The outcomes themselves are in `horsies`.',
+        '',
+        'Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.',
+        '"""',
+        '',
+        'from __future__ import annotations',
+        '',
+    ]
+    for module, module_names in names.items():
+        lines += [f'from horsies.{module} import (', *(f'    {n} as {n},' for n in module_names), ')']
+    lines += ['', '__all__ = [', *(f"    '{n}'," for n in sorted(n for ns in names.values() for n in ns)), ']', '']
+    return '\n'.join(lines)
 
 
 def package_version() -> str:
@@ -93,6 +117,7 @@ def main(argv: list[str]) -> int:
         '',
     ]
     (package / '__init__.py').write_text('\n'.join(lines))
+    (package / 'sets.py').write_text(sets_module_text(stubs))
     if missing:
         print('missing in the package:', *missing, sep='\n  ', file=sys.stderr)
         return 2

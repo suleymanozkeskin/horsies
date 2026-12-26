@@ -219,7 +219,7 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
             return ChildProcessIncidentEvent(
                 incident_id=notice.incident_id,
                 worker=WorkerId._from_int(notice.worker_id),
-                execution_mode=ExecutionKind(notice.execution_mode),
+                execution=ExecutionKind(notice.execution_mode),
                 exit_kind=notice.exit_kind,
                 exit_value=exit_val,
                 suspect_count=notice.suspect_count,

@@ -18,7 +18,7 @@ import functools
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
-from typing import Final, Never
+from typing import Final, Literal, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -75,7 +75,7 @@ class Decided(horsies.Signal):
 class RaceIn:
     label: str
     ends_by: EndsBy
-    others: horsies.OtherMembers
+    unfinished: horsies.Unfinished
 
 
 @dataclass(frozen=True)
@@ -84,16 +84,18 @@ class Raced:
 
 
 type RaceAnswer = (
-    horsies.First[horsies.StepOutcome[Done, Never]] | horsies.Second[horsies.SignalReceived[Decided]] | horsies.TimeReached
+    horsies.First[Literal['slow'], horsies.StepOutcome[Done, Never]]
+    | horsies.First[Literal['decided'], horsies.SignalReceived[Decided]]
+    | horsies.TimeReached
 )
 
 
 def _answer_text(answer: RaceAnswer) -> str:
     match answer:
-        case horsies.First(outcome):
+        case horsies.First('slow', outcome):
             return f'SLOW {outcome!r}'
-        case horsies.Second(horsies.SignalReceived(payload=Decided(choice=choice))):
-            return f'SIGNAL {choice}'
+        case horsies.First('decided', received):
+            return f'SIGNAL {received.payload.choice}'
         case horsies.TimeReached():
             return 'TIME'
 
@@ -180,7 +182,12 @@ def program(mode: Mode) -> Program:
         )
         def race(ctx: horsies.WorkflowContext, value: RaceIn) -> horsies.WorkflowResult[Raced]:
             step = ctx.start_step(slow, Label(label=value.label))
-            answer = ctx.wait_first(step, Decided.arrival(), until=value.ends_by.window, others=value.others)
+            answer = ctx.wait_first(
+                horsies.Named('slow', step),
+                horsies.Named('decided', Decided.arrival()),
+                until=value.ends_by.window,
+                unfinished=value.unfinished,
+            )
             match ctx.run_step(follow, Label(label=value.label)):
                 case horsies.Completed():
                     return horsies.Ok(Raced(answer=_answer_text(answer)))
@@ -194,7 +201,12 @@ def program(mode: Mode) -> Program:
         )
         async def race(ctx: horsies.AsyncWorkflowContext, value: RaceIn) -> horsies.WorkflowResult[Raced]:
             step = await ctx.start_step(slow, Label(label=value.label))
-            answer = await ctx.wait_first(step, Decided.arrival(), until=value.ends_by.window, others=value.others)
+            answer = await ctx.wait_first(
+                horsies.Named('slow', step),
+                horsies.Named('decided', Decided.arrival()),
+                until=value.ends_by.window,
+                unfinished=value.unfinished,
+            )
             match await ctx.run_step(follow, Label(label=value.label)):
                 case horsies.Completed():
                     return horsies.Ok(Raced(answer=_answer_text(answer)))

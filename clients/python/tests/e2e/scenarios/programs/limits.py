@@ -127,8 +127,8 @@ def program(mode: Mode) -> Program:
         step = await ctx.run_step(call_vendor, CallIn(ref=f'{value.ref}-step', hold=False))
         child = await ctx.run_child(vendor_session, SessionIn(ref=f'{value.ref}-child'))
         refusals = Refusals(step_code=code_of(step), child_code=code_of(child))
-        match await ctx.wait_first(Resume.arrival(), until=RESUME_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Resume.arrival(), until=RESUME_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(refusals)
             case horsies.TimeReached():
                 return horsies.Ok(Refusals(step_code='RESUME_NEVER_CAME', child_code='RESUME_NEVER_CAME'))

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     DurableFunction, DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf2, Retention,
-    RunStop, StepError, Task, WorkflowContext,
+    RunStop, StepError, Task, WorkflowContext, wait_first,
 };
 
 use crate::shared::{
@@ -131,13 +131,8 @@ async fn finance_approval(
     ctx.publish(INVOICE_STAGE, InvoiceStage::AwaitingFinanceApproval)
         .await;
     let approval = FINANCE_APPROVAL.arrival_matching(&input.invoice_id);
-    // language rule: Rust has no union of the member types, so the first of two members comes as
-    // FirstOf2, with one variant per member in order.
-    match ctx
-        .wait_first((approval, EndRequest::arrival()), APPROVAL_WINDOW)
-        .await
-    {
-        FirstOf2::First(approval) => {
+    wait_first!(ctx, until = APPROVAL_WINDOW, {
+        approval = approval => {
             let ack = ApprovalAck {
                 accepted: true,
                 recorded_by: "invoice_lifecycle".to_string(),
@@ -150,17 +145,17 @@ async fn finance_approval(
             let by = approval.payload.reviewer;
             Err(InvoiceError::ApprovalDenied { by }.into())
         }
-        FirstOf2::Second(request) => {
+        request = EndRequest::arrival() => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::Cancelled).await;
             // end_run_cancelled() gives the RunStop of a cancelled end.
             Err(request.end_run_cancelled())
         }
-        FirstOf2::TimeReached(_) => {
+        timeout => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::ApprovalExpired)
                 .await;
             Err(InvoiceError::ApprovalExpired.into())
         }
-    }
+    })
 }
 
 /// The ledger refused the payment, so the charge goes back to the customer. The run ends here in

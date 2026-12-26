@@ -444,11 +444,11 @@ export function program(mode: Mode): Program {
   });
 
   const frontierKidBody = implement(frontierKid, async (ctx, value) => {
-    const arrived = await ctx.waitFirst([FrontierSignal.arrival({ matchKey: `kid:${value.sku}` })], {
+    const arrived = await ctx.wait(FrontierSignal.arrival({ matchKey: `kid:${value.sku}` }), {
       until: FRONTIER_WINDOW,
     });
 
-    if (arrived.kind !== "FIRST") {
+    if (arrived.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`frontier_kid ${value.sku}: no signal`);
     }
 
@@ -458,7 +458,7 @@ export function program(mode: Mode): Program {
   const frontierBody = implement(frontier, async (ctx, value) => {
     await ctx.startStep(frontierStep, value);
     await ctx.startChild(frontierKid, value, { whenParentEnds: "CANCEL" });
-    ignore(await ctx.waitFirst([FrontierSignal.arrival({ matchKey: value.sku })], { until: FRONTIER_WINDOW }));
+    ignore(await ctx.wait(FrontierSignal.arrival({ matchKey: value.sku }), { until: FRONTIER_WINDOW }));
 
     throw new Error(`frontier ${value.sku}: escaping exception`);
   });

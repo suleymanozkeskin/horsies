@@ -3,10 +3,18 @@ title: Send in Your Transaction
 section: python
 summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. `tx.now` writes a call in the transaction, and `tx.after_commit` holds a call that horsies applies after the commit.
 related: [deployment-topology, ../configuration/broker-connections, ../configuration/app-config]
-tags: [operations, caller transaction, outbox, app database, transaction, call_answer]
+tags: [operations, caller transaction, outbox, app database, transaction, held_answer]
 ---
 
 # Send in Your Transaction
+
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.after_commit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
 
 A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
@@ -189,7 +197,7 @@ async def place_order(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id
 
 
 async def place_order_once(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id: str) -> None:
-    """A keyed send is held: horsies applies it after the commit. `call_answer` reads the answer."""
+    """A keyed send is held: horsies applies it after the commit. `held_answer` reads the answer."""
     async with conn.transaction():
         await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order_id,))
         tx = app.transaction(conn)
@@ -200,7 +208,7 @@ async def place_order_once(app: AsyncHorsies, conn: psycopg.AsyncConnection, ord
                 raise OrderRefused(f"{reason.code.value}: {reason.detail}")
 
     for _ in range(100):
-        answer = await app.call_answer(call)
+        answer = await app.held_answer(call)
         if isinstance(answer, Sent):
             print(f"{order_id}: the held send was applied, same run: {answer.run.id == run.id}")
             return
@@ -235,11 +243,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The transaction of `o-1` commits: the order row and the receipt run exist. The transaction of `o-2` raises after its send, so it rolls back: its order row and its run do not exist. The transaction of `o-3` commits, and `call_answer` gives `Sent` with the run that the held send made, after the worker applied it.
+The transaction of `o-1` commits: the order row and the receipt run exist. The transaction of `o-2` raises after its send, so it rolls back: its order row and its run do not exist. The transaction of `o-3` commits, and `held_answer` gives `Sent` with the run that the held send made, after the worker applied it.
 
 ## Read the Answer of a Held Call
 
-`app.call_answer(call)` reads what became of a held call. It gives the answer of the verb (`Sent`, `KeyConflict`, `NotSent(ApplyRefused)`, and so on) or one of three states of waiting:
+`app.held_answer(call)` reads what became of a held call. It gives the answer of the verb (`Sent`, `KeyConflict`, `NotSent(ApplyRefused)`, and so on) or one of three states of waiting:
 
 | State | Meaning |
 |-------|---------|
@@ -247,7 +255,23 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 | `CallNotYetApplied` | The transaction committed. horsies has not applied the call yet. |
 | `CallNotCommitted` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 
-`call.to_text()` gives a text that you can store, and `DeferredCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
+`call.to_text()` gives a text that you can store, and `HeldCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
+
+### Name the Type of an Outcome
+
+A `match` on a call needs no type name. To give the outcome to a function of your own, take the type of the call from `horsies.sets`. The root of the package does not export these names.
+
+<!-- check: skip partial -- shows one function of a larger program -->
+```python
+from horsies import AnyTaskRunRef
+from horsies.sets import HeldKeyedSendAnswer, TxKeyedSendOutcome
+
+
+def log_send(outcome: TxKeyedSendOutcome[AnyTaskRunRef]) -> None: ...
+def log_answer(answer: HeldKeyedSendAnswer[AnyTaskRunRef]) -> None: ...
+```
+
+Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`, then `Batch`, then the call, then `Outcome` or `Answer`. The codes of a reason have the name of the call and the kind of the reason, for example `TxSendDeploy`.
 
 ### How Long a Held Call Waits
 
@@ -259,7 +283,7 @@ When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in t
 
 ### Find the Held Call of a Refusal
 
-`call.id` is the id of a held call. It is a `UUID`, it is read-only, and a call that `DeferredCall.parse` read back has the same id. The event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+`call.id` is the id of a held call. It is a `UUID`, it is read-only, and a call that `HeldCall.parse` read back has the same id. The event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
 <!-- check: skip partial -- uses app, charge, Invoice and DATABASE_URL -->
 ```python
@@ -331,7 +355,7 @@ match await app.ops.install_outbox("sales"):
         raise SystemExit(f"{reason.code.value}: {reason.detail}")
 ```
 
-On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. It has only `tx.after_commit`. Every call writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.call_answer(call)` reads the answer as for any held call.
+On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. It has only `tx.after_commit`. Every call writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.held_answer(call)` reads the answer as for any held call.
 
 <!-- check: skip partial -- uses os, app, conn and sale of the examples above -->
 ```python

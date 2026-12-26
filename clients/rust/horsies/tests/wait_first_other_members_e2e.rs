@@ -1,15 +1,16 @@
-//! End-to-end tests of `wait_first_and_stop_others` on the test runtime, for the async and the blocking durable
-//! function: the members that did not come first have ended when the wait answers, and `wait_first` lets them go on.
+//! End-to-end tests of the option `unfinished` of `wait` and `wait_first!` on the test runtime, for the async and the blocking durable
+//! function: the members that did not come first have ended when the wait answers, and `Unfinished::LetRun` lets them go on.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, ChildAtParentEnd,
-    ChildOutcome, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution,
-    FirstOf1, FirstOf2, FirstOfList, NoError, Reason, RunStop, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BoundedWaitAnswer,
+    ChildAtParentEnd, ChildOutcome, Definitions, DurableFunction, DurableFunctionSpec,
+    DurableRunRef, Execution, FirstOfList, NoError, Reason, RunStop, StepError, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, Unfinished, WaitAnswer, WorkflowContext,
+    blocking, wait_first,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -57,11 +58,13 @@ impl DurableFunction for Sleeper {
 type SleeperEnd = ChildOutcome<DurableRunRef<u32, u32, NoError>>;
 
 /// How the sleeping child ended, or that it is open one second after the race.
-fn child_word(after: FirstOf1<SleeperEnd>) -> String {
+fn child_word(after: BoundedWaitAnswer<SleeperEnd>) -> String {
     match after {
-        FirstOf1::First(Err(StepError::NotCompleted(end))) => end.reason.code().text().to_owned(),
-        FirstOf1::First(_) => "another end".to_owned(),
-        FirstOf1::TimeReached(_) => "open".to_owned(),
+        BoundedWaitAnswer::Member(Err(StepError::NotCompleted(end))) => {
+            end.reason.code().text().to_owned()
+        }
+        BoundedWaitAnswer::Member(_) => "another end".to_owned(),
+        BoundedWaitAnswer::TimeReached(_) => "open".to_owned(),
     }
 }
 
@@ -92,25 +95,26 @@ impl DurableFunction for Race {
         let answer = match input.as_str() {
             STEP_AND_STOP => {
                 let step = ctx.start_step(Quick::step_call(7)).await;
-                let members = (child.clone(), step);
-                match ctx.wait_first_and_stop_others(members, BOUND).await {
-                    FirstOf2::First(_) => "child",
-                    FirstOf2::Second(_) => "step",
-                    FirstOf2::TimeReached(_) => "time",
-                }
+                wait_first!(ctx, until = BOUND, unfinished = Unfinished::Stop, {
+                    _child = child.clone() => "child",
+                    _step = step => "step",
+                    timeout => "time",
+                })
             }
             TIME_AND_STOP => {
                 match ctx
-                    .wait_first_and_stop_others((child.clone(),), BOUND)
+                    .unfinished(Unfinished::Stop)
+                    .wait(child.clone(), BOUND)
                     .await
                 {
-                    FirstOf1::First(_) => "child",
-                    FirstOf1::TimeReached(_) => "time",
+                    BoundedWaitAnswer::Member(_) => "child",
+                    BoundedWaitAnswer::TimeReached(_) => "time",
                 }
             }
             LIST_AND_STOP => {
                 match ctx
-                    .wait_first_list_and_stop_others(vec![child.clone()], BOUND)
+                    .unfinished(Unfinished::Stop)
+                    .wait_first_list(vec![child.clone()], BOUND)
                     .await
                 {
                     FirstOfList::First { .. } => "child",
@@ -119,14 +123,14 @@ impl DurableFunction for Race {
             }
             _ => {
                 let step = ctx.start_step(Quick::step_call(7)).await;
-                match ctx.wait_first((child.clone(), step), BOUND).await {
-                    FirstOf2::First(_) => "child",
-                    FirstOf2::Second(_) => "step",
-                    FirstOf2::TimeReached(_) => "time",
-                }
+                wait_first!(ctx, until = BOUND, {
+                    _child = child.clone() => "child",
+                    _step = step => "step",
+                    timeout => "time",
+                })
             }
         };
-        let after = ctx.wait_first((child,), Duration::from_secs(1)).await;
+        let after = ctx.wait(child, Duration::from_secs(1)).await;
         Ok(format!("{answer}: {}", child_word(after)))
     }
 }
@@ -148,12 +152,12 @@ impl BlockingDurableFunction for BlockingRace {
     fn run(ctx: blocking::WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
         let child = ctx.start_child(Sleeper::child_call(1), ChildAtParentEnd::Cancel);
         let step = ctx.start_step(Quick::step_call(7));
-        let answer = match ctx.wait_first_and_stop_others((child.clone(), step), BOUND) {
-            FirstOf2::First(_) => "child",
-            FirstOf2::Second(_) => "step",
-            FirstOf2::TimeReached(_) => "time",
-        };
-        let after = ctx.wait_first((child,), Duration::from_secs(1));
+        let answer = blocking::wait_first!(ctx, until = BOUND, unfinished = Unfinished::Stop, {
+            _child = child.clone() => "child",
+            _step = step => "step",
+            timeout => "time",
+        });
+        let after = ctx.wait(child, Duration::from_secs(1));
         Ok(format!("{answer}: {}", child_word(after)))
     }
 }

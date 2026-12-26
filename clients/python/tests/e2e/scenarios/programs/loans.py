@@ -96,8 +96,8 @@ def program(mode: Mode, build: int) -> Program:
     )
     async def approval_then_disburse(ctx: horsies.AsyncWorkflowContext, value: Loan) -> horsies.WorkflowResult[Disbursed]:
         """The part of the run that both builds share: the approval wait and the disbursement."""
-        match await ctx.wait_first(Approval.arrival(match_key=value.loan_id), until=APPROVAL_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Approval(approver=approver))):
+        match await ctx.wait(Approval.arrival(match_key=value.loan_id), until=APPROVAL_WINDOW):
+            case horsies.SignalReceived(payload=Approval(approver=approver)):
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'loan {value.loan_id}: no approval within the window')

@@ -305,11 +305,8 @@ fn a_lost_workflow_rerun_names_its_new_run() {
 
 #[test]
 fn a_text_that_is_no_lost_call_names_no_runs() {
-    let other_kind = encode_text_form(
-        TextFormKind::DeferredCall,
-        &[LostCallSubtag::TaskSend.byte()],
-    )
-    .expect("text");
+    let other_kind =
+        encode_text_form(TextFormKind::HeldCall, &[LostCallSubtag::TaskSend.byte()]).expect("text");
     assert!(runs_of_text(&other_kind).is_err());
     assert!(runs_of_text("ou_").is_err());
 }

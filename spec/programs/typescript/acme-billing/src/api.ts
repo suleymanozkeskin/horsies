@@ -3,7 +3,7 @@
 import type { PoolClient } from "pg";
 
 import {
-  Deadline,
+  EveryAttempt,
   Duration,
   ok,
   Once,
@@ -170,8 +170,8 @@ export async function resendInvoiceEmail(email: InvoiceEmailInput): Promise<Repl
 /** A keyed charge, then a bounded wait for its result. */
 export async function chargeOneOff(charge: ChargeInput): Promise<Reply> {
   const key = Once(`charge-${charge.invoiceId}`, { keep: Duration.days(1) });
-  const deadline = Deadline.everyAttempt({ startBy: Duration.hours(1) });
-  const sent = await app.sendKeyed(chargeCard, charge, { key, deadline });
+  const startBy = EveryAttempt(Duration.hours(1));
+  const sent = await app.sendKeyed(chargeCard, charge, { key, startBy });
   switch (sent.kind) {
     case "SENT":
       return chargeResult(sent.run);

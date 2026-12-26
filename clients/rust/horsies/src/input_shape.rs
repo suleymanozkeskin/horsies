@@ -1,11 +1,15 @@
 //! The members of an input type, as `serde` reads them. `check` compares the key field of a run limit with them
 //! (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`): the core reads the key of a scheduled run and of a graph node from this member of
-//! the stored input.
+//! the stored input. It also reads the kind of that member (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`): a key is a text or
+//! an integer.
 
 use std::cell::Cell;
 use std::fmt;
 
-use serde::de::{DeserializeOwned, Deserializer, Visitor};
+use serde::de::value::StrDeserializer;
+use serde::de::{
+    DeserializeOwned, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, Visitor,
+};
 
 /// The most wrappers around one input type that the probe goes into: an `Option`, or a struct with one unnamed member.
 /// Engine tuning: a program writes a few. The bound ends the probe of a struct that holds only itself; a type with more
@@ -47,6 +51,42 @@ impl InputShape {
             [] => "it has no fields".to_owned(),
             members => format!("it has {}", members.join(", ")),
         })
+    }
+}
+
+/// What the JSON of one member of an input is, as far as its type tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemberKind {
+    /// A text or an integer: a run limit key.
+    TextOrInteger,
+    /// The member can be `null`.
+    Optional,
+    /// A value of another kind, with its name.
+    Other(&'static str),
+    /// The type does not tell (an enum, a `Deserialize` that reads any JSON), or the input has no such member.
+    NotKnown,
+}
+
+impl MemberKind {
+    /// The kind of the top-level member `member` of `In`. Runs the `Deserialize` of `In` on a deserializer that has this
+    /// member and no value for it, and keeps what the type of the member asks for.
+    pub(crate) fn of<In: DeserializeOwned>(member: &str) -> MemberKind {
+        let found = Cell::new(MemberKind::NotKnown);
+        let _no_value = <In as serde::Deserialize<'_>>::deserialize(MemberProbe {
+            found: &found,
+            member,
+            layers_left: WRAPPER_LAYERS_MAXIMUM,
+        });
+        found.get()
+    }
+
+    /// Why a member of this kind gives no run limit key. `None`: it gives one, or the type does not tell. Pure.
+    pub(crate) fn gives_no_key(self) -> Option<String> {
+        match self {
+            MemberKind::TextOrInteger | MemberKind::NotKnown => None,
+            MemberKind::Optional => Some("it is optional".to_owned()),
+            MemberKind::Other(kind) => Some(format!("its value is {kind}")),
+        }
     }
 }
 
@@ -163,6 +203,152 @@ impl<'de> Deserializer<'de> for ShapeProbe<'_> {
     }
 }
 
+/// A deserializer of an input that has the one member `member`, whose value is a [`KindProbe`].
+struct MemberProbe<'a> {
+    found: &'a Cell<MemberKind>,
+    member: &'a str,
+    layers_left: u8,
+}
+
+impl MemberProbe<'_> {
+    fn inside_a_wrapper(self) -> Result<Self, ProbeEnded> {
+        match self.layers_left.checked_sub(1) {
+            Some(layers_left) => Ok(MemberProbe {
+                layers_left,
+                ..self
+            }),
+            None => Err(ProbeEnded),
+        }
+    }
+}
+
+impl<'de> Deserializer<'de> for MemberProbe<'_> {
+    type Error = ProbeEnded;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ProbeEnded> {
+        visitor.visit_map(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ProbeEnded> {
+        visitor.visit_newtype_struct(self.inside_a_wrapper()?)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ProbeEnded> {
+        visitor.visit_some(self.inside_a_wrapper()?)
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, ProbeEnded> {
+        Err(ProbeEnded)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit unit_struct seq tuple
+        tuple_struct map enum identifier ignored_any
+    }
+}
+
+impl<'de> MapAccess<'de> for MemberProbe<'_> {
+    type Error = ProbeEnded;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, ProbeEnded> {
+        let name: StrDeserializer<'_, ProbeEnded> = self.member.into_deserializer();
+        seed.deserialize(name).map(Some)
+    }
+
+    fn next_value_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        seed: S,
+    ) -> Result<S::Value, ProbeEnded> {
+        seed.deserialize(KindProbe {
+            found: self.found,
+            layers_left: self.layers_left,
+        })
+    }
+}
+
+/// A deserializer with no value: it keeps the kind that the type of a member asks for.
+struct KindProbe<'a> {
+    found: &'a Cell<MemberKind>,
+    layers_left: u8,
+}
+
+/// The methods of [`KindProbe`] that end the probe with a kind.
+macro_rules! asks_for {
+    ($($method:ident($($extra:ident: $extra_type:ty),*) => $kind:expr;)*) => {$(
+        fn $method<V: Visitor<'de>>(
+            self,
+            $($extra: $extra_type,)*
+            _visitor: V,
+        ) -> Result<V::Value, ProbeEnded> {
+            self.found.set($kind);
+            Err(ProbeEnded)
+        }
+    )*};
+}
+
+impl<'de> Deserializer<'de> for KindProbe<'_> {
+    type Error = ProbeEnded;
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ProbeEnded> {
+        match self.layers_left.checked_sub(1) {
+            Some(layers_left) => visitor.visit_newtype_struct(KindProbe {
+                found: self.found,
+                layers_left,
+            }),
+            None => Err(ProbeEnded),
+        }
+    }
+
+    asks_for! {
+        deserialize_str() => MemberKind::TextOrInteger;
+        deserialize_string() => MemberKind::TextOrInteger;
+        deserialize_char() => MemberKind::TextOrInteger;
+        deserialize_i8() => MemberKind::TextOrInteger;
+        deserialize_i16() => MemberKind::TextOrInteger;
+        deserialize_i32() => MemberKind::TextOrInteger;
+        deserialize_i64() => MemberKind::TextOrInteger;
+        deserialize_i128() => MemberKind::TextOrInteger;
+        deserialize_u8() => MemberKind::TextOrInteger;
+        deserialize_u16() => MemberKind::TextOrInteger;
+        deserialize_u32() => MemberKind::TextOrInteger;
+        deserialize_u64() => MemberKind::TextOrInteger;
+        deserialize_u128() => MemberKind::TextOrInteger;
+        deserialize_option() => MemberKind::Optional;
+        deserialize_bool() => MemberKind::Other("a boolean");
+        deserialize_f32() => MemberKind::Other("a number with a fraction");
+        deserialize_f64() => MemberKind::Other("a number with a fraction");
+        deserialize_unit() => MemberKind::Other("null");
+        deserialize_unit_struct(_name: &'static str) => MemberKind::Other("null");
+        deserialize_bytes() => MemberKind::Other("a list");
+        deserialize_byte_buf() => MemberKind::Other("a list");
+        deserialize_seq() => MemberKind::Other("a list");
+        deserialize_tuple(_len: usize) => MemberKind::Other("a list");
+        deserialize_tuple_struct(_name: &'static str, _len: usize) => MemberKind::Other("a list");
+        deserialize_map() => MemberKind::Other("an object");
+        deserialize_struct(_name: &'static str, _fields: &'static [&'static str]) => MemberKind::Other("an object");
+        deserialize_enum(_name: &'static str, _variants: &'static [&'static str]) => MemberKind::NotKnown;
+        deserialize_any() => MemberKind::NotKnown;
+        deserialize_identifier() => MemberKind::NotKnown;
+        deserialize_ignored_any() => MemberKind::NotKnown;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
@@ -261,8 +447,78 @@ mod tests {
         );
     }
 
+    #[derive(Deserialize)]
+    struct TenantId(String);
+
+    #[derive(Deserialize)]
+    struct Kinds {
+        text: String,
+        letter: char,
+        whole: u64,
+        id: uuid::Uuid,
+        wrapped: TenantId,
+        optional: Option<String>,
+        fraction: f64,
+        flag: bool,
+        list: Vec<String>,
+        object: Order,
+        map: HashMap<String, i64>,
+        tagged: Tagged,
+        json: serde_json::Value,
+    }
+
+    #[test]
+    fn a_member_that_is_a_text_or_an_integer_gives_a_key() {
+        for member in ["text", "letter", "whole", "id", "wrapped"] {
+            let kind = MemberKind::of::<Kinds>(member);
+            assert_eq!(kind, MemberKind::TextOrInteger, "{member}");
+            assert_eq!(kind.gives_no_key(), None);
+        }
+        assert_eq!(
+            MemberKind::of::<Option<Box<Wrapped>>>("tenant"),
+            MemberKind::TextOrInteger
+        );
+        assert_eq!(MemberKind::of::<Renamed>("sum"), MemberKind::TextOrInteger);
+    }
+
+    #[test]
+    fn a_member_of_another_kind_gives_no_key() {
+        let cases = [
+            ("optional", "it is optional"),
+            ("fraction", "its value is a number with a fraction"),
+            ("flag", "its value is a boolean"),
+            ("list", "its value is a list"),
+            ("object", "its value is an object"),
+            ("map", "its value is an object"),
+        ];
+        for (member, cause) in cases {
+            assert_eq!(
+                MemberKind::of::<Kinds>(member).gives_no_key().as_deref(),
+                Some(cause),
+                "{member}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_whose_type_does_not_tell_its_kind_is_not_judged() {
+        for member in ["tagged", "json"] {
+            let kind = MemberKind::of::<Kinds>(member);
+            assert_eq!(kind, MemberKind::NotKnown, "{member}");
+            assert_eq!(kind.gives_no_key(), None);
+        }
+        assert_eq!(
+            MemberKind::of::<HashMap<String, i64>>("tenant"),
+            MemberKind::NotKnown
+        );
+    }
+
     #[test]
     fn a_type_that_holds_only_itself_ends_the_probe() {
+        assert_eq!(
+            MemberKind::of::<HoldsItself>("tenant"),
+            MemberKind::NotKnown
+        );
         assert_eq!(InputShape::of::<HoldsItself>(), InputShape::NotListed);
     }
 

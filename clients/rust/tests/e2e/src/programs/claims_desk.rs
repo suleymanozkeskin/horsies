@@ -6,8 +6,8 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError,
+    BlockingTaskSpec, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError,
     RunDeadline, RunStop, Signal, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext,
 };
@@ -174,11 +174,11 @@ macro_rules! async_program {
                         .await;
                     ctx.sleep(Duration::from_secs(value.sleep_seconds)).await;
                     let note = match ctx
-                        .wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW)
+                        .wait(EVIDENCE.arrival_matching(&value.label), EVIDENCE_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.note,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.note,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Evidence within the bound", value.label)
                         }
                     };
@@ -268,14 +268,14 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     match ctx
-                        .wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW)
+                        .wait(EVIDENCE.arrival_matching(&value.label), EVIDENCE_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => Ok(Done {
+                        BoundedWaitAnswer::Member(_) => Ok(Done {
                             stage: "idle".to_owned(),
                             label: value.label,
                         }),
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Evidence within the bound", value.label)
                         }
                     }
@@ -303,14 +303,14 @@ macro_rules! async_program {
                         Err(reason) => panic!("{}: send watch_task {reason:?}", value.label),
                     };
                     match ctx
-                        .wait_first((horsies::ChangeOf::end(&sent.run),), EVIDENCE_WINDOW)
+                        .wait(horsies::ChangeOf::end(&sent.run), EVIDENCE_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => Ok(Done {
+                        BoundedWaitAnswer::Member(_) => Ok(Done {
                             stage: "watch_task".to_owned(),
                             label: value.label,
                         }),
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: watch wait timed out", value.label)
                         }
                     }
@@ -484,13 +484,12 @@ pub mod shared_thread {
             let verifying =
                 ctx.start_child(Verify::child_call(label.clone()), ChildAtParentEnd::Cancel);
             ctx.sleep(Duration::from_secs(value.sleep_seconds));
-            let note =
-                match ctx.wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW) {
-                    FirstOf1::First(received) => received.payload.note,
-                    FirstOf1::TimeReached(_) => {
-                        panic!("{}: no Evidence within the bound", value.label)
-                    }
-                };
+            let note = match ctx.wait(EVIDENCE.arrival_matching(&value.label), EVIDENCE_WINDOW) {
+                BoundedWaitAnswer::Member(received) => received.payload.note,
+                BoundedWaitAnswer::TimeReached(_) => {
+                    panic!("{}: no Evidence within the bound", value.label)
+                }
+            };
             let (assess_out, verify_out) = ctx.wait_all((assessing, verifying));
             match assess_out {
                 Ok(_) => {}

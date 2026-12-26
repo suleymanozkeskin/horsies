@@ -1807,7 +1807,27 @@ export const health = {
       "status": "FAILING",
       "detail": "reader audit is 900 positions behind"
     }
-  ]
+  ],
+  "refused_held_calls": {
+    "window_seconds": 86400.0,
+    "by_code": [
+      {
+        "kind": "REASON",
+        "code": "RUN_LIMIT_FULL",
+        "calls": 12
+      },
+      {
+        "kind": "INVALID_CALL",
+        "code": "INPUT_REFUSED",
+        "calls": 4
+      },
+      {
+        "kind": "DEPLOY",
+        "code": "TASK_NOT_REGISTERED",
+        "calls": 1
+      }
+    ]
+  }
 } satisfies Health;
 
 export const fleetNow = {

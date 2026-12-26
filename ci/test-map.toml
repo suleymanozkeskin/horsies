@@ -467,6 +467,11 @@ paths = ["spec/model/**"]
 groups = ["spec-rules", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # Specification, fault harness and cross-client checks.
+# The lint tests of the TypeScript plugin read the declarations of the specification.
+[[rules]]
+paths = ["spec/typescript/**"]
+groups = ["spec-rules", "rust-client-generated", "typescript-eslint-plugin"]
+
 [[rules]]
 paths = ["spec/**"]
 groups = ["spec-rules", "rust-client-generated"]
@@ -1129,7 +1134,7 @@ lane = "static"
 targets = []
 
 [groups.spec-rules]
-command = "python3 -I spec/tools/test_check_parity_rules.py"
+command = "python3 -I spec/tools/test_check_parity_rules.py && python3 -I spec/tools/set_names.py"
 timeout_seconds = 120
 runner = "shell"
 lane = "static"

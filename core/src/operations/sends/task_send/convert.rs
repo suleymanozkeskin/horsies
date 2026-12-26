@@ -148,10 +148,9 @@ impl RefusalOf for SendValidationError {
             SendValidationError::DueTimeOverMaximum { .. } => {
                 invalid(InvalidCallCode::DueTimeOverMaximum, CallField::Delay)
             }
-            SendValidationError::DeadlineNotAfterDueTime => invalid(
-                InvalidCallCode::DeadlineNotAfterDueTime,
-                CallField::Deadline,
-            ),
+            SendValidationError::DeadlineNotAfterDueTime => {
+                invalid(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy)
+            }
             SendValidationError::TraceCarrierTooLarge { .. } => {
                 invalid(InvalidCallCode::TextSizeOutOfRange, CallField::Input)
             }
@@ -239,7 +238,7 @@ impl RefusalOf for SendTaskError {
                 site,
                 item_index,
                 InvalidCallCode::DeadlineNotAfterDueTime,
-                CallField::Deadline,
+                CallField::StartBy,
                 &detail,
             ),
             SendTaskError::RetentionClassNotRegistered { .. } => {

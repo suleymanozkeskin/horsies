@@ -68,7 +68,7 @@ pub enum BatchItemCause {
     },
 }
 
-/// Why applying a deferred call was refused.
+/// Why applying a held call was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyRefusedCause {
     Deploy(DeployCode),
@@ -165,7 +165,7 @@ pub enum RefusalKind {
     SignalBufferFull { buffer_limit: u32 },
     /// The test runtime ran `steps` steps and work is still due.
     ItemLimitReached { items: u32 },
-    /// The caller transaction committed the deferred call and applying it was refused for `cause`.
+    /// The caller transaction committed the held call and applying it was refused for `cause`.
     ApplyRefused { cause: ApplyRefusedCause },
     /// The reply was lost after the commit may have happened; `lost_call` repairs it through a repeat.
     /// `why` says what is unknown about it.

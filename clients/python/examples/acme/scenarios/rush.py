@@ -30,7 +30,7 @@ from .steady import send_standalone, start_fulfillment
 def run() -> int:
     """Place a burst of orders. Returns a process exit code."""
     heading('Acme Clothing: rush')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match load_catalog_or_explain():
         case Err(_):
