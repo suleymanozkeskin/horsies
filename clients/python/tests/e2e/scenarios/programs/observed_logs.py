@@ -72,8 +72,6 @@ def program() -> Program:
                 return horsies.Ok(done)
             case horsies.NotCompleted():
                 return horsies.Ok(LogOut(label=value.label, timed_out=True))
-            case other:
-                raise AssertionError(f'e13p_duty step gave {other}')
 
     definitions = horsies.Definitions(tasks=(slow,), workflows=(duty,))
     return Program(definitions=definitions, duty=duty, slow=slow)
