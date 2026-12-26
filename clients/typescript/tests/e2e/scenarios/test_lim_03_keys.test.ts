@@ -90,7 +90,7 @@ async function readFeed(
   let position = after;
 
   for (;;) {
-    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+    const window = await app.feed.acknowledgeAndRead(name, { acknowledgeTo: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
       return items;

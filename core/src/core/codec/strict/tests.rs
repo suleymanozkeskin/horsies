@@ -505,10 +505,58 @@ fn a_user_value_has_its_two_rules_in_the_order_of_the_text() {
     assert!(matches!(after_nan, Err(JsonTextRefused::NotJsonNative(_))));
 }
 
+thread_local! {
+    static COUNTED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The text of `value` within `limit` bytes, and the counts of its progress for each 100 bytes.
+fn within<T: Serialize>(
+    value: &T,
+    limit: usize,
+) -> (Result<usize, BoundedTextRefused>, Vec<usize>) {
+    COUNTED.with(|counted| counted.borrow_mut().clear());
+    let bound = WriteBound {
+        limit,
+        count_every: 100,
+        counted: |bytes| COUNTED.with(|counted| counted.borrow_mut().push(bytes)),
+    };
+    let length = strict_text_within(value, TextRule::UserValue, bound).map(|(text, _)| text.len());
+    (length, COUNTED.with(|counted| counted.borrow().clone()))
+}
+
+#[test]
+fn a_write_stops_at_its_limit_and_tells_its_progress() {
+    let rows = vec!["a row of text"; 100];
+    let whole = to_json_string(&rows).expect("a text").len();
+
+    let (written, counts) = within(&rows, whole);
+    assert_eq!(written.expect("the limit is the size"), whole);
+    assert!(
+        counts.len() >= whole / 200 && counts.iter().all(|bytes| *bytes >= 100),
+        "{counts:?}"
+    );
+    assert!(whole - counts.iter().sum::<usize>() < 200, "{counts:?}");
+
+    let (above, _) = within(&rows, whole - 1);
+    assert!(matches!(above, Err(BoundedTextRefused::AboveLimit { limit }) if limit == whole - 1));
+    let (above, counts) = within(&rows, 250);
+    assert!(matches!(
+        above,
+        Err(BoundedTextRefused::AboveLimit { limit: 250 })
+    ));
+    assert!(counts.iter().sum::<usize>() <= 250, "{counts:?}");
+    let (above, counts) = within(&"x".repeat(10_000), 1_000);
+    assert!(matches!(
+        above,
+        Err(BoundedTextRefused::AboveLimit { limit: 1_000 })
+    ));
+    assert_eq!(counts, []);
+}
+
 /// Two keys with equal hashes are no repeated key: a read of the object tells.
 #[test]
 fn a_key_with_the_hash_of_another_key_is_no_repeat() {
-    let mut writer = Writer::new(TextRule::Stored);
+    let mut writer = Writer::new(TextRule::Stored, None);
     let mut object = Container::open(&mut writer, ContainerEnd::Object).expect("one level");
     object.key("first").expect("a new key");
     object.writer.text.push_str("1,\"second\":");

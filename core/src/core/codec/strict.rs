@@ -33,13 +33,41 @@ pub(super) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 /// Engine tuning: another number moves time between the two ways, and both find each repeated key.
 const KEYS_COMPARED_ONE_BY_ONE: usize = 32;
 
+/// What bounds the text of a value while it is written, and who hears of its progress.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteBound {
+    /// The most bytes of the text. The writer stops at the first item, key or text that passes it.
+    pub limit: usize,
+    /// The bytes between two calls of `counted`.
+    pub count_every: usize,
+    /// Hears how many bytes were written since its last call.
+    pub counted: fn(usize),
+}
+
+/// Why a value does not become a text within a [`WriteBound`].
+#[derive(Debug, thiserror::Error)]
+pub enum BoundedTextRefused {
+    /// The text is above the limit. The writer stopped there, so its size is not known.
+    #[error("the JSON text of the value is above {limit} bytes")]
+    AboveLimit { limit: usize },
+    /// The value has no such text.
+    #[error(transparent)]
+    Refused(JsonTextRefused),
+}
+
 /// Why the writer stopped. On the heap, so that a result of the writer is one word.
 #[derive(Debug)]
-struct Refused(Box<JsonTextRefused>);
+struct Refused(Box<BoundedTextRefused>);
 
 impl Refused {
     fn not_strict(refused: StrictJsonError) -> Self {
-        Self(Box::new(JsonTextRefused::NotStrictJson(refused)))
+        Self(Box::new(BoundedTextRefused::Refused(
+            JsonTextRefused::NotStrictJson(refused),
+        )))
+    }
+
+    fn above(limit: usize) -> Self {
+        Self(Box::new(BoundedTextRefused::AboveLimit { limit }))
     }
 }
 
@@ -53,8 +81,8 @@ impl std::error::Error for Refused {}
 
 impl ser::Error for Refused {
     fn custom<T: std::fmt::Display>(message: T) -> Self {
-        Self(Box::new(JsonTextRefused::NotJsonNative(
-            serde_json::Error::custom(message),
+        Self(Box::new(BoundedTextRefused::Refused(
+            JsonTextRefused::NotJsonNative(serde_json::Error::custom(message)),
         )))
     }
 }
@@ -66,10 +94,32 @@ pub(super) fn strict_text_of<T: Serialize + ?Sized>(
     value: &T,
     rule: TextRule,
 ) -> Result<(String, TextShape), JsonTextRefused> {
-    let mut writer = Writer::new(rule);
-    value
-        .serialize(&mut writer)
-        .map_err(|refused: Refused| *refused.0)?;
+    written_text_of(value, rule, None).map_err(|refused| match *refused.0 {
+        BoundedTextRefused::Refused(refused) => refused,
+        BoundedTextRefused::AboveLimit { .. } => unreachable!("a write with no bound has no limit"),
+    })
+}
+
+/// The text of `value` under `rule` and within `bound`, and its shape.
+///
+/// Errors: [`BoundedTextRefused`]: above the limit, or the first fault of the value, whichever the text meets first.
+/// Effects: the calls of `bound.counted`, and what the `Serialize` of `value` does.
+pub(super) fn strict_text_within<T: Serialize + ?Sized>(
+    value: &T,
+    rule: TextRule,
+    bound: WriteBound,
+) -> Result<(String, TextShape), BoundedTextRefused> {
+    written_text_of(value, rule, Some(bound)).map_err(|refused| *refused.0)
+}
+
+fn written_text_of<T: Serialize + ?Sized>(
+    value: &T,
+    rule: TextRule,
+    bound: Option<WriteBound>,
+) -> Result<(String, TextShape), Refused> {
+    let mut writer = Writer::new(rule, bound);
+    value.serialize(&mut writer)?;
+    writer.look()?;
     let shape = TextShape {
         deepest: writer.deepest,
         engine_key: writer.engine_key,
@@ -79,6 +129,11 @@ pub(super) fn strict_text_of<T: Serialize + ?Sized>(
 
 struct Writer {
     rule: TextRule,
+    bound: Option<WriteBound>,
+    /// The bytes that `WriteBound::counted` heard of.
+    counted: usize,
+    /// The length of the text from which on [`Writer::look`] has something to do.
+    next_look: usize,
     text: String,
     /// The arrays and objects that are open now.
     open_levels: usize,
@@ -90,14 +145,47 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(rule: TextRule) -> Self {
+    fn new(rule: TextRule, bound: Option<WriteBound>) -> Self {
         Self {
             rule,
+            bound,
+            counted: 0,
+            next_look: bound.map_or(usize::MAX, |bound| {
+                bound.count_every.min(bound.limit.saturating_add(1))
+            }),
             text: String::with_capacity(128),
             open_levels: 0,
             deepest: 0,
             engine_key: None,
             key_hashes: Vec::new(),
+        }
+    }
+
+    /// Refuses a text above its limit, and tells the progress of the write when it is due.
+    fn look(&mut self) -> Result<(), Refused> {
+        let Some(bound) = self.bound else {
+            return Ok(());
+        };
+        let length = self.text.len();
+        if length > bound.limit {
+            return Err(Refused::above(bound.limit));
+        }
+        if length - self.counted >= bound.count_every {
+            (bound.counted)(length - self.counted);
+            self.counted = length;
+        }
+        self.next_look =
+            (self.counted.saturating_add(bound.count_every)).min(bound.limit.saturating_add(1));
+        Ok(())
+    }
+
+    /// Refuses `more` bytes that pass the limit, before they are written.
+    fn room_for(&self, more: usize) -> Result<(), Refused> {
+        match self.bound {
+            Some(bound) if self.text.len().saturating_add(more) > bound.limit => {
+                Err(Refused::above(bound.limit))
+            }
+            Some(_) | None => Ok(()),
         }
     }
 
@@ -115,10 +203,12 @@ impl Writer {
         self.open_levels -= levels;
     }
 
-    fn string(&mut self, value: &str) {
+    fn string(&mut self, value: &str) -> Result<(), Refused> {
+        self.room_for(value.len())?;
         self.text.push('"');
         push_escaped(&mut self.text, value);
         self.text.push('"');
+        Ok(())
     }
 
     fn integer(&mut self, value: impl itoa::Integer) {
@@ -185,6 +275,7 @@ impl Writer {
 
     /// Writes the raw text of one JSON value, after a read of that part under the strict rule.
     fn raw(&mut self, raw: &str) -> Result<(), Refused> {
+        self.room_for(raw.len())?;
         let shape = text_shape(raw)
             .map_err(|refused| Refused::not_strict(moved_by(refused, self.text.len())))?;
         let deepest = self.open_levels + shape.deepest;
@@ -418,20 +509,24 @@ impl<'writer> Container<'writer> {
         })
     }
 
-    fn next(&mut self) {
+    fn next(&mut self) -> Result<(), Refused> {
         match self.is_empty {
             true => self.is_empty = false,
             false => self.writer.text.push(','),
         }
+        match self.writer.text.len() >= self.writer.next_look {
+            true => self.writer.look(),
+            false => Ok(()),
+        }
     }
 
     fn item<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
-        self.next();
+        self.next()?;
         value.serialize(&mut *self.writer)
     }
 
     fn key<K: Serialize + ?Sized>(&mut self, key: &K) -> Result<(), Refused> {
-        self.next();
+        self.next()?;
         self.writer.text.push('"');
         let start = self.writer.text.len();
         key.serialize(KeyWriter(&mut *self.writer))?;
@@ -649,13 +744,11 @@ impl<'writer> Serializer for &'writer mut Writer {
     }
 
     fn serialize_char(self, value: char) -> Result<(), Refused> {
-        self.string(value.encode_utf8(&mut [0; 4]));
-        Ok(())
+        self.string(value.encode_utf8(&mut [0; 4]))
     }
 
     fn serialize_str(self, value: &str) -> Result<(), Refused> {
-        self.string(value);
-        Ok(())
+        self.string(value)
     }
 
     fn serialize_bytes(self, value: &[u8]) -> Result<(), Refused> {

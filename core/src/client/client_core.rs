@@ -611,9 +611,11 @@ impl ClientCore {
 
     /// Closes the client. Steps, in order: the stage becomes `Closed`, so a
     /// later call is a defect; a connect that runs is stopped, and what it
-    /// built is closed; a connected client cancels the waits in flight, ends
-    /// its writes (bound `CLOSE_WRITE_BOUND`), drains the owed notices
-    /// (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its pools.
+    /// built is closed; a connected client cancels the waits in flight, waits
+    /// for the calls in flight that write (bound `CLOSE_WRITE_BOUND`), drains
+    /// the owed notices (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its
+    /// pools. A call that is still in flight then gets the defect
+    /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
     pub async fn close(&self) -> CloseOutcome {
         let outcome = match self.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,

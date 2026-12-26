@@ -8,7 +8,9 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::strict::{strict_text_of, RAW_VALUE_TOKEN};
+use super::strict::{
+    strict_text_of, strict_text_within, BoundedTextRefused, WriteBound, RAW_VALUE_TOKEN,
+};
 use super::strict_read::{text_shape, StrictJsonError, TextRule, TextShape};
 
 /// A JSON value as the text that it was read or written with: a value that
@@ -72,6 +74,22 @@ impl JsonText {
     /// Errors: [`JsonTextRefused`]. Pure.
     pub fn of<T: Serialize>(value: &T, rule: TextRule) -> Result<Self, JsonTextRefused> {
         let (text, shape) = strict_text_of(value, rule)?;
+        Ok(Self {
+            text: Arc::new(into_trimmed(text)),
+            shape,
+        })
+    }
+
+    /// [`Self::of`] within `bound`: the writer stops at the limit, and tells
+    /// how far it is.
+    ///
+    /// Errors: [`BoundedTextRefused`].
+    pub fn of_bounded<T: Serialize>(
+        value: &T,
+        rule: TextRule,
+        bound: WriteBound,
+    ) -> Result<Self, BoundedTextRefused> {
+        let (text, shape) = strict_text_within(value, rule, bound)?;
         Ok(Self {
             text: Arc::new(into_trimmed(text)),
             shape,

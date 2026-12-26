@@ -269,7 +269,7 @@ async fn a_feed_reader_name_that_is_no_name_is_refused_by_the_unregister_and_the
     let answer = answered(async move {
         reading
             .feed()
-            .read("", &feed_position(), Duration::from_secs(1))
+            .acknowledge_and_read("", &feed_position(), Duration::from_secs(1))
             .await
     })
     .await;
