@@ -234,16 +234,32 @@ impl HeldCoroutine {
         }
         stepped
     }
+    fn call_one_arg<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyString>,
+        arg: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.hold_step(|| {
+            // SAFETY: `self.coroutine`, `name`, and `arg` are valid live Python objects
+            // while `py` holds the GIL; `PyObject_CallMethodOneArg` returns a new
+            // reference or null with a Python exception set.
+            let raw = unsafe {
+                pyo3::ffi::PyObject_CallMethodOneArg(
+                    self.coroutine.as_ptr(),
+                    name.as_ptr(),
+                    arg.as_ptr(),
+                )
+            };
+            unsafe { Bound::from_owned_ptr_or_err(py, raw) }
+        })
+    }
 }
 
 #[pymethods]
 impl HeldCoroutine {
     fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-        self.hold_step(|| {
-            self.coroutine
-                .bind(py)
-                .call_method1(pyo3::intern!(py, "send"), (value,))
-        })
+        self.call_one_arg(py, pyo3::intern!(py, "send"), &value)
     }
 
     #[pyo3(signature = (*arguments))]
@@ -261,9 +277,15 @@ impl HeldCoroutine {
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.hold_step(|| {
-            self.coroutine
-                .bind(py)
-                .call_method0(pyo3::intern!(py, "close"))
+            // SAFETY: `self.coroutine` and the interned `"close"` string are valid live
+            // Python objects while `py` holds the GIL.
+            let raw = unsafe {
+                pyo3::ffi::PyObject_CallMethodNoArgs(
+                    self.coroutine.as_ptr(),
+                    pyo3::intern!(py, "close").as_ptr(),
+                )
+            };
+            unsafe { Bound::from_owned_ptr_or_err(py, raw) }
         })
     }
 
@@ -278,11 +300,7 @@ impl HeldCoroutine {
     /// `send(None)`: `await` and the loop take the next step with it when they
     /// send no value.
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.hold_step(|| {
-            self.coroutine
-                .bind(py)
-                .call_method1(pyo3::intern!(py, "send"), (py.None(),))
-        })
+        self.call_one_arg(py, pyo3::intern!(py, "send"), py.None().bind(py))
     }
 
     /// The class of the coroutine, for `inspect.iscoroutine`.
