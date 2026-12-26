@@ -828,7 +828,7 @@ fn decode_workflow_started(
 
 /// The signal name of the first four bytes of `data`.
 fn signal_name_of_data(
-    kind: u8,
+    kind: FeedEventKind,
     data: &[u8],
     facts: &DecodeFacts,
 ) -> Result<String, EventDecodeError> {
@@ -1593,17 +1593,16 @@ mod fd01_decode_tests {
 
     #[test]
     fn fd01_decode_workflow_event_makes_zero_packed_event_or_body_clones() {
-        // StateChange -> Active (detail=1 Created, trailer: state_after=1 Active, step=0)
-        let mut data = Vec::with_capacity(6);
-        data.extend_from_slice(&0i32.to_be_bytes());
-        data.push(1); // WorkflowRunState::Active
-        data.push(0); // reserved
+        // StateChange -> Paused (empty body + 6-byte trailer: no step, state_after = Paused).
+        let state_code = u8::try_from(WorkflowRunState::Paused.to_db_code()).expect("u8");
+        let data = vec![0, 0, 0, 0, 0, state_code];
         let event = PackedEvent {
-            kind: 8,
+            kind: FeedEventKind::WorkflowRunEvent,
             at: Utc::now(),
             subject: Some(Uuid::from_u128(1)),
+            other: None,
             code: WorkflowEventKind::StateChange.to_db_code(),
-            detail: WorkflowStateChangeCause::Started.to_db_code(),
+            detail: WorkflowStateChangeCause::PausedByOperator.to_db_code(),
             number: 1,
             reason: None,
             data,

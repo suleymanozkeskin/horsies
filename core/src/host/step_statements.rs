@@ -613,7 +613,10 @@ mod tests {
     /// 0 payload-sized allocations when spilling past `INLINE_STEP_PARAMS`).
     #[test]
     fn wk03_step_params_bind_by_borrow_with_zero_payload_clones_and_zero_boxes() {
-        use crate::test_support::allocator::{alloc_count_of_this_thread, measure_allocations};
+        use crate::test_support::allocator::{
+            alloc_count_of_this_thread, held_bytes_of_this_thread, peak_bytes_of_this_thread,
+            start_peak_of_this_thread,
+        };
 
         let large_text = "t".repeat(64 * 1024);
         let large_bytes = vec![0xAB_u8; 64 * 1024];
@@ -652,15 +655,15 @@ mod tests {
         for i in 0..6 {
             wide.push(StepParam::Int64(i));
         }
-        let (_, stats) = measure_allocations(|| {
-            let wide_storage = BorrowedParamStorage::of(&wide);
-            let wide_refs = BoundParamRefs::of(wide_storage.as_slice());
-            assert_eq!(wide_refs.as_slice().len(), 15);
-        });
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let wide_storage = BorrowedParamStorage::of(&wide);
+        let wide_refs = BoundParamRefs::of(wide_storage.as_slice());
+        assert_eq!(wide_refs.as_slice().len(), 15);
+        let peak_delta = peak_bytes_of_this_thread() - base_held;
         assert!(
-            stats.total_bytes < 4096,
-            "spilling 15 StepParams with 192 KiB payloads must never copy payloads, got {} bytes",
-            stats.total_bytes
+            peak_delta < 4096,
+            "spilling 15 StepParams with 192 KiB payloads must never copy payloads, peak delta was {peak_delta} bytes"
         );
     }
 }

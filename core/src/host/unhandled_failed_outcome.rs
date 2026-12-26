@@ -488,26 +488,30 @@ mod tests {
     /// `into_body_result` move it without re-parsing or re-copying.
     #[test]
     fn wk03_returned_failed_outcome_parses_once_and_moves_json_text_without_copy() {
-        use crate::test_support::allocator::measure_allocations;
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
 
         let payload = format!(r#"{{"detail":"{}"}}"#, "x".repeat(64 * 1024)).into_bytes();
         let expected_len = payload.len();
-        let (outcome, with_stats) = measure_allocations(|| {
-            returned()
-                .with_error_data(payload)
-                .expect("valid strict JSON error data")
-        });
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let outcome = returned()
+            .with_error_data(payload)
+            .expect("valid strict JSON error data");
+        let with_peak = peak_bytes_of_this_thread() - base_held;
         assert!(
-            with_stats.total_bytes < 4096,
-            "with_error_data must reuse the owned 64 KiB buffer via parse_owned, allocated {} bytes",
-            with_stats.total_bytes
+            with_peak < 4096,
+            "with_error_data must reuse the owned 64 KiB buffer via parse_owned, peak delta was {with_peak} bytes"
         );
 
-        let (task_error, task_stats) = measure_allocations(|| outcome.into_task_error());
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let task_error = outcome.into_task_error();
+        let task_peak = peak_bytes_of_this_thread() - base_held;
         assert!(
-            task_stats.total_bytes < 4096,
-            "into_task_error must move the kept JsonText without copying 64 KiB, allocated {} bytes",
-            task_stats.total_bytes
+            task_peak < 4096,
+            "into_task_error must move the kept JsonText without copying 64 KiB, peak delta was {task_peak} bytes"
         );
         assert_eq!(
             task_error.data.as_ref().map(|t| t.get().len()),
@@ -518,11 +522,13 @@ mod tests {
         let outcome2 = returned()
             .with_error_data(payload2)
             .expect("valid strict JSON error data");
-        let (body_result, body_stats) = measure_allocations(|| outcome2.into_body_result());
+        let base_held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let body_result = outcome2.into_body_result();
+        let body_peak = peak_bytes_of_this_thread() - base_held;
         assert!(
-            body_stats.total_bytes < 4096,
-            "into_body_result must unwrap unique JsonText without copying 64 KiB, allocated {} bytes",
-            body_stats.total_bytes
+            body_peak < 4096,
+            "into_body_result must unwrap unique JsonText without copying 64 KiB, peak delta was {body_peak} bytes"
         );
         assert!(matches!(
             body_result,
