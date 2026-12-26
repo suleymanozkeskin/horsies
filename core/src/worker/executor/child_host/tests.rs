@@ -17,6 +17,8 @@ use super::seats::{
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
+use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use crate::core::codec::{JsonText, MAX_JSON_DEPTH};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
@@ -29,7 +31,7 @@ use crate::test_support::allocator::{
 };
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
-    LoopCulprit, ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd,
+    LoopCulprit, ParentFrame, RefusalReason, ReportedError, RssReading, RunEnd, RunRef, SeatEnd,
     SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
     MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
 };
@@ -321,6 +323,42 @@ fn an_error_within_the_bound_is_stored_whole() {
     let kept = envelope_of(error_end_under(RESULT_TASK_NAME, error, at_the_bound));
 
     assert_eq!(kept, whole);
+}
+
+/// Each error that a body can end with reads in the worker, so no mistake of a
+/// task author makes a bad frame of the child: data that no value may have,
+/// data at the depth bound, the longest code, and texts with every kind of
+/// character.
+#[test]
+fn every_error_that_a_body_can_end_with_reads_in_the_worker() {
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let data = [
+        nested(MAX_VALUE_JSON_DEPTH),
+        nested(MAX_VALUE_JSON_DEPTH + 1),
+        nested(MAX_JSON_DEPTH),
+        r#"{"__h_task_result__":true}"#.to_owned(),
+        "340282366920938463463374607431768211455".to_owned(),
+        "null".to_owned(),
+    ];
+    let mut errors: Vec<TaskError> = data
+        .iter()
+        .map(|text| {
+            let mut error = TaskError::custom("DECLARED", "with data").expect("a custom code");
+            error.data = Some(JsonText::parse(text).expect("strict JSON"));
+            error
+        })
+        .collect();
+    errors.push(TaskError::custom(&"C".repeat(64), "\0\u{1f}\"\\ é \u{2028}").expect("a code"));
+    errors.push(TaskError::built_in(OperationalCode::UnhandledException, ""));
+
+    for error in errors {
+        let envelope = envelope_of(result_end(
+            RESULT_TASK_NAME,
+            RawTaskResult::Err(error.clone()),
+        ));
+        let read = ReportedError::read(envelope);
+        assert!(read.is_ok(), "{error:?}: {read:?}");
+    }
 }
 
 /// The error envelope of a run is above its bound, and only for an error: the

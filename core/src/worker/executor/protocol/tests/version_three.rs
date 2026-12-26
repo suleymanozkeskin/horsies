@@ -607,11 +607,11 @@ fn a_start_that_does_not_fit_the_end_is_refused() {
     let not_reported = json!({"kind": "not_reported"});
     let result_end = json!({"kind": "value"});
     assert_eq!(
-        malformed_child_meta(&result_meta(&result_end, &not_reported), b"{}"),
+        malformed_child_meta(&result_meta(&result_end, &not_reported), b"\0{}"),
         start_owed
     );
     assert_eq!(
-        malformed_child_meta(&shared_result_meta(&result_end, &not_reported), b"{}"),
+        malformed_child_meta(&shared_result_meta(&result_end, &not_reported), b"\0{}"),
         start_owed
     );
 }
@@ -682,7 +682,7 @@ fn each_malformed_start_is_refused_with_its_field() {
     for (started_at, expected) in cases {
         let meta = with_field(&result, "started_at", started_at.clone());
         assert_eq!(
-            malformed_child_meta(&meta, b"{}"),
+            malformed_child_meta(&meta, b"\0{}"),
             expected,
             "{started_at:?}"
         );
@@ -700,12 +700,12 @@ fn a_body_that_ran_carries_the_time_of_its_start() {
         "started_at": "2026-11-16T09:30:01.250Z",
         "left": {"count": 1, "names": ["poll"]},
     });
-    match decode_child_bytes(&framed(&returned.to_string(), b"{}")) {
+    match decode_child_bytes(&framed(&returned.to_string(), b"\0{}")) {
         Ok(ChildFrame::BodyReturned(frame)) => assert_eq!(frame.started_at, start_time()),
         other => panic!("expected a body_returned frame, got {other:?}"),
     }
     assert_eq!(
-        malformed_child_meta(&with_field(&returned, "started_at", None), b"{}"),
+        malformed_child_meta(&with_field(&returned, "started_at", None), b"\0{}"),
         MalformedFrame::MissingField {
             field: "started_at".to_owned(),
         },
@@ -713,7 +713,7 @@ fn a_body_that_ran_carries_the_time_of_its_start() {
     assert_eq!(
         malformed_child_meta(
             &with_field(&returned, "started_at", Some(json!("yesterday"))),
-            b"{}"
+            b"\0{}"
         ),
         MalformedFrame::WrongType {
             field: "started_at".to_owned(),

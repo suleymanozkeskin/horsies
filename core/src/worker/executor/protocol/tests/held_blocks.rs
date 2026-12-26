@@ -293,11 +293,16 @@ fn an_error_whose_envelope_does_not_read_makes_its_frame_malformed() {
     assert_eq!(decode_child_bytes(&bytes).unwrap(), error);
 
     let meta = String::from_utf8(split(&bytes).0).expect("metadata is JSON text");
+    let with_code = |code: &str| ERROR.replace("CUSTOM_ERR", code);
     for body in [
-        "not json",
-        "[1]",
-        r#"{"ok":1}"#,
-        r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
+        "not json".to_owned(),
+        "[1]".to_owned(),
+        r#"{"ok":1}"#.to_owned(),
+        r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+        with_code(""),
+        with_code(&"C".repeat(65)),
+        with_code("rate_limited"),
+        with_code("RATE-LIMITED"),
     ] {
         let refused = malformed_child(&framed(&meta, body.as_bytes()));
         assert!(
