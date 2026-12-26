@@ -36,7 +36,7 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class, 26 in six groups.
+/// period of one retention class, 27 in six groups.
 ///
 /// Of a claim and a begin, 4:
 /// - the read of the task inputs, in its two forms (with and without the
@@ -44,10 +44,11 @@ impl LeafStatementBound {
 /// - the begin update of the claimed step attempts of workflow runs;
 /// - the read of the wake-ups that the claimed wake-ups replace.
 ///
-/// Of a turn of a durable wake-up, 9:
+/// Of a turn of a durable wake-up, 10:
 /// - the linger read;
 /// - the read of the run row, in its two forms (with and without the row
 ///   lock);
+/// - the fence read of the control columns of the run row (`FOR UPDATE`);
 /// - the read of the open wait;
 /// - the read of the steps of the active segment;
 /// - the read of the outcomes of the active segment;
@@ -83,7 +84,7 @@ impl LeafStatementBound {
 ///
 /// A statement that begins to use `PooledConnection::query_leaf` adds its
 /// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 26;
+const TEXTS_OF_ONE_LEAF: usize = 27;
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
@@ -325,7 +326,7 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 26 texts, 2 leaves of a class, 4 classes.
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 208);
+        // 27 texts, 2 leaves of a class, 4 classes.
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 216);
     }
 }

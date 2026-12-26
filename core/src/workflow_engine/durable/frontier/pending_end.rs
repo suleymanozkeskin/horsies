@@ -25,7 +25,7 @@
 use std::sync::Arc;
 
 use super::phase1::{write_counters_in, UnwrittenEnd};
-use super::{load_durable_run_row_in, LeafNames, DELETE_INBOX_ITEMS, LOCK_WORKFLOW_RUN_EXCL};
+use super::{load_durable_run_fence_in, LeafNames, DELETE_INBOX_ITEMS, LOCK_WORKFLOW_RUN_EXCL};
 use crate::broker::core_rows::{checkout_batch, execute_in, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
@@ -68,7 +68,7 @@ impl PendingStepEnd {
     ) -> Result<LeafAnswer<()>, BrokerError> {
         let (run_id, class) = (self.begun.workflow_run_id, self.begun.retention_class_id);
         let (log, leaf) = (self.log, &self.leaves.run_leaf);
-        let load = load_durable_run_row_in(tx, log, leaf, run_id, class, true, deadline);
+        let load = load_durable_run_fence_in(tx, log, leaf, run_id, class, deadline);
         let run = match load.await? {
             LeafAnswer::Answered(Some(run)) => run,
             LeafAnswer::Answered(None) => return Ok(LeafAnswer::Answered(())),

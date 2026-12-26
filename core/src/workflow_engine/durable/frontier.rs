@@ -1231,6 +1231,38 @@ impl DurableRunRow {
     }
 }
 
+/// The control columns of a durable run row locked under `FOR UPDATE` by a
+/// frontier fence, a pending step end, or a terminal return check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DurableRunFenceRow {
+    pub(super) id: Uuid,
+    pub(super) state: i16,
+    pub(super) open_steps: i32,
+    pub(super) next_ended_rank: i32,
+    pub(super) wake_up_state: i16,
+    pub(super) wake_up_worker_id: Option<i32>,
+    pub(super) wake_up_generation: Option<i64>,
+}
+
+impl DurableRunFenceRow {
+    /// Whether the run's wake-up is the claimed and begun wake-up `begun`:
+    /// the fence of every write of a wake-up. Pure.
+    pub(super) fn is_claimed_by(&self, begun: &BegunWakeUp) -> bool {
+        self.wake_up_state == 2
+            && self.wake_up_worker_id == Some(begun.worker_id)
+            && self.wake_up_generation == Some(begun.claim_generation)
+    }
+
+    /// Counts the end of one open step, and gives its place among the ended
+    /// steps of the run. The caller writes the counters to the row.
+    pub(super) fn count_step_end(&mut self) -> i32 {
+        let ended_rank = self.next_ended_rank;
+        self.next_ended_rank += 1;
+        self.open_steps = (self.open_steps - 1).max(0);
+        ended_rank
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct VersionMeta {
     pub(super) workflow_id: i32,
@@ -5207,7 +5239,7 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         stop: StopCheck,
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         let fenced = self.lock_and_fence_in_tx(tx, deadline).await;
         let looks_at = match (stop, &fenced) {
             (
@@ -5238,7 +5270,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         self.lock_and_fence_for(tx, FenceCall::StartsNewWork, deadline)
             .await
     }
@@ -5250,7 +5282,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         self.lock_and_fence_for(tx, FenceCall::ResolvesWhilePaused, deadline)
             .await
     }
@@ -5260,14 +5292,13 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         call: FenceCall,
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
-        let load = load_durable_run_row_in(
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
+        let load = load_durable_run_fence_in(
             tx,
             self.log,
             &self.leaves.run_leaf,
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
-            true,
             deadline,
         );
         let run = match load.await? {
@@ -7579,7 +7610,7 @@ async fn return_meets_in(
     deadline: WorkDeadline,
 ) -> Result<ReturnMeets, BrokerError> {
     let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
-    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
+    let load = load_durable_run_fence_in(tx, log, &leaves.run_leaf, run_id, class_id, deadline);
     let run = match load.await? {
         LeafAnswer::Answered(Some(run)) => run,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(ReturnMeets::RunAbsent),
@@ -7947,6 +7978,9 @@ async fn quarantine_durable_run(
 /// The statement that reads a [`DurableRunRow`].
 const LOAD_DURABLE_RUN_ROW: &str = "durable_load_run_row";
 
+/// The statement that reads a [`DurableRunFenceRow`] under `FOR UPDATE`.
+const LOAD_DURABLE_RUN_FENCE: &str = "durable_load_run_fence";
+
 /// The statement that reads the step rows of a durable run's active segment.
 const LOAD_ACTIVE_SEGMENT_STEPS: &str = "durable_load_active_segment_steps";
 
@@ -8023,6 +8057,75 @@ pub(super) async fn load_durable_run_row_in(
         return Ok(LeafAnswer::Answered(None));
     };
     durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+}
+
+/// Reads and locks the control columns of durable run `workflow_run_id` from
+/// `run_leaf` in `tx`; `None` when the leaf has no row of it. A leaf that is
+/// gone is [`LeafAnswer::LeafGone`].
+///
+/// Errors: the statement failed, or a column does not decode or is outside its
+/// CHECK.
+pub(super) async fn load_durable_run_fence_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_leaf: &str,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<LeafAnswer<Option<DurableRunFenceRow>>, BrokerError> {
+    let sql = format!(
+        "SELECT \
+             state, open_steps, next_ended_rank, \
+             wake_up_state, wake_up_worker_id, wake_up_generation \
+         FROM horsies.{run_leaf} \
+         WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
+    );
+    let rows = match query_leaf_in(
+        tx,
+        log,
+        LOAD_DURABLE_RUN_FENCE,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::from(err)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(LeafAnswer::Answered(None));
+    };
+    durable_run_fence_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+}
+
+/// The fence row of [`LOAD_DURABLE_RUN_FENCE`]. Pure.
+///
+/// Errors: a column does not decode, or `state` is outside its CHECK.
+fn durable_run_fence_row_of(
+    row: &tokio_postgres::Row,
+    workflow_run_id: Uuid,
+) -> Result<DurableRunFenceRow, BrokerError> {
+    let state: i16 = get_col(row, LOAD_DURABLE_RUN_FENCE, "state")?;
+    if WorkflowRunState::from_db_code(state).is_none() {
+        return Err(ContractBreach::outside_its_set(
+            format!("workflow run {workflow_run_id}"),
+            "state",
+            state,
+        )
+        .into());
+    }
+    Ok(DurableRunFenceRow {
+        id: workflow_run_id,
+        state,
+        open_steps: get_col(row, LOAD_DURABLE_RUN_FENCE, "open_steps")?,
+        next_ended_rank: get_col(row, LOAD_DURABLE_RUN_FENCE, "next_ended_rank")?,
+        wake_up_state: get_col(row, LOAD_DURABLE_RUN_FENCE, "wake_up_state")?,
+        wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_FENCE, "wake_up_worker_id")?,
+        wake_up_generation: get_col(row, LOAD_DURABLE_RUN_FENCE, "wake_up_generation")?,
+    })
 }
 
 /// The run of a row of [`LOAD_DURABLE_RUN_ROW`]. Pure.

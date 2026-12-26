@@ -95,11 +95,7 @@ fn run_row_locks_since(capture: &LogCapture, before: usize) -> Vec<(String, Stri
 /// Runs each frontier call in `body` and verifies that every logged run-row
 /// lock statement reads at most [`FENCE_COLUMN_MAXIMUM`] columns and at most
 /// [`FENCE_ROW_BYTES_MAXIMUM`] wire bytes.
-async fn assert_fence_reads_are_slim(
-    fx: &DurableFixture,
-    run_id: Uuid,
-    reads: &[CallFenceReads],
-) {
+async fn assert_fence_reads_are_slim(fx: &DurableFixture, run_id: Uuid, reads: &[CallFenceReads]) {
     let client = fx.db.connect().await;
     for entry in reads {
         assert!(
