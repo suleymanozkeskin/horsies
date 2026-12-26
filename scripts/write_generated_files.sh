@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Runs every program that writes a generated file of the repository, in the order in which they read each other's output.
+#
+#   HORSIES_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh
+#
+# After it, `git diff` shows the generated files that were stale. A tree whose files are current stays as it is. The job
+# write-generated-files of .github/workflows/tests.yml runs it on a branch and gives the difference as a patch.
+#
+# Needs: the Rust toolchain with rustfmt, uv, bun, and a PostgreSQL server where it may create databases. It builds the
+# native module of the Python client and installs the packages of webui/ and of clients/python.
+# Exit status: nonzero at the first program that fails. The files that were written before it stay.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+: "${HORSIES_TEST_DATABASE_URL:?the URL of a test server}"
+
+part() { # <what is written> <command> [arguments]
+  local what="$1" began=$SECONDS output status=0
+  shift
+  output="$(mktemp)"
+  "$@" >"$output" 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    cat "$output"
+    echo "::error::$what: its program ended with $status: $*"
+    exit "$status"
+  fi
+  rm -f "$output"
+  echo "$((SECONDS - began)) s  $what"
+}
+in_folder() { (cd "$1" && shift && "$@"); }
+into_file() { # <file> <command> [arguments]
+  local file="$1" draft
+  shift
+  draft="$(mktemp)"
+  "$@" >"$draft" && cat "$draft" >"$file" && rm -f "$draft"
+}
+# One selection of crates and features for all tests that write, so they are built once.
+CORE_TESTS=(cargo test --locked -p horsies-core -p horsies --features "horsies/tokio-postgres,horsies/sqlx,horsies-core/web,horsies-core/metrics-endpoint")
+PYTHON="$PWD/clients/python/.venv/bin/python"
+
+# The model gives the code sets, the stubs of the specification and what the clients take from them.
+part "the code sets and the defaults of the model" python3 -I spec/tools/gen_code_sets.py
+part "the blocking stubs of the specification" python3 -I spec/tools/gen_blocking.py
+part "the capability table" python3 -I spec/tools/gen_capability_table.py
+part "the code sets in the fixtures of the core" scripts/sync_model_code_sets.sh
+part "the reason catalogs of the TypeScript generator" scripts/sync_model_reason_catalogs.sh
+part "the row rules" python3 tools/row-rules/generate.py --schema core/baseline/0001_schema.sql --out core/baseline/0002_row_rules.sql
+for script in gen_code_sets gen_mirror gen_blocking; do
+  part "the Rust client: $script" in_folder clients/rust python3 -I "scripts/$script.py"
+done
+for script in gen_outcome_types gen_app_calls gen_context_calls gen_init; do
+  part "the Python client: $script" python3 "clients/python/tools/$script.py" spec/python/horsies clients/python/horsies
+done
+part "the texts of the Python client" python3 clients/python/tools/doc_texts.py --write
+
+# The core gives the catalogs and its recorded answers.
+part "(build)" "${CORE_TESTS[@]}" --lib --test public_surface --no-run
+part "the catalogs of the Python client" cargo run --locked -p horsies-codegen -- write clients/python/horsies
+part "the catalogs of the TypeScript client" cargo run --locked -p horsies-typescript-codegen -- write clients/typescript/horsies
+part "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
+part "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
+part "the contract of the web pages" env HORSIES_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
+part "the public surface of the core" env HORSIES_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test public_surface
+part "the snapshot of the metric catalog" env HORSIES_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
+part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
+
+contract_database="horsies_contract_$$"
+contract_url="$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' "$HORSIES_TEST_DATABASE_URL" "$contract_database")"
+part "(a database for the contract)" psql "$HORSIES_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $contract_database"
+trap 'psql "$HORSIES_TEST_DATABASE_URL" -qc "DROP DATABASE IF EXISTS $contract_database"' EXIT
+part "the contract snapshot" env HORSIES_CONTRACT_DATABASE_URL="$contract_url" cargo run --locked -q -p horsies-contract-check --bin horsies-contract-snapshot -- generate --output core/contract/contract.snapshot
+
+part "(the packages of the web UI)" in_folder webui bun install --frozen-lockfile
+part "the build of the web UI" in_folder webui bun run build
+
+# The build texts are digests of the clients. The native module holds one, so it is built after them.
+part "the build texts of the clients" python3 -I scripts/gen_build_text.py
+part "(the packages of the Python client)" in_folder clients/python uv sync --frozen --no-install-project
+part "(the native module of the Python client)" in_folder clients/python env VIRTUAL_ENV="$PWD/clients/python/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop
+part "the outcomes of the wire answers" in_folder clients/python "$PYTHON" -m tests.wire_answer_outcomes
+part "the blocking workflows of the generated tests" in_folder clients/python "$PYTHON" -m tests.e2e.generated.make_blocking
+
+part "the errors page of the Python client" "$PYTHON" website/scripts/errors_reference.py --write
+part "the errors page of the TypeScript client" python3 -I website/scripts/errors_reference_typescript.py --write
+for page in changelog metric-reference outbox-ddl; do
+  part "the page $page" in_folder website bun "scripts/$page.mjs"
+done
+echo "every program ran"

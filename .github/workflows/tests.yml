@@ -27,6 +27,9 @@ on:
           - compile
           - core
           - clients
+          # Checks nothing: runs the programs that write generated files, and
+          # gives their difference as a patch.
+          - writers
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
         required: false
@@ -167,10 +170,14 @@ jobs:
           # loads the source folder; give it the compiled module of the wheel.
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
-      # Strict pyright over the package, with the settings of pyproject.toml.
-      - name: Typecheck the package
+      # Strict pyright over the package, its tools and its tests, with the
+      # settings of pyproject.toml.
+      - name: Typecheck the package, the tools and the tests
         working-directory: clients/python
-        run: uv run --no-sync pyright -p pyproject.toml horsies
+        run: >-
+          uv run --no-sync pyright -p pyproject.toml horsies tools
+          tests/*.py tests/docs_examples tests/e2e
+          tests/extension tests/integration tests/typing tests/unit
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`
       # reports the Ruff rules that kein-slop leaves to Ruff and that the project
@@ -1239,6 +1246,93 @@ jobs:
       - name: Test the program of the TypeScript errors page
         working-directory: website
         run: bun test ./scripts/errors_reference_typescript.test.mjs
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # Not a check. After a merge, generated files of two branches can be stale
+  # together; this job writes them again, so no build host is needed for it:
+  #   gh workflow run tests.yml --ref <branch> -f scope=writers
+  #   gh run download <run> --name generated-files-patch
+  #   git apply --index generated-files.patch
+  write-generated-files:
+    if: inputs.scope == 'writers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          # As the job `webui`, for the format of webui/bun.lock.
+          bun-version: "1.3.14"
+
+      - name: Run every program that writes a generated file
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: scripts/write_generated_files.sh
+
+      - name: Make the patch
+        run: |
+          git add --all
+          git diff --cached --binary > generated-files.patch
+          {
+            if [ -s generated-files.patch ]; then
+              echo "## Stale generated files"
+              git diff --cached --stat
+              echo "Apply them: gh run download $GITHUB_RUN_ID --name generated-files-patch && git apply --index generated-files.patch"
+            else
+              echo "## Every generated file is current"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated-files-patch
+          path: generated-files.patch
+          retention-days: 7
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

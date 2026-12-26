@@ -16,7 +16,7 @@ import functools
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final, Never
+from typing import Final, Never
 from zoneinfo import ZoneInfo
 
 import horsies
@@ -128,39 +128,39 @@ class Program:
     limited_task: horsies.Task[Label, Done, Never]
     retry_task: horsies.Task[Label, Done, Never]
     schedule_task: horsies.Task[Label, Done, Never]
-    hook_task: horsies.Task[horsies.RunEndHookInput[Label, Done, Any], Done, Never]
+    hook_task: horsies.Task[horsies.RunEndHookInput[Label, Done, Never], Done, Never]
     gate_task: horsies.Task[Label, Done, Never]
     drain_task: horsies.Task[Label, Done, Never]
     inline_probe: horsies.Task[InlineIn, Done, Never]
     database_step: horsies.DatabaseStepTask[Label, Done, Never]
-    refused_send: horsies.DurableFunction[Label, Done, Any]
-    record_big: horsies.DurableFunction[Label, Done, Any]
-    publish_big: horsies.DurableFunction[Label, Done, Any]
-    paused_sleep: horsies.DurableFunction[Label, Done, Any]
-    paused_deadline: horsies.DurableFunction[Label, Done, Any]
-    limited_flow: horsies.DurableFunction[Label, Done, Any]
-    limited_holder: horsies.DurableFunction[Label, Done, Any]
-    limited_waiter: horsies.DurableFunction[Label, Done, Any]
+    refused_send: horsies.DurableFunction[Label, Done, Never]
+    record_big: horsies.DurableFunction[Label, Done, Never]
+    publish_big: horsies.DurableFunction[Label, Done, Never]
+    paused_sleep: horsies.DurableFunction[Label, Done, Never]
+    paused_deadline: horsies.DurableFunction[Label, Done, Never]
+    limited_flow: horsies.DurableFunction[Label, Done, Never]
+    limited_holder: horsies.DurableFunction[Label, Done, Never]
+    limited_waiter: horsies.DurableFunction[Label, Done, Never]
     limited_graph: horsies.Graph[Label, Done]
     published_graph: horsies.Graph[Label, str]
     graph_text: horsies.Task[Label, str, Never]
     reused_isolated: horsies.Task[Label, Done, Never]
     reused_warm: horsies.Task[Label, Done, Never]
-    end_hook_flow: horsies.DurableFunction[Label, Done, Any]
-    inline_flow: horsies.DurableFunction[Label, Done, Any]
-    missing_send_flow: horsies.DurableFunction[Label, Done, Any]
-    missing_hook_flow: horsies.DurableFunction[Label, Done, Any]
-    missing_retention_flow: horsies.DurableFunction[Label, Done, Any]
-    missing_segment_flow: horsies.DurableFunction[Label, Done, Any]
-    cancel_task_by_run_flow: horsies.DurableFunction[Label, Done, Any]
-    ending_step_flow: horsies.DurableFunction[Label, Done, Any]
+    end_hook_flow: horsies.DurableFunction[Label, Done, Never]
+    inline_flow: horsies.DurableFunction[Label, Done, Never]
+    missing_send_flow: horsies.DurableFunction[Label, Done, Never]
+    missing_hook_flow: horsies.DurableFunction[Label, Done, Never]
+    missing_retention_flow: horsies.DurableFunction[Label, Done, Never]
+    missing_segment_flow: horsies.DurableFunction[Label, Done, Never]
+    cancel_task_by_run_flow: horsies.DurableFunction[Label, Done, Never]
+    ending_step_flow: horsies.DurableFunction[Label, Done, Never]
 
 
 @dataclass(frozen=True)
 class AlternateLimitProgram:
     definitions: horsies.Definitions
     limited_task: horsies.Task[Label, Done, Never]
-    limited_flow: horsies.DurableFunction[Label, Done, Any]
+    limited_flow: horsies.DurableFunction[Label, Done, Never]
 
 
 @functools.cache
@@ -219,7 +219,7 @@ def program() -> Program:
 
     @horsies.task('surface_codes_hook_task', execution=execution, timeout=BODY_TIMEOUT)
     async def hook_task(
-        attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Done, Any]
+        attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Done, Never]
     ) -> horsies.TaskResult[Done]:
         _ = attempt
         return horsies.Ok(Done(label=value.input.label))
@@ -708,7 +708,9 @@ def cluster_settings() -> horsies.Cluster:
 def with_other_cluster_settings(definitions: horsies.Definitions) -> horsies.Definitions:
     """The tasks and the workflows of `definitions` with `cluster_settings()`."""
     return horsies.Definitions(
-        tasks=definitions._tasks, workflows=definitions._workflows, cluster=cluster_settings()
+        tasks=definitions._tasks,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+        workflows=definitions._workflows,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+        cluster=cluster_settings(),
     )
 
 

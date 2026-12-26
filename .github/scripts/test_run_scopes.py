@@ -21,8 +21,10 @@ JOBS_OF_SCOPE = {
 document: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
 # YAML 1.1 reads the key `on` as true.
 SCOPE_INPUT: dict[str, Any] = document[True]['workflow_dispatch']['inputs']['scope']
-# The job `scope` names the scope of the run, so it runs in each one.
-JOBS: dict[str, dict[str, Any]] = {name: job for name, job in document['jobs'].items() if name != 'scope'}
+# The job `scope` names the scope of the run, so it runs in each one. The writers change files and check nothing, so they
+# have a scope of their own and are in no other.
+WRITERS = 'write-generated-files'
+JOBS: dict[str, dict[str, Any]] = {name: job for name, job in document['jobs'].items() if name not in ('scope', WRITERS)}
 
 
 def scopes_of(job: str) -> frozenset[str]:
@@ -47,9 +49,14 @@ def test_a_scope_has_its_jobs(scope: str) -> None:
 
 def test_the_input_offers_the_scopes_and_full_is_the_default() -> None:
     assert SCOPE_INPUT['default'] == 'full'
-    assert SCOPE_INPUT['options'] == ['full', *JOBS_OF_SCOPE]
+    assert SCOPE_INPUT['options'] == ['full', *JOBS_OF_SCOPE, 'writers']
     # `contains` compares texts: a name inside another one would start its jobs too.
     assert not any(one in other for one in SCOPE_INPUT['options'] for other in SCOPE_INPUT['options'] if one != other)
+
+
+def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
+    assert document['jobs'][WRITERS]['if'] == "inputs.scope == 'writers'"
+    assert not any('writers' in scopes_of(job) for job in JOBS)
 
 
 def test_only_a_run_that_is_started_by_hand_has_a_scope() -> None:

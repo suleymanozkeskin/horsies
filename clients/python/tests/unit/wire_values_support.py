@@ -57,6 +57,7 @@ def _parts(value: object) -> Mapping[object, object]:
         case pydantic.BaseModel():
             return dict(value)
         case _ if dataclasses.is_dataclass(value):
-            return {name: part for name, part in vars(value).items()}
+            # kein-slop: ignore[no-dynamic-getattr] -- the names are the fields of the dataclass, which can have slots
+            return {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
         case _:
             return {}

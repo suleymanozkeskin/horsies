@@ -126,7 +126,7 @@ type TextKind = Literal[
 """What a text of the definitions is, in words for the detail of its problem."""
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class HandedText:
     """One text of the definitions that the bridge reads as a Rust `String`, and the problem that names it when UTF-8
     cannot encode it: `TEXT_NOT_UTF8` for every text; the subject names its owner and the field of the text, or the
@@ -258,7 +258,7 @@ def definition_texts(definitions: Definitions) -> list[HandedText]:
     return texts
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class DefinitionBounds:
     """The problems of the definitions that the core cannot see, and whether the core can read the definitions at all.
     The core cannot read a text that UTF-8 cannot encode: its check is not asked then (the bridge cannot hand the text
