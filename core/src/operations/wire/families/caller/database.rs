@@ -1,7 +1,7 @@
 //! The database of a call in the caller's transaction on the wire:
 //! `{"kind": "horsies"}` (v9 `app.transaction(conn)`) or
 //! `{"kind": "app", "name": name}` (v9 `app.transaction(conn,
-//! database=name)`), and the name that a deferred call record holds for it.
+//! database=name)`), and the name that a held call record holds for it.
 
 #![deny(
     clippy::too_many_lines,
@@ -32,7 +32,7 @@ use crate::refusal::{
 };
 use serde_json::Value;
 
-/// The name that the record of a deferred call holds for a call on the
+/// The name that the record of a held call holds for a call on the
 /// horsies database (v9 names no database for `app.transaction(conn)`). An
 /// app database of the same name is told apart by the storage of the record.
 pub const HORSIES_DATABASE_RECORD_NAME: &str = "horsies";
@@ -102,7 +102,7 @@ pub fn horsies_record_name() -> AppDatabaseName {
     }
 }
 
-/// The database of a call, and the name that its deferred call record holds.
+/// The database of a call, and the name that its held call record holds.
 #[derive(Debug, Clone)]
 pub struct ResolvedDatabase {
     pub database: CallerDatabase,

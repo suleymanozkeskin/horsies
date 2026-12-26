@@ -15,12 +15,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, BuiltInCode, Deadline, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
     MatchKeyRequired, NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal,
-    StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WhenFull,
-    Worker, WorkflowContext,
+    StartBy, StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec,
+    WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -428,7 +428,7 @@ macro_rules! async_program {
                     let late = g.task_with_end_hooks(
                         "late_label",
                         LateLabelTask::node_call(value)
-                            .deadline(Deadline::first_attempt_start_by(LATE_START_BY)),
+                            .start_by(StartBy::FirstAttempt(LATE_START_BY)),
                         [EndHook::task(NotifyLate::definition(), None)],
                     );
                     g.end(&late, AllOf::new().completed(&late))
@@ -686,11 +686,11 @@ macro_rules! async_program {
                         )
                         .await;
                     match ctx
-                        .wait_first((RELEASE.arrival_matching(&order_id),), RELEASE_WINDOW)
+                        .wait(RELEASE.arrival_matching(&order_id), RELEASE_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_received) => Ok(Receipt { order_id }),
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(_received) => Ok(Receipt { order_id }),
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{order_id}: no Release within the bound")
                         }
                     }

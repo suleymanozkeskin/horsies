@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandMoveVersionDeploy, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind,
-    RunFilter, RunId, RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery,
-    SignalOutcome, StartDeploy, StartOutcome, StartReason, StepKind, VersionMoveOutcome,
-    VersionMoveReason, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    Client, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind, RunFilter, RunId,
+    RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery, SignalOutcome, StartDeploy,
+    StartOutcome, StartReason, StepKind, VersionMoveDeploy, VersionMoveOutcome, VersionMoveReason,
+    WaitAnswer, WorkflowRunEvent, WorkflowRunId,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
@@ -219,10 +219,7 @@ async fn scenario() {
         .await;
     match unregistered {
         VersionMoveOutcome::NotApplied(VersionMoveReason::DeployError(error)) => {
-            assert_eq!(
-                error.code,
-                CommandMoveVersionDeploy::WorkflowVersionNotRegistered
-            )
+            assert_eq!(error.code, VersionMoveDeploy::WorkflowVersionNotRegistered)
         }
         other => panic!("move Q to version 3 before registration: {other:?}"),
     }

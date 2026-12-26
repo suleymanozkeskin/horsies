@@ -274,7 +274,7 @@ fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_count
 
     let next = RelayPassReport {
         applied: 3,
-        refused: 1,
+        replayed: 1,
         ..RelayPassReport::default()
     };
     watched.telemetry.relay_pass(
@@ -285,7 +285,10 @@ fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_count
         counters(&watched, MetricId::RelayCommands),
         vec![
             (vec!["horsies_database".to_owned(), "applied".to_owned()], 3),
-            (vec!["horsies_database".to_owned(), "refused".to_owned()], 1),
+            (
+                vec!["horsies_database".to_owned(), "replayed".to_owned()],
+                1
+            ),
         ]
     );
 }

@@ -107,7 +107,6 @@ from tests.e2e.generated.interpreter_support import (
     WorkflowSet,
     payload_text,
     trail_of,
-    wait_answer,
 )
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
@@ -361,13 +360,13 @@ def build_workflows(
 
     async def wait_first_entry(ctx: horsies.AsyncWorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
         members = [member_of(state, member) for member in stmt.members]
-        found = wait_answer(await ctx.wait_first(*members, until=units(stmt.until)))
+        found = await ctx.wait_first_list(members, until=units(stmt.until))
         entry['s'] = 'wait_first'
-        if found is None:
+        if isinstance(found, horsies.TimeReached):
             entry['winner'] = 'TIME_REACHED'
             return
-        index, inner = found
-        member = stmt.members[index]
+        inner = found.answer
+        member = stmt.members[found.index]
         entry['winner'] = member.label
         match member:
             case PendingMember():

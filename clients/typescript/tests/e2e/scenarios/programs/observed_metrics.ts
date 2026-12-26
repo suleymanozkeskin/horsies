@@ -101,13 +101,13 @@ export function receiverProgram(): ReceiverProgram {
   const receiverEndedBody = implement(receiverEnded, async (_attempt, value) => ok({ text: value.input.awaited }));
 
   const receiverBody = implement(receiver, async (ctx, value) => {
-    const taken = await ctx.waitFirst([Letter.arrival({ matchKey: value.awaited })], { until: LETTER_WINDOW });
+    const taken = await ctx.wait(Letter.arrival({ matchKey: value.awaited }), { until: LETTER_WINDOW });
 
-    if (taken.kind !== "FIRST") {
+    if (taken.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`obs01_receiver: the wait for ${value.awaited} gave ${JSON.stringify(taken)}`);
     }
 
-    return ok({ text: taken.value.payload.text });
+    return ok({ text: taken.payload.text });
   });
 
   cachedReceiver = {

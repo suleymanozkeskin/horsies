@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use horsies::{
-    EndRequestOutcome, PublishedAnswer, ReasonCode, RunDeadline, RunEndKind, SendOutcome,
+    PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunDeadline, RunEndKind, SendOutcome,
     SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
@@ -205,7 +205,7 @@ async fn scenario(mode: Mode) {
     let courier = program::courier_ref(invariants::task_id(courier_id, "the courier"));
     let position = app.published(&courier, POSITION).await;
     assert!(
-        matches!(position, Ok(PublishedAnswer::NotPublishedYet)),
+        matches!(position, Ok(PublishedReadAnswer::NotPublishedYet)),
         "{position:?}"
     );
 
@@ -225,7 +225,7 @@ async fn scenario(mode: Mode) {
         .request_end(&desks[&Awaited::EndRequest], STEP_BOUND, "the desk closes")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     ledger::open_gate(&url, COURIER_GATE)

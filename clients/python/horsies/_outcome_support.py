@@ -15,7 +15,7 @@ import inspect
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from collections.abc import Callable, Mapping
-from typing import Any, Never, Protocol, TypedDict
+from typing import Any, Final, Never, Protocol, TypedDict
 from typing import cast as typing_cast
 
 from horsies._reasons import HorsiesDefect
@@ -345,7 +345,7 @@ def is_failed_outcome(value: object) -> bool:
 
 def track_if_failed[O](value: O, call: str) -> O:
     """Lists the failed outcomes in `value` as not looked at: `value` itself, the member of a wait answer
-    (`First(...)` to `Eighth(...)`) or the members of a tuple. Gives `value` back unchanged."""
+    (`First(member, answer)`, `FirstOfList(index, answer)`) or the members of a tuple. Gives `value` back unchanged."""
     if is_failed_outcome(value):
         return track_failed_outcome(value, call)
     if isinstance(value, tuple):
@@ -354,8 +354,8 @@ def track_if_failed[O](value: O, call: str) -> O:
             _ = track_if_failed(member, call)
         # SAFETY: `value` is the argument itself (narrowed by `isinstance(value, tuple)`); its static type is `O`.
         return typing_cast('O', value)
-    inner = getattr(value, 'value', None)
-    if inner is not None and type(value).__name__ in _NUMBERED_ANSWERS:
+    inner = getattr(value, 'answer', None)
+    if inner is not None and type(value).__name__ in _FIRST_ANSWERS:
         _ = track_if_failed(inner, call)
     return value
 
@@ -363,21 +363,20 @@ def track_if_failed[O](value: O, call: str) -> O:
 # SAFETY: the caller of `ignore` discards an outcome of any class; the function only compares it by identity and reads its class.
 def discard_outcome(value: object) -> None:
     """Marks as looked at every failed outcome that `track_if_failed` lists for `value`: `value` itself, the member of
-    a wait answer (`First(...)` to `Eighth(...)`) or the members of a tuple."""
+    a wait answer (`First(member, answer)`, `FirstOfList(index, answer)`) or the members of a tuple."""
     record_looked_at(value)
     if isinstance(value, tuple):
         # SAFETY: `isinstance(value, tuple)` above holds; the members have any class.
         for member in typing_cast('tuple[object, ...]', value):
             discard_outcome(member)
         return
-    inner = getattr(value, 'value', None)
-    if inner is not None and type(value).__name__ in _NUMBERED_ANSWERS:
+    inner = getattr(value, 'answer', None)
+    if inner is not None and type(value).__name__ in _FIRST_ANSWERS:
         discard_outcome(inner)
 
 
-_NUMBERED_ANSWERS: frozenset[str] = frozenset(
-    {'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'}
-)
+_FIRST_ANSWERS: Final[frozenset[str]] = frozenset({'First', 'FirstOfList'})
+"""The classes of the answers of `wait_first` and `wait_first_list`. By name: `_outcomes` imports this module when it loads."""
 
 
 @dataclass(frozen=True, slots=True)

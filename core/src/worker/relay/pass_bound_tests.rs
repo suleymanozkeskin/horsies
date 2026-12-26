@@ -301,7 +301,7 @@ async fn statements_of_the_queued_call(world: &World) -> u64 {
     let pool = &world.h.pool;
     let before = pool.statements_sent();
     let pass = world.pass(pool).await;
-    assert_eq!((pass.applied, pass.refused), (1, 0), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (1, 0), "{pass:?}");
     pool.statements_sent() - before
 }
 

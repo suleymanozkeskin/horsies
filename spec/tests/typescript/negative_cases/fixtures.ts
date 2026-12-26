@@ -91,7 +91,7 @@ export const charge = defineTask({
   }),
   retention: Retention.days(30),
   published: [PROGRESS],
-  runLimit: PER_TENANT.perKey((input: OrderInput) => input.tenantId, { field: "tenantId" }),
+  runLimit: PER_TENANT.perKey({ field: "tenantId" }),
 });
 
 export const notify = defineTask({
@@ -127,7 +127,7 @@ export const order = defineDurableFunction({
   retention: Retention.days(90),
   signals: [Approval, Ping],
   published: [STAGE],
-  endHooks: [EndHook.task(onOrderEnd, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(onOrderEnd, { startWithin: Duration.hours(1) })],
   runLimit: PER_TENANT_WAIT,
 });
 
@@ -153,7 +153,7 @@ export const batch = defineGraph({
   queue: QUEUE,
   deadline: Duration.days(1),
   retention: Retention.days(30),
-  runLimit: PER_TENANT_WAIT.perKey((input: BatchInput) => input.tenantId, { field: "tenantId" }),
+  runLimit: PER_TENANT_WAIT.perKey({ field: "tenantId" }),
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

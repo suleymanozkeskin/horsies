@@ -400,12 +400,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         if (input.mode === "STEP_WINS") {
           const p = await ctx.startStep(quickTask, { val: "fast" });
 
-          const first = await ctx.waitFirst([p, NotifySignal.arrival()], {
+          const first = await ctx.waitFirst({ step: p, notify: NotifySignal.arrival() }, {
             until: Duration.seconds(60),
           });
 
-          if (first.kind === "FIRST" && first.value.kind === "COMPLETED") {
-            return ok({ winner: "STEP", detail: first.value.value.out });
+          if (first.kind === "FIRST" && first.member === "step" && first.answer.kind === "COMPLETED") {
+            return ok({ winner: "STEP", detail: first.answer.value.out });
           }
 
           return ok({ winner: first.kind, detail: "" });
@@ -414,22 +414,22 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         if (input.mode === "SIGNAL_WINS") {
           await ctx.publish(ProgressPub, { stage: "waiting_ping", percent: 50 });
 
-          const first = await ctx.waitFirst([PingSignal.arrival()], {
+          const first = await ctx.wait(PingSignal.arrival(), {
             until: Duration.seconds(60),
           });
 
-          if (first.kind === "FIRST") {
-            await ctx.reply(first.value, { pong: `pong:${first.value.payload.tag}` });
+          if (first.kind === "SIGNAL_RECEIVED") {
+            await ctx.reply(first, { pong: `pong:${first.payload.tag}` });
             await ctx.publish(ProgressPub, { stage: "replied", percent: 100 });
 
-            return ok({ winner: "SIGNAL", detail: first.value.payload.tag });
+            return ok({ winner: "SIGNAL", detail: first.payload.tag });
           }
 
           return ok({ winner: first.kind, detail: "" });
         }
 
         // TIMER_WINS
-        const first = await ctx.waitFirst([NotifySignal.arrival()], {
+        const first = await ctx.wait(NotifySignal.arrival(), {
           until: Duration.seconds(10),
         });
 
@@ -473,14 +473,14 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const targetRef = started.run;
 
         // Wait for target's first publish via ChangeOf.published
-        const pubSeen = await ctx.waitFirst([ChangeOf.published(targetRef, ProgressPub)], {
+        const pubSeen = await ctx.wait(ChangeOf.published(targetRef, ProgressPub), {
           until: Duration.seconds(60),
         });
 
         let observedStage1 = "none";
 
-        if (pubSeen.kind === "FIRST" && pubSeen.value.kind === "SEEN") {
-          observedStage1 = pubSeen.value.value.stage;
+        if (pubSeen.kind === "SEEN") {
+          observedStage1 = pubSeen.value.stage;
         }
 
         // Signal target from durable context and await its reply via ChangeOf.reply
@@ -488,22 +488,21 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         let observedReply = "none";
 
         if (sentSig.kind === "SIGNALED") {
-          const repRes = await ctx.waitFirst([ChangeOf.reply(sentSig.sent)], {
+          const repRes = await ctx.wait(ChangeOf.reply(sentSig.sent), {
             until: Duration.seconds(60),
           });
 
-          if (repRes.kind === "FIRST" && repRes.value.kind === "REPLIED") {
-            observedReply = repRes.value.value.pong;
+          if (repRes.kind === "REPLIED") {
+            observedReply = repRes.value.pong;
           }
         }
 
         // Wait for target to end via ChangeOf.end
-        const endRes = await ctx.waitFirst([ChangeOf.end(targetRef)], {
+        const endRes = await ctx.wait(ChangeOf.end(targetRef), {
           until: Duration.seconds(60),
         });
 
-        const observedEndWinner =
-          endRes.kind === "FIRST" && endRes.value.kind === "COMPLETED" ? endRes.value.value.winner : endRes.kind;
+        const observedEndWinner = endRes.kind === "COMPLETED" ? endRes.value.winner : endRes.kind;
 
         // Direct ctx.published read of final published value
         const finalPub = await ctx.published(targetRef, ProgressPub);
@@ -728,14 +727,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       });
 
       const endReqBody = implement(endReqFlow, async (ctx, _input) => {
-        const arrived = await ctx.waitFirst([NotifySignal.arrival(), EndRequest.arrival()], {
+        const arrived = await ctx.waitFirst({ notify: NotifySignal.arrival(), endRequest: EndRequest.arrival() }, {
           until: Duration.minutes(5),
         });
 
-        if (arrived.kind === "FIRST" || arrived.kind === "SECOND") {
-          if (arrived.value.kind === "END_REQUESTED") {
-            return arrived.value.endRunCancelled();
-          }
+        if (arrived.kind === "FIRST" && arrived.member === "endRequest") {
+          return arrived.answer.endRunCancelled();
         }
 
         return ok({ done: true });
@@ -1562,12 +1559,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const secretWfBody = implement(secretWorkflow, async (ctx, input) => {
         await ctx.publish(ProgressPub, { stage: `wf:${input.prompt}`, percent: 50 });
-        const arrived = await ctx.waitFirst([PingSignal.arrival()], { until: Duration.seconds(30) });
+        const arrived = await ctx.wait(PingSignal.arrival(), { until: Duration.seconds(30) });
 
-        if (arrived.kind === "FIRST") {
-          await ctx.reply(arrived.value, { pong: `secret_pong:${arrived.value.payload.tag}` });
+        if (arrived.kind === "SIGNAL_RECEIVED") {
+          await ctx.reply(arrived, { pong: `secret_pong:${arrived.payload.tag}` });
 
-          return ok({ answer: `${input.prompt}+${arrived.value.payload.tag}` });
+          return ok({ answer: `${input.prompt}+${arrived.payload.tag}` });
         }
 
         return ok({ answer: "timed_out" });
@@ -1676,10 +1673,10 @@ const defs = Definitions({
   workflows: [
     implement(secretWorkflow, async (ctx, input) => {
       await ctx.publish(ProgressPub, { stage: "wf:" + input.prompt, percent: 50 });
-      const arrived = await ctx.waitFirst([PingSignal.arrival()], { until: Duration.seconds(30) });
-      if (arrived.kind === "FIRST") {
-        await ctx.reply(arrived.value, { pong: "secret_pong:" + arrived.value.payload.tag });
-        return ok({ answer: input.prompt + "+" + arrived.value.payload.tag });
+      const arrived = await ctx.wait(PingSignal.arrival(), { until: Duration.seconds(30) });
+      if (arrived.kind === "SIGNAL_RECEIVED") {
+        await ctx.reply(arrived, { pong: "secret_pong:" + arrived.payload.tag });
+        return ok({ answer: input.prompt + "+" + arrived.payload.tag });
       }
       return ok({ answer: "timed_out" });
     }),

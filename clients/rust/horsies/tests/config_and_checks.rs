@@ -1,8 +1,7 @@
 //! Offline tests for configuration compilation, definitions, static checks,
 //! run limits, schedules, and graph shape validation.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -1807,7 +1806,7 @@ impl Task for MisspelledKeyTask {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key("tennant", |input: &KeyedIn| input.tenant.clone()))
+            .run_limit(LIMIT_REFUSE.per_key("tennant"))
     }
     async fn run(_attempt: Attempt, _input: KeyedIn) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -1824,7 +1823,7 @@ impl Graph for KeyOfAWholeNumberGraph {
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
+            .run_limit(LIMIT_REFUSE.per_key("id"))
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
         let work = g.task("work", HighQueueTask::node_call(()));
@@ -1859,6 +1858,81 @@ fn a_run_limit_whose_key_field_is_no_member_of_the_input_is_refused_with_the_mem
             "{err:?}"
         );
         assert!(err.problems[0].detail.ends_with(members), "{err:?}");
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FractionKeyIn {
+    weight: f64,
+    tenant: Option<String>,
+}
+
+struct FractionKeyTask;
+#[horsies::task]
+impl Task for FractionKeyTask {
+    const NAME: &'static str = "fraction_key_task";
+    type Input = FractionKeyIn;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("weight"))
+    }
+    async fn run(_attempt: Attempt, _input: FractionKeyIn) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct OptionalKeyGraph;
+impl Graph for OptionalKeyGraph {
+    const NAME: &'static str = "optional_key_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = FractionKeyIn;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let check_input = FractionKeyIn {
+            weight: 1.5,
+            tenant: Some("a".to_owned()),
+        };
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, check_input)
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("tenant"))
+    }
+    fn build(g: &mut GraphBuilder, _input: FractionKeyIn) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+#[test]
+fn a_run_limit_whose_key_field_gives_no_text_and_no_integer_is_refused_with_the_cause() {
+    let cases = [
+        (
+            Definitions::new().task::<FractionKeyTask>(),
+            "task fraction_key_task",
+            "a number with a fraction",
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<OptionalKeyGraph>(),
+            "workflow optional_key_graph version 1",
+            "it is optional",
+        ),
+    ];
+    for (definitions, subject, cause) in cases {
+        let err = horsies::check(&definitions).expect_err("the key field is refused");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::RunLimitKeyFieldNotTextOrInteger,
+                subject.to_owned()
+            )],
+            "{err:?}"
+        );
+        assert!(err.problems[0].detail.contains(cause), "{err:?}");
     }
 }
 
@@ -1906,34 +1980,6 @@ fn check_reports_a_check_input_that_does_not_encode_with_its_own_code_and_subjec
             == CheckProblemCode::GraphCheckInputDoesNotEncode
             && *subject == "workflow unencodable_graph version 1 check input 0"),
         "{listed:?}"
-    );
-}
-
-#[test]
-fn run_limit_per_key_drops_closure_without_leaking() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    struct DropGuard(Arc<AtomicUsize>);
-    impl Drop for DropGuard {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    {
-        let guard = DropGuard(Arc::clone(&drops));
-        let _scope = LIMIT_WAIT.per_key("tenant", move |i: &KeyedIn| {
-            let _ = &guard;
-            i.tenant.clone()
-        });
-        let guard2 = DropGuard(Arc::clone(&drops));
-        let _scope_int = LIMIT_WAIT.per_key_int("id", move |i: &KeyedIn| {
-            let _ = &guard2;
-            i.id
-        });
-    }
-    assert_eq!(
-        drops.load(Ordering::SeqCst),
-        2,
-        "RunLimit closures must be dropped via Arc"
     );
 }
 
@@ -2982,7 +3028,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
                             Tz::UTC,
                             1,
                         )
-                        .deadline_after(Duration::from_secs(60))
+                        .start_within(Duration::from_secs(60))
                         .priority(2),
                     ),
             )
@@ -3009,7 +3055,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
         );
         assert!(listed[0].2.contains("priority"), "{listed:?}");
         assert!(
-            listed[1].2.contains("deadline_after") && listed[1].2.contains("priority"),
+            listed[1].2.contains("start_within") && listed[1].2.contains("priority"),
             "{listed:?}"
         );
     }

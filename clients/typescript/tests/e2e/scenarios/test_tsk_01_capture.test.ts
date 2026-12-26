@@ -235,10 +235,10 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
     exhausts: await sendCapture("exhausts"),
     not_listed: await sendCapture("not_listed"),
     blocked: await sendWide("blocked", {
-      deadline: H.Deadline.everyAttempt({ startBy: EVERY_ATTEMPT_START_BY }),
+      startBy: H.EveryAttempt(EVERY_ATTEMPT_START_BY),
     }),
     outlives: await sendCapture("outlives", {
-      deadline: H.Deadline.firstAttempt({ startBy: OUTLIVES_START_BY }),
+      startBy: H.FirstAttempt(OUTLIVES_START_BY),
     }),
   };
 
@@ -267,7 +267,7 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
   const late = await app.send(
     prog.lateCapture,
     { ref: "late" },
-    { deadline: H.Deadline.firstAttempt({ startBy: FIRST_ATTEMPT_START_BY }) },
+    { startBy: H.FirstAttempt(FIRST_ATTEMPT_START_BY) },
   );
 
   assert.equal(late.kind, "SENT", JSON.stringify(late));
@@ -373,14 +373,14 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
     assert.equal(state.value.state.kind === "ENDED" ? state.value.state.end : undefined, "COMPLETED");
     assert.equal(state.value.taskName, prog.capture.name);
     assert.deepEqual(state.value.origin, { kind: "SENT_BY_CALLER" });
-    assert.equal(state.value.deadline, undefined);
+    assert.equal(state.value.startBy, undefined);
   }
 
   const blockedState = await app.state(runs.blocked);
 
   assert.equal(blockedState.kind, "FOUND", JSON.stringify(blockedState));
   assert.notEqual(
-    blockedState.kind === "FOUND" ? blockedState.value.deadline : undefined,
+    blockedState.kind === "FOUND" ? blockedState.value.startBy : undefined,
     undefined,
     JSON.stringify(blockedState),
   );

@@ -8,10 +8,11 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1,
-    KeyedSendOutcome, KeyedSent, NoError, Once, PublishedAnswer, PublishedValue, Queue,
-    ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec,
+    Execution, KeyedSendOutcome, KeyedSent, NoError, Once, PublishedReadAnswer, PublishedValue,
+    Queue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -137,12 +138,14 @@ impl DurableFunction for Reader {
             .await
             .expect("recorded published read")
         {
-            PublishedAnswer::Published(value) => format!("published:{value}"),
-            PublishedAnswer::NotPublishedYet => "not published".to_owned(),
+            PublishedReadAnswer::Published(value) => format!("published:{value}"),
+            PublishedReadAnswer::NotPublishedYet => "not published".to_owned(),
         };
-        let end = ctx.wait_first((ChangeOf::end(&target),), DAY).await;
+        let end = ctx.wait(ChangeOf::end(&target), DAY).await;
         let end = match end {
-            FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(value)))) => format!("completed:{value}"),
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(value)))) => {
+                format!("completed:{value}")
+            }
             other => format!("end wait gave {other:?}"),
         };
         Ok(format!("state={}|{published}|end={end}", state.state))
@@ -165,7 +168,7 @@ impl DurableFunction for Receiver {
     async fn run(ctx: WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
         let mut greeted = Vec::new();
         for _ in 0..2 {
-            let FirstOf1::First(received) = ctx.wait_first((GREET.arrival(),), DAY).await else {
+            let BoundedWaitAnswer::Member(received) = ctx.wait(GREET.arrival(), DAY).await else {
                 return Ok("no greeting came".to_owned());
             };
             let payload = received.payload.clone();
@@ -213,11 +216,13 @@ impl DurableFunction for Greeter {
         let SignaledOrStarted::SignaledOpenRun(open) = second else {
             return Ok(format!("the second call gave {second:?}"));
         };
-        let reply = ctx.wait_first((ChangeOf::reply(&started.sent),), DAY).await;
-        let reply_b = ctx.wait_first((ChangeOf::reply(&open.sent),), DAY).await;
-        let text = |answer: FirstOf1<Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>>| {
+        let reply = ctx.wait(ChangeOf::reply(&started.sent), DAY).await;
+        let reply_b = ctx.wait(ChangeOf::reply(&open.sent), DAY).await;
+        let text = |answer: BoundedWaitAnswer<
+            Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>,
+        >| {
             match answer {
-                FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => reply,
+                BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(reply))) => reply,
                 other => format!("{other:?}"),
             }
         };
@@ -250,8 +255,8 @@ impl DurableFunction for Pinger {
             .signal(&receiver, GREET.with("ping".to_owned()))
             .await
             .expect("recorded signal");
-        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
+        match ctx.wait(ChangeOf::reply(&signaled), DAY).await {
+            BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
             other => Ok(format!("reply wait gave {other:?}")),
         }
     }

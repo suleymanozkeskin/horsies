@@ -14,7 +14,7 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Cap, Definitions, Execution,
-    HorsiesError, PublishedAnswer, PublishedValue, Queue, Retry, Task, TaskCall, TaskRunRef,
+    HorsiesError, PublishedReadAnswer, PublishedValue, Queue, Retry, Task, TaskCall, TaskRunRef,
     TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -156,8 +156,8 @@ macro_rules! async_program {
                         .await;
                 }
                 let earlier_text = match attempt.read_published(PROGRESS).await {
-                    Ok(PublishedAnswer::Published(earlier)) => earlier,
-                    Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                    Ok(PublishedReadAnswer::Published(earlier)) => earlier,
+                    Ok(PublishedReadAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
                 };
                 attempt
                     .publish(PROGRESS, progress_text(attempt.number(), &earlier_text))
@@ -324,8 +324,8 @@ macro_rules! async_program {
                             .await;
                     }
                     let earlier_text = match attempt.read_published(PROGRESS).await {
-                        Ok(PublishedAnswer::Published(earlier)) => earlier,
-                        Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                        Ok(PublishedReadAnswer::Published(earlier)) => earlier,
+                        Ok(PublishedReadAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
                     };
                     attempt
                         .publish(PROGRESS, progress_text(attempt.number(), &earlier_text))
@@ -490,8 +490,8 @@ pub mod shared_thread {
                 attempt.output().write(&chunk_text(attempt.number(), step));
             }
             let earlier_text = match attempt.read_published(PROGRESS) {
-                Ok(PublishedAnswer::Published(earlier)) => earlier,
-                Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                Ok(PublishedReadAnswer::Published(earlier)) => earlier,
+                Ok(PublishedReadAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
             };
             attempt.publish(PROGRESS, progress_text(attempt.number(), &earlier_text));
             if input.case == "outlives" {
@@ -536,8 +536,8 @@ pub mod shared_thread {
                 attempt.output().write(&chunk_text(attempt.number(), step));
             }
             let earlier_text = match attempt.read_published(PROGRESS) {
-                Ok(PublishedAnswer::Published(earlier)) => earlier,
-                Ok(PublishedAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
+                Ok(PublishedReadAnswer::Published(earlier)) => earlier,
+                Ok(PublishedReadAnswer::NotPublishedYet) | Err(_) => "none".to_owned(),
             };
             attempt.publish(PROGRESS, progress_text(attempt.number(), &earlier_text));
             if let Some(failure) = ending(&input, attempt.number()) {

@@ -23,10 +23,6 @@ pub struct KeyedInput {
     pub hold: bool,
 }
 
-fn tenant_of(input: &KeyedInput) -> String {
-    input.tenant.clone()
-}
-
 /// A task under [`TENANT_LIMIT`]; it answers its reference.
 pub struct KeyedWork;
 #[horsies::task]
@@ -40,7 +36,7 @@ impl Task for KeyedWork {
             .queue(DEFAULT_QUEUE)
             .cancel_grace(Duration::from_secs(2))
             .retention(Retention::days(7))
-            .run_limit(TENANT_LIMIT.per_key("tenant", tenant_of))
+            .run_limit(TENANT_LIMIT.per_key("tenant"))
     }
     async fn run(attempt: Attempt, input: KeyedInput) -> Result<String, AttemptStop<NoError>> {
         if input.hold {

@@ -169,7 +169,7 @@ async def test_a_cancel_of_a_completed_failed_cancelled_or_expired_task_is_refus
         await run_idle(runtime)
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
         to_cancel = await runtime.app.send(_ok, Num(n=3))
-        expires = await runtime.app.send(_ok, Num(n=4), deadline=horsies.Deadline.first_attempt(timedelta(seconds=10)))
+        expires = await runtime.app.send(_ok, Num(n=4), start_by=horsies.FirstAttempt(timedelta(seconds=10)))
         assert isinstance(to_cancel, horsies.Sent) and isinstance(expires, horsies.Sent)
         first_cancel = await runtime.app.cancel(
             to_cancel.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='cancel once'

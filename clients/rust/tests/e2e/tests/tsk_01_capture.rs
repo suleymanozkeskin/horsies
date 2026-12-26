@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, Deadline, Origin, OutputPosition, OutputWaitAnswer,
-    PublishedAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
-    WaitError,
+    AttemptEnd, AttemptFacts, Client, Origin, OutputPosition, OutputWaitAnswer,
+    PublishedReadAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, StartBy, TaskRunState,
+    WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, serving_worker_id, wait_until, when_range_open,
@@ -200,7 +200,7 @@ async fn scenario(mode: Mode) {
     let _first_id = serving_worker_id(&app, first_pid).await;
     let _second_id = serving_worker_id(&app, second_pid).await;
 
-    let send_capture = async |case: &str, deadline: Option<Deadline>| {
+    let send_capture = async |case: &str, start_by: Option<StartBy<Duration>>| {
         let call = program::capture_call(
             mode,
             CaptureIn {
@@ -208,10 +208,9 @@ async fn scenario(mode: Mode) {
                 case: case.to_owned(),
             },
         );
-        let sent = match deadline {
-            Some(deadline) => {
-                let kept = deadline.clone();
-                when_range_open(async || app.send(call.clone().deadline(kept.clone())).await).await
+        let sent = match start_by {
+            Some(start_by) => {
+                when_range_open(async || app.send(call.clone().start_by(start_by)).await).await
             }
             None => when_range_open(async || app.send(call.clone()).await).await,
         };
@@ -220,7 +219,7 @@ async fn scenario(mode: Mode) {
             other => panic!("capture {case}: {other:?}"),
         }
     };
-    let send_wide = async |case: &str, deadline: Option<Deadline>| {
+    let send_wide = async |case: &str, start_by: Option<StartBy<Duration>>| {
         let call = program::capture_wide_call(
             mode,
             CaptureIn {
@@ -228,10 +227,9 @@ async fn scenario(mode: Mode) {
                 case: case.to_owned(),
             },
         );
-        let sent = match deadline {
-            Some(deadline) => {
-                let kept = deadline.clone();
-                when_range_open(async || app.send(call.clone().deadline(kept.clone())).await).await
+        let sent = match start_by {
+            Some(start_by) => {
+                when_range_open(async || app.send(call.clone().start_by(start_by)).await).await
             }
             None => when_range_open(async || app.send(call.clone()).await).await,
         };
@@ -249,7 +247,7 @@ async fn scenario(mode: Mode) {
         "blocked",
         send_wide(
             "blocked",
-            Some(Deadline::every_attempt_start_by(EVERY_ATTEMPT_START_BY)),
+            Some(StartBy::EveryAttempt(EVERY_ATTEMPT_START_BY)),
         )
         .await,
     );
@@ -257,7 +255,7 @@ async fn scenario(mode: Mode) {
         "outlives",
         send_capture(
             "outlives",
-            Some(Deadline::first_attempt_start_by(OUTLIVES_START_BY)),
+            Some(StartBy::FirstAttempt(OUTLIVES_START_BY)),
         )
         .await,
     );
@@ -306,7 +304,7 @@ async fn scenario(mode: Mode) {
                     r#ref: "late".to_owned(),
                 },
             )
-            .deadline(Deadline::first_attempt_start_by(FIRST_ATTEMPT_START_BY)),
+            .start_by(StartBy::FirstAttempt(FIRST_ATTEMPT_START_BY)),
         )
         .await;
     let late_run = match late {
@@ -422,7 +420,7 @@ async fn scenario(mode: Mode) {
         let _previous = facts_by_case.insert(*case, facts);
         let published = app.published(run, PROGRESS).await;
         match published {
-            Ok(PublishedAnswer::Published(text)) => {
+            Ok(PublishedReadAnswer::Published(text)) => {
                 assert_eq!(text, published_text(case), "{case}")
             }
             other => panic!("{case}: published {other:?}"),
@@ -444,9 +442,9 @@ async fn scenario(mode: Mode) {
         "{:?}",
         recovers_state.origin
     );
-    assert!(recovers_state.deadline.is_none());
+    assert!(recovers_state.start_by.is_none());
     let blocked_state = app.state(&runs["blocked"]).await.expect("blocked state");
-    assert!(blocked_state.deadline.is_some());
+    assert!(blocked_state.start_by.is_some());
     for case in ["exhausts", "not_listed", "blocked"] {
         let ended = app.state(&runs[case]).await.expect("case state");
         match &ended.state {

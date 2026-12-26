@@ -8,11 +8,11 @@
 // - `exhausts`: `GatewayBusy` on every attempt;
 // - `not_listed`: the declared error `CardDeclined`, which the retry policy does not list;
 // - `blocked`: the task `capture_wide` (base delay 4 s): `GatewayBusy` on every attempt, sent with
-//   `Deadline.everyAttempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
-// - `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.firstAttempt(5 s)`: the deadline limits the start only.
+//   `EveryAttempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
+// - `outlives`: sleeps `OUTLIVES_FOR`, sent with `FirstAttempt(5 s)`: the deadline limits the start only.
 // Task `hold` waits at the gate `tsk01_hold` (a run that stays open). Task `slow_hold` and task `late_capture` share the
 // queue `tsk01_capped` (`Cap.atMost(1)`): `slow_hold` takes the only place for `SLOW_FOR`, so `late_capture`, sent with
-// `Deadline.firstAttempt(1 s)`, cannot begin in time.
+// `FirstAttempt(1 s)`, cannot begin in time.
 
 import {
   Cap,

@@ -128,6 +128,11 @@ class SelectionTests(unittest.TestCase):
         command = next(group.command for group in selection.groups if group.name == "spec-rules")
         self.assertIn("spec/tools/test_check_parity_rules.py", command)
 
+    def test_a_change_of_the_typescript_declarations_selects_the_lint_tests_that_read_them(self) -> None:
+        names = self.names(self.select("spec/typescript/horsies.d.ts"))
+        self.assertIn("typescript-eslint-plugin", names)
+        self.assertIn("spec-rules", names)
+
     def test_a_change_of_a_generator_input_selects_the_check_of_the_generated_rust_client_files(self) -> None:
         paths = (
             "clients/rust/scripts/gen_mirror.py",

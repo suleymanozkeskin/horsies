@@ -550,7 +550,7 @@ describe("ADP-24 the feature surface", () => {
 
           const bad = quarantined.run;
 
-          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<H.WaitChangeAfterTokenReason> =
+          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<H.TokenChangeWaitReason> =
 
             await app.waitChange(bad, { maxWait: BOUND });
 

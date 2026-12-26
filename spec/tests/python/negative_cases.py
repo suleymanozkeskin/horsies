@@ -13,7 +13,7 @@ from horsies import (
     AttemptOpen,
     AttemptReleasedAtDrain,
     CallerTransactionCode,
-    DeferredSend,
+    HeldSend,
     LostReplyCallAgain,
     MaybeSignaled,
     Quarantine,
@@ -46,7 +46,8 @@ from horsies import (
     ChangeToken,
     Completed,
     CreatedByNoRun,
-    Deadline,
+    EveryAttempt,
+    FirstAttempt,
     DeclaredErrorCode,
     DeployCode,
     DeployError,
@@ -57,7 +58,6 @@ from horsies import (
     EndRequest,
     Err,
     Execution,
-    First,
     GraphBuilder,
     GraphEnd,
     GraphRunRef,
@@ -339,9 +339,9 @@ def v21_ended_state_has_no_quarantine(quarantine: Quarantine) -> RunEnded:
 
 
 async def v22_held_send_never_answers_key_conflict(
-    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], DeferredSend[TaskRunRef[In, Out, PayError]]]
+    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], HeldSend[TaskRunRef[In, Out, PayError]]]
 ) -> None:
-    match await app.call_answer(held.call):
+    match await app.held_answer(held.call):
         case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V22: a held unkeyed send answers with its own verb's outcomes, never KeyConflict
             pass
         case _:
@@ -469,8 +469,8 @@ async def task_run_has_no_caller_state_wait(app: AsyncHorsies, task_run: TaskRun
 
 
 async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
-    match await ctx.wait_first(Ping.arrival(), until=timedelta(minutes=1)):
-        case First(SignalReceived() as ping):
+    match await ctx.wait(Ping.arrival(), until=timedelta(minutes=1)):
+        case SignalReceived() as ping:
             await ctx.reply(ping, None)  # pyright: ignore[reportArgumentType]  # NEG P7: a reply to a signal with no reply type
         case _:
             pass
@@ -479,8 +479,8 @@ async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: Dur
             ignore(await app.wait_reply(sent, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P8: a reply wait for a signal with no reply type
         case _:
             pass
-    match await ctx.wait_first(Approval.arrival(), until=timedelta(minutes=1)):
-        case First(SignalReceived() as approval):
+    match await ctx.wait(Approval.arrival(), until=timedelta(minutes=1)):
+        case SignalReceived() as approval:
             await ctx.reply(approval, "ok")  # pyright: ignore[reportArgumentType]  # NEG P9: a reply of the wrong type
         case _:
             pass
@@ -513,7 +513,7 @@ def no_wrappers() -> None:
     print(horsies.Cluster(cluster_cap=10))  # pyright: ignore[reportArgumentType]  # NEG P18: `cluster_cap` is a Cap
     print(horsies.Cluster(cluster_cap=None))  # pyright: ignore[reportArgumentType]  # NEG P52: no cluster cap is Cap.UNLIMITED, never None
     print(horsies.RunLimit("l", initial_max_open=1, when_full="WAIT"))  # pyright: ignore[reportArgumentType]  # NEG P19: `when_full` is the closed enum WhenFull
-    print(horsies.Deadline.every_attempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a deadline is a timedelta or an aware datetime
+    print(EveryAttempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a start bound is a timedelta or an aware datetime
 
 
 def feed_events_carry_no_user_text(ended: TaskRunEndedEvent, quarantined: WorkflowRunQuarantinedEvent) -> None:
@@ -534,13 +534,14 @@ def check_input_mismatch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
 
 async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None:
     p = Ping.arrival()
-    print(await ctx.wait_first(p, p, p, p, p, p, p, p, p, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
+    m = horsies.Named("ping", p)
+    print(await ctx.wait_first(m, m, m, m, m, m, m, m, m, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
     print(ctx.new_segment(order, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P26: a new segment with another input
     print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
     print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
     print(horsies.Schedule("s", order, data, pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
-    print(EndHook.workflow(order, deadline=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no deadline
-    ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
+    print(EndHook.workflow(order, start_within=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no start bound
+    ignore(await app.start_batch(order, [StartItem(data, deadline=FirstAttempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: the deadline of a start item is a length, not the start bound of a task
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
     ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem
     print(RunFilter.open_task_runs(states=frozenset({TaskRunStateCode.ENDED})))  # pyright: ignore[reportArgumentType]  # NEG P34: open_task_runs takes only the open states
@@ -744,3 +745,14 @@ async def send_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> objec
 
 async def start_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
     return await app.start(order, data, among=[order])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P65: a start names one workflow, so it takes no `among`
+
+
+async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
+    ping, end = horsies.Named("ping", Ping.arrival()), horsies.Named("end", horsies.EndRequest.arrival())
+    print(await ctx.wait_first(ping, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P68: a wait_first of one member (`wait` takes one)
+    print(horsies.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P69: the name of a member is a computed text
+    match await ctx.wait_first(ping, end, until=timedelta(minutes=1)):
+        case horsies.First("ping", _) | horsies.TimeReached():
+            pass
+        case forgotten:
+            assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P70: a match that forgets the member `end`

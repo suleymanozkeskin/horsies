@@ -120,8 +120,8 @@ def program() -> Program:
         ]
         signal_total = 0
         for _ in range(SIGNALS_PER_RUN):
-            match await ctx.wait_first(FleetSignal.arrival(match_key=value.label), until=WAIT_WINDOW):
-                case horsies.First(horsies.SignalReceived(payload=FleetSignal(amount=amount))):
+            match await ctx.wait(FleetSignal.arrival(match_key=value.label), until=WAIT_WINDOW):
+                case horsies.SignalReceived(payload=FleetSignal(amount=amount)):
                     signal_total += amount
                 case horsies.TimeReached():
                     raise AssertionError(f'{value.label}: no fleet signal within the wait window')

@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Cap, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, Cap, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
     IsolatedProcesses, NoError, OnStopRequest, Queue, RunStop, SharedAsyncProcesses, Signal, Task,
     TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
@@ -181,9 +181,9 @@ macro_rules! wait_for_go_on {
             }
 
             async fn run(ctx: WorkflowContext, value: PlaceIn) -> Result<Placed, RunStop<NoError>> {
-                match ctx.wait_first((GO.arrival(),), GO_WITHIN).await {
-                    FirstOf1::First(_received) => Ok(Placed { key: value.key }),
-                    FirstOf1::TimeReached(_reached) => {
+                match ctx.wait(GO.arrival(), GO_WITHIN).await {
+                    BoundedWaitAnswer::Member(_received) => Ok(Placed { key: value.key }),
+                    BoundedWaitAnswer::TimeReached(_reached) => {
                         panic!("{}: no Go within {GO_WITHIN:?}", value.key)
                     }
                 }

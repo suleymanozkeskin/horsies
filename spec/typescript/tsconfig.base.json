@@ -26,6 +26,7 @@
 
     "paths": {
       "horsies": ["./horsies.d.ts"],
+      "horsies/sets": ["./sets.d.ts"],
       "pg": ["./pg.d.ts"]
     }
   }

@@ -254,7 +254,7 @@ async def _reads_a_run(
 async def _waits_for_an_end(
     ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
 ) -> horsies.WorkflowResult[int]:
-    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
+    await ctx.wait(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 
@@ -264,7 +264,7 @@ async def _waits_for_an_end(
 async def _waits_for_a_declared_end(
     ctx: horsies.AsyncWorkflowContext, run: horsies.DurableRunRef[int, int, Never]
 ) -> horsies.WorkflowResult[int]:
-    await ctx.wait_first(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
+    await ctx.wait(horsies.ChangeOf.end(run), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 
@@ -274,7 +274,7 @@ async def _waits_for_a_declared_end(
 async def _waits_for_a_run_that_is_not_listed(
     ctx: horsies.AsyncWorkflowContext, run: horsies.TaskRunId
 ) -> horsies.WorkflowResult[int]:
-    await ctx.wait_first(horsies.ChangeOf.end(_target_task.ref(run)), until=timedelta(minutes=1))
+    await ctx.wait(horsies.ChangeOf.end(_target_task.ref(run)), until=timedelta(minutes=1))
     return horsies.Ok(1)
 
 

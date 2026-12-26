@@ -266,7 +266,7 @@ async fn a_call_of_a_newer_client_waits_for_a_newer_worker_and_is_never_refused(
 
     let pass = outbox_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (1, 0), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (1, 0), "{pass:?}");
     let left = CallOfNewerVersion {
         command_id: waiting.command_id,
         payload_version: NEWER_VERSION,
@@ -358,7 +358,7 @@ async fn a_held_call_whose_id_range_closed_before_the_relay_reached_it_is_applie
 
     let pass = held_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (1, 0), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (1, 0), "{pass:?}");
     assert_applied(&held_answer(&world, &call).await);
     assert_eq!(state_of_range(h, class, run).await, Some(RangeState::Open));
     let running = h
@@ -471,7 +471,7 @@ async fn an_outbox_call_of_each_kind_whose_id_range_closed_is_applied() {
     let pass = outbox_pass(&world).await;
 
     assert_eq!(
-        (pass.applied, pass.refused, pass.transient_deferred),
+        (pass.applied, pass.refused.len(), pass.transient_deferred),
         (5, 0, 0),
         "{pass:?}"
     );
@@ -524,7 +524,7 @@ async fn a_held_workflow_rerun_whose_id_range_closed_is_applied() {
 
     let pass = held_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (1, 0), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (1, 0), "{pass:?}");
     assert_eq!(
         state_of_range(h, h.workflow_class_id, run).await,
         Some(RangeState::Open)
@@ -555,7 +555,7 @@ async fn a_call_that_ends_with_a_refusal_leaves_its_closed_id_range_as_it_was() 
 
     let pass = held_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (0, 1), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (0, 1), "{pass:?}");
     let answer = held_answer(&world, &call).await;
     assert!(
         matches!(
@@ -614,7 +614,7 @@ async fn a_call_whose_id_range_retention_took_is_refused_and_the_range_stays_as_
 
     let pass = outbox_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (0, 4), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (0, 4), "{pass:?}");
     for ((call, run), range) in calls.iter().zip(taken) {
         let answer = outbox_answer(&world, call).await;
         assert!(
@@ -658,7 +658,7 @@ async fn a_call_that_was_applied_before_makes_no_second_run_when_its_closed_id_r
 
     let pass = outbox_pass(&world).await;
 
-    assert_eq!((pass.applied, pass.refused), (0, 1), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (0, 1), "{pass:?}");
     assert_eq!(
         outbox_answer(&world, &call).await,
         CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::TaskRunIdConflict {

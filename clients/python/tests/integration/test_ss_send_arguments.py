@@ -82,9 +82,9 @@ _OUT_OF_RANGE: list[Any] = [
         id='delay-above-the-bound',
     ),
     pytest.param(
-        {'deadline': horsies.Deadline.first_attempt(datetime(2000, 1, 1, tzinfo=timezone.utc))},
+        {'start_by': horsies.FirstAttempt(datetime(2000, 1, 1, tzinfo=timezone.utc))},
         horsies.InvalidCallCode.DEADLINE_NOT_AFTER_DUE_TIME,
-        'deadline',
+        'start_by',
         id='deadline-before-the-due-time',
     ),
     pytest.param(
@@ -172,7 +172,7 @@ async def test_an_input_that_cannot_be_encoded_is_refused_as_input_refused_and_w
     [
         pytest.param({'delay': datetime(2030, 1, 1)}, id='delay-with-no-time-zone'),
         pytest.param(
-            {'deadline': horsies.Deadline.first_attempt(datetime(2030, 1, 1))}, id='deadline-with-no-time-zone'
+            {'start_by': horsies.FirstAttempt(datetime(2030, 1, 1))}, id='start-by-with-no-time-zone'
         ),
     ],
 )
@@ -226,7 +226,7 @@ async def test_a_send_stores_its_priority_its_delay_its_deadline_and_its_key_on_
             key=horsies.Once(LARGEST_KEY, keep=KEEP),
             priority=100,
             delay=timedelta(seconds=90),
-            deadline=horsies.Deadline.first_attempt(timedelta(minutes=10)),
+            start_by=horsies.FirstAttempt(timedelta(minutes=10)),
         )
         lowest = await runtime.app.send(_const, Num(n=9), priority=1)
         assert isinstance(sent, horsies.Sent) and isinstance(lowest, horsies.Sent), (sent, lowest)
@@ -236,8 +236,8 @@ async def test_a_send_stores_its_priority_its_delay_its_deadline_and_its_key_on_
     assert state.idempotency_key == LARGEST_KEY
     assert timedelta(seconds=89) <= state.due_at - state.sent_at <= timedelta(seconds=91)
     assert before - timedelta(seconds=1) <= state.sent_at
-    assert state.deadline is not None
-    assert timedelta(minutes=10) - timedelta(seconds=1) <= state.deadline - state.due_at <= timedelta(minutes=10, seconds=1)
+    assert state.start_by is not None
+    assert timedelta(minutes=10) - timedelta(seconds=1) <= state.start_by - state.due_at <= timedelta(minutes=10, seconds=1)
 
 
 @pytest.mark.integration

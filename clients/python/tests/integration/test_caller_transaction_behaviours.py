@@ -367,8 +367,8 @@ async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit
                 second = await tx.after_commit.send_keyed(_double, 2, key=key)
         assert isinstance(first, horsies.SendHeld) and isinstance(second, horsies.SendHeld), (first, second)
         await _idle(rt)
-        first_answer = await rt.app.call_answer(first.call)
-        second_answer = await rt.app.call_answer(second.call)
+        first_answer = await rt.app.held_answer(first.call)
+        second_answer = await rt.app.held_answer(second.call)
     assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
     assert first_answer.run.id == first.run.id, first_answer
     assert isinstance(second_answer, horsies.KeyConflict) and second_answer.run.id == first.run.id, second_answer
@@ -387,7 +387,7 @@ async def test_a_keyed_rerun_in_a_caller_transaction_is_held_and_its_call_text_p
                     source, reason='again', key=horsies.Once('ctx-rerun', keep=timedelta(days=1))
                 )
         assert isinstance(held, horsies.RerunHeld), held
-        parsed = horsies.DeferredCall.parse(held.call.to_text())
+        parsed = horsies.HeldCall.parse(held.call.to_text())
     assert isinstance(parsed, horsies.Ok), parsed
 
 

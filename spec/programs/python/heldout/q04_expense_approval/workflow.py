@@ -10,7 +10,6 @@ from horsies import (
     Definitions,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Queue,
@@ -196,8 +195,8 @@ async def expense_approval(
     ctx: AsyncWorkflowContext,
     sub: ExpenseSubmission,
 ) -> WorkflowResult[ExpenseOutcome, ExpensePayoutFailedError]:
-    match await ctx.wait_first(ManagerDecision.arrival(), until=MANAGER_WINDOW):
-        case First(SignalReceived(payload=decision)):
+    match await ctx.wait(ManagerDecision.arrival(), until=MANAGER_WINDOW):
+        case SignalReceived(payload=decision):
             match decision.kind:
                 case DecisionKind.APPROVE:
                     return await pay_approved_expense(ctx, sub, decision)

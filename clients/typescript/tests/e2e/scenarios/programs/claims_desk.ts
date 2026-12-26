@@ -2,7 +2,7 @@
 //
 // Durable `claim(ClaimIn)` starts the step `assess` (gate `assess:<label>`) and the child durable function `verify`
 // (its step stands at the gate `verify:<label>`), sleeps `sleepSeconds`, waits for an `Evidence` signal of its label
-// (`waitFirst`, with a bound that only a missing signal reaches), waits for the step and the child (`waitAll`), and
+// (`wait`, with a bound that only a missing signal reaches), waits for the step and the child (`waitAll`), and
 // runs the step `settle`. Every step and the child are started before the run is paused; `settle` is the work that a
 // paused run must not start.
 //
@@ -132,11 +132,11 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
   });
 
   const idleWaitBody = implement(idleWait, async (ctx, value) => {
-    const arrived = await ctx.waitFirst([Evidence.arrival({ matchKey: value.label })], {
+    const arrived = await ctx.wait(Evidence.arrival({ matchKey: value.label }), {
       until: EVIDENCE_WINDOW,
     });
 
-    if (arrived.kind === "FIRST") {
+    if (arrived.kind === "SIGNAL_RECEIVED") {
       return ok({ stage: "idle", label: value.label });
     }
 
@@ -160,9 +160,9 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
       throw new Error(`${value.label}: send watch_task ${JSON.stringify(sent)}`);
     }
 
-    const changed = await ctx.waitFirst([ChangeOf.end(sent.run)], { until: EVIDENCE_WINDOW });
+    const changed = await ctx.wait(ChangeOf.end(sent.run), { until: EVIDENCE_WINDOW });
 
-    if (changed.kind !== "FIRST") {
+    if (changed.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: watch wait ${JSON.stringify(changed)}`);
     }
 
@@ -238,7 +238,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
 
     await ctx.sleep(Duration.seconds(value.sleepSeconds));
 
-    const arrived = await ctx.waitFirst([Evidence.arrival({ matchKey: value.label })], {
+    const arrived = await ctx.wait(Evidence.arrival({ matchKey: value.label }), {
       until: EVIDENCE_WINDOW,
     });
 
@@ -246,11 +246,11 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
       throw new Error(`${value.label}: no Evidence within the bound`);
     }
 
-    if (arrived.kind !== "FIRST") {
+    if (arrived.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.label}: unexpected Evidence wait ${JSON.stringify(arrived)}`);
     }
 
-    const note = arrived.value.payload.note;
+    const note = arrived.payload.note;
     const outcomes = await ctx.waitAll([assessing, verifying]);
 
     for (const outcome of outcomes) {

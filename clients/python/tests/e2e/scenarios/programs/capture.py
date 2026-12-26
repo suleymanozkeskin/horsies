@@ -8,14 +8,14 @@ that an earlier attempt published, publishes `PROGRESS` as `<n><<value read, or 
 - `exhausts`: `GatewayBusy` on every attempt;
 - `not_listed`: the declared error `CardDeclined`, which the retry policy does not list;
 - `blocked`: the task `capture_wide` (base delay 4 s): `GatewayBusy` on every attempt, sent with
-  `Deadline.every_attempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
-- `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.first_attempt(5 s)`: the deadline limits the start only.
+  `EveryAttempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
+- `outlives`: sleeps `OUTLIVES_FOR`, sent with `FirstAttempt(5 s)`: the deadline limits the start only.
 Tasks `capture_jitter` (base 2 s, 50 % jitter), `capture_capped` (base 1 s, maximum delay 2 s, 5 attempts) and
 `capture_capped_jitter` (the same maximum with 50 % jitter, 6 attempts) run the same body with their own retry policy. Task `stream` writes output chunk 1, waits at the gate `tsk01_stream`, writes
 chunk 2 and completes.
 Task `hold` waits at the gate `tsk01_hold` (a run that stays open). Task `slow_hold` and task `late_capture` share the
 queue `tsk01_capped` (`Cap.at_most(1)`): `slow_hold` takes the only place for `SLOW_FOR`, so `late_capture`, sent with
-`Deadline.first_attempt(1 s)`, cannot begin in time.
+`FirstAttempt(1 s)`, cannot begin in time.
 
 `app_<mode>` is the worker app of the mode (locator `tests.e2e.scenarios.programs.capture:app_<mode>`).
 """
