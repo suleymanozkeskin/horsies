@@ -170,7 +170,7 @@ def not_written[R: Reason](
         case WriteVerb.REMOVE:
             return ReaderNotRemoved(narrowed)
         case WriteVerb.FEED_READ:
-            raise HorsiesDefect('not_written', 'feed.read gives NotRead, which the caller builds')
+            raise HorsiesDefect('not_written', 'feed.acknowledge_and_read gives NotRead, which the caller builds')
 
 
 def _same_call_only(

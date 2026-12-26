@@ -1,6 +1,6 @@
-//! The feed calls and the operator calls on the wire (v9 `feed.register`,
-//! `feed.unregister`, `feed.read`, `feed.current_position`, `ops.list_runs`,
-//! `ops.health`, `ops.drain_worker`, `ops.registered_workflow`,
+//! The feed calls and the operator calls on the wire (`feed.register`,
+//! `feed.unregister`, `feed.acknowledge_and_read`, `feed.current_position`,
+//! `ops.list_runs`, `ops.health`, `ops.drain_worker`, `ops.registered_workflow`,
 //! `ops.database_time`, `ops.replay_test`, `ops.check_live`).
 
 #![deny(

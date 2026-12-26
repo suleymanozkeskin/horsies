@@ -58,6 +58,7 @@ Rules of a definition:
 - Write the return type of the body: `Promise<TaskResult<O, E>>`. `O` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
   With the written type, a declared error that the task does not list fails the type check on that line.
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
+- A returned value belongs to horsies until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
   The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).

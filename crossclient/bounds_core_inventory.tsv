@@ -1,4 +1,5 @@
 file	name	type	initializer	registered
+clients/python/bridge/src/attempt.rs	ONE_PIECE	u64	1	no
 clients/python/bridge/src/bridge/blocking.rs	BLOCKING_CALL_BOUND	Duration	Duration::from_secs(30 * 60)	no
 clients/python/bridge/src/bridge/blocking.rs	SIGNAL_CHECK_SLICE	Duration	Duration::from_millis(100)	no
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no
@@ -45,12 +46,14 @@ clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
+clients/rust/horsies/src/json_values.rs	COUNTED_BYTES	usize	64 * 1024	yes
 clients/rust/horsies/src/lib.rs	LARGE_ERROR_BYTES	usize	128	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/wait_first.rs	MEMBERS_MAXIMUM	usize	8	yes
 clients/rust/macros/src/wait_first.rs	MEMBERS_MINIMUM	usize	2	yes
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
+clients/typescript/bridge/src/attempt.rs	ONE_PIECE	u64	1	no
 clients/typescript/bridge/src/call/callback.rs	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback.rs	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no

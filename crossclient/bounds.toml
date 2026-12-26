@@ -1098,6 +1098,44 @@ uses = [
   { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
 ]
 
+[[bound]]
+name = "WALK_PAUSES_AFTER"
+value = 5
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The time after which the walk over a value pauses at its next look at the clock. A body on an event loop lets the loop turn at each pause, so it holds the loop for about this time. A smaller value gives more pauses, and the value of the walk is the same."
+reason_source = "clients/python/horsies/core/codec.py and clients/typescript/horsies/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "WALK_PAUSES_AFTER", expr = "0.005", unit = "seconds" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/pieces.ts", name = "WALK_PAUSES_AFTER_MS", expr = "5" },
+]
+
+[[bound]]
+name = "WALK_LOOKS_EVERY"
+value = 16
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The parts of a value between two looks at the clock. The read of the clock costs about as much as one part. A larger value makes a piece of parts that take long run past WALK_PAUSES_AFTER; the value of the walk is the same."
+reason_source = "clients/python/horsies/core/codec.py and clients/typescript/horsies/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "WALK_LOOKS_EVERY", expr = "16" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/pieces.ts", name = "WALK_LOOKS_EVERY", expr = "16" },
+]
+
+[[bound]]
+name = "OUTPUT_COUNTED_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The bytes of the JSON text of a returned value between two counts of its progress in the Rust client. A smaller value counts more often, and the text is the same."
+reason_source = "clients/rust/horsies/src/json_values.rs (the comment of the constant)"
+uses = [
+  { language = "rust", file = "clients/rust/horsies/src/json_values.rs", name = "COUNTED_BYTES", expr = "64 * 1024" },
+]
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1241,7 +1279,7 @@ reason = "The count of the type arguments of a generic type that the decoder rea
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["to_json_native", "_epoch_micros", "_decode_returned_outcome_envelope"]
+scopes = ["_native_leaf", "_epoch_micros", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 
@@ -1711,3 +1749,24 @@ file = "clients/python/horsies/_sites.py"
 scopes = ["source_site_of"]
 values = [3]
 reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
+scopes = ["utf8Length"]
+values = [2, 127, 2047, 55296, 57343]
+reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["_least_size", "_members_in_pieces"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["countedPart"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
