@@ -646,19 +646,29 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   const databases = (config as { readonly appDatabases?: readonly { readonly name?: unknown }[] | undefined }).appDatabases;
 
   if (databases !== undefined) {
-    const names = databases.map((entry) => (typeof entry.name === "string" ? entry.name : undefined));
+    const seen = new Set<string>();
     const repeated = new Set<string>();
 
-    for (const name of names) {
-      if (name !== undefined && names.filter((other) => other === name).length > 1 && !repeated.has(name)) {
-        repeated.add(name);
-        found.push({
-          severity: "PROBLEM",
-          location: { cause: "NOT_CAPTURED" },
-          code: "APP_DATABASE_NAME_REPEATED",
-          subject: checkSubject(`config appDatabases.${name}`),
-          detail: `app database \`${name}\` is listed twice; each app database has one entry`,
-        });
+    for (const entry of databases) {
+      const name = typeof entry.name === "string" ? entry.name : undefined;
+
+      if (name === undefined) {
+        continue;
+      }
+
+      if (seen.has(name)) {
+        if (!repeated.has(name)) {
+          repeated.add(name);
+          found.push({
+            severity: "PROBLEM",
+            location: { cause: "NOT_CAPTURED" },
+            code: "APP_DATABASE_NAME_REPEATED",
+            subject: checkSubject(`config appDatabases.${name}`),
+            detail: `app database \`${name}\` is listed twice; each app database has one entry`,
+          });
+        }
+      } else {
+        seen.add(name);
       }
     }
   }

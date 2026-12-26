@@ -40,6 +40,11 @@ const LOGGER_NAMES = [
 /** The dotted parents of the loggers that are no logger themselves. */
 const LOGGER_PARENTS = ["horsies", "horsies.workflow"] as const satisfies readonly LoggerKey[];
 
+/** Every logger key ordered longest first so the first matching prefix wins without per-call filtering or sorting. */
+const LOGGER_KEYS_LONGEST_FIRST: readonly LoggerKey[] = [...LOGGER_NAMES, ...LOGGER_PARENTS].sort(
+  (left, right) => right.length - left.length,
+);
+
 /**
  * Set the thresholds and the sink of the core log records of this process. It can run before the first core call and at
  * any later time; it starts no core. The thresholds apply first: if the sink step then throws, the thresholds stay as
@@ -96,14 +101,21 @@ export function levelsArgument(levels: LogLevels): NativeLogLevels {
 
 /** The threshold of the longest key that applies to `logger`, or none. Pure. */
 function keyedThreshold(logger: LoggerName, keyed: Readonly<Partial<Record<LoggerKey, LogThreshold>>>): LogThreshold | undefined {
-  const keys: readonly LoggerKey[] = [...LOGGER_NAMES, ...LOGGER_PARENTS];
+  for (let i = 0; i < LOGGER_KEYS_LONGEST_FIRST.length; i += 1) {
+    const key = LOGGER_KEYS_LONGEST_FIRST[i];
 
-  const longest = keys
-    .filter((key) => logger === key || logger.startsWith(`${key}.`))
-    .filter((key) => keyed[key] !== undefined)
-    .sort((left, right) => right.length - left.length)[0];
+    if (key === undefined) {
+      continue;
+    }
 
-  return longest === undefined ? undefined : keyed[longest];
+    const threshold = keyed[key];
+
+    if (threshold !== undefined && (logger === key || logger.startsWith(`${key}.`))) {
+      return threshold;
+    }
+  }
+
+  return undefined;
 }
 
 const EMPTY_LOG_FIELDS: LogRecord["fields"] = Object.freeze([]);
