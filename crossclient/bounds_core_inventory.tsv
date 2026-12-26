@@ -589,7 +589,7 @@ core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
 core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	12	no
+core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	8	no
 core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
@@ -627,7 +627,7 @@ core/src/feed/reader.rs	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)
 core/src/feed/reader.rs	MAX_LAG_STORAGE_LIMIT_SECS	u64	2_147_483_647 * 3_600	no
 core/src/feed/reader.rs	READER_NAME_MAX_BYTES	usize	255	no
 core/src/host/callback_bound.rs	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
-core/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	12	no
+core/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	6	no
 core/src/host/step_statements.rs	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
 core/src/manifest.rs	MAX_POOL_CONNECTIONS	u32	10_000	yes
 core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no

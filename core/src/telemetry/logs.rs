@@ -514,10 +514,6 @@ fn push_json_i64(out: &mut String, value: &i64) {
     let _written = write!(out, "{value}");
 }
 
-fn push_json_string(out: &mut String, value: &String) {
-    push_json_str(out, value);
-}
-
 /// The JSON line of `record` written by the process `process`, with no
 /// newline. An id field holds the text form of the API of its id. Pure.
 pub fn render_json(record: &LogRecord, process: u32) -> String {
@@ -572,13 +568,13 @@ pub fn render_json(record: &LogRecord, process: u32) -> String {
         &mut line,
         ",\"trace_id\":",
         &correlation.trace_id,
-        push_json_string,
+        |out, value| push_json_str(out, value),
     );
     push_json_correlated(
         &mut line,
         ",\"span_id\":",
         &correlation.span_id,
-        push_json_string,
+        |out, value| push_json_str(out, value),
     );
     line.push_str(",\"exc\":null}");
     line
@@ -609,10 +605,6 @@ fn push_text_correlated<T>(
 
 fn push_text_id(out: &mut String, id: &impl ApiText) {
     out.push_str(&id.api_text());
-}
-
-fn push_text_string(out: &mut String, value: &String) {
-    out.push_str(value);
 }
 
 /// The text line of `record`, with no newline. An id field holds the text
@@ -652,9 +644,11 @@ pub fn render_text(record: &LogRecord) -> String {
         &mut line,
         "trace_id",
         &correlation.trace_id,
-        push_text_string,
+        |out, value| out.push_str(value),
     );
-    push_text_correlated(&mut line, "span_id", &correlation.span_id, push_text_string);
+    push_text_correlated(&mut line, "span_id", &correlation.span_id, |out, value| {
+        out.push_str(value)
+    });
     line
 }
 

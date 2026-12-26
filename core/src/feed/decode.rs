@@ -1170,65 +1170,78 @@ fn decode_workflow_event(
             expected: "a body and a trailer of 6 bytes",
             bytes: event.data.len(),
         })?;
+    let decoded = decode_workflow_event_body(stored_kind, event, body, trailer, run, facts)?;
+    Ok(FeedEvent::WorkflowRun(decoded))
+}
+
+fn decode_workflow_event_body(
+    stored_kind: WorkflowEventKind,
+    event: &PackedEvent,
+    body: &[u8],
+    trailer: WorkflowEventTrailer,
+    run: Uuid,
+    facts: &DecodeFacts,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
     let step = trailer
         .step
         .and_then(|s| u32::try_from(s).ok().filter(|&n| n >= 1));
     let seq = event.number;
-    let decoded = match stored_kind {
+    match stored_kind {
         WorkflowEventKind::StateChange => match ended_state_of(trailer) {
-            Some(end) => ended(event, body, run, end, facts)?,
-            None => state_changed(event, body, run, trailer)?,
+            Some(end) => ended(event, body, run, end, facts),
+            None => state_changed(event, body, run, trailer),
         },
-        WorkflowEventKind::Quarantined => quarantined(event, run)?,
+        WorkflowEventKind::Quarantined => quarantined(event, run),
         WorkflowEventKind::NonTaskStepChange => step_recorded(
             event,
             body,
             run,
             require_trailer_step(event, body.len(), step)?,
-        )?,
-        WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
+        ),
+        WorkflowEventKind::UnconsumedSignalAtEnd => Ok(WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
             event_seq: seq,
             signal: signal_name_of_data(event.kind, body, facts)?,
-        },
-        WorkflowEventKind::DuplicateInboxDropped => WorkflowRunEvent::DuplicateInboxItemDropped {
-            run,
-            item_kind: inbox_item_kind(event)?,
-        },
-        WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepReleased {
+        }),
+        WorkflowEventKind::DuplicateInboxDropped => {
+            Ok(WorkflowRunEvent::DuplicateInboxItemDropped {
+                run,
+                item_kind: inbox_item_kind(event)?,
+            })
+        }
+        WorkflowEventKind::ReleasedChildStep => Ok(WorkflowRunEvent::ChildStepReleased {
             run,
             event_seq: seq,
             step: require_trailer_step(event, body.len(), step)?,
             child: released_child_id(event, body)?,
-        },
-        WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
+        }),
+        WorkflowEventKind::NoStateChangeCommand => Ok(WorkflowRunEvent::CommandApplied {
             run,
             event_seq: seq,
             action: command_action_of(event)?,
             command: command_facts(event, body)?,
             reason: event.reason.clone(),
-        },
-        WorkflowEventKind::VersionMoveRefused => WorkflowRunEvent::VersionMoveRefused {
+        }),
+        WorkflowEventKind::VersionMoveRefused => Ok(WorkflowRunEvent::VersionMoveRefused {
             run,
             event_seq: seq,
             version: version_of(event, body, facts)?,
             detail: move_refusal_detail(event, body, facts)?,
-        },
-        WorkflowEventKind::VersionMoved => WorkflowRunEvent::VersionMoved {
+        }),
+        WorkflowEventKind::VersionMoved => Ok(WorkflowRunEvent::VersionMoved {
             run,
             event_seq: seq,
             version: version_of(event, body, facts)?,
-        },
-        WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, body, run, trailer)?,
+        }),
+        WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, body, run, trailer),
         WorkflowEventKind::SignalConsumed => signal_consumed(
             event,
             body,
             run,
             facts,
             require_trailer_step(event, body.len(), step)?,
-        )?,
-    };
-    Ok(FeedEvent::WorkflowRun(decoded))
+        ),
+    }
 }
 
 /// The version number that a version move event moved to (or was refused to):

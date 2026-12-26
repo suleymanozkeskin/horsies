@@ -172,8 +172,8 @@ static NULL_STEP_PARAM: StepParam = StepParam::Null;
 static NULL_BORROWED_PARAM: BorrowedStepParam<'static> = BorrowedStepParam(&NULL_STEP_PARAM);
 
 /// Stack slot count for step statement parameter binding before spilling to a
-/// `Vec`. Matches [`crate::db::statement`]'s inline bound-parameter capacity.
-const INLINE_STEP_PARAMS: usize = 12;
+/// `Vec`. Kept compact so the enum stays small and async futures stay lean.
+const INLINE_STEP_PARAMS: usize = 6;
 
 impl BorrowedStepParam<'_> {
     const fn parameter_type(self) -> ParameterType {
@@ -626,10 +626,7 @@ mod tests {
             StepParam::Text(large_text),
             StepParam::Bytes(large_bytes),
             StepParam::Int64(42),
-            StepParam::Float64(3.25),
-            StepParam::Bool(true),
             StepParam::Json(large_json),
-            StepParam::Timestamp(DateTime::UNIX_EPOCH),
             StepParam::Uuid(Uuid::from_u128(9)),
         ];
 
@@ -637,33 +634,34 @@ mod tests {
         let storage = BorrowedParamStorage::of(&params);
         let refs = BoundParamRefs::of(storage.as_slice());
         let slice = refs.as_slice();
-        assert_eq!(slice.len(), 9);
+        assert_eq!(slice.len(), 6);
         assert_eq!(slice[0].0, ParameterType::Text);
         assert_eq!(slice[1].0, ParameterType::Text);
         assert_eq!(slice[1].1.encoded_bytes(), 64 * 1024);
         assert_eq!(slice[2].0, ParameterType::Bytea);
         assert_eq!(slice[2].1.encoded_bytes(), 64 * 1024);
-        assert_eq!(slice[6].0, ParameterType::Jsonb);
-        assert_eq!(slice[6].1.encoded_bytes(), 1 + 64 * 1024 + 8);
+        assert_eq!(slice[4].0, ParameterType::Jsonb);
+        assert_eq!(slice[4].1.encoded_bytes(), 1 + 64 * 1024 + 8);
         let inline_allocs = alloc_count_of_this_thread() - before;
         assert_eq!(
             inline_allocs, 0,
-            "binding 9 StepParams (including 192 KiB of payloads) must make 0 heap allocations, got {inline_allocs}"
+            "binding 6 StepParams (including 192 KiB of payloads) must make 0 heap allocations, got {inline_allocs}"
         );
 
         let mut wide = params;
-        for i in 0..6 {
-            wide.push(StepParam::Int64(i));
-        }
+        wide.push(StepParam::Float64(3.25));
+        wide.push(StepParam::Bool(true));
+        wide.push(StepParam::Timestamp(DateTime::UNIX_EPOCH));
+        wide.push(StepParam::Int64(99));
         let base_held = held_bytes_of_this_thread();
         start_peak_of_this_thread();
         let wide_storage = BorrowedParamStorage::of(&wide);
         let wide_refs = BoundParamRefs::of(wide_storage.as_slice());
-        assert_eq!(wide_refs.as_slice().len(), 15);
+        assert_eq!(wide_refs.as_slice().len(), 10);
         let peak_delta = peak_bytes_of_this_thread() - base_held;
         assert!(
             peak_delta < 4096,
-            "spilling 15 StepParams with 192 KiB payloads must never copy payloads, peak delta was {peak_delta} bytes"
+            "spilling 10 StepParams with 192 KiB payloads must never copy payloads, peak delta was {peak_delta} bytes"
         );
     }
 }
