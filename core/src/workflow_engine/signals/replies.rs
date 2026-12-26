@@ -371,6 +371,7 @@ pub enum ReplyWaitAnswer {
 pub enum ReplyWaitError {
     #[error("the receiving run is absent: {0:?}")]
     ReceiverAbsent(WorkflowAbsenceReason),
+    /// The run holds no row of the signal: retention dropped it with its part of the run.
     #[error("the receiving run holds no signal of this identity")]
     SignalNotFound,
     #[error("the reply value did not decode: {0}")]
