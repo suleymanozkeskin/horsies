@@ -439,11 +439,11 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     assert_eq!(worker.len(), 26);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        588
+        595
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),
-        Some(&(MetricId::HeldCallsRefused, 392))
+        Some(&(MetricId::HeldCallsRefused, 399))
     );
     assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 8)]);
     for (metric, product) in worker.iter().chain(&fleet) {
