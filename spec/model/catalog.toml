@@ -108,6 +108,7 @@ DeployCode = [
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
   { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
+  { add = "DATABASE_PARTITION_MISSING", source = "a required partition leaf of a live run's window is missing and partition maintenance does not cover that window (earlier period window or closed-purged, detaching or dropped range); operator repair recreates and attaches the partition" },
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
@@ -187,6 +188,7 @@ members = [
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_PARTITION_MISSING",
 ]
 
 [catalog.CallerTransactionCode]
@@ -484,7 +486,7 @@ codes = [
   "DATABASE_SERVER_DISK_FULL", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING",
   "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "DATABASE_DATA_CORRUPTED",
   "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID", "DATABASE_TABLE_MISSING", "DATABASE_COLUMN_MISSING",
-  "DATABASE_FUNCTION_MISSING", "DATABASE_SCHEMA_MISSING",
+  "DATABASE_FUNCTION_MISSING", "DATABASE_SCHEMA_MISSING", "DATABASE_PARTITION_MISSING",
 ]
 
 [family.d_database_write]

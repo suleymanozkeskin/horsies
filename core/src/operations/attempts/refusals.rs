@@ -130,6 +130,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabasePartitionMissing,
 ];
 
 /// The codes of the class `InvalidCall`.
