@@ -523,7 +523,26 @@ def decode_send_task_reply(
     return Sent(task.ref(TaskRunId._from_uuid(item.run)), send_replayed(item))
 
 
+def _run_limit_depends_on_input(run_limit: RunLimit | KeyedRunLimit | None) -> bool:
+    return run_limit is not None and not isinstance(run_limit, RunLimit) and run_limit._scope == 'INPUT_FIELD'
+
+
 def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = _run_limit_to_send(task)
+    per_item_limit = _run_limit_depends_on_input(run_limit)
+    static_rl = (
+        None
+        if per_item_limit
+        else encode_run_limit(
+            run_limit,
+            None,
+            wo.SendTaskBatchReqItemsItemRunLimitWhole,
+            wo.SendTaskBatchReqItemsItemRunLimitInputField,
+            wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
+            CallName.SEND_BATCH,
+            'input',
+        )
+    )
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -535,14 +554,18 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
         refused_key = key_refusal(CallName.SEND_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            _run_limit_to_send(task),
-            it._input,
-            wo.SendTaskBatchReqItemsItemRunLimitWhole,
-            wo.SendTaskBatchReqItemsItemRunLimitInputField,
-            wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
-            CallName.SEND_BATCH,
-            'input',
+        rl = (
+            encode_run_limit(
+                run_limit,
+                it._input,
+                wo.SendTaskBatchReqItemsItemRunLimitWhole,
+                wo.SendTaskBatchReqItemsItemRunLimitInputField,
+                wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
+                CallName.SEND_BATCH,
+                'input',
+            )
+            if per_item_limit
+            else static_rl
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
@@ -644,6 +667,21 @@ def decode_start_workflow_reply(
 
 
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = workflow._run_limit
+    per_item_limit = _run_limit_depends_on_input(run_limit)
+    static_rl = (
+        None
+        if per_item_limit
+        else encode_run_limit(
+            run_limit,
+            None,
+            wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
+            wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
+            wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
+            CallName.START_BATCH,
+            'input',
+        )
+    )
     wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.START_BATCH, 'input', declared=workflow._input_type)
@@ -655,14 +693,18 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         refused_key = key_refusal(CallName.START_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            workflow._run_limit,
-            it._input,
-            wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
-            wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
-            wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
-            CallName.START_BATCH,
-            'input',
+        rl = (
+            encode_run_limit(
+                run_limit,
+                it._input,
+                wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
+                wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
+                wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
+                CallName.START_BATCH,
+                'input',
+            )
+            if per_item_limit
+            else static_rl
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
@@ -1151,6 +1193,21 @@ def build_send_in_caller_call(
 def build_send_batch_in_caller_call(
     database: str | None, task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
 ) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = _run_limit_to_send(task)
+    per_item_limit = _run_limit_depends_on_input(run_limit)
+    static_rl = (
+        None
+        if per_item_limit
+        else encode_run_limit(
+            run_limit,
+            None,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+            CallName.SEND_BATCH,
+            'input',
+        )
+    )
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -1162,14 +1219,18 @@ def build_send_batch_in_caller_call(
         refused_key = key_refusal(CallName.SEND_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            _run_limit_to_send(task),
-            it._input,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            CallName.SEND_BATCH,
-            'input',
+        rl = (
+            encode_run_limit(
+                run_limit,
+                it._input,
+                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
+                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
+                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+                CallName.SEND_BATCH,
+                'input',
+            )
+            if per_item_limit
+            else static_rl
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
@@ -1250,6 +1311,21 @@ def build_start_in_caller_call(
 def build_start_batch_in_caller_call(
     database: str | None, workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]
 ) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = workflow._run_limit
+    per_item_limit = _run_limit_depends_on_input(run_limit)
+    static_rl = (
+        None
+        if per_item_limit
+        else encode_run_limit(
+            run_limit,
+            None,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+            CallName.START_BATCH,
+            'input',
+        )
+    )
     wire_items: list[wo.StartWorkflowBatchInCallerReqCallItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.START_BATCH, 'input', declared=workflow._input_type)
@@ -1261,14 +1337,18 @@ def build_start_batch_in_caller_call(
         refused_key = key_refusal(CallName.START_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            workflow._run_limit,
-            it._input,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            CallName.START_BATCH,
-            'input',
+        rl = (
+            encode_run_limit(
+                run_limit,
+                it._input,
+                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
+                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
+                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+                CallName.START_BATCH,
+                'input',
+            )
+            if per_item_limit
+            else static_rl
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)

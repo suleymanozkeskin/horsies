@@ -1683,22 +1683,44 @@ class DurableContextEngine:
         """The calls that start `items` in their order, each with at most `BATCH_ITEM_MAXIMUM` of them. Every item is encoded
         here, before the first call: one that does not encode is a defect that starts no step. A list that the core refuses
         (empty, or too long) goes to it as it is."""
-        encoded = [
-            wc.CtxStartStepsReqItemsItem(
-                plain_input=encoded_step_input(item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type),
-                priority_override=item._priority,
-                limit_key=_step_limit_key(task._run_limit, item._input, f'ctx.start_steps, item {index}'),
-                end_hooks=_encode_hooks_for(
-                    item._end_hooks,
-                    wc.CtxRunStepReqEndHooksItemTask,
-                    wc.CtxRunStepReqEndHooksItemWorkflowVersion,
-                    wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
-                    wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
-                ),
-                deadline=encode_step_deadline(item._start_by),
+        task_limit = task._run_limit
+        skip_limit = (
+            task_limit is None
+            or isinstance(task_limit, RunLimit)
+            or task_limit._scope == 'CREATING_RUN'
+        )
+        declared = task._input_type
+        encoded: list[wc.CtxStartStepsReqItemsItem] = []
+        for index, item in enumerate(items):
+            try:
+                plain_input = encoded_step_input(item._input, 'ctx.start_steps', 'the input', declared=declared)
+            except HorsiesDefect as err:
+                raise HorsiesDefect(
+                    'ctx.start_steps', err.cause.replace('the input', f'the input of item {index}', 1)
+                ) from None
+            if skip_limit:
+                limit_key = None
+            else:
+                try:
+                    limit_key = _step_limit_key(task_limit, item._input, 'ctx.start_steps')
+                except HorsiesDefect as err:
+                    raise HorsiesDefect(f'ctx.start_steps, item {index}', err.cause) from None
+            encoded.append(
+                wc.CtxStartStepsReqItemsItem(
+                    plain_input=plain_input,
+                    priority_override=item._priority,
+                    limit_key=limit_key,
+                    end_hooks=_encode_hooks_for(
+                        item._end_hooks,
+                        wc.CtxRunStepReqEndHooksItemTask,
+                        wc.CtxRunStepReqEndHooksItemWorkflowVersion,
+                        wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
+                        wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
+                    ),
+                    deadline=encode_step_deadline(item._start_by),
+                )
             )
-            for index, item in enumerate(items)
-        ]
+        among_names = _names_of(among)
         starts = range(0, len(encoded), BATCH_ITEM_MAXIMUM) or range(1)
         return [
             wc.encode_ctx_start_steps(
@@ -1706,7 +1728,7 @@ class DurableContextEngine:
                     task_name=task.name,
                     items=encoded[start : start + BATCH_ITEM_MAXIMUM],
                     items_after=max(0, len(encoded) - start - BATCH_ITEM_MAXIMUM),
-                    among=_names_of(among),
+                    among=among_names,
                 )
             )
             for start in starts
