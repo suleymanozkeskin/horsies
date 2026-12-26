@@ -342,6 +342,10 @@ function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Piece
       continue;
     }
 
+    if (work.onObject !== undefined && value !== null && typeof value === "object") {
+      work.onObject(value);
+    }
+
     // The caller counts the root, as it does for a value of every other kind.
     const above = step.part === "ROOT" ? undefined : countedPart(work, value, step.part.name);
 
@@ -490,6 +494,11 @@ function* mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: 
 
     const place = entryPlace(path, keys.length);
     const { _kind: memberKind } = valueSchema;
+
+    if (work.onObject !== undefined && member !== null && typeof member === "object") {
+      work.onObject(member);
+    }
+
     const normalized = isContainer(memberKind) ? yield* containerToWire(memberKind, member, place, work) : scalarToWire(memberKind, member, place);
 
     if (!normalized.ok) {
@@ -578,13 +587,22 @@ export function memberOf(record: Record<string, unknown>, key: string): unknown 
 }
 
 /** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
-export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
-  return atOnce(wireInPieces(schema, value, new WalkWork(undefined), path));
+export function toWireJsonValue(
+  schema: Schema<unknown>,
+  value: unknown,
+  path = "$",
+  onObject?: (value: object) => void,
+): SchemaResult<unknown> {
+  return atOnce(wireInPieces(schema, value, new WalkWork(undefined, onObject), path));
 }
 
 /** `toWireJsonValue` in pieces. With a limit in `work` the walk stops as soon as the text is above it, and reads no more of the
  * value. */
 export function* wireInPieces(schema: Schema<unknown>, value: unknown, work: WalkWork, path = "$"): Pieces<SchemaResult<unknown>> {
+  if (work.onObject !== undefined && value !== null && typeof value === "object") {
+    work.onObject(value);
+  }
+
   const { _kind: kind } = asSchemaInternal(schema);
   const normalized = isContainer(kind) ? yield* containerToWire(kind, value, path, work) : scalarToWire(kind, value, path);
 
@@ -611,6 +629,10 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
       const items: unknown[] = [];
 
       for (const [idx, item] of value.entries()) {
+        if (work.onObject !== undefined && item !== null && typeof item === "object") {
+          work.onObject(item);
+        }
+
         const normalized = isContainer(kind.item._kind)
           ? yield* containerToWire(kind.item._kind, item, `${path}[${idx}]`, work)
           : scalarToWire(kind.item._kind, item, `${path}[${idx}]`);
@@ -652,6 +674,10 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
           continue;
         }
 
+        if (work.onObject !== undefined && fieldVal !== null && typeof fieldVal === "object") {
+          work.onObject(fieldVal);
+        }
+
         const normalized = isContainer(fieldSchema._kind)
           ? yield* containerToWire(fieldSchema._kind, fieldVal, `${path}.${key}`, work)
           : scalarToWire(fieldSchema._kind, fieldVal, `${path}.${key}`);
@@ -675,7 +701,7 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
       }
 
       for (const [position, key] of keysInTextOrder(record).entries()) {
-        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+        if (!Object.hasOwn(kind.fields, key) && record[key] !== undefined) {
           return memberNotNamed(path, position, kind.fields);
         }
       }

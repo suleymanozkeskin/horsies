@@ -22,13 +22,16 @@ const nextTurn = globalThis.setImmediate;
 export class WalkWork {
   /** The most UTF-8 bytes that the JSON text of an encode may have. `undefined`: the walk stops at no size. */
   readonly limitBytes: number | undefined;
+  /** Optional hook invoked once for each non-null object visited during a wire walk (e.g. graph binding check). */
+  readonly onObject: ((value: object) => void) | undefined;
   /** A lower bound of the UTF-8 bytes of the text of the parts that an encode went over, each one with its separator. */
   textAtLeast = 0;
   #parts = 0;
   #pieceBegan = performance.now();
 
-  constructor(limitBytes: number | undefined) {
+  constructor(limitBytes: number | undefined, onObject?: (value: object) => void) {
     this.limitBytes = limitBytes;
+    this.onObject = onObject;
   }
 
   /** Counts one part, and answers whether the walk pauses now. */
