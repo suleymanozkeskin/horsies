@@ -17,6 +17,8 @@ pub use caller::{
 };
 pub use codes::RerunErrorCode;
 pub use definition::RerunDefinition;
+#[cfg(test)]
+pub(crate) use operations::read_rerun_source_on_pool;
 pub(crate) use operations::{
     read_rerun_source_in, rerun_task, retention_class_of_rerun, retention_class_of_rerun_in,
 };
