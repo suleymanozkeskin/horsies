@@ -140,7 +140,7 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 }
 
 #[test]
-fn a_value_that_is_not_json_is_a_serialization_error() {
+fn a_value_that_is_not_json_is_a_result_that_cannot_be_stored() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
         RawTaskResult::Ok(ResultBlocks::from_vec(b"{not json".to_vec())),
@@ -148,7 +148,7 @@ fn a_value_that_is_not_json_is_a_serialization_error() {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RESULT_REFUSED_BY_STORAGE");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
@@ -215,7 +215,7 @@ fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RESULT_TOO_LARGE");
             let message = error.message.expect("the error has a message");
             let data: serde_json::Value = error
                 .data
@@ -229,7 +229,7 @@ fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
 }
 
 /// A value text above `MAX_RESULT_VALUE_BYTES` and still within the frame
-/// body bound (its envelope is 1 byte over) ends `WORKER_SERIALIZATION_ERROR`
+/// body bound (its envelope is 1 byte over) ends `RESULT_TOO_LARGE`
 /// with the bound of the host in its data and its message. The bytes are
 /// zeros, which are not JSON: the length decides before a byte is read.
 #[test]
@@ -322,16 +322,16 @@ fn an_error_within_the_bound_is_stored_whole() {
 }
 
 /// The error envelope of a run is above its bound, and only for an error: the
-/// stored code of the over-bound error is `WORKER_SERIALIZATION_ERROR`, so
+/// stored code of the over-bound error is `RESULT_TOO_LARGE`, so
 /// no retry rule that lists the refused code applies.
 #[test]
-fn the_over_bound_error_of_an_error_is_stored_under_the_serialization_code() {
+fn the_over_bound_error_of_an_error_is_stored_as_a_result_too_large() {
     let error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
     let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(stored) => {
-            assert_eq!(stored.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(stored.error_code.to_string(), "RESULT_TOO_LARGE");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
@@ -391,7 +391,7 @@ fn a_refusal_fails_the_task_with_its_reason() {
         )),
     ));
     assert!(
-        envelope.contains("WORKER_SERIALIZATION_ERROR"),
+        envelope.contains("TASK_RUN_RECORD_UNREADABLE"),
         "{envelope}"
     );
     assert!(

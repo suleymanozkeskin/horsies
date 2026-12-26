@@ -8,7 +8,7 @@
 //! names, so each URL's use shows in the server's state. A NOTIFY reaches
 //! only a LISTEN on its own database.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
@@ -26,6 +26,10 @@ const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {
     beat_interval: Duration::from_secs(5),
 };
 
+/// The longest wait for the server to end the session of a listener that closed. A session
+/// ends within milliseconds on an idle local server; the bound also covers a loaded one.
+const LISTENER_CLOSE_BOUND: Duration = Duration::from_secs(10);
+
 /// `url` with `application_name` added to its parameters.
 fn with_application_name(url: &str, application_name: &str) -> String {
     let separator = if url.contains('?') { '&' } else { '?' };
@@ -36,10 +40,19 @@ fn with_application_name(url: &str, application_name: &str) -> String {
 /// session URL direct) with small pools: four connections, two of them kept
 /// for the reserved work of a worker profile pool, parsed for that profile.
 fn split_config(database_url: String, session_url: String) -> ConnectInputs {
+    split_config_of(database_url, session_url, PoolProfile::Worker)
+}
+
+/// As [`split_config`], parsed for `profile`.
+fn split_config_of(
+    database_url: String,
+    session_url: String,
+    profile: PoolProfile,
+) -> ConnectInputs {
     let mut config = PostgresConfig::from_pgbouncer_urls(database_url, session_url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    ConnectInputs::parse_config(config, PoolProfile::Worker).expect("the split settings are parsed")
+    ConnectInputs::parse_config(config, profile).expect("the split settings are parsed")
 }
 
 /// Whether the database of `database` holds the migration bookkeeping table.
@@ -110,6 +123,73 @@ async fn a_session_url_on_another_database_fails_the_session_check_as_not_retrya
     );
     main.drop().await;
     session.drop().await;
+}
+
+/// An app with no worker makes the same check at its connect: a session URL on another
+/// database is refused with the same cause.
+#[tokio::test]
+async fn an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is() {
+    let main = TestDatabase::create().await;
+    let session = TestDatabase::create_empty().await;
+
+    let refused = connect_process(
+        &split_config_of(
+            main.url().to_owned(),
+            session.url().to_owned(),
+            PoolProfile::Producer,
+        ),
+        ClientFamily::Rust,
+        ConnectingProcess::App,
+    )
+    .await
+    .err()
+    .expect("the NOTIFY on the main URL cannot reach the session URL's LISTEN");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SessionCheck(SessionCheckFailure::NotCapable { .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable(), "{refused}");
+    main.drop().await;
+    session.drop().await;
+}
+
+/// The check of an app runs on a listener of its own, which closes after it: an app that
+/// only sends holds no connection on its session URL.
+#[tokio::test]
+async fn an_app_holds_no_listening_connection_after_its_session_check() {
+    let database = TestDatabase::create().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let main_name = format!("app_main_{suffix}");
+    let session_name = format!("app_session_{suffix}");
+
+    let connection = connect_process(
+        &split_config_of(
+            with_application_name(database.url(), &main_name),
+            with_application_name(database.url(), &session_name),
+            PoolProfile::Producer,
+        ),
+        ClientFamily::Rust,
+        ConnectingProcess::App,
+    )
+    .await
+    .expect("the NOTIFY on the main URL reaches the session URL's LISTEN");
+
+    assert!(!connection.listener().is_started());
+    assert!(backends_named(&database, &main_name).await >= 1);
+    let closed_by = Instant::now() + LISTENER_CLOSE_BOUND;
+    while backends_named(&database, &session_name).await > 0 {
+        assert!(
+            Instant::now() < closed_by,
+            "the listener of the check is open {LISTENER_CLOSE_BOUND:?} after the connect"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _closed = connection.close().await;
+    database.drop().await;
 }
 
 /// With both URLs on one database, the worker connect passes the session

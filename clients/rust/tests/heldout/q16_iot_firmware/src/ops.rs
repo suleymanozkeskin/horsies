@@ -79,7 +79,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::StepTransactionAborted
         | BuiltInCode::WorkerResolutionError
-        | BuiltInCode::WorkerSerializationError
+        | BuiltInCode::ResultRefusedByStorage
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => (
             CrashCauseCategory::OtherBuiltInFailure,

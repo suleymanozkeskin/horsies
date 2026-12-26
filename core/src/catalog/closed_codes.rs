@@ -96,7 +96,10 @@ pub enum BuiltInCode {
     /// write twice.
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    /// The result of a body, or a part of the end of its attempt, that no row can
+    /// hold: it is not valid JSON, or the value codec or the database refused it. The
+    /// message names who refused it.
+    ResultRefusedByStorage,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -119,6 +122,11 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 /// (`TASK_TIMEOUT`), or it did not stop and its child process was killed
 /// (`TASK_STUCK`).
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
+
+/// The names of built-in codes that no end has any more. A new code never takes one
+/// of them: a program or a log that holds the old name would take the old meaning for
+/// the new one.
+pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
     pub const ALL: [Self; 33] = [
@@ -151,7 +159,7 @@ impl BuiltInCode {
         Self::FailedOutcomeReturned,
         Self::UnhandledMaybeOutcome,
         Self::WorkerResolutionError,
-        Self::WorkerSerializationError,
+        Self::ResultRefusedByStorage,
         Self::TaskCancelled,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
@@ -190,7 +198,7 @@ impl BuiltInCode {
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
-            Self::WorkerSerializationError => "WORKER_SERIALIZATION_ERROR",
+            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
             Self::TaskCancelled => "TASK_CANCELLED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -236,7 +244,7 @@ impl BuiltInCode {
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
             "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
-            "WORKER_SERIALIZATION_ERROR" => Some(Self::WorkerSerializationError),
+            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
@@ -263,13 +271,14 @@ impl BuiltInCode {
     /// Whether a task retry policy may list and retry this code.
     ///
     /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
-    /// never retried by a task retry policy. A passed deadline is no
-    /// failure: its codes are [`DeadlineCause`]s, which no policy names.
+    /// never retried by a task retry policy, and neither is a result that is too large. A
+    /// passed deadline is no failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -3709,8 +3718,14 @@ mod tests {
         for code in PROCESS_LOSS_CODES {
             assert!(code.is_retryable_by_policy());
         }
+        for retired in RETIRED_BUILT_IN_CODES {
+            assert_eq!(BuiltInCode::from_str_code(retired), None, "{retired}");
+        }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
+        assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
+        assert!(BuiltInCode::ResultRefusedByStorage.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());
@@ -3937,7 +3952,7 @@ mod tests {
         for code in family_codes {
             assert!(codes.contains(&code), "{code} is not registered");
         }
-        assert!(codes.contains(&"WORKER_SERIALIZATION_ERROR"));
+        assert!(codes.contains(&"RESULT_REFUSED_BY_STORAGE"));
         for code in DURABLE_STEP_ERROR_CODES {
             assert!(codes.contains(&code), "{code}");
         }

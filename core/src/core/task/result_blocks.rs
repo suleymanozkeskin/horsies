@@ -11,8 +11,9 @@ use std::ops::Range;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
+use crate::catalog::BuiltInCode;
 use crate::core::codec::{task_result_to_json_string, JsonText};
-use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
 use crate::worker::executor::protocol::MAX_BODY_BYTES;
 
@@ -101,16 +102,14 @@ pub fn result_over_bound_message() -> String {
 }
 
 /// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]:
-/// `WORKER_SERIALIZATION_ERROR` with [`result_over_bound_message`], and `data`
+/// `RESULT_TOO_LARGE` with [`result_over_bound_message`], and `data`
 /// with the `task_name`, `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
 /// lower bound of the size of the result, not its size), `refused_outcome`,
 /// and `refused_error_code` for a refused error only. The one writer of its
 /// message and data. Pure.
 pub(crate) fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
-    let mut error = TaskError::built_in(
-        OperationalCode::WorkerSerializationError,
-        result_over_bound_message(),
-    );
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::ResultTooLarge, result_over_bound_message());
     let mut data = serde_json::Map::new();
     let _no_earlier_name = data.insert(
         RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
@@ -157,7 +156,7 @@ pub fn result_over_bound_envelope_text(task_name: &str, refused: &RefusedOutcome
 }
 
 /// The output would pass the bound of its blocks. It carries no number: the
-/// child host writes the run's `WORKER_SERIALIZATION_ERROR` with its own
+/// child host writes the run's `RESULT_TOO_LARGE` with its own
 /// bound, [`MAX_RESULT_VALUE_BYTES`], so the bound of a client's blocks
 /// cannot change what is stored. Only an append of [`ResultBlocks`] makes
 /// one; a client passes it on.
