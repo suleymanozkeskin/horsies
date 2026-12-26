@@ -23,9 +23,9 @@ use super::super::in_process::{
     exited_child, killed_child, ChildAfterRun, InProcessSlot, RunOver, SlotEvent,
 };
 use super::super::seat_runs::{
-    check_due_backstop, Backstop, CancelSend, ChildService, CloseReason, DueCheck, FirstRearm,
-    FrameOutOfTurn, RunResult, RunStopReport, RunWork, SeatRun, SeatRuns, SharedChildKind,
-    StopReportFrame, StopStep,
+    check_due_backstop, Backstop, BodyClock, CancelSend, ChildService, CloseReason, DueCheck,
+    FirstRearm, FrameOutOfTurn, RunResult, RunStopReport, RunWork, SeatRun, SeatRuns,
+    SharedChildKind, StopReportFrame, StopStep,
 };
 use super::super::shared_stop::{KillReason, KillSent};
 use super::{mode_of, own_end_at_exit, slot_occupant, trigger_of_shared_exit, SharedLoss};
@@ -119,7 +119,7 @@ impl OneSeat {
         runs.add(SeatRun {
             run,
             work,
-            sent_at,
+            clock: BodyClock::From(sent_at),
             report: RunStopReport::NotReported,
             attached: (),
         });
@@ -158,6 +158,13 @@ impl OneSeat {
                     Step::Wait
                 })
             }
+            ChildFrame::HostSeat(seat) => self
+                .runs
+                .note_host_seat(self.run, seat.report, Instant::now())
+                .map(|rearm| {
+                    self.rearm(rearm);
+                    Step::Wait
+                }),
             ChildFrame::LoopBlocked(report) => self
                 .runs
                 .blocked_loop(report)
