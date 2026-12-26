@@ -20,8 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::BytesMut;
 use tokio::task::JoinHandle;
 use tokio_postgres::error::SqlState;
+use tokio_postgres::types::{IsNull, ToSql, Type};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -32,8 +34,8 @@ use horsies_core::db::{
     DatabasePassword, DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory,
     IdlePing, IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
     PayloadFilter, PoolPlan, PoolRole, PoolSizing, PooledConnection, QueueCapacity, RefusalCause,
-    Reserve, RollbackOutcome, StatementFailure, StatementProtocol, Transience, TypedStatement,
-    UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    Reserve, RollbackOutcome, SizedValue, StatementFailure, StatementProtocol, Transience,
+    TypedStatement, UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
     WORKER_RESERVED_CONNECTIONS,
 };
 
@@ -351,6 +353,35 @@ async fn backend_pid(connection: &mut PooledConnection) -> i32 {
     row.try_get("pid").expect("pid column")
 }
 
+/// JSON text as a `jsonb` parameter, the form in which the core sends one: the
+/// version byte 1 and the text, so its size is known before it is written.
+#[derive(Debug)]
+struct JsonbText(String);
+
+impl ToSql for JsonbText {
+    fn to_sql(
+        &self,
+        _ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        out.extend_from_slice(&[1]);
+        out.extend_from_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSONB
+    }
+
+    tokio_postgres::types::to_sql_checked!();
+}
+
+impl SizedValue for JsonbText {
+    fn encoded_bytes(&self) -> usize {
+        1 + self.0.len()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_protocols_return_the_same_typed_row() {
     let database = TestDatabase::create().await;
@@ -359,6 +390,7 @@ async fn both_protocols_return_the_same_typed_row() {
     let flag = true;
     let id = Uuid::new_v4();
     let document = serde_json::json!({"k": [1, 2, 3]});
+    let document_text = JsonbText(document.to_string());
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-16T10:00:00Z")
         .expect("timestamp")
         .with_timezone(&chrono::Utc);
@@ -376,7 +408,7 @@ async fn both_protocols_return_the_same_typed_row() {
                 .value(&label)
                 .value(&flag)
                 .value(&id)
-                .value(&document)
+                .value(&document_text)
                 .value(&at)
                 .value(&numbers)
                 .value(&bytes)
