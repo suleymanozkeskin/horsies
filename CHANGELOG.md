@@ -56,6 +56,11 @@ before you upgrade a 0.8 deployment.
   `Ok(value)` or `Err(declared_error)`.
 - **The end of a run.** A run, a node or a step ends `COMPLETED`, with a
   declared error, or `NOT_COMPLETED` with a reason.
+- **A child run can go on after its parent.** With
+  `ChildAtParentEnd.KEEP_RUNNING` a child run goes on when the parent run
+  ends. The step of the parent has the state `KEPT_RUNNING`, its end hook
+  gets the reason `ChildStepKeptRunning`, and the event is
+  `ChildStepKeptRunningEvent`.
 - **A body answers for the outcomes of its calls.** A body that never looks
   at a failed outcome ends as failed (`UNHANDLED_FAILED_OUTCOME`, or
   `UNHANDLED_MAYBE_OUTCOME` for a `Maybe...`). A body that returns a failed
@@ -152,14 +157,17 @@ before you upgrade a 0.8 deployment.
   that does not start with `A-Z`, that has another character than `A-Z`,
   `0-9` and `_`, or that is longer than 64 bytes
   (`ERROR_CODE_TEXT_INVALID`). They also refuse a built-in code,
-  `WORKFLOW_STOPPED`, an outcome kind, and a reason name or code
-  (`ERROR_CODE_RESERVED`). Migration: rename the code.
+  `WORKFLOW_STOPPED`, another end code of a run such as `CANCELLED_BY_RUN`,
+  an outcome kind, and a reason name or code (`ERROR_CODE_RESERVED`). Migration: rename the code.
 - **The codes of a lost process.** `WORKER_CRASHED` is replaced by
   `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, when the attempt was alone in a fresh
   child process, and by the `ATTEMPT_LOST_...` codes, when the attempt did
   not cause the loss. `TASK_BLOCKED_EVENT_LOOP` replaces `TASK_BLOCKED_LOOP`.
   A body in a shared child process that does not stop after its timeout ends
-  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. `WORKER_SERIALIZATION_ERROR`
+  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. When the body returned, and
+  the send of its result made no progress, the code is
+  `TASK_STUCK_AFTER_RETURN`: `TIMEOUT_CODES` does not hold it, so a policy
+  that wants a retry names it. `WORKER_SERIALIZATION_ERROR`
   is split by cause. A stored input that cannot be read ends with
   `STORED_INPUT_UNREADABLE`, and any other unreadable part of the record with
   `TASK_RUN_RECORD_UNREADABLE`. A result that cannot be stored ends with
@@ -557,11 +565,16 @@ before you upgrade a 0.8 deployment.
   `app.ops.install_outbox(name)` installs the table. A worker refuses to
   start when the application database is the horsies database
   (`APP_DATABASE_IS_HORSIES_DATABASE`), or when a LISTEN goes through a
-  transaction pooler. An application database that it cannot read gives one
-  WARNING record, and the start goes on.
+  transaction pooler. An application database that does not answer stops no
+  worker: the start goes on, and the relay polls until its `LISTEN` works.
+  `app.ops.health()` (`APP_DATABASE_RELAYS`) and `horsies check --live`
+  (`APP_DATABASE_RELAY_WITHOUT_LISTEN`) name such a database, and since when.
 - **Run refs from an id.** `TaskRunRef.of_id`, `DurableRunRef.of_id` and
   `GraphRunRef.of_id` make a ref from an id alone. Its name and version read
   `NOT_KNOWN`. Every call that takes a run ref accepts it.
+- **`run` is a ref, `run_id` is an id.** A field with the name `run` holds a
+  run ref, and a raw id has the name `run_id` (TypeScript `runId`), for
+  example `attempt.run_id` in a body.
 - **Schedules as data.** `app.schedules.create`, `change` and `remove` own
   schedules in the database; `pause`, `resume`, `fire`, `state` and `fires`
   work on every schedule. A fire that the database refuses is recorded once
@@ -654,9 +667,14 @@ before you upgrade a 0.8 deployment.
   breaks a rule of a stored value, such as `NaN` in a float field, ends a task
   run or a step with this code. A value of another type keeps
   `RETURN_TYPE_MISMATCH`. The retry policy treats both codes the same.
+- **Python: a returned value reads back equal.** A value that reads back from
+  its stored form as another value is refused, and nothing of it is stored. A
+  task run ends with `RESULT_DOES_NOT_READ_BACK`. The message names the class
+  and the field.
 - **A workflow with a bad return is quarantined with a precise reason.** The
   reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH`,
-  `RETURN_NOT_A_TASK_RESULT` and `RETURN_TEXT_NOT_JSON`. The last one is
+  `RETURN_NOT_A_TASK_RESULT`, `RESULT_DOES_NOT_READ_BACK` and
+  `RETURN_TEXT_NOT_JSON`. The last one is
   for a text that is no JSON. The run keeps its recorded steps, so a corrected
   build and an unblock complete it.
 - **A value codec that keeps failing on the end of a workflow holds the run.**
