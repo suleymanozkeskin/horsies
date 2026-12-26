@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import { getAddon } from "../../horsies/src/engine/bridge.ts";
 import { publicRecord } from "../../horsies/src/engine/logging.ts";
+import { SEND_KEYS } from "../../horsies/src/engine/option_keys.ts";
 import { firstItemRefusal } from "../../horsies/src/engine/send_option_checks.ts";
 import { decodeFeedEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
 import {
@@ -262,7 +263,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       ],
       () => {
         for (const item of items) {
-          assert.equal(firstItemRefusal(item), undefined);
+          assert.equal(firstItemRefusal(item, SEND_KEYS), undefined);
         }
       },
     );
