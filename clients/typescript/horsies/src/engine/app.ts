@@ -9,7 +9,7 @@ import { CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, COMMAND_KEYS, END_HOOKS_KEYS, F
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
-import { recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
+import { producerMetricsActive, recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -3633,18 +3633,35 @@ export function createHorsiesApp(
     const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
-    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
-    const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
-    const queueNames = new Set(items.map((item) => item.queue?.name ?? defaultQueueName));
-
-    const [firstQueueName, secondQueueName] = queueNames;
-
-    const queueName =
-      firstQueueName === undefined ? defaultQueueName : secondQueueName === undefined ? firstQueueName : "(unknown)";
 
     const record = (outcome: object): object => {
-      recordTaskSend(task.name, queueName, outcome, startedAt);
+      if (!producerMetricsActive()) {
+        return outcome;
+      }
+
+      // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
+      const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
+      const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
+      let queueName: string | undefined;
+
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+
+        if (item === undefined) {
+          continue;
+        }
+
+        const name = item.queue?.name ?? defaultQueueName;
+
+        if (queueName === undefined) {
+          queueName = name;
+        } else if (queueName !== name) {
+          queueName = "(unknown)";
+          break;
+        }
+      }
+
+      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, startedAt);
 
       return outcome;
     };

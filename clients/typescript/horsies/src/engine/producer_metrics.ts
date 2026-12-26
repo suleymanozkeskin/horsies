@@ -217,6 +217,10 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
   }
 }
 
+export function producerMetricsActive(): boolean {
+  return otelMetrics() !== undefined;
+}
+
 export function startProducerTimer(): number {
   return performance.now();
 }
