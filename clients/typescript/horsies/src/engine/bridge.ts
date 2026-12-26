@@ -558,8 +558,8 @@ export interface NativeWebRequest {
   readonly contentType?: string;
   readonly body: Uint8Array;
   readonly basePath: string;
-  readonly viewVerdict: NativeWebVerdict;
-  readonly actVerdict: NativeWebVerdict;
+  readonly viewVerdict?: NativeWebVerdict;
+  readonly actVerdict?: NativeWebVerdict;
 }
 
 export interface NativeWebResponse {

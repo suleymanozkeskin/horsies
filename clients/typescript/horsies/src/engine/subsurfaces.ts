@@ -1803,17 +1803,31 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 // WebUi
 // =============================================================================
 
-function findHeaderCaseInsensitive(
+function extractWebRequestHeaders(
   headers: ReadonlyMap<string, string>,
-  lowerKey: string,
-): string | null {
-  for (const [key, value] of headers.entries()) {
-    if (key.toLowerCase() === lowerKey) {
-      return value;
+): { readonly intentHeader: string | null; readonly contentType: string | null } {
+  let intentHeader: string | null = null;
+  let contentType: string | null = null;
+
+  for (const [key, value] of headers) {
+    const lower = key.toLowerCase();
+
+    if (intentHeader === null && lower === "x-horsies-intent") {
+      intentHeader = value;
+
+      if (contentType !== null) {
+        break;
+      }
+    } else if (contentType === null && lower === "content-type") {
+      contentType = value;
+
+      if (intentHeader !== null) {
+        break;
+      }
     }
   }
 
-  return null;
+  return { intentHeader, contentType };
 }
 
 /** The declared step limit of each durable function version of `definitions`. */
@@ -1881,28 +1895,17 @@ export function createWebUi(
       const rawQuery = queryIdx >= 0 ? request.path.slice(queryIdx + 1) : null;
 
       const basePath = request.basePath === undefined ? BASE_PATH_OF_THE_ROOT : request.basePath;
-      const path = unwrapSync("CoreWebHandler.pathBelowMount", () => handler.pathBelowMount(fullPath, basePath));
-
-      const access = unwrapSync("CoreWebHandler.routeAccess", () =>
-        handler.routeAccess(request.method, path),
-      );
-
-      const verdicts = webVerdictsOf(access.kind, options.allowCommands);
-
-      const intentHeader = findHeaderCaseInsensitive(request.headers, "x-horsies-intent");
-      const contentType = findHeaderCaseInsensitive(request.headers, "content-type");
+      const { intentHeader, contentType } = extractWebRequestHeaders(request.headers);
 
       const resp = await unwrapAsync("CoreWebHandler.handle", () =>
         handler.handle({
           method: request.method,
-          path,
+          path: fullPath,
           ...(rawQuery !== null ? { rawQuery } : {}),
           ...(intentHeader !== null ? { intentHeader } : {}),
           ...(contentType !== null ? { contentType } : {}),
           body: request.body,
           basePath,
-          viewVerdict: verdicts.view,
-          actVerdict: verdicts.act,
         }),
       );
 

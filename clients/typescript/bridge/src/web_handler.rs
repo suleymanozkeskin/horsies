@@ -32,8 +32,8 @@ pub struct NativeWebRequest {
     pub content_type: Option<String>,
     pub body: Uint8Array,
     pub base_path: String,
-    pub view_verdict: String,
-    pub act_verdict: String,
+    pub view_verdict: Option<String>,
+    pub act_verdict: Option<String>,
 }
 
 #[napi(object)]
@@ -137,10 +137,32 @@ fn parse_verdict(field: &str, text: &str) -> Result<Verdict, String> {
     }
 }
 
+fn verdicts_for_access(need: AccessNeed, allow_commands: bool) -> AccessGrant {
+    match need {
+        AccessNeed::Public => AccessGrant {
+            view: Verdict::NotAsked,
+            act: Verdict::NotAsked,
+        },
+        AccessNeed::View => AccessGrant {
+            view: Verdict::Allowed,
+            act: Verdict::NotAsked,
+        },
+        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => AccessGrant {
+            view: Verdict::Allowed,
+            act: if allow_commands {
+                Verdict::Allowed
+            } else {
+                Verdict::Refused
+            },
+        },
+    }
+}
+
 /// Framework-neutral web UI handler backed by one standalone `CoreClient`.
 #[napi]
 pub struct CoreWebHandler {
     inner: Arc<CoreHandler>,
+    allow_commands: bool,
 }
 
 #[napi]
@@ -182,24 +204,38 @@ impl CoreWebHandler {
         request: NativeWebRequest,
     ) -> napi::Result<Object<'env>> {
         let handler = Arc::clone(&self.inner);
+        let allow_commands = self.allow_commands;
         let parsed = (|| -> Result<(RequestParts, AccessGrant, CallKind), String> {
             let method = parse_method(&request.method)?;
-            let view = parse_verdict("view", &request.view_verdict)?;
-            let act = parse_verdict("act", &request.act_verdict)?;
+            let (path, grant) = match (request.view_verdict.as_deref(), request.act_verdict.as_deref()) {
+                (Some(v), Some(a)) => {
+                    let view = parse_verdict("view", v)?;
+                    let act = parse_verdict("act", a)?;
+                    (request.path, AccessGrant { view, act })
+                }
+                (None, None) => {
+                    let below = path_below_mount(&request.path, &request.base_path).to_owned();
+                    let access = handler.route_access(&method, &below);
+                    (below, verdicts_for_access(access.need, allow_commands))
+                }
+                _ => {
+                    return Err("view_verdict and act_verdict must either both be set or both be omitted".to_owned());
+                }
+            };
             let kind = match method == Method::POST {
                 true => CallKind::Write,
                 false => CallKind::Read,
             };
             let parts = RequestParts {
                 method,
-                path: request.path,
+                path,
                 raw_query: request.raw_query,
                 intent_header: request.intent_header,
                 content_type: request.content_type,
                 body: request.body.to_vec().into(),
                 base_path: request.base_path,
             };
-            Ok((parts, AccessGrant { view, act }, kind))
+            Ok((parts, grant, kind))
         })();
         match parsed {
             Ok((parts, grant, kind)) => spawn_operation(
@@ -270,6 +306,7 @@ pub fn create_web_handler(
                 page,
                 limits,
             )),
+            allow_commands,
         })
     })
 }
