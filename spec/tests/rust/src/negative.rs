@@ -1694,9 +1694,8 @@ pub mod repeat_of_a_dedup_keyed_signal_or_start {
     pub async fn case(app: &Client, order: Order, approval: Approval) {
         let key = Once::keep("approve", Duration::from_secs(60));
         let signal = APPROVAL.with(approval).dedup_key("approve-1");
-        if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) = app
-            .signal_or_start(Fulfill::call(order), key, signal)
-            .await
+        if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) =
+            app.signal_or_start(Fulfill::call(order), key, signal).await
         {
             let _ = app.repeat(maybe).await;
         }
