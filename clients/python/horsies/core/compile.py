@@ -91,6 +91,7 @@ if TYPE_CHECKING:
         Graph,
         KeyedRunLimit,
         OnStopRequest,
+        OutputLimit,
         Queue,
         Retention,
         Retry,
@@ -98,6 +99,7 @@ if TYPE_CHECKING:
         Schedule,
         Task,
         WorkflowDefinition,
+        _NotSetType,
     )
 
 
@@ -245,6 +247,17 @@ def _declared_on_stop_request(
     return on_stop_request.value
 
 
+def _declared_output_limit(limit: OutputLimit | _NotSetType) -> dict[str, str | int] | None:
+    """The declared `output_limit` for the core check: `None` when omitted; the core applies the default."""
+    from horsies._definitions import _NotSetType
+
+    if isinstance(limit, _NotSetType):
+        return None
+    if limit._limit is None:
+        return {'kind': 'UNLIMITED'}
+    return {'kind': 'AT_MOST', 'bytes': limit._limit}
+
+
 def compile_app_definitions(
     definitions: Definitions,
 ) -> BridgeDict:
@@ -345,6 +358,7 @@ def compile_app_definitions(
                     'on_stop_request': _declared_on_stop_request(
                         t._execution._on_stop_request, t._execution._on_stop_request_is_set
                     ),
+                    'output_limit': _declared_output_limit(t._output_limit),
                     'retention': (
                         _retention_dict(t._retention) if isinstance(t._retention, Retention) else None
                     ),

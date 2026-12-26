@@ -116,8 +116,8 @@ pub(crate) use crate::broker::lifecycle_operations::{
     CancelTaskRunCause, CancelTaskRunError, CancelTaskRunOutcome,
 };
 pub(crate) use crate::broker::output_chunks::{
-    AppendOutputChunkRequest, AppendOutputEndRequest, AppendOutputOutcome, OutputChunkData,
-    OutputChunkError, OutputChunkKind, OutputChunkRow, ReadOutputChunksRequest, ReadOutputOutcome,
+    AppendOutputChunkRequest, AppendOutputOutcome, OutputChunkData, OutputChunkError,
+    OutputChunkKind, OutputChunkRow, ReadOutputChunksRequest, ReadOutputOutcome,
 };
 pub(crate) use crate::broker::published_values::{
     PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData, PublishedValueError,

@@ -984,6 +984,7 @@ async fn pull_runs(pool: &SharedPoolShared, local: usize, generation: &mut Gener
 async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: QueuedSeatRun) {
     let QueuedSeatRun {
         frame,
+        output_limit,
         mut answer,
         log,
     } = queued;
@@ -1028,6 +1029,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             worker_id: frame.worker_id,
             attempt: frame.attempt,
             tree_root: frame.codec_root(),
+            output_limit,
             step: log.step,
         },
     );

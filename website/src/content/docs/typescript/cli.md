@@ -75,7 +75,7 @@ A module that throws when it is imported writes its stack, and then the line `AP
 horsies check app.ts
 ```
 
-The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
+The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none), `cancel_grace` (5 s) and `output_limit` (1 GiB for each attempt).
 
 ```text
 check passed: 1 definitions, 0 builders
@@ -83,6 +83,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
 [DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 

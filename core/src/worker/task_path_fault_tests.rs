@@ -39,9 +39,9 @@ use crate::broker::outbox::{
     AppOutbox, AppliedCommandOutcome, CallAnswerOutcome, FIXTURE_RETENTION,
 };
 use crate::broker::output_chunks::{
-    append_output_chunk, append_output_end_marker, read_output_chunks, AppendOutputChunkRequest,
-    AppendOutputEndRequest, AppendOutputOutcome, OutputChunkData, OutputChunkKind,
-    ReadOutputChunksRequest, ReadOutputOutcome,
+    append_output_chunk, cut_output_for_test, read_output_chunks, AppendOutputChunkRequest,
+    AppendOutputOutcome, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
+    ReadOutputOutcome,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::code_schedules::declare_code_schedules;
@@ -2337,6 +2337,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         retention_class_id: fx.period_14d_class,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
+        limit: crate::core::task::OutputLimit::Unlimited,
     };
     proxy.arm_reset_next_commit_reply();
     let lost = append_output_chunk(&proxy_pool, StatementLog::Off, &chunk1_req, None)
@@ -2362,6 +2363,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"second-chunk-0123456".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2372,7 +2374,6 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         AppendOutputOutcome::Appended {
             seq: 2,
             bytes_through: 37,
-            kind: OutputChunkKind::Chunk,
             ..
         }
     ));
@@ -2445,6 +2446,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"stale-bytes".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2452,16 +2454,9 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
     .expect("stale fence check");
     assert_eq!(stale_chunk, AppendOutputOutcome::AttemptNotRunning);
 
-    let stale_end = append_output_end_marker(
-        &fx.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence: fence1,
-            retention_class_id: fx.period_14d_class,
-        },
-    )
-    .await
-    .expect("stale end marker check");
+    let stale_end = cut_output_for_test(&fx.core, fence1, fx.period_14d_class)
+        .await
+        .expect("stale end marker check");
     assert_eq!(stale_end, AppendOutputOutcome::AttemptNotRunning);
 
     // 4. New attempt 2 writes its own chunk + end marker cleanly.
@@ -2479,6 +2474,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"attempt2!!".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2489,29 +2485,13 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         AppendOutputOutcome::Appended {
             seq: 1,
             bytes_through: 11,
-            kind: OutputChunkKind::Chunk,
             ..
         }
     ));
-    let a2_end = append_output_end_marker(
-        &fx.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence: fence2,
-            retention_class_id: fx.period_14d_class,
-        },
-    )
-    .await
-    .expect("attempt 2 end marker");
-    assert!(matches!(
-        a2_end,
-        AppendOutputOutcome::Appended {
-            seq: 2,
-            bytes_through: 11,
-            kind: OutputChunkKind::EndMarker,
-            ..
-        }
-    ));
+    let a2_end = cut_output_for_test(&fx.core, fence2, fx.period_14d_class)
+        .await
+        .expect("attempt 2 end marker");
+    assert!(matches!(a2_end, AppendOutputOutcome::CutHere { seq: 2 }));
 
     // Read back both attempts from the leaf table and verify exact bytes_through + contents.
     let page1 = read_output_chunks(
