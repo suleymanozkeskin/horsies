@@ -1484,6 +1484,13 @@ reason = "The arguments of a program start at position 2 of `process.argv`: the 
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["schemaTextInPieces"]
+values = [3]
+reason = "Unit factor: one UTF-16 code unit is at most 3 bytes of UTF-8. A text of at most a third of the byte limit needs no count of its bytes."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/engine/app.ts"
 scopes = ["createHostCallbacks"]
 values = [2, 3]
