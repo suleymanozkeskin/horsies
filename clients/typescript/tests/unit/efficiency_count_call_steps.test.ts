@@ -51,7 +51,7 @@ const RETRY_TASK = defineTask({
   execution: "SHARED_ASYNC",
   queue: QUEUE,
   timeout: Duration.seconds(10),
-  retry: Retry.fixed({ maxRetries: 2, delay: Duration.seconds(1), on: ["TASK_TIMEOUT"] }),
+  retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(1), on: ["TASK_TIMEOUT"] }),
   retention: Retention.days(7),
 });
 
@@ -206,10 +206,9 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
   test("TS-C3: SHARED_THREAD seat pool uses waitStopRequest() instead of a 5 ms setInterval poll", async () => {
     const worker = new TransferRecordingWorker();
 
-    const runner = createSeatRunner(DUMMY_TARGET, {
-      seatCount: 1,
+    const runner = createSeatRunner(() => DUMMY_TARGET, {
       startWorker: () => worker.asHandle(),
-      onSeatLost: () => undefined,
+      endChild: () => undefined,
     });
 
     let setIntervalCalls = 0;
@@ -259,7 +258,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
       async () => {
         const runPromise = runner.run(inv);
 
-        worker.say({ kind: "ready" });
+        worker.say({ kind: "ready", seatIndex: 0 });
         await new Promise<void>((resolve) => setImmediate(resolve));
 
         const runPost = worker.posts.find((p) => p.message["kind"] === "run");
@@ -321,7 +320,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
 
     loop.heldCall(run, true, () => {
       assert.ok(captured !== undefined);
-      captured.init(fakePromise, undefined);
+      captured.init(fakePromise);
 
       // Simulate 50 consecutive Promise continuations belonging to the same holder while already held.
       for (let i = 0; i < 50; i += 1) {
@@ -487,7 +486,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
       },
     });
 
-    const app = createHorsiesApp(scriptedClient(() => sendReply), DEFS);
+    const app = createHorsiesApp(scriptedClient(() => sendReply), DEFS, {});
     let objectEntriesCalls = 0;
     let perfNowCalls = 0;
 

@@ -643,7 +643,7 @@ mod efficiency_tests {
             durable_workflows: (1..=50)
                 .map(|i| DurableWorkflowEntryDto {
                     name: format!("wf_{i}"),
-                    version: WideNumber(i),
+                    version: WideNumber(horsies_core::check::DeclaredNumber::Whole(i)),
                 })
                 .collect(),
             graph_workflows: Vec::new(),

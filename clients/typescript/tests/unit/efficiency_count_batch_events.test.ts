@@ -7,6 +7,7 @@ import { describe, test } from "node:test";
 
 import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import { getAddon } from "../../horsies/src/engine/bridge.ts";
+import { makeFeedPosition } from "../../horsies/src/engine/ids.ts";
 import { publicRecord } from "../../horsies/src/engine/logging.ts";
 import { SEND_KEYS } from "../../horsies/src/engine/option_keys.ts";
 import { firstItemRefusal } from "../../horsies/src/engine/send_option_checks.ts";
@@ -61,7 +62,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       })),
     });
 
-    const app = createHorsiesApp(scriptedClient(() => reply), DEFS);
+    const app = createHorsiesApp(scriptedClient(() => reply), DEFS, {});
     const items = Array.from({ length: count }, (_, i) => ({ input: i }));
     const addon = getAddon();
     const origFormat = addon.formatTaskRunId.bind(addon);
@@ -114,7 +115,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       last_position: VALID_FEED_POSITION,
     });
 
-    const app = createHorsiesApp(scriptedClient(() => reply), DEFS);
+    const app = createHorsiesApp(scriptedClient(() => reply), DEFS, {});
     const addon = getAddon();
     const origParsePos = addon.parseFeedPosition.bind(addon);
     let parseFeedPositionCalls = 0;
@@ -128,7 +129,10 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
         }),
       ],
       async () => {
-        const res = await app.feed.acknowledgeAndRead("reader_a", {});
+        const res = await app.feed.acknowledgeAndRead("reader_a", {
+          acknowledgeTo: makeFeedPosition(VALID_FEED_POSITION),
+          maxWait: Duration.seconds(1),
+        });
 
         assert.equal(res.kind, "FEED_WINDOW");
       },
@@ -205,7 +209,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       })),
     });
 
-    const app = createHorsiesApp(scriptedClient(() => reply), DEFS);
+    const app = createHorsiesApp(scriptedClient(() => reply), DEFS, {});
     const items = Array.from({ length: count }, (_, i) => ({ input: i }));
 
     let definePropertyKindCalls = 0;
@@ -288,7 +292,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       })),
     });
 
-    const app = createHorsiesApp(scriptedClient(() => reply), DEFS);
+    const app = createHorsiesApp(scriptedClient(() => reply), DEFS, {});
     const items = Array.from({ length: count }, (_, i) => ({ input: i }));
     let itemsMapCalls = 0;
     const origMap = Array.prototype.map;
@@ -335,7 +339,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
     await withSpies(
       [
         spyProperty(Array.prototype, "slice", function (this: unknown[], start?: number, end?: number) {
-          if (this.length === count && start === 0 && end === count) {
+          if (this.length === count && start === 0 && end !== undefined && end >= count) {
             batchSliceCalls += 1;
           }
 
@@ -381,7 +385,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
         for (let i = 0; i < count; i += 1) {
           const event = decodeFeedEventRaw(SCHEDULE_FIRE_NOTICE as unknown as never);
 
-          assert.equal(event.kind, "SCHEDULE_FIRE_REFUSED");
+          assert.equal(event.kind, "SCHEDULE_FIRE_REFUSED_EVENT");
         }
       },
     );
@@ -399,14 +403,14 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
   });
 
   test("TS-B7 (JS half): publicRecord avoids allocating a new fields array via .map when record has empty fields", async () => {
-    const emptyFields: readonly never[] = [];
+    const emptyFields: readonly { readonly name: string; readonly value: { readonly kind: "flag"; readonly value: boolean } }[] = [];
     let mapCalls = 0;
     const origMap = Array.prototype.map;
 
     await withSpies(
       [
         spyProperty(Array.prototype, "map", function (this: unknown[], fn: (v: unknown, i: number, a: unknown[]) => unknown, thisArg?: unknown) {
-          if (this === emptyFields) {
+          if ((this as unknown) === emptyFields) {
             mapCalls += 1;
           }
 
@@ -416,7 +420,7 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       () => {
         for (let i = 0; i < 100; i += 1) {
           const rec = publicRecord({
-            logger: "horsies.client",
+            logger: "horsies.cli",
             level: "INFO",
             message: "ok",
             fields: emptyFields,

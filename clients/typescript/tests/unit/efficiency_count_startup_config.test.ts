@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 
 import { OPERATIONS } from "../../horsies/src/_catalog/wire_ops.ts";
 import { problemsBeforeCore } from "../../horsies/src/engine/app.ts";
-import { buildGraphBlueprintJson } from "../../horsies/src/engine/graph.ts";
+import { buildGraphForCheck } from "../../horsies/src/engine/graph.ts";
 import { levelsArgument } from "../../horsies/src/engine/logging.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
@@ -83,11 +83,14 @@ describe("Tier 4: startup / isolate load / graph build / config count tests", ()
         }) as typeof Object.values),
       ],
       () => {
-        buildGraphBlueprintJson(
-          (g, input: { readonly items: ReadonlyArray<{ readonly x: number }> }) => {
-            const node = g.task("n1", GRAPH_TASK, input);
+        buildGraphForCheck(
+          {
+            checkInputs: [{ items }],
+            build(g, input: { readonly items: ReadonlyArray<{ readonly x: number }> }) {
+              const node = g.task("n1", GRAPH_TASK, input);
 
-            return g.end({ output: node, completesWhen: AllOf([node]) });
+              return g.end({ output: node, completesWhen: AllOf([node]) });
+            },
           },
           { items },
         );
@@ -156,7 +159,7 @@ describe("Tier 4: startup / isolate load / graph build / config count tests", ()
       () => {
         serializeDefinitions(defs);
         problemsBeforeCore(defs);
-        levelsArgument({ default: "INFO", loggers: { "horsies.client": "DEBUG", "horsies.worker": "WARN" } });
+        levelsArgument({ default: "INFO", loggers: { "horsies.cli": "DEBUG", "horsies.workflow": "ERROR" } });
       },
     );
 

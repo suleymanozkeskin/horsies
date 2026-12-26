@@ -16,7 +16,7 @@ import { convertNativeCallerParam } from "../../horsies/src/engine/caller_tx.ts"
 import { decodeEncodedValue, decodeSchemaBytes, encodeSchemaBytes } from "../../horsies/src/engine/schema.ts";
 import type { SeatTarget } from "../../horsies/src/engine/seat_marker.ts";
 import { createSeatRunner } from "../../horsies/src/engine/seat_pool.ts";
-import type { SeatWorkerStarter } from "../../horsies/src/engine/seat_pool.ts";
+import type { SeatWorkerHandle, SeatWorkerStarter } from "../../horsies/src/engine/seat_pool.ts";
 import { base64Text, readBase64 } from "../../horsies/src/engine/value_kinds.ts";
 import {
   Definitions,
@@ -245,7 +245,9 @@ describe("Tier 1: per value byte count tests", () => {
       async () => {
         const callbacks = createHostCallbacks(definitions, { kind: "OFF" });
 
-        assert.ok(callbacks.durableBody !== null);
+        const durableBody = callbacks.durableBody;
+
+        assert.ok(durableBody !== null && durableBody !== undefined);
 
         const bigInput = new TextEncoder().encode(JSON.stringify("x".repeat(65_536)));
         const originJson = JSON.stringify({ kind: "SENT_BY_CALLER" });
@@ -283,7 +285,7 @@ describe("Tier 1: per value byte count tests", () => {
           },
         };
 
-        callbacks.durableBody(1n, inv);
+        durableBody(1n, inv);
 
         // Wait for async durableBody callback to settle.
         for (let tick = 0; tick < 50 && settledAnswer === undefined; tick += 1) {
@@ -304,10 +306,9 @@ describe("Tier 1: per value byte count tests", () => {
     const worker = new TransferRecordingWorker();
     const starter: SeatWorkerStarter = () => worker.asHandle();
 
-    const runner = createSeatRunner(DUMMY_TARGET, {
-      seatCount: 1,
+    const runner = createSeatRunner(() => DUMMY_TARGET, {
       startWorker: starter,
-      onSeatLost: () => undefined,
+      endChild: () => undefined,
     });
 
     const bigInput = new Uint8Array(65_536);
@@ -344,7 +345,7 @@ describe("Tier 1: per value byte count tests", () => {
 
     const runPromise = runner.run(inv);
 
-    worker.say({ kind: "ready" });
+    worker.say({ kind: "ready", seatIndex: 0 });
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     const runPost = worker.posts.find((p) => p.message["kind"] === "run");
@@ -361,8 +362,7 @@ describe("Tier 1: per value byte count tests", () => {
     // Also verify the worker side (`seat_worker.ts`) via a real worker_threads fixture.
     let workerObservedTransfer: boolean | undefined;
 
-    const realRunner = createSeatRunner(DUMMY_TARGET, {
-      seatCount: 1,
+    const realRunner = createSeatRunner(() => DUMMY_TARGET, {
       startWorker: (_target, stopCell) => {
         const real = new Worker(TRANSFER_FIXTURE, { workerData: { stopCell } });
 
@@ -374,7 +374,7 @@ describe("Tier 1: per value byte count tests", () => {
 
         return real as unknown as SeatWorkerHandle;
       },
-      onSeatLost: () => undefined,
+      endChild: () => undefined,
     });
 
     const echoInput = new TextEncoder().encode(JSON.stringify("z".repeat(4096)));
@@ -507,11 +507,11 @@ describe("Tier 1: per value byte count tests", () => {
 
     await withSpies(
       [
-        spyProperty(TextEncoder.prototype, "encode", function (this: TextEncoder, input?: string): Uint8Array {
+        spyProperty(TextEncoder.prototype, "encode", (function (this: TextEncoder, input?: string): Uint8Array {
           encodeCalls += 1;
 
           return origEncode.call(this, input);
-        }),
+        }) as unknown as typeof TextEncoder.prototype.encode),
       ],
       () => {
         const decoded = decodeEvent(incidentNotice);
@@ -544,7 +544,7 @@ describe("Tier 1: per value byte count tests", () => {
         spyProperty(String.prototype, "replace", function (this: string, search: unknown, replacement: unknown): string {
           replaceCalls += 1;
 
-          return origReplace.call(this, search as string | RegExp, replacement as string);
+          return (origReplace as (this: string, s: unknown, r: unknown) => string).call(this, search, replacement);
         } as typeof String.prototype.replace),
       ],
       () => {

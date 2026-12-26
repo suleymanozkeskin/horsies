@@ -71,8 +71,8 @@ export function scriptedClient(
   };
 
   return {
-    callWire: (meta, values) => Promise.resolve({ kind: "value", value: replyFor(meta, values) }),
-    runCallerWire: (meta, values, statementCallback) => {
+    runWire: (meta: Uint8Array, values: Uint8Array) => Promise.resolve({ kind: "value", value: replyFor(meta, values) }),
+    runCallerWire: (meta: Uint8Array, values: Uint8Array, statementCallback: unknown) => {
       if (onCallerWire !== undefined) {
         return Promise.resolve({ kind: "value", value: onCallerWire(meta, values, statementCallback) });
       }
