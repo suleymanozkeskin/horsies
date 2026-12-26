@@ -96,8 +96,8 @@ def _durable(body: Callable[..., object]) -> object:
     definition: Any = _definition(body)
     context: Any = _context()
     if inspect.iscoroutinefunction(body):
-        return asyncio.run(wrap_async_durable_body(definition, stored_value_limit=1_000)(context))
-    return wrap_blocking_durable_body(definition, stored_value_limit=1_000)(context)
+        return asyncio.run(wrap_async_durable_body(definition)(context))
+    return wrap_blocking_durable_body(definition)(context)
 
 
 _RUN_TEXT = horsies.TaskRunId(_TASK_RUN).to_text()
@@ -140,9 +140,9 @@ def test_a_body_that_raises_gives_one_error_record_with_the_line_that_raised(
 def test_a_durable_body_that_raises_in_a_replay_test_gives_its_end_and_no_record(caplog: pytest.LogCaptureFixture) -> None:
     context: Any = _context(is_replay_test=True)
     blocking: Any = _definition(_find_order)
-    end = wrap_blocking_durable_body(blocking, stored_value_limit=1_000)(context)
+    end = wrap_blocking_durable_body(blocking)(context)
     not_blocking: Any = _definition(_find_order_async)
-    end_async = asyncio.run(wrap_async_durable_body(not_blocking, stored_value_limit=1_000)(context))
+    end_async = asyncio.run(wrap_async_durable_body(not_blocking)(context))
     assert end == end_async == {'kind': 'RAISED', 'error_type': 'ValueError', 'message': 'no order 7'}
     assert caplog.records == []
 
