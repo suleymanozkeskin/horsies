@@ -84,6 +84,14 @@ def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     assert landing_plan.outputs_of({}, none)['core_tests'] == ''
 
 
+def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
+    folder = 'clients/rust/horsies/tests'
+    tests = landing_plan.named_tests([f'{folder}/caller_transaction_e2e.rs', f'{folder}/statement_log.rs'], REPOSITORY)
+    outputs = landing_plan.outputs_of({}, tests)
+    assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
+    assert outputs['rust_client_programs'] == '--test statement_log'
+
+
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:
     tests = landing_plan.named_tests(['clients/python/tests/unit/test_codec.py'], REPOSITORY)
     assert landing_plan.outputs_of({}, tests)['landing_python'] == 'true'
