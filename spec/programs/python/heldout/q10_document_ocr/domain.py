@@ -46,6 +46,7 @@ def decode_page_chunk(chunk_number: int, data: bytes) -> StreamedPage:
 class PagesBatch:
     pages: tuple[StreamedPage, ...]
     next_cursor: OutputPosition
+    truncated_at_limit: bool
 
 
 @dataclass(frozen=True)
