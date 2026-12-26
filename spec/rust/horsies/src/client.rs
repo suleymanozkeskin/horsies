@@ -15,7 +15,17 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,
+    CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
+    FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedBatchSend,
+    HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, KeyedRerunOutcome,
+    KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer,
+    OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable,
+    ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome,
+    RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld,
+    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
+    Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome,
+    WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -637,6 +647,7 @@ pub enum CheckProblemCode {
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     ServerDefaultIsolationNotReadCommitted,
+    ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
