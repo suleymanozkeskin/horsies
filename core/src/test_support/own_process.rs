@@ -25,6 +25,20 @@ const OWN_PROCESS_VARIABLE: &str = "HORSIES_TEST_OWN_PROCESS_MODULE";
 /// not depend on the number.
 const OWN_PROCESS_TEST_THREADS: &str = "--test-threads=4";
 
+/// Asserts that this process was started for one test module. `state` is what the caller is about to
+/// change for the whole process: in the shared process the tests beside it would meet the change.
+///
+/// # Panics
+///
+/// In a process that the tests of several modules share.
+pub(crate) fn assert_no_test_shares_the_process(state: &str) {
+    assert!(
+        std::env::var_os(OWN_PROCESS_VARIABLE).is_some(),
+        "a test installs {state} for the whole process, which other tests share: give its module a \
+         process of its own (`OwnProcess`)"
+    );
+}
+
 /// A test module that runs in a process of its own.
 pub(crate) struct OwnProcess {
     /// The path of the module in the library, as a test name begins it
@@ -53,7 +67,7 @@ impl OwnProcess {
 
     /// Runs the tests of the module in a process of their own, where no
     /// child host booted, and asserts that they passed. Returns at once in
-    /// the process of its own.
+    /// each process of its own, of this module or of another one.
     ///
     /// The started process names its databases with the prefix of this
     /// process without its last `_`, then the database tag: the prefix of
@@ -65,7 +79,8 @@ impl OwnProcess {
     /// When the process does not start, ends with a failure, or runs no test
     /// of the module: the test fails with the report of the process.
     pub(crate) fn run_module(&self) {
-        if self.runs_here() {
+        // Also in the process of an outer module: that process runs the outer module only.
+        if std::env::var_os(OWN_PROCESS_VARIABLE).is_some() {
             return;
         }
         let parent_prefix = database_name_prefix();
@@ -92,12 +107,21 @@ impl OwnProcess {
             run.status,
             String::from_utf8_lossy(&run.stderr)
         );
+        // The spawner test itself is one of them: it returns at once there.
         assert!(
-            report.contains("test result: ok.") && report.contains(" passed; 0 failed"),
-            "the tests of {} did not run: {report}",
+            passed_tests(&report).is_some_and(|passed| passed > 1),
+            "no test of {} ran beside its spawner: {report}",
             self.module
         );
     }
+}
+
+/// The count of the passed tests in the `report` of a test program whose tests all
+/// passed; `None` for any other text. Pure.
+fn passed_tests(report: &str) -> Option<u32> {
+    let (_, counts) = report.split_once("test result: ok. ")?;
+    let (passed, _) = counts.split_once(" passed; 0 failed")?;
+    passed.parse().ok()
 }
 
 #[cfg(test)]
@@ -105,6 +129,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    use super::{assert_no_test_shares_the_process, passed_tests, OwnProcess};
 
     /// The call that gives a module its process, as a source file writes it.
     const CALL: &str = "OwnProcess::of_module(";
@@ -216,5 +242,42 @@ mod tests {
             malformed.is_empty(),
             "a database tag is lowercase letters and digits, then `_`: {malformed:?}"
         );
+    }
+
+    #[test]
+    fn the_count_of_a_report_is_read_only_when_all_tests_passed() {
+        let ended = "ignored; 0 measured; 9 filtered out; finished in 0.10s";
+        for (report, passed) in [
+            (
+                format!("test result: ok. 5 passed; 0 failed; 0 {ended}"),
+                Some(5),
+            ),
+            (
+                format!("test result: ok. 0 passed; 0 failed; 0 {ended}"),
+                Some(0),
+            ),
+            (
+                format!("test result: FAILED. 4 passed; 1 failed; 0 {ended}"),
+                None,
+            ),
+            ("the program ended early".to_owned(), None),
+        ] {
+            assert_eq!(passed_tests(&report), passed, "{report}");
+        }
+    }
+
+    /// A module that was renamed, and whose name here was not: its process runs no test, and that is
+    /// no success.
+    #[test]
+    #[should_panic(expected = "no test of test_support::no_such_module ran beside its spawner")]
+    fn a_module_that_does_not_exist_is_refused() {
+        OwnProcess::of_module("test_support::no_such_module", "nm_").run_module();
+    }
+
+    /// The process of this test is shared with the tests of other modules.
+    #[test]
+    #[should_panic(expected = "a test installs a state of this test for the whole process")]
+    fn a_state_for_the_whole_process_is_refused_in_a_shared_process() {
+        assert_no_test_shares_the_process("a state of this test");
     }
 }

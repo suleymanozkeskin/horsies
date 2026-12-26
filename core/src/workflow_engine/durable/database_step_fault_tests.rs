@@ -784,12 +784,13 @@ async fn a_wake_up_cancelled_while_the_step_runs_rolls_everything_back_and_the_n
     )
     .await
     .expect("the cancelled turn returns its report");
-    canceller.await.expect("the canceller finishes");
+    // Before the wait for the canceller, which has no end when the body never told it to start.
     assert!(
         matches!(report.outcome, DurableTurnOutcome::WakeUpTimeLimit { .. }),
         "{:?}",
         report.outcome
     );
+    canceller.await.expect("the canceller finishes");
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert_eq!(ledger_rows(&fx).await, 0);
     assert_no_step_writes(&fx, run).await;
