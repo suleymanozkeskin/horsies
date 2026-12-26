@@ -240,7 +240,7 @@ impl DurableFunction for PassesItOn {
         }
         match ctx.wait(ChangeOf::end(&turning), DAY).await {
             BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(page)))) => {
-                note("a watched end", &page)
+                note("a watched end", &page);
             }
             other => panic!("the run completes: {other:?}"),
         }
