@@ -54,9 +54,13 @@ class PlayedWorker extends EventEmitter {
 interface CountedRun {
   readonly inv: NativeTaskInvocation;
   readonly stopPolls: () => number;
+  readonly stopWaits: () => number;
+  readonly stopWaitEnds: () => number;
   readonly wireCalls: () => number;
   /** How often the bridge was told that the body returned. */
   readonly returns: () => number;
+  /** Delivers a stop request to the waiting `waitStopRequest()` promise. */
+  readonly triggerStop: (cause: string, requestedAtUs: bigint) => void;
 }
 
 /** What `attempt.metadata()` does in a played run: it answers, throws, or answers with a thrown envelope. */
@@ -103,8 +107,12 @@ function countedRun(
   endPath: EndPathOf = ENTERED,
 ): CountedRun {
   let stopPolls = 0;
+  let stopWaits = 0;
+  let stopWaitEnds = 0;
   let wireCalls = 0;
   let returns = 0;
+  let currentStop: { readonly cause: string; readonly requestedAtUs: bigint } | null = null;
+  let resolveWait: ((envelope: { readonly kind: "value"; readonly value: "STOP_REQUESTED" | "BODY_ENDED" }) => void) | undefined;
 
   const inv = {
     taskName,
@@ -114,7 +122,25 @@ function countedRun(
       stopRequest: () => {
         stopPolls += 1;
 
-        return { kind: "value", value: null };
+        return { kind: "value", value: currentStop };
+      },
+      waitStopRequest: () => {
+        stopWaits += 1;
+
+        if (currentStop !== null) {
+          return Promise.resolve({ kind: "value", value: "STOP_REQUESTED" as const });
+        }
+
+        return new Promise((resolve) => {
+          resolveWait = resolve;
+        });
+      },
+      endStopWait: () => {
+        stopWaitEnds += 1;
+        resolveWait?.({ kind: "value", value: "BODY_ENDED" });
+        resolveWait = undefined;
+
+        return { kind: "value", value: undefined };
       },
       runWire: () => {
         wireCalls += 1;
@@ -129,7 +155,19 @@ function countedRun(
     },
   } as unknown as NativeTaskInvocation;
 
-  return { inv, stopPolls: () => stopPolls, wireCalls: () => wireCalls, returns: () => returns };
+  return {
+    inv,
+    stopPolls: () => stopPolls,
+    stopWaits: () => stopWaits,
+    stopWaitEnds: () => stopWaitEnds,
+    wireCalls: () => wireCalls,
+    returns: () => returns,
+    triggerStop: (cause: string, requestedAtUs: bigint) => {
+      currentStop = { cause, requestedAtUs };
+      resolveWait?.({ kind: "value", value: "STOP_REQUESTED" });
+      resolveWait = undefined;
+    },
+  };
 }
 
 function playedPool(): { readonly workers: PlayedWorker[]; readonly start: SeatWorkerStarter } {
@@ -413,7 +451,7 @@ describe("the seat runner", () => {
     });
   }
 
-  test("ends its runs and stops polling the stop request when the host ends", async () => {
+  test("ends its runs and ends the stop wait when the host ends", async () => {
     const played = playedPool();
     const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
     const run = countedRun("work");
@@ -422,19 +460,45 @@ describe("the seat runner", () => {
 
     assert.ok(worker !== undefined);
     worker.say({ kind: "ready", seatIndex: 0 });
-    await tick(30);
-    assert.ok(run.stopPolls() > 1, "the stop request is polled while the body runs");
+    await tick(20);
+    assert.equal(run.stopPolls(), 1, "the initial stop check runs once without periodic polling");
+    assert.equal(run.stopWaits(), 1, "the stop wait is registered once for the running body");
+    assert.equal(run.stopWaitEnds(), 0);
 
     runner.close();
 
-    const pollsAtClose = run.stopPolls();
-
     assert.equal((await answering).kind, "UNHANDLED");
     assert.equal(worker.terminated, true);
-    await tick(40);
-    assert.equal(run.stopPolls(), pollsAtClose, "the stop poll ran after the host ended");
+    assert.equal(run.stopWaitEnds(), 1, "ending the host ends the stop wait");
+    assert.equal(run.stopPolls(), 1, "no stop poll ran after the host ended");
     assert.equal((await runner.run(countedRun("later").inv)).kind, "UNHANDLED");
     assert.equal(played.workers.length, 1);
+  });
+
+  test("delivers a stop request through waitStopRequest without polling", async () => {
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
+    const run = countedRun("work");
+    const answering = runner.run(run.inv);
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    assert.equal(run.stopWaits(), 1);
+
+    run.triggerStop("OPERATOR", 123_456n);
+    await tick(0);
+
+    assert.equal(
+      worker.posted.some((message) => message["kind"] === "stopRequested" && message["jobId"] === 1),
+      true,
+      "the seat worker is notified immediately when waitStopRequest resolves with STOP_REQUESTED",
+    );
+
+    worker.say({ kind: "result", jobId: 1, answer: { kind: "STOP_REQUESTED" } });
+    assert.equal((await answering).kind, "STOP_REQUESTED");
+    assert.equal(run.stopWaitEnds(), 1);
+    runner.close();
   });
 });
 
