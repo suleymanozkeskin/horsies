@@ -71,22 +71,13 @@ pub(super) enum PolicyRead {
     Refused { detail: String },
 }
 
-/// Read the `retry_policy` of a stored options text.
+/// Read the `retry_policy` member of a stored options object.
 ///
-/// Precondition: `options_text` reads as a JSON object by Python's
-/// `loads_json` rule (`check_python_loads`), so no key repeats and every
-/// string is UTF-8. Each read below decodes a part of that text, so none of
-/// them can fail; a failed one is a defect and panics. Pure.
-pub(super) fn read_retry_policy(options_text: &str) -> PolicyRead {
-    let options = match RawMembers::parse(options_text) {
-        Ok(options) => options,
-        Err(error) => {
-            return PolicyRead::Refused {
-                detail: format!("the stored options do not read as an object: {error}"),
-            };
-        }
-    };
-    let Some(raw) = options.get("retry_policy") else {
+/// Precondition: `raw` is the raw JSON value slice of `"retry_policy"` from an
+/// object already validated by Python's `loads_json` rule, so no key repeats
+/// and every string is UTF-8. Pure.
+pub(super) fn read_retry_policy(raw: Option<&str>) -> PolicyRead {
+    let Some(raw) = raw else {
         return PolicyRead::Absent;
     };
     match python_value(raw) {
@@ -141,8 +132,29 @@ pub(super) struct RawMembers<'a> {
     members: Vec<(String, &'a str)>,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static RAW_MEMBERS_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn raw_members_parse_count() -> usize {
+    RAW_MEMBERS_PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn reset_raw_members_parse_count() {
+    RAW_MEMBERS_PARSE_COUNT.with(|count| count.set(0));
+}
+
 impl<'a> RawMembers<'a> {
+    pub(super) fn from_pairs(members: Vec<(String, &'a str)>) -> Self {
+        Self { members }
+    }
+
     pub(super) fn parse(text: &'a str) -> Result<Self, crate::core::codec::StrictJsonError> {
+        #[cfg(test)]
+        RAW_MEMBERS_PARSE_COUNT.with(|count| count.set(count.get() + 1));
         Ok(RawMembers {
             members: object_members(text)?,
         })
@@ -770,11 +782,11 @@ fn rule_from_fields(fields: PolicyFields) -> Result<RetryRule, Entry> {
     }
     Ok(RetryRule {
         max_retries: fields.max_retries,
-        intervals_micros: fields.intervals_micros,
+        intervals_micros: fields.intervals_micros.into(),
         backoff: fields.backoff,
         jitter_percent: fields.jitter_percent,
         delay_cap: fields.delay_cap,
-        retry_for: fields.retry_for,
+        retry_for: fields.retry_for.into(),
     })
 }
 

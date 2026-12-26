@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
-use super::claimed::{claimed_task_of, options_of, QueueNames};
+use super::claimed::{claimed_task_of_cached, options_of_cached, QueueNames};
 use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
@@ -46,6 +46,7 @@ use crate::worker::executor::slots::{
     PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{EndSubject, HeldEnds};
+use crate::worker::retry::StoredOptionsCache;
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 
 /// What the dispatch of a task confirmation reads of the serve loop.
@@ -55,6 +56,7 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) children: &'a WorkerChildren,
     pub(super) held_ends: &'a HeldEnds,
     pub(super) queue_names: &'a QueueNames,
+    pub(super) options_cache: &'a Arc<StoredOptionsCache>,
     pub(super) settle_tasks: &'a SettleTasks,
     pub(super) dispatched: &'a Arc<Dispatched>,
     pub(super) freed: &'a Arc<FreedSeats>,
@@ -68,6 +70,7 @@ struct ConfirmationPaths {
     coordinator: Arc<WorkerCoordinator>,
     writer: OutcomeWriter,
     queue_names: QueueNames,
+    options_cache: Arc<StoredOptionsCache>,
     dispatched: Arc<Dispatched>,
     freed: Arc<FreedSeats>,
     ended_spans: WorkerEndedSpans,
@@ -106,6 +109,7 @@ pub(super) fn dispatch_attempt_confirmation(
         coordinator: Arc::clone(serving.coordinator),
         writer: serving.writer.clone(),
         queue_names: serving.queue_names.clone(),
+        options_cache: Arc::clone(serving.options_cache),
         dispatched: Arc::clone(serving.dispatched),
         freed: Arc::clone(serving.freed),
         ended_spans: serving.ended_spans.clone(),
@@ -115,7 +119,11 @@ pub(super) fn dispatch_attempt_confirmation(
     let run = AttemptConfirmationRun {
         task_id: read.claimed.task_run_id,
         claim_generation: read.claimed.claim_generation,
-        options: options_of(&read.options_encoded),
+        options: options_of_cached(
+            serving.options_cache,
+            read.options_id,
+            &read.options_encoded,
+        ),
         log: read.log(),
         input: TaskInputText::new(input),
         begin: begin_on_ready(paths.clone(), read.clone(), Arc::clone(&cell)),
@@ -167,7 +175,7 @@ fn left_by_begin(
     let log = read.log();
     match begun {
         Ok(AttemptConfirmationBegin::Begun(attempt)) => {
-            let task = claimed_task_of(&attempt, &paths.queue_names);
+            let task = claimed_task_of_cached(&attempt, &paths.queue_names, &paths.options_cache);
             paths.dispatched.attempts.keep(DispatchedAttempt {
                 attempt: *attempt,
                 task: task.clone(),

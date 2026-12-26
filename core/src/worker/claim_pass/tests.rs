@@ -662,6 +662,7 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
             cluster_stripe: None,
         },
         hold: HeldClaims::default().hold(task_run_id, 1),
+        options_id: 0,
         options_encoded: Vec::new(),
         max_attempts: 1,
         deadline_scope: None,

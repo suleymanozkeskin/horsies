@@ -239,6 +239,7 @@ pub struct PreparedBegunAttempt {
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.
     pub key: RunKey,
+    pub options_id: i32,
     pub options_encoded: Vec<u8>,
     /// Present when `AlreadyBegun` observed `state = 5` before launch.
     pub stop_requested_before_launch: Option<StopRequestFacts>,
@@ -285,6 +286,7 @@ pub struct ReadAttempt {
     pub claimed: ClaimedAttempt,
     /// The hold of the worker on the claim `claimed`.
     pub hold: HeldClaim,
+    pub options_id: i32,
     pub options_encoded: Vec<u8>,
     pub max_attempts: i16,
     pub deadline_scope: Option<i16>,
@@ -1254,6 +1256,7 @@ fn read_attempt_of(claim: ClaimInPass, input_row: &TaskRunInputRow) -> ReadAttem
     ReadAttempt {
         claimed: claim.claimed,
         hold: claim.hold,
+        options_id: input_row.options_id,
         options_encoded: input_row.options_encoded.clone(),
         max_attempts: input_row.max_attempts,
         deadline_scope: input_row.deadline_scope,
@@ -1924,6 +1927,7 @@ fn build_prepared(worker_id: i32, read: ReadAttempt, begin: BeginFacts) -> Prepa
     let ReadAttempt {
         claimed,
         hold,
+        options_id,
         options_encoded,
         max_attempts,
         deadline_scope: _,
@@ -1972,6 +1976,7 @@ fn build_prepared(worker_id: i32, read: ReadAttempt, begin: BeginFacts) -> Prepa
         lineage,
         tree_root,
         key,
+        options_id,
         options_encoded,
         stop_requested_before_launch,
     }

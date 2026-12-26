@@ -19,7 +19,9 @@
 //!
 //! Does no I/O and logs nothing.
 
+use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rand::RngExt;
@@ -27,7 +29,7 @@ use rand::RngExt;
 mod stored_policy;
 
 use crate::catalog::BuiltInCode;
-use crate::core::codec::python_loads::{check_python_loads, PythonType};
+use crate::core::codec::python_loads::{read_python_object_members, PythonObjectRead, PythonType};
 use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
 use crate::core::task::{OutputLimit, OUTPUT_LIMIT_MAXIMUM_BYTES, UNLIMITED_OUTPUT_TEXT};
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
@@ -198,11 +200,69 @@ pub enum DelayCap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryRule {
     max_retries: u32,
-    intervals_micros: Vec<u64>,
+    intervals_micros: Arc<[u64]>,
     backoff: Backoff,
     jitter_percent: u8,
     delay_cap: DelayCap,
-    retry_for: Vec<String>,
+    retry_for: Arc<[String]>,
+}
+
+/// Bounded per-worker cache of parsed [`StoredOptions`] keyed by immutable
+/// `options_id`.
+///
+/// `horsies_task_options` rows are content-addressed and immutable per
+/// `options_id`, so a worker parses each distinct `options_id` once across
+/// all attempts that share it. Synthetic test rows with `options_id <= 0`
+/// bypass the cache.
+#[derive(Debug, Default)]
+pub(crate) struct StoredOptionsCache {
+    entries: Mutex<HashMap<i32, Arc<StoredOptions>>>,
+    #[cfg(test)]
+    parse_count: std::sync::atomic::AtomicUsize,
+}
+
+impl StoredOptionsCache {
+    /// Number of distinct `options_id` entries kept in one worker's cache.
+    const CAPACITY: usize = 4096;
+
+    /// Return the parsed [`StoredOptions`] for `options_id`, parsing
+    /// `encoded` at most once per `options_id` while the entry stays cached.
+    pub(crate) fn get_or_read(&self, options_id: i32, encoded: &[u8]) -> Arc<StoredOptions> {
+        if options_id > 0 {
+            let guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = guard.get(&options_id) {
+                return Arc::clone(cached);
+            }
+        }
+        #[cfg(test)]
+        self.parse_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let parsed = Arc::new(read_stored_options_bytes(encoded));
+        if options_id > 0 {
+            let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.len() >= Self::CAPACITY && !guard.contains_key(&options_id) {
+                guard.clear();
+            }
+            guard.insert(options_id, Arc::clone(&parsed));
+        }
+        parsed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse_count(&self) -> usize {
+        self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Parse stored `task_options` bytes; non-UTF-8 bytes yield
+/// [`StoredOptions::Unreadable`]. Pure.
+pub(crate) fn read_stored_options_bytes(encoded: &[u8]) -> StoredOptions {
+    match std::str::from_utf8(encoded) {
+        Ok(text) => read_stored_options(Some(text)),
+        Err(refused) => StoredOptions::Unreadable {
+            reason: format!("stored task_options are not UTF-8 text: {refused}"),
+        },
+    }
 }
 
 /// Whether the dispatch may run user code, from the stored options.
@@ -245,7 +305,9 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
             timeout: read_timeout(options.get("timeout_micros")),
             cancel_grace: read_cancel_grace(options.get("cancel_grace_micros")),
             // The text reads as a JSON object: the precondition of the read.
-            retry: stored_retry(stored_policy::read_retry_policy(text)),
+            retry: stored_retry(stored_policy::read_retry_policy(
+                options.get("retry_policy"),
+            )),
             output_limit,
         },
     }
@@ -256,25 +318,26 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
 /// the text does not read by Python's `loads_json` rule (an empty text
 /// included), or it holds another JSON value than an object.
 fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
-    match check_python_loads(text) {
+    #[cfg(test)]
+    TOP_LEVEL_PARSE_COUNT.with(|count| count.set(count.get() + 1));
+    match read_python_object_members(text) {
         Err(refusal) => Err(format!(
             "stored task_options do not parse: JSON parse failed: {refusal}"
         )),
-        Ok(PythonType::Dict) => {
-            let members = RawMembers::parse(text).map_err(|refusal| {
-                format!("stored task_options do not parse: JSON parse failed: {refusal}")
-            })?;
+        Ok(PythonObjectRead::Object(pairs)) => {
+            let members = RawMembers::from_pairs(pairs);
             refuse_millisecond_keys(&members)?;
             Ok(members)
         }
-        Ok(
+        Ok(PythonObjectRead::Other(
             other @ (PythonType::NoneType
             | PythonType::Bool
             | PythonType::Int
             | PythonType::Float
             | PythonType::Str
-            | PythonType::List),
-        ) => Err(format!(
+            | PythonType::List
+            | PythonType::Dict),
+        )) => Err(format!(
             "stored task_options are a JSON {}, not an object",
             other.python_name()
         )),
@@ -463,10 +526,10 @@ pub fn stored_max_retries(task_options: Option<&str>) -> Result<i32, RetryLimitR
     let Some(text) = task_options else {
         return Ok(0);
     };
-    let _members =
+    let members =
         options_members(text).map_err(|reason| RetryLimitRefused::UnreadableOptions { reason })?;
     // The text reads as a JSON object: the precondition of the read.
-    match stored_policy::read_retry_policy(text) {
+    match stored_policy::read_retry_policy(members.get("retry_policy")) {
         PolicyRead::Absent => Ok(0),
         PolicyRead::Refused { detail } => Err(RetryLimitRefused::InvalidPolicy { detail }),
         PolicyRead::Valid(rule) => Ok(i32::try_from(rule.max_retries())
@@ -1117,6 +1180,21 @@ mod retry_rule_eval_tests {
         assert!(!retry_condition_is_transient(RetryCondition::OnlyAsRepeat));
         assert!(!retry_condition_is_transient(RetryCondition::Never));
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TOP_LEVEL_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn top_level_parse_count() -> usize {
+    TOP_LEVEL_PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_top_level_parse_count() {
+    TOP_LEVEL_PARSE_COUNT.with(|count| count.set(0));
 }
 
 #[cfg(test)]
