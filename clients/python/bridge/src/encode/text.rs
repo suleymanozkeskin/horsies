@@ -9,12 +9,9 @@
 //! - floats in the `repr` form of Python (`1e-05`, `1e+16`, `123.0`),
 //!   written by the float formatter of the core.
 
-use horsies_core::values::{push_stored_float, FloatNotFinite};
+use horsies_core::values::{format_stored_float, FloatNotFinite, STORED_FLOAT_TEXT_MAXIMUM};
 
 use super::blocks::{OutputBlocks, OverBound};
-
-/// The bytes of the longest text of a float: `-2.2250738585072014e-308`.
-const LONGEST_FLOAT_TEXT: usize = 24;
 
 /// A byte that JSON escapes in a string, and its escape.
 fn escape_of(byte: u8) -> Option<[u8; 6]> {
@@ -108,8 +105,8 @@ pub(super) enum FloatStop {
 
 /// Write a finite float in the `repr` form of Python.
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
-    let mut text = String::with_capacity(LONGEST_FLOAT_TEXT);
-    push_stored_float(&mut text, value).map_err(FloatStop::NotFinite)?;
+    let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+    let text = format_stored_float(value, &mut buffer).map_err(FloatStop::NotFinite)?;
     out.push(text.as_bytes()).map_err(FloatStop::OverBound)
 }
 
@@ -180,7 +177,6 @@ mod tests {
         ] {
             let mut out = OutputBlocks::new(usize::MAX);
             push_float(&mut out, value).expect("finite and under the bound");
-            assert!(expected.len() <= LONGEST_FLOAT_TEXT, "{expected}");
             assert_eq!(
                 String::from_utf8(out.into_bytes()).expect("ASCII"),
                 expected

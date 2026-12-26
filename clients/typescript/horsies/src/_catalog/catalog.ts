@@ -895,6 +895,7 @@ export const QuarantineReason = {
   RETURN_TYPE_MISMATCH: "RETURN_TYPE_MISMATCH",
   RETURN_NOT_A_TASK_RESULT: "RETURN_NOT_A_TASK_RESULT",
   RETURN_VALUE_NOT_STORABLE: "RETURN_VALUE_NOT_STORABLE",
+  RESULT_REFUSED_BY_STORAGE: "RESULT_REFUSED_BY_STORAGE",
 } as const;
 
 export type QuarantineReason = (typeof QuarantineReason)[keyof typeof QuarantineReason];
