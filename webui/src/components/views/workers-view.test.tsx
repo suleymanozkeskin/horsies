@@ -84,7 +84,7 @@ describe('the workers page', () => {
   });
 
   it('has the workers with trouble first', async () => {
-    const well = { ...live, worker_id: 101, last_beat_at: new Date().toISOString(), liveness: { kind: 'live' as const }, snapshot: { ...live.snapshot!, children: [], seats: { ...live.snapshot!.seats, down: 0 } } };
+    const well = { ...live, worker_id: 101, last_beat_at: new Date().toISOString(), liveness: { kind: 'live' as const }, snapshot: { ...live.snapshot!, children: [], app_databases_without_listen: [], seats: { ...live.snapshot!.seats, down: 0 } } };
     const drains = { ...well, worker_id: 102, liveness: { kind: 'draining' as const, requested_at: '2026-12-23T10:00:00Z' } };
     show('/workers', { '/workers': { ...workerFacts, workers: [well, drains] } });
     const cards = await screen.findAllByRole('listitem', { name: /^Worker \d+$/ });

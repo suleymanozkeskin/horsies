@@ -2207,7 +2207,17 @@ export const workerFacts = {
         "tasks_without_body": [
           "old_task"
         ],
-        "tasks_without_body_count": 1
+        "tasks_without_body_count": 1,
+        "app_databases_without_listen": [
+          {
+            "name": "billing",
+            "since": "2026-12-23T04:24:40Z"
+          },
+          {
+            "name": "crm",
+            "since": "2026-12-23T04:26:40Z"
+          }
+        ]
       }
     },
     {

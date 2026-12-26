@@ -860,6 +860,13 @@ export interface ChildFacts {
   drain: ChildDrain;
 }
 
+/** An app database whose relay should listen and has no LISTEN now. */
+export interface AppDatabaseWithoutListen {
+  name: string;
+  /** The start of the worker, or the loss of the connection. */
+  since: Instant;
+}
+
 export interface WorkerSnapshot {
   snapshot_at: Instant;
   hostname: string;
@@ -884,6 +891,8 @@ export interface WorkerSnapshot {
   children: ChildFacts[];
   tasks_without_body: string[];
   tasks_without_body_count: number;
+  /** The app databases whose relay should listen and has no LISTEN now. */
+  app_databases_without_listen: AppDatabaseWithoutListen[];
 }
 
 export interface Worker {

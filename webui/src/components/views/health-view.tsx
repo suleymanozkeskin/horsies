@@ -48,7 +48,7 @@ export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: stri
   },
   APP_DATABASE_RELAYS: {
     title: 'App databases',
-    meaning: 'Each relay that listens has its LISTEN. Without it the relay polls: held calls are applied later.',
+    meaning: 'Each relay that listens has its LISTEN. Without it the relay looks for held calls about every 5 seconds; while an app database does not answer, its held calls wait.',
   },
 };
 
