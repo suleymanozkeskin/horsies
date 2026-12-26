@@ -95,6 +95,7 @@ pub use send_start::{
 };
 pub use signal_or_start::{
     DurableSignalOrStartRequest, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
+    RecordedStartWithSignalRefusal,
 };
 
 const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"horsies:0.9:recorded_command_id";

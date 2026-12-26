@@ -139,7 +139,8 @@ pub use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, KeptUntil, RecordedEndRequest, RecordedLimit, RecordedRead,
     RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat, RecordedRunRefusal, RecordedSend,
     RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal,
-    RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand, ReplayedRunState,
+    RecordedStart, RecordedStartWithSignalRefusal, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    ReplayedRunState,
 };
 pub use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer,

@@ -1851,16 +1851,10 @@ function decodeCtxSignalRefusal(
   }
 }
 
-/** The wire refusal of a signal-or-start that names a key conflict: the run that holds the key. */
-interface WireKeyConflict {
-  readonly keyConflict: WorkflowRunId;
-}
-
 function decodeCtxSignalOrStartRefusal(
   ref: CtxSignalOrStartAnsRefusedRefusal,
   runLimit: RunLimitInternal | undefined,
 ):
-  | WireKeyConflict
   | KeyRunEnding
   | KeyRunEndedInsideWindow
   | KeyRunEndedKeyKeptForever
@@ -1947,8 +1941,6 @@ function decodeCtxSignalOrStartRefusal(
       const st = ref.refusal;
 
       switch (st.kind) {
-        case "key_conflict":
-          return { keyConflict: makeWorkflowRunIdFromUuid(st.existingRunId) };
         case "run_limit_full":
           return {
             kind: "RUN_LIMIT_FULL",
@@ -3100,10 +3092,6 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (typedAns.kind === "refused") {
       const refusal = decodeCtxSignalOrStartRefusal(typedAns.refusal, def._runLimit);
-
-      if ("keyConflict" in refusal) {
-        return this.#outcome("KEY_CONFLICT", { run: workflow.ref(refusal.keyConflict) }, "ctx.signalOrStart");
-      }
 
       return this.#notSignaledOrStarted(refusal);
     }

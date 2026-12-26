@@ -319,7 +319,7 @@ family = "write"
 targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
-outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
+outcomes = ["SignaledOpenRun", "StartedWithSignal", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal_or_start"]
 
 [[call]]

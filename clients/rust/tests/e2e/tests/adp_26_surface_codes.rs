@@ -13,10 +13,10 @@ use horsies::{
     DurableRunEndReason, DurableRunRef, EndHooksReadAnswer, Graph, HeldAnswer, LimitPlace,
     LiveCheckAnswer, NoError, NodeEndReason, OutboxInstallOutcome, PublishedWaitAnswer,
     QuarantineReason, Reason, ReasonCode, RefFact, RequestEndOutcome, RunningSteps, Schedule,
-    ScheduleCreateOutcome, ScheduleCreateReason, ScheduleFireOutcome, SchedulePattern, SendOutcome,
-    SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
-    TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason, WorkflowRunOpenCode,
-    WorkflowRunState,
+    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleCreateReason, ScheduleFireOutcome,
+    SchedulePattern, SendOutcome, SendReason, SignalOutcome, StartOutcome, StartReason, StepError,
+    StepFacts, StepKind, Task, TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason,
+    WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
@@ -557,7 +557,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     );
     let removed = app.schedules().remove(name, "test end").await;
     assert!(
-        matches!(removed, CommandOutcome::Applied { .. }),
+        matches!(removed, ScheduleChangeOutcome::Applied { .. }),
         "{removed:?}"
     );
 }

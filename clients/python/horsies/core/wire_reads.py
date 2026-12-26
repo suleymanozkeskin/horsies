@@ -1398,6 +1398,23 @@ def decode_command_applied_reply(
     )
 
 
+def decode_schedule_changed_reply(
+    answered: bool,
+    meta: bytes,
+    values: bytes,
+    decode_fn: Callable[[bytes, bytes], wo.ChangeScheduleAns | wo.RemoveScheduleAns],
+) -> Applied | NotApplied[Never] | MaybeApplied:
+    """`Applied` or the failed outcome of a change or a removal of a schedule. The caller's outcome alias narrows the
+    refusal reason to the reasons of its call."""
+    if not answered:
+        # SAFETY: `WriteVerb.APPLY` builds only `NotApplied` or `MaybeApplied`; the caller's outcome alias narrows its reason.
+        return cast(
+            'NotApplied[Never] | MaybeApplied',
+            failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r),
+        )
+    return Applied(applied_at=decode_fn(meta, values).applied_at)
+
+
 def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> RequestEndOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.

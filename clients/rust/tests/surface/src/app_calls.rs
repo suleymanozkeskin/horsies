@@ -267,7 +267,6 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
         match app.repeat(maybe).await {
             SignalOrStartOutcome::SignaledOpenRun(signaled) => read(signaled.run),
             SignalOrStartOutcome::StartedWithSignal(started) => read(started.run),
-            SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
             SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
                 reasons!(reason, RepeatSignalOrStartReason::{RepeatRefusedFirstCallNotCommitted, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
             }
@@ -285,7 +284,6 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
     {
         SignalOrStartOutcome::SignaledOpenRun(signaled) => read((signaled.run, signaled.sent.run)),
         SignalOrStartOutcome::StartedWithSignal(started) => read((started.run, started.sent.run)),
-        SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
         SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
             reasons!(reason, SignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
         }
@@ -567,7 +565,6 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
             None => {}
             Some(SignalOrStartOutcome::SignaledOpenRun(signaled)) => read(signaled.run),
             Some(SignalOrStartOutcome::StartedWithSignal(started)) => read(started.run),
-            Some(SignalOrStartOutcome::KeyConflict(conflict)) => read(conflict.run),
             Some(SignalOrStartOutcome::NotSignaledOrStarted(reason)) => {
                 reasons!(reason, HeldSignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused});
             }
@@ -1204,7 +1201,7 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
         }
         ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => read(maybe.reason.detail),
     }
-    if let CommandOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
+    if let ScheduleChangeOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
         reasons!(reason, ScheduleChangeReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
     if let CommandOutcome::NotApplied(reason) = schedules.pause("tenant", "maintenance").await {
@@ -1243,7 +1240,7 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
             reasons!(reason, ScheduleFiresReadReason::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
         }
     }
-    if let CommandOutcome::NotApplied(reason) = schedules.remove("tenant", "removed").await {
+    if let ScheduleChangeOutcome::NotApplied(reason) = schedules.remove("tenant", "removed").await {
         reasons!(reason, ScheduleRemoveReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
 }

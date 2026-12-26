@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use chrono_tz::UTC;
 use horsies::{
-    AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleCreateOutcome,
-    ScheduleFireOutcome, SchedulePattern, ScheduleReadReason, ScheduleStateCode, WaitAnswer,
+    AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, SchedulePattern, ScheduleReadReason,
+    ScheduleStateCode, WaitAnswer,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants;
@@ -303,7 +304,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         )
         .await;
     assert!(
-        matches!(changed, CommandOutcome::Applied { .. }),
+        matches!(changed, ScheduleChangeOutcome::Applied { .. }),
         "change audit: {changed:?}"
     );
     let changed_at = database_time(&app).await;
@@ -322,7 +323,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     let audit_fires_after_change = fires_of(&app, "audit", &base_allowed()).await.len();
     let removed = app.schedules().remove("audit", "scenario").await;
     assert!(
-        matches!(removed, CommandOutcome::Applied { .. }),
+        matches!(removed, ScheduleChangeOutcome::Applied { .. }),
         "remove audit: {removed:?}"
     );
     match app.schedules().state("audit").await {

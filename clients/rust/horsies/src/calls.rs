@@ -1119,9 +1119,7 @@ pub(crate) fn signal_or_start_result<S: StartCall, R, K: SignalRepair, N>(
         Ok(answer) => signal_or_start_of(|id| call.run_of(id), answer),
         Err(split) => match split {
             Split::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
-            Split::KeyConflict(existing) => SignalOrStartOutcome::KeyConflict(KeyConflict {
-                run: call.run_of(workflow_id_of("signal_or_start", &existing)),
-            }),
+            Split::KeyConflict(_) => unexpected_split("signal_or_start", "a key conflict"),
             Split::Lost { reply, run_ids } => {
                 SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
                     run: call.run_of(workflow_id_of(
@@ -1442,9 +1440,7 @@ async fn repeat_signaled_or_started<W: WorkflowRef, R: Send + 'static, N: FromAn
         Err(refusal) => refusal,
     };
     match any_refusal(refusal).form() {
-        RefusalForm::KeyConflict { existing } => SignalOrStartOutcome::KeyConflict(KeyConflict {
-            run: maybe.run.with_run(&existing),
-        }),
+        RefusalForm::KeyConflict { .. } => unexpected_split("repeat", "a key conflict"),
         other @ (RefusalForm::LostReplyRepeatable { .. }
         | RefusalForm::LostReplySameCall(_)
         | RefusalForm::LostReplyReadsTheState(_)

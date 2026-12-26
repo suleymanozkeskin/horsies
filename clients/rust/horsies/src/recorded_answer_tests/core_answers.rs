@@ -9,8 +9,9 @@ use horsies_core::host::{
     FailureMessage, KeptUntil, ObservedFact, RecordBegun, RecordedEndRequest, RecordedLimit,
     RecordedRead, RecordedReadRefusal, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
-    RecordedTaskRunCancel, RecordedWorkflowCommand, ReplayedRunState, SignalRefusal,
-    SignalSendAnswer, TaskEndFailure, WaitAllAnswer, WaitAllMemberAnswer, WaitFirstAnswer,
+    RecordedStartWithSignalRefusal, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    ReplayedRunState, SignalRefusal, SignalSendAnswer, TaskEndFailure, WaitAllAnswer,
+    WaitAllMemberAnswer, WaitFirstAnswer,
 };
 use horsies_core::operations::reads::SentSignalRef;
 use horsies_core::operations::wire::context::answers::*;
@@ -190,6 +191,28 @@ impl CoreForm for RunRefusalWire {
                 max_open: max_open.0,
             },
             Self::InputRefused { cause } => RecordedRunRefusal::InputRefused {
+                cause: cause.into(),
+            },
+        }
+    }
+}
+
+impl CoreForm for StartWithSignalRefusalWire {
+    type Core = RecordedStartWithSignalRefusal;
+    fn core(self) -> RecordedStartWithSignalRefusal {
+        match self {
+            Self::RunLimitFull {
+                run_limit_id,
+                limit_name,
+                max_open,
+                limit_key_digest,
+            } => RecordedStartWithSignalRefusal::RunLimitFull {
+                run_limit_id: run_limit_id.0,
+                limit_name: limit_name.into(),
+                limit_key_digest,
+                max_open: max_open.0,
+            },
+            Self::InputRefused { cause } => RecordedStartWithSignalRefusal::InputRefused {
                 cause: cause.into(),
             },
         }

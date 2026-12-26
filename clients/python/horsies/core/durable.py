@@ -2248,8 +2248,8 @@ class DurableContextEngine:
         ans: wc.CtxSignalOrStartAns,
         workflow: WorkflowDefinition,
         payload: Signal[Any],
-    ) -> StartedWithSignal | SignaledOpenRun | KeyConflict[AnyWorkflowRunRef] | NotSignaledOrStarted:
-        """`StartedWithSignal`, `SignaledOpenRun`, `KeyConflict` or `NotSignaledOrStarted` of `ctx.signal_or_start`."""
+    ) -> StartedWithSignal | SignaledOpenRun | NotSignaledOrStarted:
+        """`StartedWithSignal`, `SignaledOpenRun` or `NotSignaledOrStarted` of `ctx.signal_or_start`."""
         reply_tp = extract_signal_reply_type(type(payload))
         match ans:
             case wc.CtxSignalOrStartAnsStartedWithSignal(
@@ -2801,8 +2801,8 @@ def _signal_refusal_of_open_run(
             assert_never(sig)
 
 
-def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow: WorkflowDefinition) -> NotSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]:
-    """`KeyConflict` or `NotSignaledOrStarted` of a `ctx.signal_or_start` that the core refused."""
+def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow: WorkflowDefinition) -> NotSignaledOrStarted:
+    """`NotSignaledOrStarted` of a `ctx.signal_or_start` that the core refused."""
     subj = _subject(CallName.SIGNAL_OR_START)
     match ref:
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(workflow_run_id=wid):
@@ -2820,8 +2820,6 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             return NotSignaledOrStarted(_signal_refusal_of_open_run(sig, subj))
         case wc.CtxSignalOrStartAnsRefusedRefusalStart(refusal=st):
             match st:
-                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict(existing_run_id=existing):
-                    return KeyConflict(workflow.ref(WorkflowRunId._from_uuid(existing)))
                 case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(max_open=max_open):
                     return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, max_open, subj))
                 case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(cause=cause):

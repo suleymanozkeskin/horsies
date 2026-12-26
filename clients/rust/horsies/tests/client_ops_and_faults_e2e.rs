@@ -98,6 +98,13 @@ fn assert_applied<N: std::fmt::Debug>(answer: horsies::CommandOutcome<N>) {
     }
 }
 
+fn assert_schedule_changed<N: std::fmt::Debug>(answer: horsies::ScheduleChangeOutcome<N>) {
+    match answer {
+        horsies::ScheduleChangeOutcome::Applied { .. } => (),
+        other => panic!("expected Applied, got {other:?}"),
+    }
+}
+
 /// The batch send that committed; any other outcome fails the test with its facts.
 fn batch_sent<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     outcome: horsies::BatchSendOutcome<R, N, M>,
@@ -219,7 +226,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_eq!(s_state.state, ScheduleStateCode::Firing);
 
             let changed_pattern = SchedulePattern::hourly(0, 0);
-            assert_applied(
+            assert_schedule_changed(
                 app.schedules()
                     .change(
                         Schedule::new(
@@ -278,7 +285,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 .await
                 .expect("read fires");
             assert_eq!(fires.items.len(), 1);
-            assert_applied(app.schedules().remove("dyn_sched", "cleanup sched").await);
+            assert_schedule_changed(app.schedules().remove("dyn_sched", "cleanup sched").await);
 
             // send_batch & start_batch + ops().list_runs
             let unkeyed_batch = batch_sent(

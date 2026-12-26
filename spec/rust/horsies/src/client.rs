@@ -1478,10 +1478,10 @@ impl Schedules {
         &self,
         schedule: Schedule,
         reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub async fn remove(&self, name: &str, reason: &str) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         unimplemented!("API design crate")
     }
     /// Pauses the schedule: it fires no run until `resume`.

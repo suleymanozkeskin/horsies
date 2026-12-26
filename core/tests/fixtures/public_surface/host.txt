@@ -218,6 +218,7 @@ use RecordedSignalOrStart
 use RecordedSignalOrStartRefusal
 use RecordedSignalRefusal
 use RecordedStart
+use RecordedStartWithSignalRefusal
 use RecordedTaskRunCancel
 use RecordedWorkflowCommand
 use RefusalOfCall

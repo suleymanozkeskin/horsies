@@ -264,14 +264,13 @@ pub struct StartedWithSignal<W, R> {
     pub sent: Signaled<R>,
 }
 
-/// The answer of `ctx.signal_or_start` in a durable body (a recorded call, certain): two facts of the write, and the
-/// key conflict. `app.signal_or_start` gives [`SignalOrStartOutcome`].
+/// The answer of `ctx.signal_or_start` in a durable body (a recorded call, certain): two facts of the write.
+/// `app.signal_or_start` gives [`SignalOrStartOutcome`].
 #[derive(Debug, Clone)]
-#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal or KeyConflict"]
+#[must_use = "signal_or_start answers SignaledOpenRun or StartedWithSignal"]
 pub enum SignaledOrStarted<W, R> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
     StartedWithSignal(StartedWithSignal<W, R>),
-    KeyConflict(KeyConflict<W>),
 }
 
 /// `signal_or_start` may have committed. `run`: the run that a start would make. `reason.retry()`: `SameCallAgain` with a
@@ -285,14 +284,12 @@ pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
     reply: PhantomData<fn() -> R>,
 }
 
-/// The outcome of `signal_or_start`: two facts of the write, the key conflict, nothing done, or the call may have
-/// committed.
+/// The outcome of `signal_or_start`: two facts of the write, nothing done, or the call may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
+#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, NotSignaledOrStarted or MaybeSignaledOrStarted"]
 pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
     StartedWithSignal(StartedWithSignal<W, R>),
-    KeyConflict(KeyConflict<W>),
     NotSignaledOrStarted(N),
     MaybeSignaledOrStarted(MaybeSignaledOrStarted<W, R, M>),
 }
@@ -819,6 +816,17 @@ pub struct MaybeApplied {
 pub enum CommandOutcome<N> {
     Applied { applied_at: Timestamp },
     AlreadyInTargetState,
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `schedules().change` and `schedules().remove`. `N` is the reason set of the call. A change writes also
+/// the values that the schedule holds already, so there is no answer for a schedule that is in its state already. After
+/// `MaybeApplied` the same call again is safe (see `MaybeApplied`).
+#[derive(Debug, Clone)]
+#[must_use = "change and remove answer Applied, NotApplied or MaybeApplied"]
+pub enum ScheduleChangeOutcome<N> {
+    Applied { applied_at: Timestamp },
     NotApplied(N),
     MaybeApplied(MaybeApplied),
 }
