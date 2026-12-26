@@ -181,12 +181,12 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
     }
 }
 
-/// The lost-call text of a send says whether its options were compared with the
-/// registry, so its envelope is of version 4: a text of version 3 does not say
-/// it and is refused.
+/// The lost-call text of a send, and the one of the start of one workflow run, say
+/// whether the left-out options were compared with the registry, so the envelope is of
+/// version 5: a text of version 4 does not say it of a start and is refused.
 #[test]
-fn the_lost_call_text_envelope_is_of_version_four() {
+fn the_lost_call_text_envelope_is_of_version_five() {
     use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
-    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 4);
-    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 4);
+    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 5);
+    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 5);
 }

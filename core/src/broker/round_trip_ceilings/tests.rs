@@ -24,9 +24,9 @@ use super::{
     END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, ONE_SEND_WRITES,
     PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY, SEND_BY_TRANSACTION_KEYED,
     SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT, SEND_ONE_KEYED, SEND_ONE_UNKEYED,
-    SEND_WHOSE_KEY_EXISTS, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
-    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION,
-    WORKFLOW_START_ONE_RUN,
+    SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, TYPED_WAIT_ENDED,
+    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
+    WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -40,7 +40,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::{ExecutionMode, RetentionKind};
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
@@ -76,7 +76,7 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start_statement::{
-    start_in_one_statement, OneStatementStart, StartLineage,
+    start_in_one_statement, ClassCompare, OneStatementStart, StartLineage,
 };
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
@@ -839,6 +839,7 @@ async fn start_item_in_one_statement(h: &GraphTestHarness) -> Uuid {
         NoticeDrain::LeaveInOutbox,
         &prepared,
         StartLineage::Caller,
+        ClassCompare::NotCompared,
     )
     .await
     .expect("the statement answers");
@@ -908,42 +909,97 @@ async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
     h.teardown().await;
 }
 
-/// The starts of a client that names the retention of its runs, with the drains of the
-/// notices: a start that silently took the transaction would show as 9 more.
+/// One start of `wf.main` by `client` whose retention is `retention`; `Null` names none.
+async fn start_with_retention(client: &crate::client::ClientCore, retention: serde_json::Value) {
+    let mut item = wire::workflow_item(wire::whole(b"{\"n\":1}"));
+    item["retention"] = retention;
+    let args = json!({
+        "workflow": { "name": "wf.main", "version": 1, "form": { "kind": "graph" } },
+        "item": item,
+    });
+    match wire::call(client, "start_workflow", args, b"{\"n\":1}").await {
+        WireReply::Answered { .. } => {}
+        WireReply::Refused { meta } => {
+            panic!("the start answers: {}", String::from_utf8_lossy(&meta))
+        }
+    }
+}
+
+/// The statements of the start `path`: as [`statements_of_a_send`], for a start that
+/// gives no answer to the test. The drain of the notice of a start has the same statement
+/// ([`NOTICE_DRAIN_STATEMENT`]).
+async fn statements_of_a_start(
+    path: &str,
+    pool: &CorePool,
+    work: impl Future<Output = ()>,
+) -> BTreeMap<&'static str, RoundTrips> {
+    let (sent, ()) = statements_of_a_send(path, pool, work).await;
+    sent
+}
+
+/// A start that names no retention, by a client whose pool remembers the class of the
+/// version: the one statement, with no read of the class and no transaction.
 #[tokio::test]
-async fn a_warm_client_starts_a_run_with_one_statement_and_at_most_one_drain() {
-    const STARTS: RoundTrips = 20;
+async fn a_warm_client_starts_a_run_that_names_no_retention_with_one_statement() {
     let h = graph_harness().await;
     let client = wire::client_on(h.db.url());
-    let start = || async {
-        let args = json!({
-            "workflow": { "name": "wf.main", "version": 1, "form": { "kind": "graph" } },
-            "item": wire::workflow_item(wire::whole(b"{\"n\":1}")),
-        });
-        match wire::call(&client, "start_workflow", args, b"{\"n\":1}").await {
-            WireReply::Answered { .. } => {}
-            WireReply::Refused { meta } => {
-                panic!("the start answers: {}", String::from_utf8_lossy(&meta))
-            }
-        }
-    };
+    let start = || start_with_retention(&client, serde_json::Value::Null);
     for _warm in 0..2 {
         start().await;
     }
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
-    let (count, ()) = counted(pools.main(), async {
-        for _start in 0..STARTS {
-            start().await;
-        }
-    })
-    .await;
-    assert!(count >= STARTS, "{count} statements for {STARTS} starts");
-    within(
-        "starts of a client with their drains",
-        count,
-        2 * STARTS + 2,
-    );
+
+    let sent = statements_of_a_start("start of a warm client", pools.main(), start()).await;
+
+    assert_eq!(sent, BTreeMap::from(START_OF_A_WARM_CLIENT));
+    h.teardown().await;
+}
+
+/// A deploy changes the retention class of the version that the pool of a client
+/// remembers. The first start after it asks the statement, which writes nothing. A read
+/// shows the other class, so the call builds the start again with a read of the registry,
+/// and the statement writes that start. No statement of a transaction goes. The next start
+/// takes one statement.
+///
+/// The counts hold only when the pool has read the new class before, so the test makes one
+/// start in that class first.
+#[tokio::test]
+async fn the_first_start_of_a_client_after_a_deploy_builds_again_and_the_next_takes_one_statement()
+{
+    const DAYS_OF_THE_DEPLOY: i16 = 30;
+    let config = HarnessConfig::default().with_workflow_class_below(RetentionKind::Period {
+        days: DAYS_OF_THE_DEPLOY,
+    });
+    let h = GraphTestHarness::new(config).await;
+    let client = wire::client_on(h.db.url());
+    let new_class = json!({ "kind": "days", "days": DAYS_OF_THE_DEPLOY });
+    start_with_retention(&client, new_class).await;
+    let start = || start_with_retention(&client, serde_json::Value::Null);
+    for _warm in 0..2 {
+        start().await;
+    }
+    let deployed =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_versions \
+                 SET retention_class_id = ( \
+                     SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                     WHERE family = 2 AND retention_class_id <> $1)",
+                &[&h.workflow_class_id],
+            )
+            .await
+            .expect("the deploy of the class");
+    assert!(deployed >= 1, "the deploy changed a version");
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let after_the_deploy =
+        statements_of_a_start("first start after a deploy", pools.main(), start()).await;
+    let next = statements_of_a_start("next start", pools.main(), start()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(START_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(START_OF_A_WARM_CLIENT));
     h.teardown().await;
 }
 

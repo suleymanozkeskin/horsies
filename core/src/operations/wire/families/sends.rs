@@ -162,15 +162,19 @@ impl WireOperation for StartWorkflow {
         request.subject_target()
     }
 
+    /// The host of the call says where the class of a run that names no retention
+    /// comes from, as for a send ([`SendTask`]).
     fn build<'a>(
         request: StartWorkflowRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        Box::pin(async move {
-            let form = request.workflow.form;
-            let prepared = build::workflow_start(request, context, contract_of::<Self>()).await?;
-            StartWorkflow::of_prepared(prepared, form).map_err(BuildFailure::Refused)
-        })
+        let contract = contract_of::<Self>();
+        Box::pin(build::start_workflow(
+            request,
+            context,
+            contract,
+            context.defaults,
+        ))
     }
 }
 
