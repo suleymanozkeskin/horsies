@@ -920,6 +920,7 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ReturnValueNotStorable => {
             horsies_core::catalog::BuiltInCode::ReturnValueNotStorable
         }
+        BuiltInCode::ReturnTextNotJson => horsies_core::catalog::BuiltInCode::ReturnTextNotJson,
         BuiltInCode::StoredInputUnreadable => {
             horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
@@ -985,8 +986,11 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::WorkerResolutionError => {
             horsies_core::catalog::BuiltInCode::WorkerResolutionError
         }
-        BuiltInCode::ResultRefusedByStorage => {
-            horsies_core::catalog::BuiltInCode::ResultRefusedByStorage
+        BuiltInCode::ResultRefusedByValueCodec => {
+            horsies_core::catalog::BuiltInCode::ResultRefusedByValueCodec
+        }
+        BuiltInCode::ResultRefusedByDatabase => {
+            horsies_core::catalog::BuiltInCode::ResultRefusedByDatabase
         }
         BuiltInCode::TaskCancelled => horsies_core::catalog::BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord => {
@@ -1008,6 +1012,7 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ReturnValueNotStorable => {
             BuiltInCode::ReturnValueNotStorable
         }
+        horsies_core::catalog::BuiltInCode::ReturnTextNotJson => BuiltInCode::ReturnTextNotJson,
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
             BuiltInCode::StoredInputUnreadable
         }
@@ -1073,8 +1078,11 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::WorkerResolutionError => {
             BuiltInCode::WorkerResolutionError
         }
-        horsies_core::catalog::BuiltInCode::ResultRefusedByStorage => {
-            BuiltInCode::ResultRefusedByStorage
+        horsies_core::catalog::BuiltInCode::ResultRefusedByValueCodec => {
+            BuiltInCode::ResultRefusedByValueCodec
+        }
+        horsies_core::catalog::BuiltInCode::ResultRefusedByDatabase => {
+            BuiltInCode::ResultRefusedByDatabase
         }
         horsies_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
         horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
@@ -1285,8 +1293,8 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::ReturnValueNotStorable => {
             horsies_core::catalog::QuarantineReason::ReturnValueNotStorable
         }
-        QuarantineReason::ResultRefusedByStorage => {
-            horsies_core::catalog::QuarantineReason::ResultRefusedByStorage
+        QuarantineReason::ReturnTextNotJson => {
+            horsies_core::catalog::QuarantineReason::ReturnTextNotJson
         }
     }
 }
@@ -1356,8 +1364,8 @@ pub(crate) fn quarantine_reason_of_core(
         horsies_core::catalog::QuarantineReason::ReturnValueNotStorable => {
             QuarantineReason::ReturnValueNotStorable
         }
-        horsies_core::catalog::QuarantineReason::ResultRefusedByStorage => {
-            QuarantineReason::ResultRefusedByStorage
+        horsies_core::catalog::QuarantineReason::ReturnTextNotJson => {
+            QuarantineReason::ReturnTextNotJson
         }
     }
 }
@@ -3208,6 +3216,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
         ReasonCode::ReturnValueNotStorable => None,
+        ReasonCode::ReturnTextNotJson => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
         ReasonCode::TaskRunBeginRefused => None,
@@ -3234,7 +3243,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::FailedOutcomeReturned => None,
         ReasonCode::UnhandledMaybeOutcome => None,
         ReasonCode::WorkerResolutionError => None,
-        ReasonCode::ResultRefusedByStorage => None,
+        ReasonCode::ResultRefusedByValueCodec => None,
+        ReasonCode::ResultRefusedByDatabase => None,
         ReasonCode::TaskCancelled => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,

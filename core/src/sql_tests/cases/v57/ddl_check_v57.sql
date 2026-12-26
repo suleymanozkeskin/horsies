@@ -2425,7 +2425,7 @@ SELECT ddl_case('J', 'run: quarantined, reason 14 (STEP_START_DEPLOYMENT_PROBLEM
     ddl_run53_sql(3, p_quarantine => '14'));
 SELECT ddl_case('J', 'run: quarantined, reason 15 (END_WAIT_TARGET_NOT_IN_CALLABLE_DEFINITIONS)', 'ACCEPT',
     ddl_run53_sql(3, p_quarantine => '15'));
-SELECT ddl_case('J', 'run: quarantined, reason 23 (RESULT_REFUSED_BY_STORAGE)', 'ACCEPT',
+SELECT ddl_case('J', 'run: quarantined, reason 23 (RETURN_TEXT_NOT_JSON)', 'ACCEPT',
     ddl_run53_sql(3, p_quarantine => '23'));
 SELECT ddl_case('J', 'run: quarantined, reason 24 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(3, p_quarantine => '24'));

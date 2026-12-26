@@ -202,8 +202,8 @@ pub enum RowFault {
     ValueRefusedByCodec,
     /// The error code of the row: no registered definition declares it.
     ErrorCodeNotRegistered,
-    /// Another field of the row: a check of the core before the send, or a
-    /// data or constraint check of the server.
+    /// Another field of the row: a data or constraint check of the server
+    /// (SQLSTATE class 22 or 23).
     ContentRefused,
 }
 

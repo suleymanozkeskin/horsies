@@ -647,3 +647,58 @@ async fn a_pool_of_unnamed_statements_gives_no_client_for_named_ones() {
 
     let _client = connection.session_client_mut();
 }
+
+static SEND_BYTES_AND_NUMBERS: TypedStatement = TypedStatement::new(
+    "send_bytes_and_numbers",
+    "SELECT octet_length($1) + $2 + $3",
+    &[
+        ParameterType::Bytea,
+        ParameterType::Int4,
+        ParameterType::Int4,
+    ],
+);
+
+/// Sends `value` and two numbers after it.
+async fn send_bytes_and_numbers(connection: &mut PooledConnection, pool: &CorePool, value: &[u8]) {
+    let statement = SEND_BYTES_AND_NUMBERS
+        .bind()
+        .value(&value)
+        .value(&1_i32)
+        .value(&2_i32)
+        .finish();
+    let rows = connection
+        .query(&statement, pool.caller_work_deadline())
+        .await
+        .expect("send the bytes");
+    assert_eq!(rows.len(), 1);
+}
+
+/// A connection that sent a large value with smaller ones after it keeps the size
+/// of the statement, and not twice that: the buffer is made once, for all values.
+/// The heap of this thread has the driver's task too (one thread).
+#[tokio::test]
+async fn a_kept_connection_holds_the_size_of_its_largest_statement_once() {
+    use crate::test_support::allocator::held_bytes_of_this_thread;
+
+    let database = TestDatabase::create_empty().await;
+    let value = vec![b'x'; 4 * 1_048_576];
+    let once = isize::try_from(value.len()).expect("the size of the value");
+    for protocol in [
+        StatementProtocol::PreparedPerConnection,
+        StatementProtocol::UnnamedOnly,
+    ] {
+        let pool = pool_on(&database, protocol);
+        let mut connection = checkout(&pool).await;
+        send_bytes_and_numbers(&mut connection, &pool, b"").await;
+        let before = held_bytes_of_this_thread();
+        for _ in 0..3 {
+            send_bytes_and_numbers(&mut connection, &pool, &value).await;
+        }
+        send_bytes_and_numbers(&mut connection, &pool, b"").await;
+        let kept = held_bytes_of_this_thread() - before;
+        assert!(
+            kept < once + once / 2,
+            "{protocol:?}: the connection keeps {kept} bytes after a value of {once}"
+        );
+    }
+}

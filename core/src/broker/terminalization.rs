@@ -34,6 +34,8 @@ mod batch_statement;
 #[cfg(test)]
 mod batch_statement_tests;
 #[cfg(test)]
+mod encode_count_tests;
+#[cfg(test)]
 mod large_value_tests;
 #[cfg(test)]
 mod step_end_read_tests;
@@ -62,7 +64,7 @@ use crate::core::value_codec::{
 };
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
-    PooledConnection, StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
+    PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 
@@ -1217,7 +1219,27 @@ pub(crate) async fn end_task_run_batch_on(
     if items.is_empty() {
         return Ok(EndTaskRunBatchOutcome::default());
     }
-    let mut prepared = prepare_items(codec, items, options)?;
+    let prepared = prepare_items(codec, items, options)?;
+    end_prepared_on(
+        pool, connection, log, codec, items, prepared, options, deadline,
+    )
+    .await
+}
+
+/// Writes an already-validated and encoded batch on `connection` and commits
+/// it. Re-encodes only when the cluster's registered stored-value limit is
+/// higher than `options.effective_stored_value_limit()` and an item was
+/// converted to `RESULT_TOO_LARGE`.
+async fn end_prepared_on<'item>(
+    pool: &CorePool,
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &'item [EndTaskRunItem],
+    mut prepared: Vec<PreparedEndItem<'item>>,
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
     if needs_the_registered_limit(options, &prepared) {
         let read = READ_REGISTERED_LIMIT.bind().finish();
         let rows = query_on(connection, log, &read, deadline).await?;
@@ -1317,9 +1339,9 @@ pub async fn end_task_run_batch(
         return Ok(EndTaskRunBatchOutcome::default());
     }
 
-    // Validate & encode before checking out a connection so validation errors
-    // never touch the database.
-    let _ = prepare_items(codec, items, options)?;
+    // Validate & encode once before checking out a connection so validation
+    // errors never touch the database.
+    let prepared = prepare_items(codec, items, options)?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = pool
@@ -1331,8 +1353,10 @@ pub async fn end_task_run_batch(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let outcome =
-        end_task_run_batch_on(pool, &mut conn, log, codec, items, options, deadline).await?;
+    let outcome = end_prepared_on(
+        pool, &mut conn, log, codec, items, prepared, options, deadline,
+    )
+    .await?;
 
     if outcome.emitted_notices {
         if let Some(open_pools) = notice_pump {
@@ -1542,7 +1566,7 @@ pub(crate) struct WritesWithTheEnd<'a> {
     /// the end function has the 26 parameters before them.
     pub(crate) parameter_types: &'a [ParameterType],
     /// One value for each of `parameter_types`.
-    pub(crate) values: &'a [&'a (dyn ToSql + Sync)],
+    pub(crate) values: &'a [&'a dyn SizedValue],
 }
 
 /// As [`end_direct_step_task_in_tx`], with the writes `writes` in the same

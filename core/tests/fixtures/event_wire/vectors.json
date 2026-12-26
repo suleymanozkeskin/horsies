@@ -2697,7 +2697,7 @@
       ]
     },
     {
-      "name": "code_BuiltInCode_RESULT_REFUSED_BY_STORAGE",
+      "name": "code_BuiltInCode_RESULT_REFUSED_BY_DATABASE",
       "wire": [
         "FeedNotice",
         [
@@ -2708,7 +2708,25 @@
             "FAILED",
             [
               "BuiltIn",
-              "RESULT_REFUSED_BY_STORAGE"
+              "RESULT_REFUSED_BY_DATABASE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_REFUSED_BY_VALUE_CODEC",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_REFUSED_BY_VALUE_CODEC"
             ]
           ]
         ]
@@ -2745,6 +2763,24 @@
             [
               "BuiltIn",
               "RETURN_NOT_A_TASK_RESULT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RETURN_TEXT_NOT_JSON",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RETURN_TEXT_NOT_JSON"
             ]
           ]
         ]
@@ -7377,22 +7413,6 @@
       ]
     },
     {
-      "name": "code_QuarantineReason_RESULT_REFUSED_BY_STORAGE",
-      "wire": [
-        "FeedNotice",
-        [
-          "WorkflowRun",
-          [
-            "Quarantined",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            1,
-            "RESULT_REFUSED_BY_STORAGE",
-            1700000000123456789
-          ]
-        ]
-      ]
-    },
-    {
       "name": "code_QuarantineReason_RETURN_NOT_A_TASK_RESULT",
       "wire": [
         "FeedNotice",
@@ -7403,6 +7423,22 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RETURN_NOT_A_TASK_RESULT",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_TEXT_NOT_JSON",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_TEXT_NOT_JSON",
             1700000000123456789
           ]
         ]

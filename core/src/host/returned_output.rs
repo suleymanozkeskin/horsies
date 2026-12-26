@@ -18,7 +18,7 @@ use crate::workflow_engine::quarantine::ReturnFault;
 /// The code of the end of a task run or a step whose output has the fault `fault`. Pure.
 pub(crate) const fn code_of_fault(fault: OutputFault) -> BuiltInCode {
     match fault {
-        OutputFault::NotJson => BuiltInCode::ResultRefusedByStorage,
+        OutputFault::NotJson => BuiltInCode::ReturnTextNotJson,
         OutputFault::BreaksAValueRule => BuiltInCode::ReturnValueNotStorable,
     }
 }
@@ -36,7 +36,7 @@ pub(crate) fn output_refused_message(
 
 /// The end of a durable body that returned the output `output`. An output that is no user value quarantines the run, which
 /// keeps its recorded steps, so a corrected build completes it after an unblock. The reason is
-/// `RETURN_VALUE_NOT_STORABLE` for JSON that breaks a rule of a stored value, and `RESULT_REFUSED_BY_STORAGE` for a text
+/// `RETURN_VALUE_NOT_STORABLE` for JSON that breaks a rule of a stored value, and `RETURN_TEXT_NOT_JSON` for a text
 /// that is no JSON. Reads the output once. Pure.
 pub fn returned_workflow_output(output: Vec<u8>) -> HostBodyEnd {
     match check_json_bytes_with(&output, TextRule::UserValue) {
@@ -45,7 +45,7 @@ pub fn returned_workflow_output(output: Vec<u8>) -> HostBodyEnd {
             let fault = OutputFault::of_text(&refused);
             HostBodyEnd::ReturnRefused {
                 fault: match fault {
-                    OutputFault::NotJson => ReturnFault::RefusedByStorage,
+                    OutputFault::NotJson => ReturnFault::TextNotJson,
                     OutputFault::BreaksAValueRule => ReturnFault::ValueNotStorable,
                 },
                 message: BoundedText::new(&output_refused_message(fault, &refused)),
@@ -144,12 +144,12 @@ mod tests {
     /// The fault of the text decides the code, and it is the same for a step and for a workflow.
     #[test]
     fn an_output_that_is_refused_names_where_its_fault_is() {
-        let storage = ("RESULT_REFUSED_BY_STORAGE", ReturnFault::RefusedByStorage);
+        let not_json = ("RETURN_TEXT_NOT_JSON", ReturnFault::TextNotJson);
         let value = ("RETURN_VALUE_NOT_STORABLE", ReturnFault::ValueNotStorable);
         for (output, (code, expected)) in [
-            (Vec::new(), storage),
-            (b"{not json".to_vec(), storage),
-            (b"\"\xff\"".to_vec(), storage),
+            (Vec::new(), not_json),
+            (b"{not json".to_vec(), not_json),
+            (b"\"\xff\"".to_vec(), not_json),
             (b"NaN".to_vec(), value),
             (b"1e999".to_vec(), value),
             (b"9".repeat(4_301), value),

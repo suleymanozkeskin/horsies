@@ -2875,7 +2875,7 @@ struct LeafQuery<'a> {
     label: &'static str,
     sql: &'a str,
     types: &'a [ParameterType],
-    values: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+    values: &'a [&'a dyn crate::db::SizedValue],
 }
 
 /// The rows of a run in one class: [`query_leaf_probe`] with the run and the class
