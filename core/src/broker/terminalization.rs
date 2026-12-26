@@ -22,6 +22,7 @@
 //! - a commit that waits for the standbys when an item is `AlreadyApplied`;
 //! - post-commit [`NoticePump`] wake when notices were owed.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,8 +55,8 @@ use crate::core::lifecycle::{
     MAX_SUSPECT_COUNT,
 };
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
+    encode_plain_stored, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, PlainStoredValue,
+    ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
 };
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
@@ -162,8 +163,8 @@ pub struct EndTaskRunRetry {
 /// Logical outcome payload for one item in a unified end batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndTaskRunKind {
-    /// Attempt completed with optional plaintext output bytes (encoded via `ValueCodec`).
-    Completed { result: Option<Vec<u8>> },
+    /// Attempt completed with an optional output, not yet encoded by the `ValueCodec`.
+    Completed { result: Option<PlainStoredValue> },
     /// Attempt failed with a registered error code, optional message/data, and optional retry.
     Failed {
         error_code: String,
@@ -229,11 +230,23 @@ pub struct EndTaskRunItem {
 }
 
 impl EndTaskRunItem {
-    /// Constructs a worker completion item (`ended_by = Worker`, `ended_how = BodyEnded`).
+    /// The worker completion of the plain output `result`. Copies it once; a
+    /// worker that has the plain stored form calls
+    /// [`Self::worker_completed_with_value`].
     pub fn worker_completed(
         fence: AttemptFence,
         retention_class_id: i16,
         result: Option<Vec<u8>>,
+    ) -> Self {
+        let value = result.map(|plain| PlainStoredValue::of_plain(&plain));
+        Self::worker_completed_with_value(fence, retention_class_id, value)
+    }
+
+    /// Constructs a worker completion item (`ended_by = Worker`, `ended_how = BodyEnded`).
+    pub fn worker_completed_with_value(
+        fence: AttemptFence,
+        retention_class_id: i16,
+        result: Option<PlainStoredValue>,
     ) -> Self {
         Self {
             task_run_id: fence.task_run_id,
@@ -681,7 +694,7 @@ pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
     text[..end].to_owned()
 }
 
-struct PreparedEndItem {
+struct PreparedEndItem<'item> {
     input_index: usize,
     task_run_id: Uuid,
     retention_class_id: i16,
@@ -695,7 +708,7 @@ struct PreparedEndItem {
     exit_value: Option<i32>,
     error_code: Option<String>,
     error_message: Option<String>,
-    result: Option<Vec<u8>>,
+    result: Option<Cow<'item, [u8]>>,
     error_data: Option<Vec<u8>>,
     retry: bool,
     retry_delay_us: Option<i64>,
@@ -706,11 +719,11 @@ struct PreparedEndItem {
     converted_to_result_too_large: bool,
 }
 
-fn prepare_items(
+fn prepare_items<'item>(
     codec: Option<&dyn ValueCodec>,
-    items: &[EndTaskRunItem],
+    items: &'item [EndTaskRunItem],
     options: EndBatchOptions,
-) -> Result<Vec<PreparedEndItem>, TerminalizationError> {
+) -> Result<Vec<PreparedEndItem<'item>>, TerminalizationError> {
     if items.len() > END_BATCH_MAXIMUM {
         return Err(TerminalizationError::BatchTooLarge {
             actual: items.len(),
@@ -804,9 +817,9 @@ fn prepare_items(
             next_suspect_count,
         ) = match &item.kind {
             EndTaskRunKind::Completed { result } => match result {
-                Some(plain) => {
+                Some(value) => {
                     let ctx = CodecContext::new(CodecRole::Output, codec_root);
-                    match encode_stored_bytes(codec, plain, &ctx, Some(effective_limit)) {
+                    match encode_plain_stored(codec, value, &ctx, Some(effective_limit)) {
                         Ok(encoded) => (
                             RunEndKind::Completed.to_db_code(),
                             None,
@@ -1162,7 +1175,7 @@ pub async fn end_task_run_batch_in_tx(
 async fn end_prepared_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    prepared: &[PreparedEndItem],
+    prepared: &[PreparedEndItem<'_>],
     options: EndBatchOptions,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
