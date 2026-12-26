@@ -40,7 +40,7 @@ const DROP_ORDER: [&str; 14] = [
 const ORDERED_BY_ITS_WITH_PART: &str = "{in_drop_order}";
 
 /// The functions whose statement meets no drop: `(file, function, reason)`.
-const NO_DROP_BESIDE_IT: [(&str, &str, &str); 9] = [
+const NO_DROP_BESIDE_IT: [(&str, &str, &str); 10] = [
     (
         "workflow_engine/durable/inline_step.rs",
         "begin_new_step_sql",
@@ -49,6 +49,11 @@ const NO_DROP_BESIDE_IT: [(&str, &str, &str); 9] = [
     (
         "workflow_engine/durable/inline_step.rs",
         "read_committed_begin_in",
+        LIVE,
+    ),
+    (
+        "workflow_engine/durable/inline_step.rs",
+        "folded_end_success_sql",
         LIVE,
     ),
     (

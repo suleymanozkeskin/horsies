@@ -412,6 +412,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseAuthenticationFailedInClient => {
             horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
         }
+        DeployCode::DatabasePartitionMissing => {
+            horsies_core::catalog::DeployCode::DatabasePartitionMissing
+        }
     }
 }
 
@@ -620,6 +623,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        horsies_core::catalog::DeployCode::DatabasePartitionMissing => {
+            DeployCode::DatabasePartitionMissing
         }
     }
 }
@@ -3081,6 +3087,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
         }
+        ReasonCode::DatabasePartitionMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabasePartitionMissing)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3590,6 +3599,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
+        }
+        horsies_core::refusal::RefusalCode::DatabasePartitionMissing => {
+            Some(ReasonCode::DatabasePartitionMissing)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

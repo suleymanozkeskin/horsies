@@ -1338,6 +1338,7 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING",
   "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_PARTITION_MISSING",
 ]);
 
 function readDeployCode(value: EventWireValue | undefined): FieldResult<DeployCode> {
