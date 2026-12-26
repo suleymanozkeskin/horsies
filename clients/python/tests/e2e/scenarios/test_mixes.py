@@ -48,6 +48,7 @@ from tests.e2e.scenarios.programs.claims import (
     Claim,
     Recorded,
 )
+from tests.ss_support import uuid_of
 
 CLAIMS_LOCATOR: Final = 'tests.e2e.scenarios.programs.claims:app'
 
@@ -823,8 +824,7 @@ async def stop_dispatch_while_thread_wake_up_runs(
     # of fulfil accepted - before opening its gate, so the next recorded call of fulfil is checked against an
     # accepted stop, not against when the root happened to enter ENDING.
     async def stop_accepted() -> bool | None:
-        # SAFETY: the SQL read of the inbox takes the raw UUID of the workflow run id
-        accepted = await asyncio.to_thread(cascade_cancel_accepted, scenario.url, order.id._uuid)
+        accepted = await asyncio.to_thread(cascade_cancel_accepted, scenario.url, uuid_of(order))
         return True if accepted else None
 
     await wait_until(stop_accepted, bound=STEP_BOUND, what='the cascade cancel accepted in fulfil inbox')
