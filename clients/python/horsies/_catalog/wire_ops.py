@@ -431,6 +431,12 @@ __all__ = [
     'SignalOrStartWorkflowAnsStartedWithSignalSentReceiver',
     'SignalOrStartWorkflowAnsStartedWithSignalSent',
     'SignalOrStartWorkflowAnsStartedWithSignal',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopySent',
+    'SignalOrStartWorkflowAnsStartedByEarlierCopy',
     'SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryDelivered',
     'SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryBuffered',
     'SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDelivery',
@@ -2366,6 +2372,12 @@ __all__ = [
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalSentReceiver',
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalSent',
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent',
+    'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy',
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered',
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryBuffered',
     'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDelivery',
@@ -3477,6 +3489,7 @@ class SignalWorkflowReqSignal(WireRecord):
 class SignalWorkflowReq(WireRecord):
     run: uuid.UUID
     workflow: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     signal: SignalWorkflowReqSignal
     request: uuid.UUID | None = None
 
@@ -3524,18 +3537,11 @@ class SignalWorkflowAnsDuplicate(WireRecord):
 type SignalWorkflowAns = SignalWorkflowAnsAccepted | SignalWorkflowAnsAlreadyApplied | SignalWorkflowAnsDuplicate
 
 
-class SignalOrStartWorkflowReqSignal(WireRecord):
-    name: str
-    payload: bytes
-    match_key: SignalWorkflowReqSignalMatchKey
-    dedup_key: str
-
-
 class SignalOrStartWorkflowReq(WireRecord):
     workflow: StartWorkflowReqWorkflow
     trace: SendTaskReqTrace | None = None
     item: StartWorkflowReqItem
-    signal: SignalOrStartWorkflowReqSignal
+    signal: SignalWorkflowReqSignal
 
 
 class SignalOrStartWorkflowAnsStartedWithSignal(WireRecord):
@@ -3544,6 +3550,14 @@ class SignalOrStartWorkflowAnsStartedWithSignal(WireRecord):
     delivery: SignalWorkflowAnsAcceptedDelivery
     buffered: int
     limit: SendTaskAnsItemSentLimit
+    sent: SignalWorkflowAnsAcceptedSent
+
+
+class SignalOrStartWorkflowAnsStartedByEarlierCopy(WireRecord):
+    run: uuid.UUID
+    signal_seq: int
+    delivery: SignalWorkflowAnsAcceptedDelivery
+    buffered: int | None = None
     sent: SignalWorkflowAnsAcceptedSent
 
 
@@ -3575,7 +3589,7 @@ class SignalOrStartWorkflowAnsSignaledOpenRun(WireRecord):
     signal: SignalOrStartWorkflowAnsSignaledOpenRunSignal
 
 
-type SignalOrStartWorkflowAns = SignalOrStartWorkflowAnsStartedWithSignal | SignalOrStartWorkflowAnsSignaledOpenRun
+type SignalOrStartWorkflowAns = SignalOrStartWorkflowAnsStartedWithSignal | SignalOrStartWorkflowAnsStartedByEarlierCopy | SignalOrStartWorkflowAnsSignaledOpenRun
 
 
 class TaskRunForKeyReq(WireRecord):
@@ -4116,6 +4130,7 @@ type RerunWorkflowRunInCallerAns = RerunWorkflowRunInCallerAnsWritten | RerunWor
 class SignalWorkflowInCallerReqCall(WireRecord):
     run: uuid.UUID
     workflow: str | None = None
+    form: Literal['ANY', 'GRAPH', 'DURABLE_FUNCTION']
     signal: SignalWorkflowReqSignal
     request: uuid.UUID | None = None
 
@@ -5815,13 +5830,21 @@ class RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(WireRecord):
     sent: SignalWorkflowAnsAcceptedSent
 
 
+class RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(WireRecord):
+    run: uuid.UUID
+    signal_seq: int
+    delivery: SignalWorkflowAnsAcceptedDelivery
+    buffered: int | None = None
+    sent: SignalWorkflowAnsAcceptedSent
+
+
 class RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(WireRecord):
     run: uuid.UUID
     retention_class_id: int
     signal: SignalOrStartWorkflowAnsSignaledOpenRunSignal
 
 
-type RepeatAnsRepairedSignalOrStartWorkflowAnswer = RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal | RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun
+type RepeatAnsRepairedSignalOrStartWorkflowAnswer = RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal | RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy | RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun
 
 
 class RepeatAnsRepairedSignalOrStartWorkflow(WireRecord):
@@ -6030,6 +6053,7 @@ SignalOrStartWorkflowReqItemRunLimitCreatingRun = SendTaskReqItemRunLimitCreatin
 SignalOrStartWorkflowReqItemRunLimit = SendTaskReqItemRunLimit
 SignalOrStartWorkflowReqItem = StartWorkflowReqItem
 SignalOrStartWorkflowReqSignalMatchKey = SignalWorkflowReqSignalMatchKey
+SignalOrStartWorkflowReqSignal = SignalWorkflowReqSignal
 SignalOrStartWorkflowAnsStartedWithSignalDeliveryDelivered = SignalWorkflowAnsAcceptedDeliveryDelivered
 SignalOrStartWorkflowAnsStartedWithSignalDeliveryBuffered = SignalWorkflowAnsAcceptedDeliveryBuffered
 SignalOrStartWorkflowAnsStartedWithSignalDelivery = SignalWorkflowAnsAcceptedDelivery
@@ -6040,6 +6064,11 @@ SignalOrStartWorkflowAnsStartedWithSignalLimitArrivesWhenDue = SendTaskAnsItemSe
 SignalOrStartWorkflowAnsStartedWithSignalLimit = SendTaskAnsItemSentLimit
 SignalOrStartWorkflowAnsStartedWithSignalSentReceiver = SignalWorkflowAnsAcceptedSentReceiver
 SignalOrStartWorkflowAnsStartedWithSignalSent = SignalWorkflowAnsAcceptedSent
+SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered = SignalWorkflowAnsAcceptedDeliveryDelivered
+SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered = SignalWorkflowAnsAcceptedDeliveryBuffered
+SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery = SignalWorkflowAnsAcceptedDelivery
+SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver = SignalWorkflowAnsAcceptedSentReceiver
+SignalOrStartWorkflowAnsStartedByEarlierCopySent = SignalWorkflowAnsAcceptedSent
 SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryDelivered = SignalWorkflowAnsAcceptedDeliveryDelivered
 SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryBuffered = SignalWorkflowAnsAcceptedDeliveryBuffered
 SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDelivery = SignalWorkflowAnsAcceptedDelivery
@@ -7540,6 +7569,11 @@ RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimitArrivesWhenDue
 RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimit = SendTaskAnsItemSentLimit
 RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalSentReceiver = SignalWorkflowAnsAcceptedSentReceiver
 RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalSent = SignalWorkflowAnsAcceptedSent
+RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered = SignalWorkflowAnsAcceptedDeliveryDelivered
+RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered = SignalWorkflowAnsAcceptedDeliveryBuffered
+RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery = SignalWorkflowAnsAcceptedDelivery
+RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver = SignalWorkflowAnsAcceptedSentReceiver
+RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent = SignalWorkflowAnsAcceptedSent
 RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered = SignalWorkflowAnsAcceptedDeliveryDelivered
 RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryBuffered = SignalWorkflowAnsAcceptedDeliveryBuffered
 RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDelivery = SignalWorkflowAnsAcceptedDelivery
@@ -8616,6 +8650,7 @@ def _enc_SignalWorkflowReq(val: SignalWorkflowReq, enc: WireEncoder) -> dict[str
     obj['run'] = str(val.run)
     if (v := val.workflow) is not None:
         obj['workflow'] = v
+    obj['form'] = val.form
     obj['signal'] = _enc_SignalWorkflowReqSignal(val.signal, enc)
     if (v := val.request) is not None:
         obj['request'] = str(v)
@@ -8752,22 +8787,13 @@ def _dec_SignalWorkflowAns(raw: object, dec: WireDecoder) -> SignalWorkflowAns:
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalWorkflowAns'))
 
 
-def _enc_SignalOrStartWorkflowReqSignal(val: SignalOrStartWorkflowReqSignal, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['name'] = val.name
-    obj['payload'] = enc.slot(val.payload)
-    obj['match_key'] = _enc_SignalWorkflowReqSignalMatchKey(val.match_key, enc)
-    obj['dedup_key'] = val.dedup_key
-    return obj
-
-
 def _enc_SignalOrStartWorkflowReq(val: SignalOrStartWorkflowReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['workflow'] = _enc_StartWorkflowReqWorkflow(val.workflow, enc)
     if (v := val.trace) is not None:
         obj['trace'] = _enc_SendTaskReqTrace(v, enc)
     obj['item'] = _enc_StartWorkflowReqItem(val.item, enc)
-    obj['signal'] = _enc_SignalOrStartWorkflowReqSignal(val.signal, enc)
+    obj['signal'] = _enc_SignalWorkflowReqSignal(val.signal, enc)
     return obj
 
 
@@ -8803,6 +8829,35 @@ def _dec_SignalOrStartWorkflowAnsStartedWithSignal(raw: object, dec: WireDecoder
         delivery=f_delivery,
         buffered=f_buffered,
         limit=f_limit,
+        sent=f_sent,
+    )
+
+
+def _dec_SignalOrStartWorkflowAnsStartedByEarlierCopy(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowAnsStartedByEarlierCopy:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowAnsStartedByEarlierCopy')
+    if 'run' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.run'))
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'SignalOrStartWorkflowAnsStartedByEarlierCopy.run')
+    if 'signal_seq' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.signal_seq'))
+    raw_v = obj['signal_seq']
+    f_signal_seq = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowAnsStartedByEarlierCopy.signal_seq')
+    if 'delivery' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.delivery'))
+    raw_v = obj['delivery']
+    f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsStartedByEarlierCopy.buffered')
+    if 'sent' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.sent'))
+    raw_v = obj['sent']
+    f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
+    return SignalOrStartWorkflowAnsStartedByEarlierCopy(
+        run=f_run,
+        signal_seq=f_signal_seq,
+        delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -8911,6 +8966,8 @@ def _dec_SignalOrStartWorkflowAns(raw: object, dec: WireDecoder) -> SignalOrStar
     tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowAns.kind')
     if tag_val == 'started_with_signal':
         return _dec_SignalOrStartWorkflowAnsStartedWithSignal(obj, dec)
+    elif tag_val == 'started_by_earlier_copy':
+        return _dec_SignalOrStartWorkflowAnsStartedByEarlierCopy(obj, dec)
     elif tag_val == 'signaled_open_run':
         return _dec_SignalOrStartWorkflowAnsSignaledOpenRun(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for SignalOrStartWorkflowAns'))
@@ -10405,6 +10462,7 @@ def _enc_SignalWorkflowInCallerReqCall(val: SignalWorkflowInCallerReqCall, enc: 
     obj['run'] = str(val.run)
     if (v := val.workflow) is not None:
         obj['workflow'] = v
+    obj['form'] = val.form
     obj['signal'] = _enc_SignalWorkflowReqSignal(val.signal, enc)
     if (v := val.request) is not None:
         obj['request'] = str(v)
@@ -15146,6 +15204,35 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(raw: obje
     )
 
 
+def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy:
+    obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy')
+    if 'run' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.run'))
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.run')
+    if 'signal_seq' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.signal_seq'))
+    raw_v = obj['signal_seq']
+    f_signal_seq = dec.expect_decimal_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.signal_seq')
+    if 'delivery' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.delivery'))
+    raw_v = obj['delivery']
+    f_delivery = _dec_SignalWorkflowAnsAcceptedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.buffered')
+    if 'sent' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.sent'))
+    raw_v = obj['sent']
+    f_sent = _dec_SignalWorkflowAnsAcceptedSent(raw_v, dec)
+    return RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(
+        run=f_run,
+        signal_seq=f_signal_seq,
+        delivery=f_delivery,
+        buffered=f_buffered,
+        sent=f_sent,
+    )
+
+
 def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(raw: object, dec: WireDecoder) -> RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun:
     obj = dec.expect_dict(raw, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun')
     if 'run' not in obj:
@@ -15172,6 +15259,8 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswer(raw: object, dec: WireDeco
     tag_val = dec.expect_str(obj.get('kind'), 'RepeatAnsRepairedSignalOrStartWorkflowAnswer.kind')
     if tag_val == 'started_with_signal':
         return _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(obj, dec)
+    elif tag_val == 'started_by_earlier_copy':
+        return _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(obj, dec)
     elif tag_val == 'signaled_open_run':
         return _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for RepeatAnsRepairedSignalOrStartWorkflowAnswer'))

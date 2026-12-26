@@ -40,9 +40,9 @@ mod subscriber;
 
 use std::fmt;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use horsies_core::process_exit::EXIT_DRAIN_BOUND;
@@ -244,9 +244,34 @@ pub enum DrainOutcome {
     BoundReached { left: u64 },
 }
 
+/// Lifecycle state of the forwarder thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ForwarderState {
+    /// The sink exists, and the forwarder thread has not started yet.
+    NotStarted = 0,
+    /// The forwarder thread entered its service loop.
+    Running = 1,
+    /// The forwarder thread exited or failed to start.
+    Stopped = 2,
+}
+
+impl ForwarderState {
+    fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::NotStarted,
+            1 => Self::Running,
+            2 => Self::Stopped,
+            other => panic!("LogSink::forwarder_state holds unknown state {other}"),
+        }
+    }
+}
+
 /// The sending side of the channel, the level snapshot and the counters.
 pub struct LogSink {
-    sender: SyncSender<CoreLogRecord>,
+    /// Sending side of the channel; `None` once the forwarder closes the
+    /// channel on exit so no record can enter after the final spill.
+    sender: RwLock<Option<SyncSender<CoreLogRecord>>>,
     levels: LevelSnapshot,
     dropped_low: AtomicU64,
     spilled_high: AtomicU64,
@@ -257,8 +282,8 @@ pub struct LogSink {
     /// The process of the forwarder thread. A fork of it has a copy of the
     /// counters and no forwarder.
     forwarder_pid: u32,
-    /// The forwarder thread runs its service loop.
-    forwarder_running: AtomicBool,
+    /// Lifecycle state of the forwarder thread ([`ForwarderState`]).
+    forwarder_state: AtomicU8,
 }
 
 impl LogSink {
@@ -307,12 +332,24 @@ impl LogSink {
     /// refused send gives the record back in a box: the record is large, and
     /// only a full or closed channel pays for the box.
     fn try_enqueue(&self, record: CoreLogRecord) -> Result<(), Box<TrySendError<CoreLogRecord>>> {
+        let guard = self.sender.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(sender) = guard.as_ref() else {
+            return Err(Box::new(TrySendError::Disconnected(record)));
+        };
         let _previous = self.in_channel.fetch_add(1, Ordering::SeqCst);
-        let sent = self.sender.try_send(record);
+        let sent = sender.try_send(record);
         if sent.is_err() {
             let _previous = self.in_channel.fetch_sub(1, Ordering::SeqCst);
         }
         sent.map_err(Box::new)
+    }
+
+    /// Close the sending side of the channel so no later push can enter it.
+    /// Every in-flight send finishes before this returns, and any later push
+    /// spills directly to stderr without changing `in_channel`.
+    pub fn close_channel(&self) {
+        let mut guard = self.sender.write().unwrap_or_else(PoisonError::into_inner);
+        let _closed = guard.take();
     }
 
     /// The forwarder handled `count` records: they reached Python `logging`
@@ -321,14 +358,20 @@ impl LogSink {
         let _previous = self.in_channel.fetch_sub(count as u64, Ordering::SeqCst);
     }
 
-    /// The forwarder thread entered its service loop.
-    pub fn mark_forwarder_running(&self) {
-        self.forwarder_running.store(true, Ordering::SeqCst);
+    fn forwarder_state(&self) -> ForwarderState {
+        ForwarderState::from_raw(self.forwarder_state.load(Ordering::SeqCst))
     }
 
-    /// The forwarder thread left its service loop, or never started.
+    /// The forwarder thread entered its service loop.
+    pub fn mark_forwarder_running(&self) {
+        self.forwarder_state
+            .store(ForwarderState::Running as u8, Ordering::SeqCst);
+    }
+
+    /// The forwarder thread left its service loop, or failed to start.
     pub fn mark_forwarder_stopped(&self) {
-        self.forwarder_running.store(false, Ordering::SeqCst);
+        self.forwarder_state
+            .store(ForwarderState::Stopped as u8, Ordering::SeqCst);
     }
 
     /// Wait until the forwarder has handled every record in the channel, the
@@ -339,15 +382,22 @@ impl LogSink {
         let polls = bound.as_millis() / DRAIN_POLL_PAUSE.as_millis();
         for _poll in 0..=polls {
             let left = self.in_channel.load(Ordering::SeqCst);
-            let running = forwarder_is_here && self.forwarder_running.load(Ordering::SeqCst);
-            match (left, running) {
-                (0, _) => return DrainOutcome::Drained,
-                (_, false) => return DrainOutcome::ForwarderStopped { left },
-                (_, true) => std::thread::sleep(DRAIN_POLL_PAUSE),
+            if left == 0 {
+                return DrainOutcome::Drained;
+            }
+            if !forwarder_is_here {
+                return DrainOutcome::ForwarderStopped { left };
+            }
+            match self.forwarder_state() {
+                ForwarderState::Stopped => return DrainOutcome::ForwarderStopped { left },
+                ForwarderState::NotStarted | ForwarderState::Running => {
+                    std::thread::sleep(DRAIN_POLL_PAUSE);
+                }
             }
         }
-        DrainOutcome::BoundReached {
-            left: self.in_channel.load(Ordering::SeqCst),
+        match self.in_channel.load(Ordering::SeqCst) {
+            0 => DrainOutcome::Drained,
+            left => DrainOutcome::BoundReached { left },
         }
     }
 
@@ -399,13 +449,13 @@ impl LogBridge {
     pub fn new() -> (Self, Receiver<CoreLogRecord>) {
         let (sender, receiver) = std::sync::mpsc::sync_channel(LOG_CHANNEL_CAPACITY);
         let sink = Arc::new(LogSink {
-            sender,
+            sender: RwLock::new(Some(sender)),
             levels: LevelSnapshot::new(),
             dropped_low: AtomicU64::new(0),
             spilled_high: AtomicU64::new(0),
             in_channel: AtomicU64::new(0),
             forwarder_pid: std::process::id(),
-            forwarder_running: AtomicBool::new(false),
+            forwarder_state: AtomicU8::new(ForwarderState::NotStarted as u8),
         });
         let dispatch = tracing::Dispatch::new(subscriber::CoreSubscriber::new(Arc::clone(&sink)));
         (Self { sink, dispatch }, receiver)
@@ -532,13 +582,13 @@ mod tests {
     fn sink_with_capacity(capacity: usize) -> (LogSink, Receiver<CoreLogRecord>) {
         let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
         let sink = LogSink {
-            sender,
+            sender: RwLock::new(Some(sender)),
             levels: LevelSnapshot::new(),
             dropped_low: AtomicU64::new(0),
             spilled_high: AtomicU64::new(0),
             in_channel: AtomicU64::new(0),
             forwarder_pid: std::process::id(),
-            forwarder_running: AtomicBool::new(false),
+            forwarder_state: AtomicU8::new(ForwarderState::NotStarted as u8),
         };
         (sink, receiver)
     }
@@ -585,6 +635,35 @@ mod tests {
     fn a_drain_wait_ends_at_its_bound() {
         let (sink, _receiver) = sink_with_capacity(4);
         sink.mark_forwarder_running();
+        sink.push(record(RecordLevel::Error));
+        assert_eq!(
+            sink.wait_for_drain(Duration::from_millis(20)),
+            DrainOutcome::BoundReached { left: 1 }
+        );
+    }
+
+    #[test]
+    fn a_drain_wait_before_the_forwarder_starts_waits_for_it_to_drain() {
+        let (sink, receiver) = sink_with_capacity(4);
+        let sink = Arc::new(sink);
+        sink.push(record(RecordLevel::Error));
+        let forwarder_sink = Arc::clone(&sink);
+        let forwarder = std::thread::spawn(move || {
+            std::thread::sleep(DRAIN_POLL_PAUSE * 2);
+            forwarder_sink.mark_forwarder_running();
+            let taken = receiver.iter().take(1).count();
+            forwarder_sink.records_handled(taken);
+        });
+        assert_eq!(
+            sink.wait_for_drain(Duration::from_secs(5)),
+            DrainOutcome::Drained
+        );
+        forwarder.join().expect("the forwarder stand-in ends");
+    }
+
+    #[test]
+    fn a_drain_wait_before_the_forwarder_starts_ends_at_its_bound() {
+        let (sink, _receiver) = sink_with_capacity(4);
         sink.push(record(RecordLevel::Error));
         assert_eq!(
             sink.wait_for_drain(Duration::from_millis(20)),

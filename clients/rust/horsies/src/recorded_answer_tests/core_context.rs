@@ -143,6 +143,14 @@ impl CoreContext {
         }
     }
 
+    pub(crate) fn keep_refused_call(&self, cause: &BoundedText) {
+        match self {
+            CoreContext::Live(core) => core.keep_refused_call(cause),
+            // The panic of the client goes on, and the test reads it.
+            CoreContext::Recorded(_) => {}
+        }
+    }
+
     pub(crate) fn segment_steps_left(&self) -> Result<u32, DurableBodyError> {
         match self {
             CoreContext::Live(core) => core.segment_steps_left(),

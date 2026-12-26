@@ -151,7 +151,7 @@ export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
   | StartedWithSignal<R, S>
   | KeyConflict<R>
   | NotSignaledOrStarted<HeldSignalOrStartReason>
-  | MaybeSignaledOrStarted<R, S, OutcomeUnknowable>;
+  | MaybeSignaledOrStarted<R, S, OutcomeUnknowable, never>;
 export type TxTaskRerunReason =
   | RerunRefusedSourceCompleted
   | RerunRefusedSourceNotEnded

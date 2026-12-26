@@ -1,5 +1,3 @@
-pub mod diagnostic;
-
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::CodeEnum;

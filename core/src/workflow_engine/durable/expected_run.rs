@@ -21,6 +21,7 @@ use serde::Serialize;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::repeat::{BinaryReader, TextFormError, TextFormKind};
 use crate::operations::reads::ExpectedForm;
 use crate::refusal::RegisteredName;
 
@@ -39,6 +40,14 @@ pub struct ExpectedWorkflowRun {
     pub definition: RefDefinition,
     pub form: ExpectedForm,
 }
+
+/// The bytes of a [`RefDefinition`] and of an [`ExpectedForm`] in a stored
+/// call.
+const DEFINITION_NOT_KNOWN: u8 = 0;
+const DEFINITION_NAMED: u8 = 1;
+const FORM_ANY: u8 = 0;
+const FORM_GRAPH: u8 = 1;
+const FORM_DURABLE_FUNCTION: u8 = 2;
 
 /// Whether a run is a run of the definition that the ref names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +96,65 @@ impl ExpectedWorkflowRun {
             definition: RefDefinition::Named(name),
             form: ExpectedForm::Any,
         }
+    }
+
+    /// A run of the workflow `name`, of the form that the ref names. `None`:
+    /// the ref was made from an id alone. Pure.
+    pub(crate) fn of_ref(name: Option<&RegisteredName>, form: ExpectedForm) -> Self {
+        Self {
+            definition: match name {
+                Some(name) => RefDefinition::Named(name.as_str().to_owned()),
+                None => RefDefinition::NotKnown,
+            },
+            form,
+        }
+    }
+
+    /// Writes the bytes of a stored call that [`Self::read`] reads.
+    /// `write_text` writes a text with its length.
+    ///
+    /// Errors: those of `write_text`.
+    pub(crate) fn write<E>(
+        &self,
+        buf: &mut Vec<u8>,
+        write_text: impl FnOnce(&mut Vec<u8>, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match &self.definition {
+            RefDefinition::Named(name) => {
+                buf.push(DEFINITION_NAMED);
+                write_text(buf, name.as_bytes())?;
+            }
+            RefDefinition::NotKnown => buf.push(DEFINITION_NOT_KNOWN),
+        }
+        buf.push(match self.form {
+            ExpectedForm::Any => FORM_ANY,
+            ExpectedForm::Graph => FORM_GRAPH,
+            ExpectedForm::DurableFunction => FORM_DURABLE_FUNCTION,
+        });
+        Ok(())
+    }
+
+    /// Reads the bytes that [`Self::write`] wrote.
+    ///
+    /// Errors: [`TextFormError::Malformed`] for a flag that no writer gives, a
+    /// truncated text, or a name that is no UTF-8.
+    pub(crate) fn read(reader: &mut BinaryReader<'_>) -> Result<Self, TextFormError> {
+        let malformed = |reason| TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason,
+        };
+        let definition = match reader.read_u8()? {
+            DEFINITION_NOT_KNOWN => RefDefinition::NotKnown,
+            DEFINITION_NAMED => RefDefinition::Named(reader.read_string()?),
+            _ => return Err(malformed("invalid expected workflow name flag")),
+        };
+        let form = match reader.read_u8()? {
+            FORM_ANY => ExpectedForm::Any,
+            FORM_GRAPH => ExpectedForm::Graph,
+            FORM_DURABLE_FUNCTION => ExpectedForm::DurableFunction,
+            _ => return Err(malformed("invalid expected workflow form")),
+        };
+        Ok(Self { definition, form })
     }
 
     /// Compares the name and the form of the ref with those of the run.

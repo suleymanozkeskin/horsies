@@ -35,6 +35,7 @@ def _unknowable_reply(kind: str, run: str) -> CoreStandIn:
         ('app.repeat.start', horsies.MaybeStarted, FLOW_RUN),
         ('app.repeat.start_batch', horsies.MaybeBatchStarted, FLOW_RUN),
         ('app.repeat.signal', horsies.MaybeSignaled, FLOW_RUN),
+        ('app.repeat.signal_or_start', horsies.MaybeSignaledOrStarted, FLOW_RUN),
         ('app.repeat.rerun_task', horsies.MaybeRerun, TASK_RUN),
         ('app.repeat.rerun_workflow', horsies.MaybeRerun, FLOW_RUN),
     ],

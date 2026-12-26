@@ -46,12 +46,10 @@ from horsies.core.durable import (
     decode_recorded_value,
     decode_reply_answer,
     decode_step_outcome_fields,
-    encode_reply_value,
     encode_wait_all_early,
     encode_wait_all_member,
     checked_named_members,
     encode_wait_first_member,
-    encoded_or_defect,
     forget_refused_start,
     forget_refused_starts,
     list_refused_start,
@@ -642,12 +640,12 @@ return await self._eng._call_async(
 )
 '''
 BODIES[(_CTX, 'publish')] = '''\
-raw = encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
+raw = self._eng.published_value(published, value)
 meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
 await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
 '''
 BODIES[(_CTX, 'reply')] = '''\
-raw = encode_reply_value(received, value)
+raw = self._eng.reply_value(received, value)
 meta, values = wc.encode_ctx_reply(
     wc.CtxReplyReq(
         received=wc.CtxReplyReqReceived(
