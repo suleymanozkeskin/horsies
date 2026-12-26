@@ -116,7 +116,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
 - **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction` as `tx.now().rerun` and `tx.after_commit().rerun_keyed`, and in an app outbox via `transaction_in` as calls of `tx.after_commit()`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes. A signal does not check the form.
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun, a signal or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes.
 
 Inside a durable body, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing.
 

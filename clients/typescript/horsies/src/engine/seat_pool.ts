@@ -181,6 +181,8 @@ interface SeatSlot {
   readonly worker: SeatWorkerHandle;
   readonly stopCell: SeatStopCell;
   state: "booting" | "ready" | "dead";
+  /** Called once, when the start of the thread is over: it is ready, or it is lost. */
+  readonly started: () => void;
   current: ActiveJob | undefined;
 }
 
@@ -233,6 +235,31 @@ class SeatPool {
     return this.#startOnNewSlot(inv);
   }
 
+  /** Starts seat workers until the pool has `count`, and waits until the start of each one is over. A run that starts its
+   * own seat worker loses that time from its timeout. Never rejects: a worker that does not start is lost, and the first run
+   * that needs it starts it again and ends the child with the cause. */
+  async prepare(count: number): Promise<void> {
+    const missing = this.#closed ? 0 : count - this.#slots.size;
+    const check = missing > 0 ? checkSeatSetup(this.#targetOf) : undefined;
+
+    if (check?.kind !== "READY") {
+      return;
+    }
+
+    const starts = Array.from({ length: missing }, () =>
+      new Promise<void>((resolve) => {
+        try {
+          this.#spawnSlot(check.setup, resolve);
+        } catch {
+          // The first run starts the worker again, and its failure names the cause.
+          resolve();
+        }
+      }),
+    );
+
+    await Promise.all(starts);
+  }
+
   #startOnReadySlot(slot: SeatSlot, inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
     return new Promise<NativeTaskAnswer>((resolve) => {
       const job = this.#makeJob(inv, resolve);
@@ -252,7 +279,7 @@ class SeatPool {
     let slot: SeatSlot;
 
     try {
-      slot = this.#spawnSlot(check.setup);
+      slot = this.#spawnSlot(check.setup, () => undefined);
     } catch (cause) {
       return this.#refuseStart(seatFailureText(cause));
     }
@@ -281,7 +308,7 @@ class SeatPool {
     return { id, inv, resolve, timer: undefined, isStopTold: false, finished: false };
   }
 
-  #spawnSlot(setup: SeatSetup): SeatSlot {
+  #spawnSlot(setup: SeatSetup, started: () => void): SeatSlot {
     const stopCell = newSeatStopCell();
 
     const marker: SeatMarker = {
@@ -302,7 +329,7 @@ class SeatPool {
     };
 
     const worker = this.#startWorker(SEAT_WORKER_ENTRY, init);
-    const slot: SeatSlot = { worker, stopCell, state: "booting", current: undefined };
+    const slot: SeatSlot = { worker, stopCell, state: "booting", started, current: undefined };
 
     this.#slots.add(slot);
 
@@ -483,6 +510,7 @@ class SeatPool {
     }
 
     slot.state = "ready";
+    slot.started();
 
     const job = slot.current;
 
@@ -601,6 +629,7 @@ class SeatPool {
   /** Marks `slot` dead and ends its thread. A job of the slot is left to the caller. */
   #retire(slot: SeatSlot): void {
     slot.state = "dead";
+    slot.started();
     slot.current = undefined;
     this.#slots.delete(slot);
 
@@ -641,6 +670,8 @@ function startThreadWorker(entry: string, init: SeatWorkerInit): SeatWorkerHandl
 export interface SeatRunner {
   /** Runs one task body in a seat worker. Never rejects: its answer names the cause when the body did not run. */
   readonly run: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>;
+  /** Starts the seat workers of the child, `count` in all, and waits until each one is ready or lost. Never rejects. */
+  readonly prepare: (count: number) => Promise<void>;
   /** Ends every seat worker and run; the later runs end unhandled. Call it when the child host ends. */
   readonly close: () => void;
 }
@@ -668,6 +699,7 @@ export function createSeatRunner(targetOf: () => SeatTarget, parts: SeatRunnerPa
 
   return {
     run: (inv: NativeTaskInvocation): Promise<NativeTaskAnswer> => pool.run(inv),
+    prepare: (count: number): Promise<void> => pool.prepare(count),
     close: (): void => {
       pool.close();
     },

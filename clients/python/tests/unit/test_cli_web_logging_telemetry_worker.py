@@ -194,7 +194,10 @@ def test_cli_check_live_exit_codes(
         return live_outcome
 
     monkeypatch.setattr(type(app.ops), 'check_live', _check_live)
-    monkeypatch.setattr(cli_mod, '_oldest_transaction_line', lambda _app: '[TRANSACTION] the line of the core')
+    def fake_oldest_transaction_line(_app: horsies.Horsies) -> str:
+        return '[TRANSACTION] the line of the core'
+
+    monkeypatch.setattr(cli_mod, '_oldest_transaction_line', fake_oldest_transaction_line)
     _install_fake_mod(monkeypatch, '_horsies_cli_live_mod', APP=app)
     assert cli_mod.main(['check', '--live', '_horsies_cli_live_mod:APP']) == expected_rc
 
@@ -667,7 +670,66 @@ def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
 def test_caller_tx_extract_sqlstate(exc_factory: Callable[[], BaseException], exp_state: str | None, exp_lost: bool) -> None:
     """`_extract_sqlstate` reads `sqlstate`, `pgcode`, `.orig`, and connection-loss class hints."""
     # SAFETY: the test pins the private `_extract_sqlstate`; no public name reaches it
-    assert tx_mod._extract_sqlstate(exc_factory()) == (exp_state, exp_lost)  # pyright: ignore[reportPrivateUsage]
+    assert tx_mod._extract_sqlstate(exc_factory(), object()) == (exp_state, exp_lost)  # pyright: ignore[reportPrivateUsage]
+
+
+@dataclasses.dataclass
+class _AsyncpgConnection:
+    """The closed mark of an asyncpg connection."""
+
+    over: bool
+
+    def is_closed(self) -> bool:
+        return self.over
+
+
+@dataclasses.dataclass
+class _PsycopgConnection:
+    """The closed mark of a psycopg connection."""
+
+    closed: bool
+
+
+@pytest.mark.parametrize('name', ['InterfaceError', 'OperationalError'])
+@pytest.mark.parametrize(
+    ('connection', 'lost'),
+    [
+        pytest.param(_AsyncpgConnection(over=False), False, id='asyncpg_open'),
+        pytest.param(_AsyncpgConnection(over=True), True, id='asyncpg_closed'),
+        pytest.param(_PsycopgConnection(closed=False), False, id='psycopg_open'),
+        pytest.param(_PsycopgConnection(closed=True), True, id='psycopg_closed'),
+        pytest.param(object(), True, id='no_closed_mark'),
+    ],
+)
+# SAFETY: the parameter list holds connections of two drivers and an object with no closed mark: the helper reads any of them
+def test_a_driver_error_on_an_open_connection_is_no_lost_connection(name: str, connection: object, lost: bool) -> None:
+    error: BaseException = type(name, (Exception,), {})('another operation is in progress')
+    # SAFETY: the test pins the private `_extract_sqlstate`; no public name reaches it
+    assert tx_mod._extract_sqlstate(error, connection) == (None, lost)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize('invalidated', [False, True])
+def test_sqlalchemy_says_if_its_driver_lost_the_connection(invalidated: bool) -> None:
+    driver_error = type('InterfaceError', (Exception,), {})('another operation is in progress')
+    error: BaseException = type('InterfaceError', (Exception,), {'orig': driver_error, 'connection_invalidated': invalidated})()
+    # SAFETY: the test pins the private `_extract_sqlstate`; no public name reaches it
+    assert tx_mod._extract_sqlstate(error, object()) == (None, invalidated)  # pyright: ignore[reportPrivateUsage]
+
+
+class _TimeoutOfAnotherLibrary(BaseException):
+    """As gevent has it: an exception that ends the wait of its own code, and no failure of a statement."""
+
+
+def test_an_exception_of_another_library_that_ends_the_wait_is_no_failed_statement() -> None:
+    class _Connection:
+        # SAFETY: the stand-in of a driver connection takes the parameters of any statement and reads none of them
+        def execute(self, sql: str, params: object) -> object:
+            _ = (sql, params)
+            raise _TimeoutOfAnotherLibrary
+
+    run = tx_mod.make_blocking_driver_runner(_Connection())
+    with pytest.raises(_TimeoutOfAnotherLibrary):
+        run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'NO_ROWS'})
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,7 @@ from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, Ru
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, decode_step_outcome_fields
 # SAFETY: the test pins the private result helper `_ended_failure_of`; no public name exposes it
-from horsies.core.durable import _ended_failure_of
+from horsies.core.durable import _ended_failure_of  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 RELEASED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 
@@ -59,6 +59,8 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
     engine = object.__new__(DurableContextEngine)
     # SAFETY: the test pins the private `_wf_name` of the engine: `object.__new__` skips the constructor, so the test sets the name that the check reads
     engine._wf_name = 'orders.process'  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: as above, for the end that a refused call gives the wake-up
+    engine._ended_by = None  # pyright: ignore[reportPrivateUsage]
     # SAFETY: `new_segment` reads only `name` and `version` of its first argument before any core call; the namespace has both
     other = cast('Any', SimpleNamespace(name='orders.refund', version=1))
     with pytest.raises(HorsiesDefect) as raised:
@@ -70,7 +72,7 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
 def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that_the_run_has() -> None:
     from horsies import CallName
     # SAFETY: the test pins the private refusal decoder `_decode_read_refusal`; no public name exposes it
-    from horsies.core.durable import _decode_read_refusal
+    from horsies.core.durable import _decode_read_refusal  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
     refusal = wc.CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(found='wf.other')
     decoded = _decode_read_refusal(refusal, NameKind.WORKFLOW, CallName.STATE)

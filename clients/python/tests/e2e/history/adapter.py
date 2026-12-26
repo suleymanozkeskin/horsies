@@ -36,6 +36,8 @@ from tests.e2e.history.form import (
     HistoryRunEnd,
     RawRecord,
     RawValue,
+    is_raw_list,
+    is_raw_record,
     Record,
     RunForm,
     RunQuarantined,
@@ -93,13 +95,13 @@ def _bool(raw: RawRecord, key: str) -> bool:
 
 
 def _object(value: RawValue) -> RawRecord:
-    if not isinstance(value, dict):
+    if not is_raw_record(value):
         raise ValueError(f'expected object, got {type(value).__name__}')
     return value
 
 
 def _list(value: RawValue) -> list[RawValue]:
-    if not isinstance(value, list):
+    if not is_raw_list(value):
         raise ValueError(f'expected list, got {type(value).__name__}')
     return value
 

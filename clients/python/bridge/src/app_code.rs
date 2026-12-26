@@ -652,7 +652,14 @@ impl DatabaseStepBody for PyDatabaseStepBody {
             let host_fut: Pin<Box<dyn Future<Output = Result<Py<PyAny>, String>> + Send>> =
                 if is_blocking {
                     Box::pin(async move {
+                        // The thread is work of the wake-up until the body returned, as the thread of a
+                        // blocking durable body is.
+                        let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
+                            format!("the body of the database step did not start: {refused}")
+                        })?;
                         let joined = tokio::task::spawn_blocking(move || {
+                            // Ends with the body, also when its call panics.
+                            let _held = held;
                             Python::try_attach(|py| {
                                 let py_tx =
                                     Py::new(py, step_tx).map_err(|e| format_py_err(py, &e))?;

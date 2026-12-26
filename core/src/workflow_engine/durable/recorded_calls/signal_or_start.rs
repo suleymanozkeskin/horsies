@@ -151,7 +151,9 @@ fn signal_or_start_digest(request: &DurableSignalOrStartRequest) -> Result<Uuid,
             workflow_run_id: Uuid::nil(),
             retention_class_id: request.start.retention_class_id,
         },
-        expected_workflow_name: Some(request.start.workflow_name.clone()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            request.start.workflow_name.clone(),
+        ),
         signal_name: request.signal_name.clone(),
         payload: request.payload.clone(),
         match_key: request.match_key.clone(),
@@ -313,7 +315,7 @@ impl DurableContext {
             ) => {
                 release_call(tx, self, deadline).await?;
                 let dedup_digest = prepared.signal.dedup_digest();
-                return Ok(Some(recorded_answer(answer, &prepared.start, dedup_digest)));
+                return recorded_answer(answer, &prepared.start, dedup_digest).map(Some);
             }
             Ok(SignalOrStartTry::NothingWritten(Err(refusal))) => {
                 RecordedSignalOrStart::Refused(recorded_refusal(refusal))
@@ -335,11 +337,14 @@ async fn attempt_now(
 }
 
 /// The recorded answer; `sent` names the signal for a reply wait.
+///
+/// Errors: [`ContractBreach`] for the answer of an earlier copy. The record and
+/// the write of the call commit together, so a call with no record has no copy.
 fn recorded_answer(
     answer: SignalOrStartAnswer,
     start: &PreparedWorkflowStart,
     dedup_digest: Uuid,
-) -> RecordedSignalOrStart {
+) -> Result<RecordedSignalOrStart, DurableBodyError> {
     let sent = |workflow_run_id: Uuid, retention_class_id: i16| SentSignalRef {
         receiver: WorkflowRunLocation {
             workflow_run_id,
@@ -347,7 +352,7 @@ fn recorded_answer(
         },
         dedup_digest,
     };
-    match answer {
+    let recorded = match answer {
         SignalOrStartAnswer::StartedWithSignal {
             workflow_run_id,
             signal_seq,
@@ -372,7 +377,17 @@ fn recorded_answer(
             answer: signal,
             sent: sent(workflow_run_id, retention_class_id),
         },
-    }
+        SignalOrStartAnswer::StartedByEarlierCopy {
+            workflow_run_id, ..
+        } => {
+            return Err(ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
+                "an earlier copy of a recorded call started it, and the call has no record",
+            )
+            .into());
+        }
+    };
+    Ok(recorded)
 }
 
 fn recorded_refusal(refusal: SignalOrStartRefusal) -> RecordedSignalOrStartRefusal {

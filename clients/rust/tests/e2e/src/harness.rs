@@ -868,7 +868,7 @@ impl<R> RangeOutcome for KeyedStartOutcome<R> {
     }
 }
 
-impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
+impl<W, R, M> RangeOutcome for SignalOrStartOutcome<W, R, SignalOrStartReason, M> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             SignalOrStartOutcome::NotSignaledOrStarted(SignalOrStartReason::TransientError(

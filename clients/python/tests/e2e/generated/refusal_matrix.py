@@ -21,7 +21,7 @@ import tomllib
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, cast
 
 
 class Color(enum.Enum):
@@ -54,8 +54,7 @@ def _cycle() -> list[object]:
 
 def _extra_record() -> ExtraRecord:
     record = ExtraRecord(x=1, name='a')
-    # SAFETY: the Python object gains an attribute that its dataclass does not declare; the encoder must refuse it.
-    record.extra = 2
+    record.extra = 2  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: the object gains an attribute that its dataclass does not declare; the encoder must refuse it
     return record
 
 
@@ -251,19 +250,27 @@ REPOSITORY: Final = Path(__file__).resolve().parents[5]
 CATALOG: Final = REPOSITORY / 'spec/model/catalog.toml'
 
 
+# SAFETY: `value` is any value of a decoded TOML document; only a table is read further.
+def _table(value: object) -> dict[str, object] | None:
+    """The table `value`, or `None` when it is another value."""
+    # SAFETY: the check proved a dict, and a TOML table has text keys.
+    return cast('dict[str, object]', value) if isinstance(value, dict) else None
+
+
 def catalog_codes() -> frozenset[str]:
     """The code names in the model catalog under `spec/model/catalog.toml`."""
     # SAFETY: tomllib.loads decodes a TOML table into a dict; the function checks the catalog table and its member lists below.
     data: dict[str, Any] = tomllib.loads(CATALOG.read_text())
-    catalog = data.get('catalog')
-    if not isinstance(catalog, dict):
+    catalog = _table(data.get('catalog'))
+    if catalog is None:
         raise AssertionError('the model catalog has no catalog table')
     codes: set[str] = set()
     for value in catalog.values():
-        if isinstance(value, dict):
-            members = value.get('members')
-            if isinstance(members, list):
-                codes.update(member for member in members if isinstance(member, str))
+        entry = _table(value)
+        members: object = None if entry is None else entry.get('members')
+        if isinstance(members, list):
+            # SAFETY: the check above proved a list; the text of each member is checked below.
+            codes.update(member for member in cast('list[object]', members) if isinstance(member, str))
     return frozenset(codes)
 
 
