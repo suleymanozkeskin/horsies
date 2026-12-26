@@ -115,7 +115,7 @@ pub(super) async fn drive_ending_drain(
     };
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);

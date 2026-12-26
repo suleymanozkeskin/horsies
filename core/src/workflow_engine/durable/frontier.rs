@@ -3163,7 +3163,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -6097,7 +6099,7 @@ async fn run_and_write_end(
     let (wake_up_claimed_at, phase1, pending_end) = loop {
         let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
         let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
         tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
@@ -7019,7 +7021,7 @@ async fn settle_durable_terminal_return(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
@@ -7344,7 +7346,7 @@ async fn finish_end_durable_run(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
     let tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     commit_durable_run_end(tx, log, &end, notice_pump, deadline).await
@@ -7511,7 +7513,9 @@ async fn quarantine_durable_run(
 ) -> Result<QuarantineWrite, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
-    let tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let quarantine = LastWriteQuarantine {
         begun,
         detail,

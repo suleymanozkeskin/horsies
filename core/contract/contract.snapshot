@@ -1183,6 +1183,7 @@ function horsies_operator_commands_row_rules(subject_id uuid, issued_by_run_id u
 function horsies_owe_notice(p_channel text, p_payload text) -> void
 function horsies_owe_permit_notice(p_kind smallint, p_queue_id smallint) -> void
 function horsies_owe_run_change(p_run_id uuid) -> void
+function horsies_owed_permit_returns_of(p_owed text) -> TABLE(pool_id smallint, stripe smallint, returned integer)
 function horsies_partition_ranges_row_rules(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
 function horsies_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
 function horsies_queue_permit_pools_row_rules(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
@@ -1198,7 +1199,9 @@ function horsies_renew_attempt_leases(p_worker_id integer, p_task_run_ids uuid[]
 function horsies_reset_installation(p_current uuid) -> TABLE(outcome text, installation_id uuid)
 function horsies_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function horsies_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
+function horsies_return_owed_permits() -> boolean
 function horsies_return_permits(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
+function horsies_return_permits_now(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
 function horsies_return_permits_of_entries(p_route_ids integer[], p_queue_stripes smallint[], p_cluster_stripes smallint[]) -> void
 function horsies_return_wake_up_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function horsies_route_priorities_row_rules(priority smallint) -> boolean
