@@ -212,7 +212,7 @@ async function aCountedRefusalEndsTheRun(mode: Mode): Promise<void> {
 
     assert.ok(end.kind === "NOT_COMPLETED" && end.reason.kind === "BUILT_IN_FAILURE", JSON.stringify(end));
     assert.equal(end.reason.code, "TASK_RUN_BEGIN_REFUSED");
-    assert.ok(end.reason.detail?.includes("SQLSTATE 23514: the row of the run is refused"), end.reason.detail);
+    assert.ok(end.reason.detail?.includes("SQLSTATE 23514: the row of the run is refused"), JSON.stringify(end));
 
     const attempts = await app.attempts(refused);
 
