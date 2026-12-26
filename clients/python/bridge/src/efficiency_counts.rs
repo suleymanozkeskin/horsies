@@ -15,29 +15,48 @@ pub(crate) struct AllocStats {
     pub(crate) large_bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+struct CounterState {
+    active: bool,
+    large_threshold: usize,
+    stats: AllocStats,
+}
+
+impl CounterState {
+    const IDLE: Self = Self {
+        active: false,
+        large_threshold: usize::MAX,
+        stats: AllocStats {
+            allocs: 0,
+            bytes: 0,
+            large_allocs: 0,
+            large_bytes: 0,
+        },
+    };
+}
+
 thread_local! {
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-    static BYTES: Cell<usize> = const { Cell::new(0) };
-    static LARGE_THRESHOLD: Cell<usize> = const { Cell::new(usize::MAX) };
-    static LARGE_ALLOCS: Cell<usize> = const { Cell::new(0) };
-    static LARGE_BYTES: Cell<usize> = const { Cell::new(0) };
+    static COUNTER_STATE: Cell<CounterState> = const { Cell::new(CounterState::IDLE) };
+}
+
+fn record_size(size: usize) {
+    let _ = COUNTER_STATE.try_with(|cell| {
+        let mut st = cell.get();
+        if st.active {
+            st.stats.allocs += 1;
+            st.stats.bytes += size;
+            if size >= st.large_threshold {
+                st.stats.large_allocs += 1;
+                st.stats.large_bytes += size;
+            }
+            cell.set(st);
+        }
+    });
 }
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ACTIVE.try_with(|active| {
-            if active.get() {
-                ALLOCS.with(|c| c.set(c.get() + 1));
-                BYTES.with(|b| b.set(b.get() + layout.size()));
-                LARGE_THRESHOLD.with(|t| {
-                    if layout.size() >= t.get() {
-                        LARGE_ALLOCS.with(|c| c.set(c.get() + 1));
-                        LARGE_BYTES.with(|b| b.set(b.get() + layout.size()));
-                    }
-                });
-            }
-        });
+        record_size(layout.size());
         unsafe { System.alloc(layout) }
     }
 
@@ -46,18 +65,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ACTIVE.try_with(|active| {
-            if active.get() {
-                ALLOCS.with(|c| c.set(c.get() + 1));
-                BYTES.with(|b| b.set(b.get() + new_size));
-                LARGE_THRESHOLD.with(|t| {
-                    if new_size >= t.get() {
-                        LARGE_ALLOCS.with(|c| c.set(c.get() + 1));
-                        LARGE_BYTES.with(|b| b.set(b.get() + new_size));
-                    }
-                });
-            }
-        });
+        record_size(new_size);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -73,25 +81,29 @@ pub(crate) fn measure_allocs_with_threshold<T>(
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            ACTIVE.with(|a| a.set(false));
+            COUNTER_STATE.with(|cell| {
+                let mut st = cell.get();
+                st.active = false;
+                cell.set(st);
+            });
         }
     }
 
-    ALLOCS.with(|c| c.set(0));
-    BYTES.with(|b| b.set(0));
-    LARGE_THRESHOLD.with(|t| t.set(large_threshold));
-    LARGE_ALLOCS.with(|c| c.set(0));
-    LARGE_BYTES.with(|b| b.set(0));
-    ACTIVE.with(|a| a.set(true));
+    COUNTER_STATE.with(|cell| {
+        cell.set(CounterState {
+            active: true,
+            large_threshold,
+            stats: AllocStats::default(),
+        });
+    });
     let _guard = Reset;
     let out = f();
-    ACTIVE.with(|a| a.set(false));
-    let stats = AllocStats {
-        allocs: ALLOCS.with(Cell::get),
-        bytes: BYTES.with(Cell::get),
-        large_allocs: LARGE_ALLOCS.with(Cell::get),
-        large_bytes: LARGE_BYTES.with(Cell::get),
-    };
+    let stats = COUNTER_STATE.with(|cell| {
+        let mut st = cell.get();
+        st.active = false;
+        cell.set(st);
+        st.stats
+    });
     (out, stats)
 }
 

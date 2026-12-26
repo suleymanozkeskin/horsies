@@ -172,10 +172,23 @@ async def _limited_df(ctx: horsies.AsyncWorkflowContext, payload: _WidePayload) 
     return Ok(payload.f01)
 
 
+@horsies.task(
+    'eff_retrying_task',
+    execution=horsies.Execution.SHARED,
+    timeout=datetime.timedelta(seconds=10),
+    cancel_grace=datetime.timedelta(seconds=1),
+    retry=horsies.Retry.fixed(max_attempts=3, delay=datetime.timedelta(seconds=1), on=()),
+    retention=horsies.Retention.days(1),
+)
+async def _retrying_task(attempt: horsies.AsyncAttempt, payload: _SamplePayload) -> horsies.TaskResult[int]:
+    _ = attempt
+    return Ok(payload.a)
+
+
 @horsies.database_step_task(
     'eff_db_step',
     timeout=datetime.timedelta(seconds=5),
-    retry=horsies.Retry.none(),
+    retry=horsies.Retry.fixed(max_attempts=3, delay=datetime.timedelta(seconds=1), on=()),
 )
 async def _sample_db_step(
     tx: horsies.AsyncCallerTransaction[horsies.AsyncStepConnection], payload: _SamplePayload
@@ -360,7 +373,7 @@ def test_f_v07_graph_runtime_build_encodes_node_once_and_never_decodes(monkeypat
         last = g.task('n0', _simple_task, _SamplePayload(x, 's', [1]))
         for idx in range(1, 5):
             last = g.task(f'n{idx}', _simple_task, _SamplePayload(idx, 's', [idx]), waits_for=horsies.AllOf(last))
-        return horsies.GraphEnd(last, horsies.AllOf(last))
+        return g.end(output=last, completes_when=horsies.AllOf(last))
 
     spy_enc, encode_calls = _count_calls(_core.encode_user_value)
     spy_dec, decode_calls = _count_calls(codec.decode_in_pieces)
@@ -407,7 +420,7 @@ async def test_f_v09_ctx_record_compute_now_does_not_decode_back(monkeypatch: py
         def __init__(self) -> None:
             self.step = 0
 
-        async def call_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+        async def dispatch_wire_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
             _ = (meta, values)
             self.step += 1
             if self.step == 1:
@@ -661,7 +674,7 @@ def test_f_i07_runtime_graph_build_calls_no_caller_site_or_cwd(monkeypatch: pyte
         last = g.task('n0', _simple_task, _SamplePayload(x, 's', [1]))
         for idx in range(1, 10):
             last = g.task(f'n{idx}', _simple_task, _SamplePayload(idx, 's', [idx]), waits_for=horsies.AllOf(last))
-        return horsies.GraphEnd(last, horsies.AllOf(last))
+        return g.end(output=last, completes_when=horsies.AllOf(last))
 
     spy_site, site_calls = _count_calls(graph_mod.caller_site)
     spy_cwd, cwd_calls = _count_calls(pathlib.Path.cwd)
@@ -861,7 +874,7 @@ def test_f_c04_inline_step_does_not_call_stored_step_options_per_call(monkeypatc
     # SAFETY: `_FakeCoreCtx` provides the origin fields read by `DurableContextEngine.__init__`.
     engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _FakeCoreCtx()), 'eff_df')
     for _ in range(10):
-        engine.encode_run_inline_step(_simple_task, _SamplePayload(1, 'a', [1]), (), None)
+        engine.encode_run_inline_step(_retrying_task, _SamplePayload(1, 'a', [1]), (), None)
     assert calls[0] <= 1, (
         f'F-C04: 10 encode_run_inline_step calls invoked _core.stored_step_options {calls[0]} times (expected <= 1)'
     )
@@ -907,14 +920,14 @@ async def test_f_c06_durable_finish_allocates_no_lambda_closure(monkeypatch: pyt
         origin: ClassVar[BridgeDict] = _sample_origin_dict()
         root_origin: ClassVar[BridgeDict] = _sample_origin_dict()
 
-        async def call_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+        async def dispatch_wire_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
             _ = (meta, values)
             return True, json.dumps({'answer': True}).encode('utf-8'), b''
 
-    # SAFETY: `_FakeCoreCtx` provides origin fields and `call_async` used by `_call_async`.
+    # SAFETY: `_FakeCoreCtx` provides origin fields and `dispatch_wire_async` used by `_call_async`.
     engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _FakeCoreCtx()), 'eff_df')
-    spy_reading, reading_calls = _count_calls(engine.reading)
-    monkeypatch.setattr(engine, 'reading', spy_reading)
+    spy_reading, reading_calls = _count_calls(durable.DurableContextEngine.reading)
+    monkeypatch.setattr(durable.DurableContextEngine, 'reading', spy_reading)
     meta, values = wire_context.encode_ctx_patch_applies(wire_context.CtxPatchAppliesReq(patch_id='p'))
     for _ in range(3):
         await engine._call_async(meta, values, wire_context.decode_ctx_patch_applies_answer, call=horsies.CallName.START)
@@ -1016,8 +1029,15 @@ async def test_f_c09_asgi_web_ui_scans_headers_once(monkeypatch: pytest.MonkeyPa
         headers: ClassVar[list[tuple[str, str]]] = [('content-type', 'text/plain')]
         body: ClassVar[bytes] = b'ok'
 
+    class _FakeAccess:
+        need: ClassVar[str] = 'VIEW'
+
     class _FakeHandler:
         max_request_body_bytes: ClassVar[int] = 1_048_576
+
+        def route_access(self, method: str, path: str) -> _FakeAccess:
+            _ = (method, path)
+            return _FakeAccess()
 
         # SAFETY: stub for `_core.WebHandler.handle_async`, ignores request object.
         async def handle_async(self, req: object) -> _FakeResp:
@@ -1070,8 +1090,15 @@ async def test_f_c09_asgi_web_ui_reuses_access_grant_across_requests(monkeypatch
         headers: ClassVar[list[tuple[str, str]]] = [('content-type', 'text/plain')]
         body: ClassVar[bytes] = b'ok'
 
+    class _FakeAccess:
+        need: ClassVar[str] = 'VIEW'
+
     class _FakeHandler:
         max_request_body_bytes: ClassVar[int] = 1_048_576
+
+        def route_access(self, method: str, path: str) -> _FakeAccess:
+            _ = (method, path)
+            return _FakeAccess()
 
         # SAFETY: stub for `_core.WebHandler.handle_async`.
         async def handle_async(self, req: object) -> _FakeResp:
