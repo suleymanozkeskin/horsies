@@ -21,11 +21,11 @@ const SEED: u32 = 20_261_223;
 const VALUES_OF_A_TYPE: usize = 40;
 
 /// Random numbers from a fixed seed (the generator "mulberry32").
-struct Dice(u32);
+pub(crate) struct Dice(pub(crate) u32);
 
 impl Dice {
     /// A number from 0 to below `sides`.
-    fn below(&mut self, sides: usize) -> usize {
+    pub(crate) fn below(&mut self, sides: usize) -> usize {
         self.0 = self.0.wrapping_add(0x6d2b_79f5);
         let mut mixed = (self.0 ^ (self.0 >> 15)).wrapping_mul(1 | self.0);
         mixed ^= mixed.wrapping_add((mixed ^ (mixed >> 7)).wrapping_mul(61 | mixed));
@@ -33,7 +33,7 @@ impl Dice {
         drawn % sides
     }
 
-    fn one_of<T: Clone>(&mut self, values: &[T]) -> T {
+    pub(crate) fn one_of<T: Clone>(&mut self, values: &[T]) -> T {
         values[self.below(values.len())].clone()
     }
 }

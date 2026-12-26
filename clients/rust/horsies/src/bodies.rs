@@ -146,7 +146,7 @@ fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
 }
 
 /// The result of a body that returned `output`.
-fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
+pub(crate) fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
     let bytes = match json_bytes_of(output) {
         Ok(bytes) => bytes,
         Err(cause) => {
