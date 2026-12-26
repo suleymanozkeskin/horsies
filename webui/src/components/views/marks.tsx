@@ -114,7 +114,7 @@ export const ATTEMPT_MARKS: Record<AttemptMarkName, KeyItem> = {
   'deadline passed': {
     label: 'deadline passed',
     color: 'var(--warning-dark)',
-    hint: 'The deadline of the run passed before an attempt began.',
+    hint: 'The attempt did not begin by its latest start.',
   },
 };
 

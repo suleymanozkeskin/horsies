@@ -5,6 +5,7 @@ import { cleanup, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskDetailPanel } from '@/components/views/task-detail';
+import { formatTime } from '@/lib/format-duration';
 import { renderWithQueries, stubServer } from '@/test/render';
 import { actingMeta, completedTask, failedTask } from '@/test/server-views';
 import type { StartedBy, TaskDetail } from '@/types/api';
@@ -30,6 +31,17 @@ describe('the detail of a task run', () => {
   it('shows the values that the run published', async () => {
     const detail = await renderTask(completedTask);
     expect(detail.textContent).toContain('9007199254740993');
+  });
+
+  it('names the latest start of a run that has one, and no deadline', async () => {
+    const start_by = '2026-12-23T05:26:40Z';
+    const bounded = await renderTask({ ...completedTask, run: { ...completedTask.run, start_by } });
+    expect(bounded.textContent).toContain(`start by${formatTime(start_by)}`);
+    expect(bounded.textContent).not.toContain('deadline');
+    cleanup();
+
+    const free = await renderTask({ ...completedTask, run: { ...completedTask.run, start_by: null } });
+    expect(free.textContent).not.toContain('start by');
   });
 
   it('names who sent the run, with a link to a run that did', async () => {
