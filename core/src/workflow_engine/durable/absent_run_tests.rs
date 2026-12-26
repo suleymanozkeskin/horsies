@@ -29,19 +29,7 @@ use super::step_attempt_tests::{
 };
 use super::tests::DurableFixture;
 use super::*;
-
-/// The leaf of `horsies_workflow_runs` that holds the row of `run`.
-async fn leaf_of(client: &Client, run: Uuid) -> String {
-    client
-        .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
-             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
-            &[&run],
-        )
-        .await
-        .expect("the leaf of the run")
-        .get(0)
-}
+use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
 
 /// A wake-up reads its run, and then the leaf of the run is dropped. An
 /// inline step call after that starts nothing and answers that the run is

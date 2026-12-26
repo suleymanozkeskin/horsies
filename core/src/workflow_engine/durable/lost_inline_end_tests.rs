@@ -31,7 +31,7 @@ use crate::workflow_engine::wake_up::{
 
 /// Why the wake-up of the attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
+pub(super) enum Cause {
     FailedDatabaseCall,
     TimeLimitInDatabaseCall,
 }
@@ -156,7 +156,7 @@ async fn store_a_retry_of(fx: &DurableFixture, code: BuiltInCode) -> StepRetry {
 
 /// Runs the due wake-up into the body of its inline step and ends the wake-up
 /// there by `cause`: the attempt has no end, and the run is due again.
-async fn leave_the_attempt(fx: &DurableFixture, retry: StepRetry, cause: Cause) {
+pub(super) async fn leave_the_attempt(fx: &DurableFixture, retry: StepRetry, cause: Cause) {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let (reached, in_the_body) = oneshot::channel();

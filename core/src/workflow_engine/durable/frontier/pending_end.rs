@@ -26,11 +26,13 @@ use std::sync::Arc;
 
 use super::phase1::{write_counters_in, UnwrittenEnd};
 use super::{load_durable_run_row_in, LeafNames, DELETE_INBOX_ITEMS, LOCK_WORKFLOW_RUN_EXCL};
+use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{checkout_batch, execute_in, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::step_ends::write_step_ends_in;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The end of the awaited step that the body saw, with what its write needs.
@@ -44,9 +46,13 @@ pub(in crate::workflow_engine::durable) struct PendingStepEnd {
 
 impl PendingStepEnd {
     /// Writes the end in `tx`, as the first writes of it. Locks the row of the run and
-    /// its lock first. Writes nothing when the wake-up lost the run or the run is gone
+    /// its lock first. Writes nothing when the wake-up lost the run or the run has no row
     /// (the caller's own check of its claim gives that answer), and nothing when an
     /// earlier commit of the end went through.
+    ///
+    /// [`LeafAnswer::LeafGone`]: a leaf that the write names is gone (of the run, of its
+    /// steps, or of their events), so there is no run to write to. The owner of `tx`
+    /// sends nothing more on it and rolls it back.
     ///
     /// Errors: a statement failed.
     ///
@@ -58,13 +64,14 @@ impl PendingStepEnd {
         &self,
         tx: &mut Transaction<'_>,
         deadline: WorkDeadline,
-    ) -> Result<(), BrokerError> {
+    ) -> Result<LeafAnswer<()>, BrokerError> {
         let (run_id, class) = (self.begun.workflow_run_id, self.begun.retention_class_id);
         let (log, leaf) = (self.log, &self.leaves.run_leaf);
-        let Some(run) =
-            load_durable_run_row_in(tx, log, leaf, run_id, class, true, deadline).await?
-        else {
-            return Ok(());
+        let load = load_durable_run_row_in(tx, log, leaf, run_id, class, true, deadline);
+        let run = match load.await? {
+            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(None) => return Ok(LeafAnswer::Answered(())),
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
         };
         let lock = LOCK_WORKFLOW_RUN_EXCL
             .bind()
@@ -73,7 +80,7 @@ impl PendingStepEnd {
             .finish();
         let _locked = query_in(tx, log, &lock, deadline).await?;
         if !run.is_claimed_by(&self.begun) {
-            return Ok(());
+            return Ok(LeafAnswer::Answered(()));
         }
         let items = vec![self.unwritten.inbox_seq];
         let delete = DELETE_INBOX_ITEMS
@@ -82,7 +89,7 @@ impl PendingStepEnd {
             .value(&items)
             .finish();
         if execute_in(tx, log, &delete, deadline).await? == 0 {
-            return Ok(());
+            return Ok(LeafAnswer::Answered(()));
         }
         let UnwrittenEnd {
             end,
@@ -96,28 +103,32 @@ impl PendingStepEnd {
             "workflow run {run_id}: the rank of the pending end of step {}",
             end.step_seq
         );
-        write_step_ends_in(
-            tx,
-            log,
+        let (steps_leaf, scope) = (
             &self.leaves.steps_leaf,
             self.leaves.step_event_scope(&self.begun),
-            &[end],
-            ended_at,
-            deadline,
-        )
-        .await?;
+        );
+        match write_step_ends_in(tx, log, steps_leaf, scope, &[end], ended_at, deadline).await {
+            Ok(()) => {}
+            Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+                return Ok(LeafAnswer::LeafGone)
+            }
+            Err(error) => return Err(error),
+        }
         let counters = [open_steps, failed_steps, end.ended_rank + 1];
-        write_counters_in(tx, log, &self.leaves, &self.begun, counters, deadline).await
+        write_counters_in(tx, log, &self.leaves, &self.begun, counters, deadline).await?;
+        Ok(LeafAnswer::Answered(()))
     }
 
-    /// Writes the end in a transaction of its own.
+    /// Writes the end in a transaction of its own. [`LeafAnswer::LeafGone`]: the leaf of
+    /// the run or of its steps is gone. The transaction is rolled back, and nothing is
+    /// written: the caller answers that the run is absent, and writes nothing after it.
     ///
     /// Errors: a statement failed. Nothing is written, or the result of the commit is
     /// unknown; the write can run again in both cases.
     pub(in crate::workflow_engine::durable) async fn write(
         self: Arc<Self>,
         pool: &CorePool,
-    ) -> Result<(), BrokerError> {
+    ) -> Result<LeafAnswer<()>, BrokerError> {
         let deadline = pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
         let mut tx = conn
@@ -125,7 +136,14 @@ impl PendingStepEnd {
             .await
             .map_err(BrokerError::from)?;
         match self.write_in(&mut tx, deadline).await {
-            Ok(()) => tx.commit(deadline).await.map_err(BrokerError::from),
+            Ok(LeafAnswer::Answered(())) => {
+                tx.commit(deadline).await.map_err(BrokerError::from)?;
+                Ok(LeafAnswer::Answered(()))
+            }
+            Ok(LeafAnswer::LeafGone) => {
+                let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                Ok(LeafAnswer::LeafGone)
+            }
             Err(error) => {
                 let _rolled_back = roll_back(tx, deadline).await;
                 Err(error)

@@ -218,8 +218,9 @@ async fn drain_in(
     } = *wake_up;
     let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
     let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let Some(run) = load.await? else {
-        return Ok(DrainLock::RunAbsent);
+    let run = match load.await? {
+        LeafAnswer::Answered(Some(run)) => run,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(DrainLock::RunAbsent),
     };
     if !run.is_claimed_by(begun) {
         return Ok(DrainLock::LostClaim);

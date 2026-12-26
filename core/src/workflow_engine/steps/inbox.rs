@@ -37,6 +37,7 @@ use crate::workflow_engine::child_cascade::keep_carried_items_in;
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
@@ -53,7 +54,8 @@ pub(super) enum InboxRest {
 
 /// Takes the items of `inbox`, in their order, while the phase has room, and
 /// deletes them. An item that the cascades to the child runs carry stays until
-/// their delivery deletes it.
+/// their delivery deletes it. [`LeafAnswer::LeafGone`]: the leaf of the signals is
+/// gone, and no item is taken.
 ///
 /// Errors: a statement failed, or an item breaks its CHECK or names a step or a
 /// child that has no row.
@@ -62,7 +64,7 @@ pub(super) async fn take_inbox_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     inbox: &[InboxRow],
-) -> Result<InboxRest, BrokerError> {
+) -> Result<LeafAnswer<InboxRest>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let run_id = ctx.start.begun.workflow_run_id;
     let mut room = PhaseRoom::of(deadline);
@@ -71,8 +73,10 @@ pub(super) async fn take_inbox_in(
         if !room.take(piece_of(ctx, state, item)) {
             break;
         }
-        Box::pin(take_item_in(tx, ctx, state, item)).await?;
-        taken.push(item.seq);
+        match Box::pin(take_item_in(tx, ctx, state, item)).await? {
+            LeafAnswer::Answered(()) => taken.push(item.seq),
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        }
     }
     let rest = match taken.len() == inbox.len() {
         true => InboxRest::Nothing,
@@ -88,7 +92,7 @@ pub(super) async fn take_inbox_in(
         let _deleted: u64 = execute_in(tx, log, &delete, deadline).await?;
     }
     keep_carried_items_in(tx, log, run_id, &state.cascades, deadline).await?;
-    Ok(rest)
+    Ok(LeafAnswer::Answered(rest))
 }
 
 /// What `item` costs the slice. The set statements of the slice write the end of
@@ -121,17 +125,20 @@ fn ended_before(steps: &RunSteps, item: &InboxRow) -> bool {
         .is_some_and(|step| step.state >= STEP_SUCCEEDED)
 }
 
-/// Takes one inbox item.
+/// Takes one inbox item. [`LeafAnswer::LeafGone`]: the item is a signal, and the leaf
+/// of the signals is gone.
 async fn take_item_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     item: &InboxRow,
-) -> Result<(), BrokerError> {
-    match item.kind {
+) -> Result<LeafAnswer<()>, BrokerError> {
+    let taken = match item.kind {
         1 => Box::pin(take_step_end_in(tx, ctx, state, item)).await,
         2 => match item.signal_seq {
-            Some(signal_seq) => Box::pin(take_signal_in(tx, ctx, state, signal_seq)).await,
+            Some(signal_seq) => {
+                return Box::pin(take_signal_in(tx, ctx, state, signal_seq)).await;
+            }
             None => Ok(()),
         },
         3 => Box::pin(take_child_end_in(tx, ctx, state, item)).await,
@@ -144,7 +151,8 @@ async fn take_item_in(
             item,
             "has no kind 1 to 6",
         )),
-    }
+    };
+    taken.map(LeafAnswer::Answered)
 }
 
 /// The step that `item` names, which has a row. Pure.
@@ -248,15 +256,16 @@ async fn drop_duplicate_in(
 }
 
 /// Gives a signal that arrived to the first open wait that takes it. A signal
-/// that no open wait takes stays buffered.
+/// that no open wait takes stays buffered. [`LeafAnswer::LeafGone`]: the leaf of the
+/// signals is gone.
 async fn take_signal_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     signal_seq: i64,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let begun = ctx.start.begun;
-    let ended = Box::pin(try_match_graph_signal_in(
+    let matched = Box::pin(try_match_graph_signal_in(
         tx,
         ctx.start.log,
         ctx.leaves.signals,
@@ -275,12 +284,15 @@ async fn take_signal_in(
         ctx.start.deadline,
     ))
     .await?;
+    let LeafAnswer::Answered(ended) = matched else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     if let Some(step_seq) = ended {
         state
             .steps
             .end(step_seq, StepEnd::Succeeded, ctx.start.db_now);
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// Takes the end of the child run of a step: the output or the failure of the
@@ -319,7 +331,9 @@ async fn take_child_end_in(
 /// Errors: the child has no row. The end of a child writes the item in the
 /// transaction that ends the child, and the row is in the range of the tree,
 /// which cannot close while the parent runs: a missing child is a defect, never
-/// an end made up from the item.
+/// an end made up from the item. The row lock of the parent holds this leaf, so no
+/// drop can come before this read; a leaf that is gone all the same is the same
+/// defect. The caller rolls back after an error.
 async fn read_ended_child_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -337,15 +351,18 @@ async fn read_ended_child_in(
         ctx.start.deadline,
     );
     match Box::pin(read).await? {
-        RunRowProbe::Found(child) => Ok(child),
-        RunRowProbe::Absent => Err(ContractBreach::row_missing(
-            format!(
-                "the child run {child_id} of step {step_seq} of graph run {}, which has ended,",
-                begun.workflow_run_id
-            ),
-            ctx.leaves.runs,
-        )
-        .into()),
+        LeafAnswer::Answered(RunRowProbe::Found(child)) => Ok(child),
+        LeafAnswer::Answered(RunRowProbe::Absent) | LeafAnswer::LeafGone => {
+            Err(ContractBreach::row_missing(
+                format!(
+                    "the child run {child_id} of step {step_seq} of graph run {}, which has \
+                     ended,",
+                    begun.workflow_run_id
+                ),
+                ctx.leaves.runs,
+            )
+            .into())
+        }
     }
 }
 

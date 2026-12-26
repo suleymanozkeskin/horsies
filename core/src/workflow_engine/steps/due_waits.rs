@@ -30,6 +30,7 @@ use crate::catalog::BuiltInCode;
 use crate::db::{ParameterType, Transaction};
 use crate::workflow_engine::args_merge::{encode_plain_null_bytes, encode_step_error_envelope};
 use crate::workflow_engine::graph_runtime::{GraphSignalWaitNodeSpec, GraphSleepNodeSpec};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 /// The statement that records one outcome for a group of ended waits.
 const INSERT_ENDED_WAIT_OUTCOMES: &str = "graph_steps_insert_ended_wait_outcomes";
@@ -69,7 +70,8 @@ pub(super) async fn start_sleep_in(
 
 /// Starts the signal wait node `step_seq`: it takes the oldest buffered signal of
 /// its name and key, and ends at once with it. With no such signal it ends at
-/// once when its due time has passed, and else it waits.
+/// once when its due time has passed, and else it waits. [`LeafAnswer::LeafGone`]: the
+/// leaf of the signals is gone, and the node does not start.
 ///
 /// Errors: a statement failed.
 pub(super) async fn start_signal_wait_in(
@@ -78,10 +80,10 @@ pub(super) async fn start_signal_wait_in(
     state: &mut SliceState,
     step_seq: i32,
     spec: &GraphSignalWaitNodeSpec,
-) -> Result<NodeStart, BrokerError> {
+) -> Result<LeafAnswer<NodeStart>, BrokerError> {
     let (begun, db_now) = (ctx.start.begun, ctx.start.db_now);
     let due_at = spec.until.resolve_due_at(db_now);
-    let took_a_signal = Box::pin(try_consume_buffered_signal_in(
+    let looked = Box::pin(try_consume_buffered_signal_in(
         tx,
         ctx.start.log,
         ctx.leaves.signals,
@@ -99,6 +101,9 @@ pub(super) async fn start_signal_wait_in(
         ctx.start.deadline,
     ))
     .await?;
+    let LeafAnswer::Answered(took_a_signal) = looked else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     let end = if took_a_signal {
         StepEnd::Succeeded
     } else if due_at <= db_now {
@@ -106,12 +111,12 @@ pub(super) async fn start_signal_wait_in(
         StepEnd::Failed
     } else {
         open_wait_in(tx, ctx, state, (step_seq, SIGNAL_WAIT_STEP), due_at).await?;
-        return Ok(NodeStart::Waits);
+        return Ok(LeafAnswer::Answered(NodeStart::Waits));
     };
     state
         .steps
         .end_at_its_start(step_seq, end, (db_now, due_at));
-    Ok(NodeStart::EndedAtOnce)
+    Ok(LeafAnswer::Answered(NodeStart::EndedAtOnce))
 }
 
 /// Starts the step `step_seq` of the stored kind `kind` as a wait until `due_at`.
