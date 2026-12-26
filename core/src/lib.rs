@@ -2,6 +2,10 @@
 // Keep async futures on production paths under the clippy.toml threshold
 // (`future-size-threshold = 16384`) so nested futures cannot regrow stack overflows.
 #![cfg_attr(not(test), deny(clippy::large_futures))]
+// A function that awaits many futures of a few kilobytes passes that check and
+// still has a frame of hundreds of kilobytes in a debug build
+// (`stack-size-threshold`). `own_frame::in_own_frame` keeps such a frame small.
+#![cfg_attr(not(test), deny(clippy::large_stack_frames))]
 // Production library code denies wildcard arms on enums; unit tests allow
 // `other => panic!(...)`. Integration tests under `core/tests/` are separate
 // crates that this attribute does not reach.
@@ -40,6 +44,7 @@ pub mod manifest;
 pub mod manifest_schema;
 pub mod operations;
 pub mod ops_cli;
+pub(crate) mod own_frame;
 pub mod process_exit;
 pub mod process_runtime;
 pub mod refusal;
