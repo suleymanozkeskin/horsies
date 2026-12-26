@@ -151,7 +151,7 @@ def _parent_with_static_inputs(g: horsies.GraphBuilder, data: Num) -> horsies.Gr
 
 @shared_graph('ss4_deadline_on_a_node', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
 def _deadline_on_a_node(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
-    only = g.task('only', _const, data, deadline=horsies.Deadline.first_attempt(FAR_DEADLINE))
+    only = g.task('only', _const, data, start_by=horsies.FirstAttempt(FAR_DEADLINE))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
@@ -329,7 +329,7 @@ async def test_a_node_with_a_deadline_at_a_future_time_stores_that_time_on_its_t
         state = await runtime.app.state(horsies.TaskRunRef.of_id(task_run_id_of_step(step.facts)))
         end = await end_of(runtime, run)
     assert isinstance(state, horsies.Found), state
-    assert state.value.deadline == FAR_DEADLINE
+    assert state.value.start_by == FAR_DEADLINE
     assert end == horsies.Completed(1)
 
 

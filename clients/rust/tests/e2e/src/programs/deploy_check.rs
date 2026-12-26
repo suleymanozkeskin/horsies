@@ -12,9 +12,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, RunStop,
-    SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError,
+    RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,9 @@ pub const SHARED_SEATS: u32 = 6;
 
 pub const VERDICT: Signal<Verdict, Infallible, MatchKeyRequired> =
     Signal::new(VERDICT_SIGNAL, 2).match_key_required();
+
+/// The signal as another service declares it: the same name, and no match key.
+const VERDICT_WITH_NO_KEY: Signal<Verdict, Infallible> = Signal::new(VERDICT_SIGNAL, 2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
@@ -162,11 +165,11 @@ impl DurableFunction for PermitReview {
         let permit_id = value.permit_id.clone();
         ctx.run_step(Lookup::step_call(value)).await?;
         let officer = match ctx
-            .wait_first((VERDICT.arrival_matching(&permit_id),), VERDICT_WINDOW)
+            .wait(VERDICT.arrival_matching(&permit_id), VERDICT_WINDOW)
             .await
         {
-            FirstOf1::First(received) => received.payload.officer,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload.officer,
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("permit {permit_id}: no verdict within the window")
             }
         };
@@ -178,6 +181,39 @@ impl DurableFunction for PermitReview {
             .await?;
         Ok(filed)
     }
+}
+
+/// Version 2 of the permit workflow, as another service declares it.
+struct PermitReviewOfOtherService;
+
+#[horsies::workflow]
+impl DurableFunction for PermitReviewOfOtherService {
+    const NAME: &'static str = PERMIT_WORKFLOW;
+    const VERSION: u16 = 2;
+    type Input = Permit;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(VERDICT_WITH_NO_KEY)
+    }
+
+    async fn run(ctx: WorkflowContext, value: Permit) -> Result<String, RunStop<NoError>> {
+        match ctx
+            .wait(VERDICT_WITH_NO_KEY.arrival(), VERDICT_WINDOW)
+            .await
+        {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload.officer),
+            BoundedWaitAnswer::TimeReached(_) => {
+                panic!("permit {}: no verdict within the window", value.permit_id)
+            }
+        }
+    }
+}
+
+/// The definitions of a service that declares the verdict signal with another match key rule.
+pub fn other_service_definitions() -> Definitions {
+    Definitions::new().durable_function::<PermitReviewOfOtherService>()
 }
 
 pub fn definitions_for_build(build: Build) -> Definitions {

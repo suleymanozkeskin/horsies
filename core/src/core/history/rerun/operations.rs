@@ -671,7 +671,7 @@ fn decode_already_applied_rerun(
     let bytes = detail.ok_or_else(|| TaskRerunError::CorruptCommandRecord {
         reason: format!("operator command {command_id} missing answer_detail"),
     })?;
-    let mut reader = BinaryReader::new(bytes, TextFormKind::DeferredCall);
+    let mut reader = BinaryReader::new(bytes, TextFormKind::HeldCall);
     let version = reader
         .read_u8()
         .map_err(|_| TaskRerunError::CorruptCommandRecord {

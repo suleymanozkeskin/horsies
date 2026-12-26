@@ -8,10 +8,7 @@ use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    CallAnswer, Client, DurableRunRef, HealthCheckName, HealthCheckStatus, NoError, Once,
-    OutboxInstallOutcome, PageRequest, Reason, ReasonCode, RelayWake, RunEndKind, RunFilter,
-    SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld, StartOutcome,
-    TaskRunRef, WorkerEntry,
+    Client, DurableRunRef, HealthCheckName, HealthCheckStatus, HeldAnswer, NoError, Once, OutboxInstallOutcome, PageRequest, Reason, ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef, WorkerEntry,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,
@@ -284,12 +281,12 @@ async fn scenario_after_install(
         let started = match answer_of(
             app,
             &held.started.call,
-            |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+            |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
             &what,
         )
         .await
         {
-            CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+            HeldAnswer::Resolved(StartOutcome::Started(started)) => started,
             other => panic!("{what}: {other:?}"),
         };
         // guarantee: O16p
@@ -322,12 +319,12 @@ async fn scenario_after_install(
         let started = match answer_of(
             app,
             &cart.started.call,
-            |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+            |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
             &what,
         )
         .await
         {
-            CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+            HeldAnswer::Resolved(StartOutcome::Started(started)) => started,
             other => panic!("{what}: {other:?}"),
         };
         assert!(!started.already_started, "{what}: {started:?}");
@@ -341,12 +338,12 @@ async fn scenario_after_install(
         let sent = match answer_of(
             app,
             &cart.sent.call,
-            |answer| matches!(answer, CallAnswer::Resolved(SendOutcome::Sent(_))),
+            |answer| matches!(answer, HeldAnswer::Resolved(SendOutcome::Sent(_))),
             &what,
         )
         .await
         {
-            CallAnswer::Resolved(SendOutcome::Sent(sent)) => sent,
+            HeldAnswer::Resolved(SendOutcome::Sent(sent)) => sent,
             other => panic!("{what}: {other:?}"),
         };
         assert!(!sent.already_sent, "{what}: {sent:?}");
@@ -359,14 +356,14 @@ async fn scenario_after_install(
             |answer| {
                 matches!(
                     answer,
-                    CallAnswer::Resolved(SignalOrStartOutcome::StartedWithSignal(_))
+                    HeldAnswer::Resolved(SignalOrStartOutcome::StartedWithSignal(_))
                 )
             },
             &what,
         )
         .await
         {
-            CallAnswer::Resolved(SignalOrStartOutcome::StartedWithSignal(session)) => session,
+            HeldAnswer::Resolved(SignalOrStartOutcome::StartedWithSignal(session)) => session,
             other => panic!("{what}: {other:?}"),
         };
         assert_eq!(
@@ -700,17 +697,17 @@ async fn apply_times(app: &Client, app_url: &str, cart_id: &str) -> ApplyTimes {
     let committed_at = Instant::now();
     loop {
         let asked_at = Instant::now();
-        let answer = app.call_answer(&cart.started.call).await;
+        let answer = app.held_answer(&cart.started.call).await;
         let read_at = Instant::now();
         match answer {
-            Ok(CallAnswer::Resolved(StartOutcome::Started(_))) => {
+            Ok(HeldAnswer::Resolved(StartOutcome::Started(_))) => {
                 return ApplyTimes {
                     committed_at,
                     not_applied_at,
                     applied_by: read_at,
                 };
             }
-            Ok(CallAnswer::CallNotYetApplied) => {}
+            Ok(HeldAnswer::CallNotYetApplied) => {}
             other => panic!("{cart_id}: {other:?}"),
         }
         assert!(

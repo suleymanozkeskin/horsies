@@ -68,7 +68,7 @@ CheckProblemCode = [
   { add = "NODE_VALUE_OF_NODE_WITHOUT_VALUE", source = "a node input reads the value of a node that gives no value (a sleep or a join); the sibling of NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR; check panicked" },
   { add = "RETRY_WAIT_COUNT_MISMATCH", source = "a fixed retry policy lists no wait, or a number of waits that is neither 1 nor its retries (attempts minus 1); a shape of the policy, no number out of its bound; it was VALUE_OUT_OF_BOUND" },
   { add = "DURATION_NOT_WHOLE_DAYS", source = "a window of the cluster settings is a whole number of days (the sibling of DURATION_NOT_WHOLE_MICROSECONDS and DURATION_NOT_WHOLE_SECONDS); it was VALUE_OUT_OF_BOUND in TypeScript and Rust, and Python floored it" },
-  { add = "SCHEDULE_OPTION_NOT_FOR_TARGET", source = "a schedule names an option that its target does not take (an option of the target call, or priority or deadline_after on a workflow target); typed Rust code can write it; it was VALUE_OUT_OF_BOUND; clients = rust" },
+  { add = "SCHEDULE_OPTION_NOT_FOR_TARGET", source = "a schedule names an option that its target does not take (an option of the target call, or priority or start_within on a workflow target); typed Rust code can write it; it was VALUE_OUT_OF_BOUND; clients = rust" },
   { add = "TEXT_NOT_UTF8", source = "a text of a check that is not valid UTF-8 (a name, a node id, a worker command); the subject names which text; all clients" },
   { add = "APP_DATABASE_NAME_REPEATED", source = "the configuration lists one app database name twice; it was VALUE_OUT_OF_BOUND in Rust and silently one entry in Python and TypeScript" },
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
@@ -79,10 +79,20 @@ CheckProblemCode = [
   { add = "ENDED_NODE_REQUIRED_BY_END_JOIN", source = "a node waits for the end of another node that completes_when needs to complete, so the node never runs after a failure; the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; found on the graphs of the check inputs; all clients" },
   { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of horsies check, never a refusal at create: a body or a graph builder that declares other_targets has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no other_targets" },
   { add = "STOP_REQUEST_NOT_READ", source = "a finding of horsies check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
+  { add = "WAIT_MEMBER_NAME_REPEATED", source = "two members of one wait_first have the same name, so an answer cannot say which of them came first; the sibling of NODE_ID_REPEATED" },
+  { add = "WAIT_MEMBER_LIST_NOT_LITERAL", source = "a wait_first takes its members from a list or an object that the call does not write (*members in Python): their count and their names are not fixed in the call" },
+  { add = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM", source = "a wait_first with more than 8 members in the call; the types refuse it, and an untyped caller can write it; the sibling of END_HOOK_COUNT_ABOVE_MAXIMUM" },
+  { add = "WAIT_MEMBER_NAME_EMPTY", source = "the name of a member of a wait_first is an empty text, which says nothing about the member; another remedy than the two sibling codes" },
+  { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier ([A-Za-z_][A-Za-z0-9_]*, and not _ alone, which names nothing): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
+  { add = "WAIT_MEMBER_NAME_NOT_LITERAL", source = "the name of a member of a wait_first is a computed value, so the check cannot compare it and the type of the answer cannot carry it" },
+  { add = "HELD_CALLS_REFUSED", source = "a finding of check --live, never a problem: held calls were refused at their apply in the last 24 hours, with the count of each refusal code; a program that never reads the answer of a held call does not learn of the refusal" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
   { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
   { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE", source = "a signal wait of a graph gives a match key of 0 bytes or of more than 255; no send can have such a key, so the wait never ends before its bound; a send and a wait of a durable function give TEXT_SIZE_OUT_OF_RANGE for the same key; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CONFLICT", source = "two declarations of one signal name of a workflow differ in the match key rule, so a send of one form never reaches the wait of the other; the sibling of SIGNAL_BUFFER_LIMIT_CONFLICT; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CHANGED", source = "a finding of the live check: the registry holds another match key rule of a signal than this build declares, so another service registered it; a change of the rule is a legal deployment, so it is no refusal; all clients" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -108,7 +118,7 @@ InvalidCallCode = [
   { add = "WINDOW_ENDS_BEFORE_START", source = "the end of a fire_times window is before its start; an interval whose fire times from its anchor overflow stays DURATION_OUT_OF_RANGE" },
   { add = "BATCH_EMPTY", source = "a batch of no item; a batch of more items than the maximum stays COUNT_OUT_OF_RANGE" },
   { add = "QUEUE_NAME_INVALID", source = "the queue name of a rerun is not a registered-name text; a task name stays NAME_INVALID" },
-  { add = "CALL_STORAGE_MISMATCH", source = "a deferred call whose storage is not the storage of its call_answer path; a call of another app database stays CALL_OF_ANOTHER_DATABASE" },
+  { add = "CALL_STORAGE_MISMATCH", source = "a held call whose storage is not the storage of its held_answer path; a call of another app database stays CALL_OF_ANOTHER_DATABASE" },
   { add = "INPUT_NOT_JSON", source = "an input text that is not strict JSON; a JSON text that is no user value (a reserved key, a depth above the bound) stays INPUT_REFUSED" },
   { add = "ID_GENERATION_FAILED", source = "the clock or the entropy source of the client cannot mint a run id; it was refused with COUNT_OUT_OF_RANGE" },
   { add = "TEXT_HAS_NUL", source = "a key, a name, a reason or a queue name with a NUL character (U+0000): PostgreSQL stores no such text (SQLSTATE 22021); the call panicked or raised a defect before" },
@@ -274,9 +284,10 @@ members = [
   "QUORUM_ABOVE_DEPENDENCY_COUNT", "QUORUM_NOT_ABOVE_ZERO", "GRAPH_TOO_MANY_NODES",
   "GRAPH_TOO_LARGE", "GRAPH_JOIN_TREE_TOO_DEEP", "GRAPH_JOIN_TREE_TOO_LARGE",
   "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
-  "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", "RUN_LIMIT_WAIT_CYCLE",
+  "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT",
+  "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER", "RUN_LIMIT_WAIT_CYCLE",
   "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
-  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
+  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN", "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE",
   "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
   "TYPE_CANNOT_CROSS_WIRE", "RETRY_CODE_NOT_DECLARED_BY_TASK", "RETRY_CODE_NAMED_TWICE", "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
   "VALUE_OUT_OF_BOUND", "DURATION_NOT_WHOLE_MICROSECONDS", "NAME_INVALID",
@@ -285,7 +296,7 @@ members = [
   "WORKFLOW_POLICY_MISSING", "WORKER_HAS_NO_CHILD_PROCESSES", "WORKER_SERVES_NO_QUEUE",
   "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT", "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL", "CLUSTER_CAP_WITH_PREFETCH",
   "TASK_NAME_REPEATED", "WORKFLOW_VERSION_LISTED_TWICE", "QUEUE_NAME_REPEATED",
-  "SIGNAL_NAME_REPEATED", "SIGNAL_BUFFER_LIMIT_CONFLICT", "PUBLISHED_VALUE_NAME_REPEATED",
+  "SIGNAL_NAME_REPEATED", "SIGNAL_BUFFER_LIMIT_CONFLICT", "SIGNAL_MATCH_KEY_RULE_CONFLICT", "PUBLISHED_VALUE_NAME_REPEATED",
   "RUN_LIMIT_NAME_REPEATED", "SCHEDULE_NAME_REPEATED", "WORKFLOW_NAME_REPEATED",
   "WORKFLOW_FORM_MISMATCH", "SCHEDULE_INPUT_DOES_NOT_FIT", "DURABLE_BODY_READS_CLOCK",
   "DURABLE_BODY_READS_RANDOMNESS", "DURABLE_BODY_CALLS_NETWORK", "DURABLE_BODY_CALLS_DATABASE",
@@ -304,7 +315,7 @@ members = [
   "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
   "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
   "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
-  "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED",
+  "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED", "SIGNAL_MATCH_KEY_RULE_CHANGED",
   "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
   "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
   "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
@@ -326,6 +337,10 @@ members = [
   "ON_STOP_REQUEST_ON_SHARED_TASK",
   "ERROR_DATA_MEMBER_RESERVED",
   "ENDED_NODE_REQUIRED_BY_END_JOIN", "WAIT_TARGET_NOT_NAMED", "STOP_REQUEST_NOT_READ",
+  "WAIT_MEMBER_NAME_REPEATED", "WAIT_MEMBER_NAME_NOT_LITERAL", "WAIT_MEMBER_NAME_EMPTY",
+  "WAIT_MEMBER_NAME_NOT_IDENTIFIER", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+  "WAIT_MEMBER_LIST_NOT_LITERAL",
+  "HELD_CALLS_REFUSED",
 ]
 
 [catalog.ReasonCode]
@@ -387,6 +402,12 @@ DURABLE_BODY_CALLS_DATABASE = ["python", "typescript"]  # a Rust body, builder o
 DURABLE_BODY_READS_ENVIRONMENT = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 DURABLE_BODY_READS_FILE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+WAIT_MEMBER_NAME_REPEATED = ["python"]  # a TypeScript object literal and the arms of the Rust macro with a repeated name do not compile
+WAIT_MEMBER_NAME_NOT_LITERAL = ["python", "typescript"]  # a member of a Rust wait is an arm of the macro, so its name is always written
+WAIT_MEMBER_NAME_NOT_IDENTIFIER = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier
+WAIT_MEMBER_LIST_NOT_LITERAL = ["python", "typescript"]  # each member of a Rust wait is an arm of the macro
+WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = ["python", "typescript"]  # the macro of a Rust wait does not compile with more arms
+WAIT_MEMBER_NAME_EMPTY = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier, which is never empty
 RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
@@ -924,18 +945,18 @@ TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul"]
 
-[profile.send_keyed]
+[profile.keyed_send]
 from = "send"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.send_batch]
+[profile.batch_send]
 from = "send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.send_batch_keyed]
-from = "send_keyed"
+[profile.keyed_batch_send]
+from = "keyed_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -944,18 +965,18 @@ TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation"]
 
-[profile.start_keyed]
+[profile.keyed_start]
 from = "start"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.start_batch]
+[profile.batch_start]
 from = "start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.start_batch_keyed]
-from = "start_keyed"
+[profile.keyed_batch_start]
+from = "keyed_start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -969,23 +990,23 @@ TransientError = ["t_database", "t_id_range", "t_key_moved"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 
-[profile.rerun_task]
+[profile.task_rerun]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul"]
 
-[profile.rerun_task_keyed]
-from = "rerun_task"
+[profile.keyed_task_rerun]
+from = "task_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
-[profile.rerun_workflow]
+[profile.workflow_rerun]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.rerun_workflow_keyed]
-from = "rerun_workflow"
+[profile.keyed_workflow_rerun]
+from = "workflow_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
@@ -1001,8 +1022,8 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_send_batch]
-from = "send_batch"
+[profile.repeat_batch_send]
+from = "batch_send"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
@@ -1013,8 +1034,8 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_start_batch]
-from = "start_batch"
+[profile.repeat_batch_start]
+from = "batch_start"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
@@ -1025,13 +1046,13 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_store_value", "d_key_compare"]
 InvalidCall = ["i_signal_name"]
 
-[profile.repeat_rerun_task]
-from = "rerun_task"
+[profile.repeat_task_rerun]
+from = "task_rerun"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 
-[profile.repeat_rerun_workflow]
-from = "rerun_workflow"
+[profile.repeat_workflow_rerun]
+from = "workflow_rerun"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 
@@ -1045,7 +1066,7 @@ from = "command"
 add_DeployError = ["d_store_value", "d_version"]
 add_InvalidCall = ["i_duration"]
 
-[profile.command_move_version]
+[profile.version_move]
 from = "command"
 add_DeployError = ["d_version"]
 add_InvalidCall = ["i_count"]
@@ -1056,10 +1077,10 @@ InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 [profile.recorded_request_end]
 InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul"]
 
-[profile.recorded_move_version]
+[profile.recorded_version_move]
 InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul"]
 
-[profile.read_state]
+[profile.state_read]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
@@ -1068,52 +1089,56 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect"]
 
-[profile.read_value]
+[profile.input_read]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.read_published]
-from = "read_value"
+[profile.published_read]
+from = "input_read"
 add_InvalidCall = ["i_published"]
 
 [profile.read_pages]
-from = "read_state"
+from = "state_read"
 add_InvalidCall = ["i_count", "i_cursor"]
 
-[profile.read_step]
-from = "read_value"
+[profile.durable_step_read]
+from = "input_read"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
-[profile.read_end_hooks]
-from = "read_state"
+[profile.graph_step_read]
+from = "input_read"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
-[profile.wait_run]
-from = "read_value"
+[profile.end_hooks_read]
+from = "state_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+
+[profile.run_wait]
+from = "input_read"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_change]
-from = "read_state"
+[profile.change_wait]
+from = "state_read"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_published]
-from = "read_published"
+[profile.published_wait]
+from = "published_read"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_change_after]
-from = "wait_change"
+[profile.token_change_wait]
+from = "change_wait"
 add_InvalidCall = ["i_state_token"]
 
-[profile.wait_published_after]
-from = "wait_published"
+[profile.token_published_wait]
+from = "published_wait"
 add_InvalidCall = ["i_value_token"]
 
-[profile.wait_output]
-from = "read_value"
+[profile.output_wait]
+from = "input_read"
 add_InvalidCall = ["i_duration", "i_count"]
 
-[profile.wait_reply]
+[profile.reply_wait]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_duration"]
@@ -1123,7 +1148,7 @@ TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.call_answer]
+[profile.held_answer]
 TransientError = ["t_database", "t_read_completion", "t_app_database"]
 DeployError = ["d_database", "d_connect", "d_decode", "d_app_database"]
 InvalidCall = ["i_call_database", "i_app_database"]
@@ -1146,18 +1171,18 @@ CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_al
 [profile.tx_begin_commit]
 TransientError = ["t_database"]
 
-[profile.tx_send_keyed]
+[profile.tx_keyed_send]
 from = "tx_send"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.tx_send_batch]
+[profile.tx_batch_send]
 from = "tx_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.tx_send_batch_keyed]
-from = "tx_send_keyed"
+[profile.tx_keyed_batch_send]
+from = "tx_keyed_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -1166,12 +1191,12 @@ DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_con
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
-[profile.tx_start_keyed]
+[profile.tx_keyed_start]
 from = "tx_start"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.tx_start_batch]
+[profile.tx_batch_start]
 from = "tx_start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1191,7 +1216,7 @@ DeployError = ["d_store_value", "d_new_runs", "d_caller_connection", "d_key_comp
 InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
-[profile.tx_rerun_keyed]
+[profile.tx_keyed_rerun]
 from = "tx_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
@@ -1203,7 +1228,7 @@ InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
-# ApplyRefused.cause of a deferred call: the deployment or the call check at the apply.
+# ApplyRefused.cause of a held call: the deployment or the call check at the apply.
 DeployError = ["d_task_target", "d_workflow_target", "d_store_value", "d_new_runs", "d_connect", "d_batch", "d_key_compare"]
 InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8", "i_due"]
 
@@ -1216,7 +1241,7 @@ InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_t
 from = "schedule_create"
 add_DeployError = ["d_schedule"]
 
-[profile.schedule_command]
+[profile.schedule_pause]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1250,11 +1275,11 @@ TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_run_limit"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.limit_list]
+[profile.limit_runs_read]
 from = "limit_read"
 add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul"]
 
-[profile.limit_command]
+[profile.limit_set_max_open]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit", "d_clock"]
 InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1283,7 +1308,7 @@ from = "ops_read"
 add_DeployError = ["d_name"]
 InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul"]
 
-[profile.ops_drain]
+[profile.worker_drain]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
 InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
@@ -1331,7 +1356,7 @@ InvalidCall = ["i_parse"]
 [profile.parse_lost]
 InvalidCall = ["i_parse", "i_parse_definition"]
 
-[profile.parse_deferred]
+[profile.parse_held_call]
 InvalidCall = ["i_parse", "i_call_database"]
 
 [profile.fire_times]
@@ -1340,7 +1365,7 @@ InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration"]
 [profile.recorded_send]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul"]
 
-[profile.recorded_send_keyed]
+[profile.recorded_keyed_send]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal]
@@ -1352,7 +1377,7 @@ InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.recorded_published]
+[profile.recorded_published_read]
 InvalidCall = ["i_name", "i_published", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_value]
@@ -1412,12 +1437,14 @@ GRAPH_CHECK_INPUT_DOES_NOT_ENCODE = "Give `check_inputs` values that the input t
 SINK_NODE_NOT_IN_END_JOIN = "Add the node to `completes_when` of `g.end`, or make another node wait for it."
 OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = "Make `completes_when` of `g.end` require the output node to succeed."
 RUN_LIMIT_KEY_OF_ANOTHER_INPUT = "Key the run limit by a field of this definition's own input type."
+RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = "Key the run limit by a field that each input has and whose type is a text or an integer."
 RUN_LIMIT_WAIT_CYCLE = "Break the cycle: a run that holds a place of one limit must not wait for a run that needs a place of the same limits; drop one limit or one wait."
 LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever."
 SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."
 GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
 SIGNAL_MATCH_KEY_MISSING = "Give the signal wait a match key: the declaration of the signal requires one."
 SIGNAL_MATCH_KEY_NOT_TAKEN = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
 ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
 ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
 ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."
@@ -1445,6 +1472,7 @@ WORKFLOW_VERSION_LISTED_TWICE = "List each workflow version once."
 QUEUE_NAME_REPEATED = "Give each queue its own name."
 SIGNAL_NAME_REPEATED = "Declare each signal name once in the workflow and in the version."
 SIGNAL_BUFFER_LIMIT_CONFLICT = "Declare one buffer limit for the signal name in every place that declares it."
+SIGNAL_MATCH_KEY_RULE_CONFLICT = "Declare one match key rule for the signal name in every place that declares it. For another rule in a new version, give the signal a new name while the old version stays declared."
 PUBLISHED_VALUE_NAME_REPEATED = "Give each published value its own name."
 RUN_LIMIT_NAME_REPEATED = "Give each run limit its own name."
 SCHEDULE_NAME_REPEATED = "Give each schedule its own name."
@@ -1506,6 +1534,7 @@ VERSION_WITH_OPEN_RUNS_REMOVED = "Keep the version in this build until its open 
 IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Set `idle_in_transaction_session_timeout` of the server below the wake-up time limit."
 STORED_OUTCOME_TYPE_CHANGED = "Keep the stored output type readable (add new fields with defaults), or let the runs end on the old build first."
 AWAITED_SIGNAL_REMOVED = "Keep the signal declared until no run awaits it."
+SIGNAL_MATCH_KEY_RULE_CHANGED = "Deploy one match key rule of the signal in every service: a signal sent under one rule does not reach a wait of the other. When a deploy changes the rule in every service, this stays until the first new worker registers."
 REFERENCED_TASK_REMOVED = "Keep the task in this build until no open run references it."
 BUILDER_WITH_PENDING_CHILD_CHANGED = "Keep the graph shape until the runs with pending children end, or make the change a new version."
 APP_DATABASE_OUTBOX_MISSING = "Install the outbox table: call `ops.install_outbox` with the name of this app database."
@@ -1561,5 +1590,12 @@ NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the 
 ON_STOP_REQUEST_ON_SHARED_TASK = "Remove `on_stop_request`, or run the task isolated."
 ERROR_DATA_MEMBER_RESERVED = "Rename the member that the detail names: its name belongs to a member that every declared error has."
 ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+WAIT_MEMBER_LIST_NOT_LITERAL = "Write each member in the call, or pass the list to `wait_first_list`."
+WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
+WAIT_MEMBER_NAME_EMPTY = "Write a text that says which member this is."
+WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
+WAIT_MEMBER_NAME_NOT_LITERAL = "Write the name of the member as a text in the call."
+WAIT_MEMBER_NAME_REPEATED = "Give each member of the wait a name of its own."
 WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."
+HELD_CALLS_REFUSED = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
 STOP_REQUEST_NOT_READ = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."

@@ -71,7 +71,7 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 - `WaitError::Failed(error)` holds the declared error of the task.
 - `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`: `BuiltInFailure(failed)`, `FailedOutcomeReturned(returned)`, `Cancelled(cancelled)` or `DeadlinePassed(passed)`.
 - `WaitError::NotRead(reason)` holds the read failure.
-- Other reads return their reason type, such as `ReadReason` or `ValueReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
+- Other reads return their reason type, such as `ReadReason` or `InputReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
 
 `TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 

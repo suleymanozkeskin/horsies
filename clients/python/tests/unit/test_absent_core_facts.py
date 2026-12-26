@@ -60,7 +60,7 @@ from horsies.core.durable import (
     workflow_hook_version,
 )
 from horsies.core.retry_wire import retry_declaration
-from horsies.core.run_limit_key import limit_key_field, limit_key_json
+from horsies.core.run_limit_key import limit_key_field
 from horsies.core.events_conv import _convert_workflow_notice  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.telemetry import _result_label  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.wire_reads import _decode_attempt_end  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
@@ -99,18 +99,10 @@ def test_a_workflow_end_hook_whose_target_is_no_workflow_is_a_defect() -> None:
     assert raised.value.subject == 'end_hook'
 
 
-def test_an_input_field_run_limit_without_a_key_function_is_a_defect() -> None:
-    limit = SimpleNamespace(_scope='INPUT_FIELD', _key_fn=None, _limit=SimpleNamespace(_name='per_user'))
-    with pytest.raises(HorsiesDefect) as raised:
-        limit_key_json(cast('Any', limit), {'user': 'a'}, 'ctx.send')  # SAFETY: a `SimpleNamespace` with the members that the function reads stands in for a run limit with a missing key function or field
-    assert raised.value.subject == 'ctx.send'
-    assert 'per_user' in raised.value.cause
-
-
 def test_an_input_field_run_limit_without_a_key_field_is_a_defect() -> None:
     limit = SimpleNamespace(_scope='INPUT_FIELD', _field=None, _limit=SimpleNamespace(_name='per_user'))
     with pytest.raises(HorsiesDefect) as raised:
-        limit_key_field(cast('Any', limit), 'send')  # SAFETY: a `SimpleNamespace` with the members that the function reads stands in for a run limit with a missing key function or field
+        limit_key_field(cast('Any', limit), 'send')  # SAFETY: a `SimpleNamespace` with the members that the function reads stands in for a run limit with a missing key field
     assert 'per_user' in raised.value.cause
 
 

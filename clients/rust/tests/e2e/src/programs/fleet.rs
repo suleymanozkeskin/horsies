@@ -4,10 +4,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CommandApplied, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, FirstOf1, HorsiesError,
-    NoError, PublishedAnswer, PublishedValue, Retry, RunStop, Signal, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, CommandApplied, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution,
+    HorsiesError, NoError, PublishedReadAnswer, PublishedValue, Retry, RunStop, Signal,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -268,9 +268,9 @@ macro_rules! fleet_program {
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.publish(STATUS, "waiting".to_owned()).await;
-                    match ctx.wait_first((WAKE.arrival(),), WAKE_WINDOW).await {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                    match ctx.wait(WAKE.arrival(), WAKE_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Wake within the bound", value.label)
                         }
                     }
@@ -389,8 +389,8 @@ macro_rules! fleet_program {
                         Err(failure) => return Err(failure.into()),
                     }
                     let status = match ctx.published(&listener_run, STATUS).await {
-                        Ok(PublishedAnswer::Published(status)) => status,
-                        Ok(PublishedAnswer::NotPublishedYet) => {
+                        Ok(PublishedReadAnswer::Published(status)) => status,
+                        Ok(PublishedReadAnswer::NotPublishedYet) => {
                             return Err(StatusMissing::StatusMissing { label: value.label }.into());
                         }
                         Err(failure) => return Err(failure.into()),

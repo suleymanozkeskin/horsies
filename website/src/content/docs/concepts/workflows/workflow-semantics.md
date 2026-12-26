@@ -335,7 +335,7 @@ The detail of a changed input names the fields that changed, that are new and th
 
 A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
 
-A task step has its own `timeout` for each attempt and an optional `deadline` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
+A task step has its own `timeout` for each attempt and an optional `start_by` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
 
 ## Steps and Nodes
 
@@ -428,7 +428,7 @@ async def report_import(
     version=1,
     execution=Execution.SHARED,
     deadline=timedelta(hours=1),
-    end_hooks=(EndHook.task(report_import, deadline=timedelta(minutes=10)),),
+    end_hooks=(EndHook.task(report_import, start_within=timedelta(minutes=10)),),
 )
 async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> WorkflowResult[int, EmptyFile]:
     if input.file == "":
@@ -436,11 +436,11 @@ async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> Workflow
     return Ok(3)
 ```
 
-- `EndHook.task(task, deadline=)` starts a task run. `deadline` is a length above 0. With no `deadline` the run has none. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
+- `EndHook.task(task, start_within=)` starts a task run. `start_within` is a length above 0, from the end of the run or the step. Every attempt, retries too, must begin in that length. With no `start_within` the run has no start bound. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
 - A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
 - The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
 - The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
-- A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run. Its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
+- A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run. Its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
 - horsies starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
 - A hook that cannot start does not change the end of the run. The feed gets an `EndHookNotStartedEvent` with the code `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`.
 - `app.end_hooks(run)` lists the runs that the hooks of a run started. `app.end_hooks(run, step=...)` does the same for one step (its number) or one node (its id).

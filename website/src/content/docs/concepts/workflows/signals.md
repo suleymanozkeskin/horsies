@@ -27,10 +27,9 @@ from horsies import (
     EndRequest,
     Execution,
     First,
+    Named,
     Ok,
-    Second,
     Signal,
-    SignalReceived,
     TimeReached,
     WorkflowResult,
 )
@@ -64,14 +63,14 @@ async def basket(ctx: AsyncWorkflowContext, input: BasketInput) -> WorkflowResul
     items: list[str] = []
     while len(items) < input.size:
         match await ctx.wait_first(
-            AddItem.arrival(match_key=input.basket_id),
-            EndRequest.arrival(),
+            Named("item", AddItem.arrival(match_key=input.basket_id)),
+            Named("end_request", EndRequest.arrival()),
             until=timedelta(minutes=5),
         ):
-            case First(SignalReceived(payload=AddItem(item=item)) as received):
-                items.append(item)
+            case First("item", received):
+                items.append(received.payload.item)
                 await ctx.reply(received, ItemAck(position=len(items)))
-            case Second(requested):
+            case First("end_request", requested):
                 return requested.end_run_cancelled()
             case TimeReached():
                 break
@@ -276,6 +275,10 @@ The declaration of the signal says whether it takes a match key:
 | `MatchKey.REQUIRED` | Each of them gives one. |
 
 A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+
+Give each declaration of one signal name of a workflow the same rule, in all its versions. `horsies check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
+
+A match key has 1 to 255 bytes. A send with a key of another size gives `NotSignaled(InvalidCall)` with `TEXT_SIZE_OUT_OF_RANGE`. `horsies check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
 
 A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SignalNotConsumedAtEndEvent` names the signal.
 

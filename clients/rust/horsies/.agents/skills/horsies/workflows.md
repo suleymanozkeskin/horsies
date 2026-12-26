@@ -6,7 +6,7 @@ Horsies has two forms of workflow. Both run on one engine, share one run model, 
 |---|---|---|
 | You write | A builder that makes nodes from the input. | A body that calls steps, waits and sleeps in code. |
 | Shape | A DAG known when the run starts. | Any control flow. A replay rebuilds the state from recorded steps. |
-| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes. | `if`, `match`, loops, `wait_first`, `wait_all`. |
+| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes. | `if`, `match`, loops, `wait_first!`, `wait_all`. |
 | Definition | `impl Graph for X`, with `#[horsies::workflow]` | `impl DurableFunction for X`, with `#[horsies::workflow]` |
 | Ref type | `GraphRunRef` | `DurableRunRef` |
 
@@ -146,7 +146,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
-  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`NodeCall::deadline`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run. A node queue is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`. The check reads the nodes that the check inputs build. A node that only another input builds is found at run time.
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A task node takes the start bound of its call (`NodeCall::start_by`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run. A node queue is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`. The check reads the nodes that the check inputs build. A node that only another input builds is found at run time.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
   `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.
@@ -233,7 +233,7 @@ Rules of a durable function:
 - The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- When the body returns, horsies stops every step that is still open (a member that lost a `wait_first` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
+- When the body returns, horsies stops every step that is still open (a member that lost a `wait_first!` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 - Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a call on `ctx`. A `HashMap` or a `HashSet` has another order in each process: the replay sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`. `Client::create` and the `check` command refuse a build with `panic = "abort"` (`PANIC_STRATEGY_IS_ABORT`), and each blocking durable function under it (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`): a panic of a body would end the process.
 
@@ -241,7 +241,7 @@ Rules of a durable function:
 
 | Call | Meaning |
 |---|---|
-| `ctx.run_step(Task::step_call(input)).await` | Run a queued task, wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.deadline(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
+| `ctx.run_step(Task::step_call(input)).await` | Run a queued task, wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.start_by(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
 | `ctx.start_steps(calls).await` | Start one step for each `StepCall` of a `Vec` (1 to 10,000 calls of one task). Gives their `Pending` in the same order: pass them to `wait_all_list`. A refused call is a failed step; the others start. Above 1,000 steps in a segment, raise `.max_steps_per_segment`. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. The retry policy of the task applies. `check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose timeout is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
@@ -249,9 +249,9 @@ Rules of a durable function:
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
 | `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
-| `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
-| `ctx.wait_first_and_stop_others((m1, ..), until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first`, and the open steps and children that did not come first are stopped. The answer comes when they have ended. |
-| `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList`. |
+| `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` | The first of 2 to 8 named members, or `until`. The rules stand below the table. |
+| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.unfinished(Unfinished::Stop).wait_first_list(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped. The answer comes when they have ended. |
+| `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList::First { index, answer }` or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await`, `wait_all_or_signal` | The same with a time bound, or with an early member (`EndRequest::arrival()`). |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 pending steps or children of one type. `_until` and `_or_signal` forms exist. |
@@ -259,7 +259,26 @@ Rules of a durable function:
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
-| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentWithOpenSteps>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `Err(NewSegmentWithOpenSteps)`: wait for or stop them first. `ctx.segment_steps_left()` gives the steps left in the segment. |
+| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentReason>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `NewSegmentReason::NewSegmentWithOpenSteps`: wait for or stop them first. An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. `ctx.segment_steps_left()` gives the steps left in the segment. |
+
+Rules of `wait_first!`:
+
+<!-- rust-check: skip partial -- the end of a durable body; the page shows no body around it -->
+```rust
+wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop, {
+    paid = PAID.arrival() => Ok(paid.payload),
+    stop = EndRequest::arrival() => Err(stop.end_run_cancelled()),
+    timeout(reached) => Err(late(reached.reached_at)),
+})
+```
+
+- Each arm is `name = member => code`. The name is the answer of the member in its arm. The code is a part of the body: `return`, `?` and `.await` work in it.
+- The last arm is `timeout => code`, or `timeout(name) => code` when the code reads the bound that passed.
+- A call has 2 to 8 members, and each has its own name of ASCII letters, digits and `_`; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
+- `unfinished` says what happens to the members that have not finished when the answer comes. `Unfinished::LetRun` is the value when you leave it out. `Unfinished::Stop` stops the open steps and children, also when `until` passes, and the answer comes when they have ended.
+- For one member, write `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+- A blocking body uses `blocking::wait_first!`, with the same arms.
+- The run records the members by their position. A deploy that changes the order of the members of an open wait is a change of the body: give the durable function a new version.
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
@@ -374,7 +393,7 @@ impl DatabaseStepTask for CountSku {
 ### Published values
 
 `const STAGE: PublishedValue<String> = PublishedValue::new("stage")` declares a named value. A workflow lists it with `.publish(STAGE)` in its spec; the body calls `ctx.publish(STAGE, "packing".to_owned()).await`.
-A reader calls `app.published(&run, STAGE)` (latest value, `PublishedAnswer::Published(v)` or `NotPublishedYet`) or `app.wait_published(&run, STAGE, max_wait)`.
+A reader calls `app.published(&run, STAGE)` (latest value, `PublishedReadAnswer::Published(v)` or `NotPublishedYet`) or `app.wait_published(&run, STAGE, max_wait)`.
 A graph node can publish its output with `g.publish_as(&node, STAGE)`.
 
 ### Versions and patches
@@ -414,7 +433,7 @@ impl DurableFunction for PricedFlow {
 
 ### End hooks
 
-`.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
+`.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
 with `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`.
 A hook target is a queued task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read them with `app.end_hooks(&run)`.
 
@@ -619,8 +638,8 @@ pub async fn run_workflow_example(database_url: &str) -> Result<(), Box<dyn std:
             return Err("the audited flow is still open".into());
         };
         match app.end_hooks(&audited_run).await? {
-            horsies::EndHooksAnswer::Found(hook_runs) => assert_eq!(hook_runs.len(), 1),
-            horsies::EndHooksAnswer::SubjectNotEnded => return Err("the audited flow has not ended".into()),
+            horsies::EndHooksReadAnswer::Found(hook_runs) => assert_eq!(hook_runs.len(), 1),
+            horsies::EndHooksReadAnswer::SubjectNotEnded => return Err("the audited flow has not ended".into()),
         }
         Ok(())
     })

@@ -563,6 +563,7 @@ fn checked_signal(
     Some(SignalDeclaration {
         name: signal.name.clone(),
         buffer_limit,
+        match_key_rule: signal.match_key_rule,
     })
 }
 
@@ -814,7 +815,7 @@ fn checked_schedule_target(
             let deadline_after = match deadline_after_micros {
                 None => Some(None),
                 Some(micros) => {
-                    deadline_length(found, (owner, "deadline_after"), site, micros).map(Some)
+                    deadline_length(found, (owner, "start_within"), site, micros).map(Some)
                 }
             };
             let retention = match retention {

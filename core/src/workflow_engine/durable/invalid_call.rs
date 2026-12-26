@@ -68,15 +68,15 @@ pub enum InvalidDurableCall {
     /// A `start_steps` call with no item, or a list with more than its maximum.
     #[error("start_steps takes 1..={START_STEPS_ITEM_MAXIMUM} items, got {given}")]
     StartStepsCountOutOfRange { given: usize },
-    /// The input of a step or a child is above the stored value limit.
-    #[error("the step input of {actual} bytes is above the limit of {limit} bytes")]
-    StepInputTooLarge { actual: usize, limit: usize },
     /// The value of a reply is above the stored value limit.
     #[error("the reply value of {actual} bytes is above the limit of {limit} bytes")]
     ReplyValueTooLarge { actual: usize, limit: usize },
-    /// The deadline of a step is not after the due time of the step.
-    #[error("the step deadline is not after its due time {due_at}")]
+    /// The start bound (`start_by`) of a task step is not after the due time of the step.
+    #[error("the start bound of the step is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
+    /// The `deadline` of a child run is not after the due time of the child run.
+    #[error("the deadline of the child run is not after its due time {due_at}")]
+    ChildDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
     /// The value of a publish is above the stored value limit.
     #[error(
         "{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH}: the published value of {actual} bytes is above \
@@ -174,6 +174,7 @@ impl InvalidDurableCall {
     /// The code and the argument of the cause. Pure.
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
+        let on_hooks = |code| coded(code, CallField::EndHooks);
         match self {
             Self::SleepNotAboveZero | Self::WaitUntilNotAboveZero => {
                 coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
@@ -184,13 +185,13 @@ impl InvalidDurableCall {
             Self::StartStepsCountOutOfRange { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Items)
             }
-            Self::StepInputTooLarge { .. } => {
-                coded(InvalidCallCode::ValueTooLarge, CallField::Input)
-            }
             Self::ReplyValueTooLarge { .. } | Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
-            Self::StepDeadlineNotAfterDueTime { .. } => coded(
+            Self::StepDeadlineNotAfterDueTime { .. } => {
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy)
+            }
+            Self::ChildDeadlineNotAfterDueTime { .. } => coded(
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
             ),
@@ -210,12 +211,8 @@ impl InvalidDurableCall {
             | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
             }
-            Self::EndHooksAboveMaximum { .. } => {
-                coded(InvalidCallCode::CountOutOfRange, CallField::EndHooks)
-            }
-            Self::EndHookDeadlineRefused { .. } => {
-                coded(InvalidCallCode::DurationOutOfRange, CallField::EndHooks)
-            }
+            Self::EndHooksAboveMaximum { .. } => on_hooks(InvalidCallCode::CountOutOfRange),
+            Self::EndHookDeadlineRefused { .. } => on_hooks(InvalidCallCode::DurationOutOfRange),
             Self::WireValueRefused { code, field, .. } => coded(*code, *field),
             Self::StepHandleNotInSegment { argument, .. } => {
                 coded(InvalidCallCode::StepNotInSegment, argument.field())
@@ -226,14 +223,12 @@ impl InvalidDurableCall {
             Self::DeclaredErrorCodeRefused(_) => {
                 coded(InvalidCallCode::ErrorCodeTextInvalid, CallField::ErrorCode)
             }
-            Self::EndHookTargetNotQueuedTask { .. } => coded(
-                InvalidCallCode::EndHookTargetNotQueuedTask,
-                CallField::EndHooks,
-            ),
-            Self::EndHookTargetKeyedByInputField { .. } => coded(
-                InvalidCallCode::RunLimitKeyOnEndHookTarget,
-                CallField::EndHooks,
-            ),
+            Self::EndHookTargetNotQueuedTask { .. } => {
+                on_hooks(InvalidCallCode::EndHookTargetNotQueuedTask)
+            }
+            Self::EndHookTargetKeyedByInputField { .. } => {
+                on_hooks(InvalidCallCode::RunLimitKeyOnEndHookTarget)
+            }
             Self::WaitOutsideMemberWithoutUntil => {
                 coded(InvalidCallCode::WaitNeedsUntil, CallField::Until)
             }
@@ -244,47 +239,74 @@ impl InvalidDurableCall {
     }
 }
 
-/// The end of the call of step `step_seq` whose step or child input was not
-/// encoded for storage. A failure of the codec defers the call; an input over
-/// the stored value limit is a refusal of the call. Pure.
+/// A step input whose stored form is above the stored value limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StepInputTooLarge {
+    pub(super) actual: usize,
+    pub(super) limit: usize,
+}
+
+impl StepInputTooLarge {
+    /// The message of the failed step, as a node of a graph gives it. Pure.
+    pub(super) fn message(self) -> String {
+        let Self { actual, limit } = self;
+        format!("the step input of {actual} bytes is above the limit of {limit} bytes")
+    }
+}
+
+/// Why the input of a step or a child has no stored form.
+#[derive(Debug)]
+pub(super) enum StepInputNotStored {
+    /// The step fails at its start with `STEP_INPUT_REFUSED`.
+    TooLarge(StepInputTooLarge),
+    /// The codec failed: the call ends, and no step is written.
+    CallEnds(DurableBodyError),
+}
+
+/// What the start of step `step_seq` does when the encode of its input gave
+/// `error`. Pure.
 ///
-/// Panics (a defect, with the step and the cause): as [`end_of_value_not_encoded`].
-pub(super) fn step_input_not_encoded(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
-    end_of_value_not_encoded(step_seq, error, |actual, limit| {
-        InvalidDurableCall::StepInputTooLarge { actual, limit }
-    })
+/// Panics (a defect, with the step and the cause): as [`end_of_codec_failure`].
+pub(super) fn step_input_not_encoded(step_seq: i32, error: &ValueCodecError) -> StepInputNotStored {
+    if let ValueCodecError::StoredSizeExceeded { actual, limit, .. } = error {
+        return StepInputNotStored::TooLarge(StepInputTooLarge {
+            actual: *actual,
+            limit: *limit,
+        });
+    }
+    StepInputNotStored::CallEnds(end_of_codec_failure(step_seq, error))
 }
 
 /// The end of the call of step `step_seq` whose reply value was not encoded
-/// for storage, as [`step_input_not_encoded`]. Pure.
+/// for storage. A failure of the codec defers the call; a value over the stored
+/// value limit is a refusal of the call. Pure.
+///
+/// Panics (a defect, with the step and the cause): as [`end_of_codec_failure`].
 pub(super) fn reply_value_not_encoded(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
-    end_of_value_not_encoded(step_seq, error, |actual, limit| {
-        InvalidDurableCall::ReplyValueTooLarge { actual, limit }
-    })
+    if let ValueCodecError::StoredSizeExceeded { actual, limit, .. } = error {
+        return DurableBodyError::InvalidCall(InvalidDurableCall::ReplyValueTooLarge {
+            actual: *actual,
+            limit: *limit,
+        });
+    }
+    end_of_codec_failure(step_seq, error)
 }
 
-/// The end of a call whose value was not encoded, with `too_large` as the
-/// refusal of a value over the stored value limit. Pure.
+/// The end of a call whose codec failed: the run is due again. Pure.
 ///
-/// Panics (a defect, with the step and the cause): a cause that only a decode,
-/// a key text or a recorded value has. An encode of an input or a reply gives
-/// none of them.
-fn end_of_value_not_encoded(
-    step_seq: i32,
-    error: &ValueCodecError,
-    too_large: fn(usize, usize) -> InvalidDurableCall,
-) -> DurableBodyError {
+/// Panics (a defect, with the step and the cause): a size, which the callers
+/// take first, and a cause that only a decode, a key text or a recorded value
+/// has. An encode of an input or a reply gives none of them.
+fn end_of_codec_failure(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
     match error {
-        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
-            DurableBodyError::InvalidCall(too_large(*actual, *limit))
-        }
         ValueCodecError::CodecPanicked { .. } | ValueCodecError::CodecReturnedFailure { .. } => {
             DurableBodyError::CallDeferred {
                 step_seq,
                 cause: DeferredCallCause::ValueCodecRefused,
             }
         }
-        ValueCodecError::KeyTextTooLong { .. }
+        ValueCodecError::StoredSizeExceeded { .. }
+        | ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
@@ -370,13 +392,6 @@ mod tests {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Pending),
             ),
             (
-                InvalidDurableCall::StepInputTooLarge {
-                    actual: 2,
-                    limit: 1,
-                },
-                coded(InvalidCallCode::ValueTooLarge, CallField::Input),
-            ),
-            (
                 InvalidDurableCall::ReplyValueTooLarge {
                     actual: 2,
                     limit: 1,
@@ -385,6 +400,12 @@ mod tests {
             ),
             (
                 InvalidDurableCall::StepDeadlineNotAfterDueTime {
+                    due_at: DateTime::UNIX_EPOCH,
+                },
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy),
+            ),
+            (
+                InvalidDurableCall::ChildDeadlineNotAfterDueTime {
                     due_at: DateTime::UNIX_EPOCH,
                 },
                 coded(
@@ -538,8 +559,8 @@ mod tests {
         }
     }
 
-    /// A size is a refused argument. A failure of the codec makes the run due
-    /// again, for an input and for a reply.
+    /// An input over the limit fails its step, and a reply over the limit is a
+    /// refused argument. A failure of the codec makes the run due again.
     #[test]
     fn a_value_over_its_limit_is_refused_and_one_that_the_codec_fails_on_defers_the_call() {
         let over = ValueCodecError::StoredSizeExceeded {
@@ -547,13 +568,13 @@ mod tests {
             actual: 9,
             limit: 4,
         };
-        assert_eq!(
-            refused_cause(step_input_not_encoded(3, &over)),
-            InvalidDurableCall::StepInputTooLarge {
+        assert!(matches!(
+            step_input_not_encoded(3, &over),
+            StepInputNotStored::TooLarge(StepInputTooLarge {
                 actual: 9,
                 limit: 4
-            }
-        );
+            })
+        ));
         assert_eq!(
             refused_cause(reply_value_not_encoded(3, &over)),
             InvalidDurableCall::ReplyValueTooLarge {
@@ -567,10 +588,10 @@ mod tests {
             operation: CodecOperation::Encode,
             crash: CodecCrash::Panicked,
         };
-        for end in [
-            step_input_not_encoded(3, &failed),
-            reply_value_not_encoded(3, &failed),
-        ] {
+        let StepInputNotStored::CallEnds(input_end) = step_input_not_encoded(3, &failed) else {
+            panic!("a failed codec ends the call");
+        };
+        for end in [input_end, reply_value_not_encoded(3, &failed)] {
             assert!(
                 matches!(
                     end,

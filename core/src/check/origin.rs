@@ -77,6 +77,7 @@ impl CheckProblemCode {
             | C::GraphSignalWaitOfEndRequest
             | C::SignalMatchKeyMissing
             | C::SignalMatchKeyNotTaken
+            | C::SignalMatchKeySizeOutOfRange
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::NodeDefinitionNotInCandidates
@@ -114,10 +115,17 @@ impl CheckProblemCode {
             | C::OutcomeDiscardedWithoutIgnore
             | C::WaitTargetsNotDeclared
             | C::WaitTargetNotNamed
-            | C::StopRequestNotRead => K::Body,
+            | C::StopRequestNotRead
+            | C::WaitMemberNameRepeated
+            | C::WaitMemberNameNotLiteral
+            | C::WaitMemberNameEmpty
+            | C::WaitMemberNameNotIdentifier
+            | C::WaitMemberCountAboveMaximum
+            | C::WaitMemberListNotLiteral => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
+            | C::RunLimitKeyFieldNotTextOrInteger
             | C::RunLimitWaitCycle
             | C::LimitedWorkflowWithoutDeadline
             | C::SignalNameReserved
@@ -138,6 +146,7 @@ impl CheckProblemCode {
             | C::QueueNameRepeated
             | C::SignalNameRepeated
             | C::SignalBufferLimitConflict
+            | C::SignalMatchKeyRuleConflict
             | C::PublishedValueNameRepeated
             | C::RunLimitNameRepeated
             | C::ScheduleNameRepeated
@@ -171,6 +180,7 @@ impl CheckProblemCode {
             | C::WorkersDisagreeOnSchedules
             | C::RunLimitDefinitionConflict
             | C::RunLimitLiveMaxOpenDiffersFromInitial
+            | C::SignalMatchKeyRuleChanged
             | C::TaskRunLimitConflict
             | C::ScheduleNameOwnedByData
             | C::ScheduleNameOwnedByOtherSet
@@ -226,7 +236,8 @@ impl CheckProblemCode {
             C::WaitingWorkOnUnservedRoute
             | C::ChildProcessExitNotSeen
             | C::AppDatabaseRelayWithoutListen
-            | C::TaskRunsWithoutLiveWorker => K::RuntimeState,
+            | C::TaskRunsWithoutLiveWorker
+            | C::HeldCallsRefused => K::RuntimeState,
             C::VersionWithOpenRunsRemoved
             | C::AwaitedSignalRemoved
             | C::ReferencedTaskRemoved
@@ -258,6 +269,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyMissing => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyNotTaken => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeySizeOutOfRange => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,
@@ -304,6 +316,7 @@ impl CheckProblemCode {
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::RetryPolicyHasNoCodes => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalBufferLimitConflict => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyRuleConflict => CheckOrigin::CoreStatic,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepIsolationRefused => CheckOrigin::CoreStatic,
             CheckProblemCode::ObservedRunNotInDefinitions => CheckOrigin::CoreStatic,
@@ -319,6 +332,7 @@ impl CheckProblemCode {
             CheckProblemCode::NodeInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::TypeCannotCrossWire => CheckOrigin::Client,
             CheckProblemCode::RunLimitKeyOfAnotherInput => CheckOrigin::Client,
+            CheckProblemCode::RunLimitKeyFieldNotTextOrInteger => CheckOrigin::Client,
             CheckProblemCode::ScheduleInputDoesNotFit => CheckOrigin::Client,
             CheckProblemCode::EndHookInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::DurableBodyReadsClock => CheckOrigin::Client,
@@ -341,6 +355,7 @@ impl CheckProblemCode {
             CheckProblemCode::AppImportRaised => CheckOrigin::Client,
             CheckProblemCode::VersionWithOpenRunsRemoved => CheckOrigin::Live,
             CheckProblemCode::AwaitedSignalRemoved => CheckOrigin::Live,
+            CheckProblemCode::SignalMatchKeyRuleChanged => CheckOrigin::Live,
             CheckProblemCode::ReferencedTaskRemoved => CheckOrigin::Live,
             CheckProblemCode::BuilderWithPendingChildChanged => CheckOrigin::Live,
             CheckProblemCode::StoredOutcomeTypeChanged => CheckOrigin::Live,
@@ -369,6 +384,7 @@ impl CheckProblemCode {
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
             CheckProblemCode::ValueCodecCannotDecode => CheckOrigin::Live,
             CheckProblemCode::TaskRunsWithoutLiveWorker => CheckOrigin::Live,
+            CheckProblemCode::HeldCallsRefused => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
@@ -412,6 +428,12 @@ impl CheckProblemCode {
             CheckProblemCode::EndedNodeRequiredByEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::WaitTargetNotNamed => CheckOrigin::Client,
             CheckProblemCode::StopRequestNotRead => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameRepeated => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameNotLiteral => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameEmpty => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameNotIdentifier => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberCountAboveMaximum => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberListNotLiteral => CheckOrigin::Client,
         }
     }
 }

@@ -21,6 +21,7 @@ from horsies.core.client_checks.handle_scan import HandleScanner
 from horsies.core.client_checks.listed_paths import listed_paths
 from horsies.core.client_checks.names import dotted_name, is_of_type, names_of_path
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
+from horsies.core.client_checks.wait_member_scan import local_paths_of_named, members_in_variables
 from horsies.core.client_checks.wait_targets import (
     HandlePassedOn,
     SourceNotRead,
@@ -31,6 +32,7 @@ from horsies.core.client_checks.wait_targets import (
     wait_target_problems,
 )
 from horsies.core.client_checks.written_calls import argument_of, written_call
+from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, is_wait_member_identifier
 
 if TYPE_CHECKING:
     from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction
@@ -200,6 +202,8 @@ class _DurableBodyScanner(HandleScanner):
         self._subject = subject
         self._found = found
         self._names_by_path: dict[str, tuple[str, ...]] = {}
+        self._local_paths_of_named = local_paths_of_named(function_tree)
+        self._members_in_variables = members_in_variables(function_tree, self._names_a_wait_member)
 
     def _scanner_of_helper(self, function: Callable[..., object], function_tree: ast.AST) -> Self:
         return type(self)(self._wf, self._subject, self._found, function, function_tree)
@@ -293,6 +297,61 @@ class _DurableBodyScanner(HandleScanner):
 
         return self._object_named(dotted_name(node)) is ChangeOf
 
+    def _names_a_wait_member(self, node: ast.expr) -> bool:
+        """Whether `node` is a call of `horsies.Named`, also through an import inside the body."""
+        from horsies._context import Named
+
+        if not isinstance(node, ast.Call):
+            return False
+        written = dotted_name(node.func)
+        return written in self._local_paths_of_named or self._object_named(written) is Named
+
+    def _written_member(self, argument: ast.expr) -> ast.Call | None:
+        """The `Named(...)` call of a member: the argument itself, or the one value of the variable that it names."""
+        if isinstance(argument, ast.Name):
+            return self._members_in_variables.get(argument.id)
+        return argument if isinstance(argument, ast.Call) and self._names_a_wait_member(argument) else None
+
+    def _check_member_name(self, node: ast.Call) -> None:
+        """The name of a wait member is a text in the call that is an identifier."""
+        name = argument_of(node, 0, 'name')
+        match name:
+            case ast.Constant(value=str() as text):
+                if text == '':
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_EMPTY, 'the name of a wait member is an empty text', node)
+                elif not is_wait_member_identifier(text):
+                    detail = f'the name {text!r} of a wait member is no identifier'
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER, detail, node)
+            case _:
+                detail = f'the name of a wait member is no written text: {written_call(node, name)}'
+                self._add(CheckProblemCode.WAIT_MEMBER_NAME_NOT_LITERAL, detail, node)
+
+    def _check_member_list(self, wait: ast.Call) -> None:
+        """The call writes each member, and at most as many as a `wait_first` takes."""
+        starred = next((argument for argument in wait.args if isinstance(argument, ast.Starred)), None)
+        if starred is not None:
+            detail = f'the members of the wait_first come from a list: {ast.unparse(starred)}'
+            self._add(CheckProblemCode.WAIT_MEMBER_LIST_NOT_LITERAL, detail, wait)
+        elif len(wait.args) > WAIT_MEMBERS_MAXIMUM:
+            detail = f'the wait_first has {len(wait.args)} members, and it takes at most {WAIT_MEMBERS_MAXIMUM}'
+            self._add(CheckProblemCode.WAIT_MEMBER_COUNT_ABOVE_MAXIMUM, detail, wait)
+
+    def _check_repeated_member_names(self, wait: ast.Call) -> None:
+        """Two members of one `wait_first` have the same name. A member that a helper gives is not read here: the call
+        itself refuses a repeated name when it runs."""
+        seen: set[str] = set()
+        for argument in wait.args:
+            member = self._written_member(argument)
+            name = None if member is None else argument_of(member, 0, 'name')
+            match name:
+                case ast.Constant(value=str() as text) if text in seen:
+                    detail = f'two members of one wait_first have the name {text!r}'
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_REPEATED, detail, argument)
+                case ast.Constant(value=str() as text):
+                    seen.add(text)
+                case _:
+                    pass
+
     def _add_observed(self, node: ast.Call, text: str, run: ast.expr | None) -> None:
         """Adds a call that observes the run `run`. `task.ref(run_id)` writes the definition of the run."""
         from horsies._definitions import AnyTask, AnyWorkflow
@@ -318,12 +377,17 @@ class _DurableBodyScanner(HandleScanner):
             self._add(CheckProblemCode.RECORD_FUNCTION_CALLS_HORSIES, f'record() function calls {self._handle}.{method}', node)
         elif method is not None:
             self._inspect_ctx_call(node, method)
+            if method == 'wait_first':
+                self._check_member_list(node)
+                self._check_repeated_member_names(node)
             if method in _OBSERVING_METHODS:
                 self._add_observed(node, f'{self._handle}.{method}', _first_argument(node, method))
             if method == 'record':
                 compute = _first_argument(node, 'record')
                 arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
                 return [(argument, argument is compute) for argument in arguments]
+        elif self._names_a_wait_member(node):
+            self._check_member_name(node)
         elif not in_record:
             self._follow_helper(node)
         if not in_record and isinstance(node.func, ast.Attribute) and self._is_change_of(node.func.value):

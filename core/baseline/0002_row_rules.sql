@@ -492,15 +492,17 @@ ALTER TABLE horsies_error_codes
 COMMENT ON CONSTRAINT horsies_error_codes_row_rules ON horsies_error_codes IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_signal_names: 2 rules
+-- horsies_signal_names: 3 rules
 CREATE FUNCTION horsies_signal_names_row_rules(
     "buffer_limit" integer,
+    "match_key_rule" smallint,
     "name" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
     IF (buffer_limit BETWEEN 1 AND 10000) IS NOT FALSE
+       AND (match_key_rule IN (1, 2)) IS NOT FALSE
        AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
     THEN
         RETURN true;
@@ -509,6 +511,11 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
             CONSTRAINT = 'horsies_signal_names_buffer_range',
             MESSAGE = 'new row for relation "horsies_signal_names" violates check constraint "horsies_signal_names_buffer_range"';
+    END IF;
+    IF NOT (match_key_rule IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
+            CONSTRAINT = 'horsies_signal_names_match_key_rule_known',
+            MESSAGE = 'new row for relation "horsies_signal_names" violates check constraint "horsies_signal_names_match_key_rule_known"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
@@ -521,10 +528,11 @@ END
 $rules$;
 ALTER TABLE horsies_signal_names
     DROP CONSTRAINT horsies_signal_names_buffer_range,
+    DROP CONSTRAINT horsies_signal_names_match_key_rule_known,
     DROP CONSTRAINT horsies_signal_names_name_length,
-    ADD CONSTRAINT horsies_signal_names_row_rules CHECK (horsies_signal_names_row_rules(buffer_limit, name));
+    ADD CONSTRAINT horsies_signal_names_row_rules CHECK (horsies_signal_names_row_rules(buffer_limit, match_key_rule, name));
 COMMENT ON CONSTRAINT horsies_signal_names_row_rules ON horsies_signal_names IS
-    'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_value_names: 2 rules
 CREATE FUNCTION horsies_value_names_row_rules(

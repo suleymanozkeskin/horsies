@@ -63,8 +63,8 @@ STAGE = horsies.PublishedValue('stage', int)
 )
 async def target(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
     """Waits for a signal that no test sends, so it stays open for the commands."""
-    match await ctx.wait_first(Go.arrival(), until=timedelta(minutes=30)):
-        case horsies.First() | horsies.TimeReached():
+    match await ctx.wait(Go.arrival(), until=timedelta(minutes=30)):
+        case horsies.SignalReceived() | horsies.TimeReached():
             return horsies.Ok(value)
 
 
@@ -220,8 +220,8 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
             answer = await ctx.signal_or_start(target, 1, Go(n=wrong_int), key=once)
         case 'send_delay':
             answer = await ctx.send(ok_task, Num(n=1), delay=NO_ZONE)
-        case 'send_deadline':
-            answer = await ctx.send(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(NO_ZONE))
+        case 'send_start_by':
+            answer = await ctx.send(ok_task, Num(n=1), start_by=horsies.FirstAttempt(NO_ZONE))
         case 'start_delay':
             answer = await ctx.start(target, 1, delay=NO_ZONE)
         case 'send_long_delay':
@@ -254,7 +254,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
         ('signal_or_start_input', 'NotSignaledOrStarted INPUT_REFUSED input'),
         ('signal_or_start_payload', 'NotSignaledOrStarted PAYLOAD_REFUSED payload'),
         ('send_delay', 'NotSent TIME_ZONE_MISSING delay'),
-        ('send_deadline', 'NotSent TIME_ZONE_MISSING deadline'),
+        ('send_start_by', 'NotSent TIME_ZONE_MISSING start_by'),
         ('start_delay', 'NotStarted TIME_ZONE_MISSING delay'),
         ('send_long_delay', 'NotSent DURATION_OUT_OF_RANGE delay'),
         ('start_long_deadline', 'NotStarted DURATION_OUT_OF_RANGE deadline'),
@@ -307,8 +307,8 @@ async def wrong_values(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.
         case 'publish':
             await ctx.publish(STAGE, wrong_int)
         case 'reply':
-            match await ctx.wait_first(Question.arrival(), until=MINUTE):
-                case horsies.First(received):
+            match await ctx.wait(Question.arrival(), until=MINUTE):
+                case horsies.SignalReceived() as received:
                     await ctx.reply(received, wrong_int)
                 case horsies.TimeReached():
                     pass
@@ -446,7 +446,7 @@ async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsi
     try:
         match call:
             case 'start_step':
-                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(timedelta(0)))
+                _ = await ctx.start_step(ok_task, Num(n=1), start_by=horsies.FirstAttempt(timedelta(0)))
             case _:
                 await ctx.sleep(timedelta(0))
     except horsies.HorsiesDefect:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of a defect that its body hides
@@ -492,12 +492,12 @@ def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
 )
 async def runs_a_late_step(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
     """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
-    late = horsies.Deadline.first_attempt(LONG_AGO)
+    late = horsies.FirstAttempt(LONG_AGO)
     match call:
         case 'run_step':
-            end = await ctx.run_step(ok_task, Num(n=1), deadline=late)
+            end = await ctx.run_step(ok_task, Num(n=1), start_by=late)
         case _:
-            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), deadline=late))
+            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), start_by=late))
     text = _end_text(end)
     _LATE_ENDS_SEEN.append(text)
     await ctx.sleep(MINUTE)
@@ -552,3 +552,100 @@ async def test_a_move_of_a_durable_body_to_the_version_that_the_run_holds_answer
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
     assert by_app == horsies.VersionMoveRecorded(version=1)
     assert ended == horsies.Completed('version 1')
+
+
+# --- an input over the stored value limit
+
+LARGE_TEXT = 'x' * 70_000
+"""Above the stored value limit that `LARGE_INPUTS` declares."""
+
+child_ids: list[horsies.WorkflowRunId] = []
+"""The id of the refused child at each wake-up of `gives_large_inputs`."""
+
+
+@horsies.task('refusals_large_task', execution=horsies.Execution.SHARED, timeout=MINUTE, retention=WEEK)
+async def takes_text(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(len(value))
+
+
+@horsies.durable_function(
+    'refusals_large_child', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+)
+async def child_takes_text(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(len(value))
+
+
+def _step_end_text(end: horsies.StepOutcome[int, Never] | horsies.ChildOutcome[int, Never]) -> str:
+    match end:
+        case horsies.NotCompleted(reason=horsies.BuiltInFailure(code=code)):
+            return code.value
+        case other:
+            return repr(other)
+
+
+@horsies.durable_function(
+    'refusals_large_inputs',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=HOUR,
+    retention=WEEK,
+    other_targets=(takes_text, child_takes_text),
+)
+async def gives_large_inputs(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
+    """Gives a text over the limit to one call. The sleep makes a second wake-up, which replays the refusal."""
+    match call:
+        case 'run_step':
+            text = _step_end_text(await ctx.run_step(takes_text, LARGE_TEXT))
+        case 'run_child':
+            text = _step_end_text(await ctx.run_child(child_takes_text, LARGE_TEXT))
+        case 'start_child':
+            child = await ctx.start_child(child_takes_text, LARGE_TEXT, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+            child_ids.append(child.run.id)
+            await ctx.sleep(MINUTE)
+            text = _step_end_text((await ctx.wait_all(child))[0])
+        case _:
+            match ctx.new_segment(gives_large_inputs, LARGE_TEXT):
+                case horsies.Ok(value=segment):
+                    return segment
+                case horsies.Err(error=horsies.InvalidCall(code=code)):
+                    return horsies.Ok(code.value)
+                case horsies.Err(error=refused):
+                    return horsies.Ok(repr(refused))
+    await ctx.sleep(MINUTE)
+    return horsies.Ok(text)
+
+
+LARGE_INPUTS = horsies.Definitions(
+    tasks=(takes_text,),
+    workflows=(child_takes_text, gives_large_inputs),
+    cluster=horsies.Cluster(stored_value_limit_bytes=65_536),
+)
+
+
+@pytest.mark.parametrize(
+    ('call', 'code'),
+    [
+        ('run_step', 'STEP_INPUT_REFUSED'),
+        ('run_child', 'STEP_INPUT_REFUSED'),
+        ('start_child', 'STEP_INPUT_REFUSED'),
+        ('new_segment', 'VALUE_TOO_LARGE'),
+    ],
+)
+async def test_an_input_over_the_stored_value_limit_is_an_answer_of_the_call_and_the_run_goes_on(
+    db_url: str, call: str, code: str
+) -> None:
+    child_ids.clear()
+    runtime = await open_runtime(LARGE_INPUTS, db_url)
+    async with runtime:
+        started = await runtime.app.start(gives_large_inputs, call)
+        assert isinstance(started, horsies.Started), started
+        for _ in range(3):
+            await run_idle(runtime)
+            await runtime.clock.advance(MINUTE)
+        await run_idle(runtime)
+        ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
+    assert ended == horsies.Completed(code)
+    if call == 'start_child':
+        assert len(child_ids) >= 2 and len(set(child_ids)) == 1, child_ids

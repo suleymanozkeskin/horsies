@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../horsies/src/index.ts";
 import type { CallerConnection } from "../../horsies/src/index.ts";
-import type { TransactionRerunKeyedOutcome, TransactionRerunWorkflowOutcome } from "../../horsies/src/api/types.ts";
+import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../horsies/src/sets.ts";
 import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
 import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
@@ -86,7 +86,7 @@ function appOf(inTransaction: object, answer: object = {}) {
 async function rerunIn<I, O, E>(app: ReturnType<typeof appOf>, source: DurableRunRef<I, O, E>, keyed: boolean) {
   type Ref = DurableRunRef<I, O, E>;
 
-  const outcomes: (TransactionRerunWorkflowOutcome<Ref> | TransactionRerunKeyedOutcome<Ref>)[] = [];
+  const outcomes: (TxWorkflowRerunOutcome<Ref> | TxKeyedRerunOutcome<Ref>)[] = [];
 
   const transaction = await app.inTransaction(CONNECTION, async (tx) => {
     outcomes.push(keyed ? await tx.afterCommit.rerunKeyed(source, { reason: "again", key: KEY }) : await tx.now.rerun(source, { reason: "again" }));
@@ -141,7 +141,7 @@ describe("a held rerun by a ref of a newer version", () => {
 
     assert.ok(held.kind === "RERUN_HELD", held.kind);
 
-    const answer = await app.callAnswer(held.call);
+    const answer = await app.heldAnswer(held.call);
 
     assert.ok(answer.kind === "RERUN", answer.kind);
 

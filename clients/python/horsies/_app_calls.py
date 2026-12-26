@@ -21,7 +21,7 @@ import horsies._core as _core
 from horsies._outcome_support import track_if_failed
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
-    DeferredCall,
+    HeldCall,
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
@@ -194,7 +194,7 @@ if TYPE_CHECKING:
     from horsies._codes import *  # noqa: F403
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         Definitions,
         DurableFunction,
         Graph,
@@ -210,6 +210,7 @@ if TYPE_CHECKING:
     from horsies._outcomes import *  # noqa: F403
     from horsies._reasons import *  # noqa: F403
     from horsies._runs import *  # noqa: F403
+    from horsies._transaction_outcomes import *  # noqa: F403
 
 
 class _AsyncWire(Protocol):
@@ -383,24 +384,24 @@ class AsyncNoWaitApp:
     def __init__(self, core: _AsyncWire) -> None:
         self._core = core
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`: the same call again is safe."""
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
@@ -618,7 +619,7 @@ class AsyncNoWaitApp:
             self._core, build_published_call(run, published), NotRead, _decoder(decode_published_reply, run, published)
         )
 
-    async def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+    async def workflow_run(self, id: WorkflowRunId) -> WorkflowRunReadOutcome:
         """The ref of a workflow run from its id alone (a log line, an event), of the form that the run has: a
                 `DurableRunRef` or a `GraphRunRef`, values left encoded. `match` it to make a call of one form."""
         return await _run(
@@ -724,7 +725,7 @@ class AsyncNoWaitApp:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitMoveToVersionOutcome:
+    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitVersionMoveOutcome:
         refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused_reason is not None:
             return NotApplied(cast('Any', refused_reason))
@@ -751,15 +752,15 @@ class AsyncCallsNow:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -791,10 +792,10 @@ class AsyncCallsNow:
         )
 
     @overload
-    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -826,7 +827,7 @@ class AsyncCallsNow:
 class AsyncCallsAfterCommit:
 
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
 
 
@@ -835,15 +836,15 @@ class AsyncCallsAfterCommit:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
 
-    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -852,10 +853,10 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
@@ -875,10 +876,10 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> TxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -907,7 +908,7 @@ class AsyncCallsAfterCommit:
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
 
     @overload
@@ -927,7 +928,7 @@ class AsyncCallsAfterCommit:
         dedup_key: str | None = None,
     ) -> Any:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
         return await self._calls.run(
             CallName.SIGNAL_OR_START,
@@ -939,13 +940,13 @@ class AsyncCallsAfterCommit:
         )
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> TxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> TxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> TxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         return await self._calls.run(
@@ -1004,7 +1005,7 @@ class AsyncOutboxCallsAfterCommit:
 
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
 
 
     __slots__ = ('_calls',)
@@ -1012,23 +1013,23 @@ class AsyncOutboxCallsAfterCommit:
     def __init__(self, calls: _AsyncTransactionCalls) -> None:
         self._calls = calls
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=True),
         )
 
-    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> OutboxSendBatchOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> OutboxBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -1036,7 +1037,7 @@ class AsyncOutboxCallsAfterCommit:
             _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
         )
 
-    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> OutboxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
+    async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
         return await self._calls.run(
             CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._calls.database, task, items),
@@ -1068,10 +1069,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
@@ -1091,10 +1092,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -1105,10 +1106,10 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
         return await self._calls.run(
@@ -1137,7 +1138,7 @@ class AsyncOutboxCallsAfterCommit:
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
 
     @overload
@@ -1157,7 +1158,7 @@ class AsyncOutboxCallsAfterCommit:
         dedup_key: str | None = None,
     ) -> Any:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
         return await self._calls.run(
             CallName.SIGNAL_OR_START,
@@ -1186,13 +1187,13 @@ class AsyncOutboxCallsAfterCommit:
         )
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    async def rerun_keyed[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         return await self._calls.run(
@@ -1247,7 +1248,7 @@ class AsyncSchedules:
         self._core = core_client
 
     @overload
-    async def create[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, deadline_after: timedelta | None=None) -> ScheduleCreateOutcome: ...
+    async def create[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, start_within: timedelta | None=None) -> ScheduleCreateOutcome: ...
 
     @overload
     async def create[In, T, E](self, name: str, target: DurableFunction[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleCreateOutcome: ...
@@ -1267,7 +1268,7 @@ class AsyncSchedules:
         reason: str,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> Any:
         refused_name = text_refusal(CallName.CREATE_SCHEDULE, 'name', name)
         if refused_name is None:
@@ -1287,14 +1288,14 @@ class AsyncSchedules:
                 reason=reason,
                 retention=retention,
                 priority=priority,
-                deadline_after=deadline_after,
+                start_within=start_within,
             ),
             ScheduleNotCreated,
             _decoder(decode_create_schedule_reply, name),
         )
 
     @overload
-    async def change[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, deadline_after: timedelta | None=None) -> ScheduleChangeOutcome: ...
+    async def change[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, start_within: timedelta | None=None) -> ScheduleChangeOutcome: ...
 
     @overload
     async def change[In, T, E](self, name: str, target: DurableFunction[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleChangeOutcome: ...
@@ -1314,7 +1315,7 @@ class AsyncSchedules:
         reason: str,
         retention: Retention | None = None,
         priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> Any:
         refused_name = text_refusal(CallName.CHANGE_SCHEDULE, 'name', name)
         if refused_name is None:
@@ -1334,7 +1335,7 @@ class AsyncSchedules:
                 reason=reason,
                 retention=retention,
                 priority=priority,
-                deadline_after=deadline_after,
+                start_within=start_within,
             ),
             NotApplied,
             _decoder(decode_command_applied_reply, wo.decode_change_schedule_answer),
@@ -1391,7 +1392,7 @@ class AsyncSchedules:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_fire_schedule_reply(answered, ans_meta, ans_values)
 
-    async def state(self, name: str) -> ScheduleStateOutcome:
+    async def state(self, name: str) -> ScheduleReadOutcome:
         refused_name = text_refusal(CallName.SCHEDULE_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -1399,7 +1400,7 @@ class AsyncSchedules:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_schedule_state_reply(answered, ans_meta, ans_values)
 
-    async def fires(self, name: str, *, page_size: int, after: PageCursor | None=None, from_at: datetime | None=None, to_at: datetime | None=None) -> ScheduleFiresOutcome:
+    async def fires(self, name: str, *, page_size: int, after: PageCursor | None=None, from_at: datetime | None=None, to_at: datetime | None=None) -> ScheduleFiresReadOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
         refused_name = text_refusal(CallName.SCHEDULE_FIRES, 'name', name)
         if refused_name is not None:
@@ -1430,7 +1431,7 @@ class AsyncQueues:
     def __init__(self, core_client: _core.CoreClient) -> None:
         self._core = core_client
 
-    async def state(self, name: str) -> QueueStateOutcome:
+    async def state(self, name: str) -> QueueReadOutcome:
         refused_name = text_refusal(CallName.QUEUE_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -1470,7 +1471,7 @@ class AsyncLimits:
     def __init__(self, core_client: _core.CoreClient) -> None:
         self._core = core_client
 
-    async def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
+    async def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
         refused_name = text_refusal(CallName.SET_MAX_OPEN, 'name', name)
         if refused_name is not None:
@@ -1482,7 +1483,7 @@ class AsyncLimits:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_set_max_open_reply(answered, ans_meta, ans_values)
 
-    async def state(self, name: str) -> LimitStateOutcome:
+    async def state(self, name: str) -> LimitReadOutcome:
         refused_name = text_refusal(CallName.LIMIT_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -1490,7 +1491,7 @@ class AsyncLimits:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_limit_state_reply(answered, ans_meta, ans_values)
 
-    async def list_runs(self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None=None, key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None=None, page_size: int, after: PageCursor | None=None) -> LimitRunsOutcome:
+    async def list_runs(self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None=None, key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None=None, page_size: int, after: PageCursor | None=None) -> LimitRunsReadOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
                 `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
         refused_name = text_refusal(CallName.LIMIT_RUNS, 'name', name)
@@ -1579,7 +1580,7 @@ class AsyncOps:
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_health_reply(answered, ans_meta, ans_values)
 
-    async def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
+    async def drain_worker(self, worker: WorkerId, *, reason: str) -> WorkerDrainOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
         refused_reason = text_refusal(CallName.DRAIN_WORKER, 'reason', reason)
         if refused_reason is not None:
@@ -1808,22 +1809,22 @@ class AsyncHorsies(AsyncNoWaitApp):
     def ops(self) -> AsyncOps:
         return self._ops
 
-    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
+    async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> SendOutcome[TaskRunRef[In, T, E]]:
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
         return await _run_send(
             self._core,
             task,
             _queue_name_for_task(task, queue),
-            build_send_task_call(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_task_reply, task),
         )
@@ -2097,45 +2098,45 @@ class AsyncHorsies(AsyncNoWaitApp):
         return AsyncOutboxTransaction(self._core, connection, database=database)
 
     @overload
-    async def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    async def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[HeldSendAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own.
         """
 
     @overload
-    async def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedSend[R]) -> HeldAnswerOutcome[HeldKeyedSendAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldBatchSend[R]) -> HeldAnswerOutcome[HeldBatchSendAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedBatchSend[R]) -> HeldAnswerOutcome[HeldKeyedBatchSendAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[HeldStartAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedStart[R]) -> HeldAnswerOutcome[HeldKeyedStartAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldBatchStart[R]) -> HeldAnswerOutcome[HeldBatchStartAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedBatchStart[R]) -> HeldAnswerOutcome[HeldKeyedBatchStartAnswer[R]]: ...
 
     @overload
-    async def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    async def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[HeldSignalAnswer[S]]: ...
 
     @overload
-    async def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    async def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[HeldSignalOrStartAnswer[R, S]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[HeldRerunAnswer[R]]: ...
 
     @overload
-    async def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedRerun[R]) -> HeldAnswerOutcome[HeldKeyedRerunAnswer[R]]: ...
 
-    async def call_answer(self, call: DeferredCall) -> Any:
+    async def held_answer(self, call: HeldCall) -> Any:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own.
         """
@@ -2237,7 +2238,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_attempts_reply(answered, ans_meta, ans_values)
 
     @overload
-    async def steps(self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None=None) -> StepsReadOutcome: ...
+    async def steps(self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None=None) -> DurableStepsReadOutcome: ...
 
     @overload
     async def steps(self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None=None) -> GraphStepsReadOutcome: ...
@@ -2255,27 +2256,27 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_steps_reply(answered, ans_meta, ans_values)
 
     @overload
-    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]:
+    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> DurableStepReadOutcome[StepState[T, E]]:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
 
     @overload
-    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> DurableStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    async def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    async def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> DurableStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]:
+    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> GraphStepReadOutcome[StepState[T, E]]:
         """One node of a graph run by its node id."""
 
     @overload
-    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> GraphStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> GraphStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> GraphStepReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
         """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
 
     async def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
@@ -2294,11 +2295,11 @@ class AsyncHorsies(AsyncNoWaitApp):
         """The runs that the end hooks of `run` started."""
 
     @overload
-    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> DurableStepEndHooksReadOutcome:
         """The runs that the end hooks of one step started."""
 
     @overload
-    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> GraphStepEndHooksReadOutcome:
         """The runs that the end hooks of one node started."""
 
     async def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
@@ -2428,7 +2429,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> MoveToVersionOutcome:
+    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> VersionMoveOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
         refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused_reason is not None:

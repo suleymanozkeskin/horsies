@@ -16,6 +16,7 @@ import psycopg
 import pytest
 
 import horsies
+from horsies import sets
 from horsies.core.caller_tx import (
     TransactionNotOpen,
     TransactionOpen,
@@ -57,7 +58,7 @@ async def _task_run_count(db_url: str) -> int:
         return int(row[0])
 
 
-def _refused(result: horsies.TxSendOutcome[horsies.AnyTaskRunRef]) -> None:
+def _refused(result: sets.TxSendOutcome[horsies.AnyTaskRunRef]) -> None:
     assert isinstance(result, horsies.NotSent), result
     assert isinstance(result.reason, horsies.InvalidCall), result
     assert result.reason.code is horsies.InvalidCallCode.CALLER_TRANSACTION_NOT_OPEN

@@ -392,7 +392,7 @@ class CallName(Enum):
     RERUN = 'RERUN'
     REPEAT = 'REPEAT'
     RUN_FOR_KEY = 'RUN_FOR_KEY'
-    CALL_ANSWER = 'CALL_ANSWER'
+    HELD_ANSWER = 'HELD_ANSWER'
     WAIT = 'WAIT'
     WAIT_CHANGE = 'WAIT_CHANGE'
     WAIT_PUBLISHED = 'WAIT_PUBLISHED'
@@ -730,7 +730,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
 
     __slots__ = ('_run_ids',)
@@ -1663,12 +1663,14 @@ class CheckProblemCode(StrEnum):
     SINK_NODE_NOT_IN_END_JOIN = 'SINK_NODE_NOT_IN_END_JOIN'
     OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN'
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
     RUN_LIMIT_WAIT_CYCLE = 'RUN_LIMIT_WAIT_CYCLE'
     LIMITED_WORKFLOW_WITHOUT_DEADLINE = 'LIMITED_WORKFLOW_WITHOUT_DEADLINE'
     SIGNAL_NAME_RESERVED = 'SIGNAL_NAME_RESERVED'
     GRAPH_SIGNAL_WAIT_OF_END_REQUEST = 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST'
     SIGNAL_MATCH_KEY_MISSING = 'SIGNAL_MATCH_KEY_MISSING'
     SIGNAL_MATCH_KEY_NOT_TAKEN = 'SIGNAL_MATCH_KEY_NOT_TAKEN'
+    SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = 'SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'
     ERROR_CODE_TEXT_INVALID = 'ERROR_CODE_TEXT_INVALID'
     ERROR_CODE_REPEATED = 'ERROR_CODE_REPEATED'
     ERROR_CODE_RESERVED = 'ERROR_CODE_RESERVED'
@@ -1695,6 +1697,7 @@ class CheckProblemCode(StrEnum):
     QUEUE_NAME_REPEATED = 'QUEUE_NAME_REPEATED'
     SIGNAL_NAME_REPEATED = 'SIGNAL_NAME_REPEATED'
     SIGNAL_BUFFER_LIMIT_CONFLICT = 'SIGNAL_BUFFER_LIMIT_CONFLICT'
+    SIGNAL_MATCH_KEY_RULE_CONFLICT = 'SIGNAL_MATCH_KEY_RULE_CONFLICT'
     PUBLISHED_VALUE_NAME_REPEATED = 'PUBLISHED_VALUE_NAME_REPEATED'
     RUN_LIMIT_NAME_REPEATED = 'RUN_LIMIT_NAME_REPEATED'
     SCHEDULE_NAME_REPEATED = 'SCHEDULE_NAME_REPEATED'
@@ -1745,6 +1748,7 @@ class CheckProblemCode(StrEnum):
     IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT'
     STORED_OUTCOME_TYPE_CHANGED = 'STORED_OUTCOME_TYPE_CHANGED'
     AWAITED_SIGNAL_REMOVED = 'AWAITED_SIGNAL_REMOVED'
+    SIGNAL_MATCH_KEY_RULE_CHANGED = 'SIGNAL_MATCH_KEY_RULE_CHANGED'
     REFERENCED_TASK_REMOVED = 'REFERENCED_TASK_REMOVED'
     BUILDER_WITH_PENDING_CHILD_CHANGED = 'BUILDER_WITH_PENDING_CHILD_CHANGED'
     APP_DATABASE_OUTBOX_MISSING = 'APP_DATABASE_OUTBOX_MISSING'
@@ -1808,3 +1812,17 @@ class CheckProblemCode(StrEnum):
     'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    'Two members of one `wait_first` have the same name, so the answer cannot say which of them came first.'
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    'The name of a member of a `wait_first` is a computed value; write it as a text in the call.'
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    'The name of a member of a `wait_first` is an empty text.'
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`, and not `_` alone.'
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    'A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000.'
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    'A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list.'
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    'Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code.'

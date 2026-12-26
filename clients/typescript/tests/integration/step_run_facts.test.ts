@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 
 import {
   AllOf,
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Instant,
@@ -221,7 +221,7 @@ const lateGraphBody = implement(lateGraph, {
       "late",
       doubleTask,
       { n: 1 },
-      { waitsFor: AllOf([nap]), deadline: Deadline.firstAttempt({ startBy: input.lateAt.toDate() }) },
+      { waitsFor: AllOf([nap]), startBy: FirstAttempt(input.lateAt.toDate()) },
     );
 
     return g.end({ output: late, completesWhen: AllOf([late]) });

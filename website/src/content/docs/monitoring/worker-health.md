@@ -58,7 +58,7 @@ async def main() -> None:
                                 f"queues {', '.join(worker.queues)}"
                             )
                             for child in worker.child_processes:
-                                print(f"  child {child.mode.value} {child.state}: {child.occupants} occupants, {child.stuck} stuck")
+                                print(f"  child {child.execution.value} {child.state}: {child.occupants} occupants, {child.stuck} stuck")
                         case WorkerWithoutSnapshot():
                             print(f"{worker.id.to_text()} {worker.state.value}: no snapshot yet")
             case other:
@@ -89,7 +89,7 @@ A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has regi
 | `telemetry_state` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics port. |
 | `queues` | The queues that the worker serves. |
 | `tasks_without_body`, `tasks_without_body_count` | Tasks that the worker released because it holds no body for them, or no seat that runs their body (see [Choosing an Execution Mode](/horsies/workers/execution-modes/#how-a-worker-places-a-mode-that-it-has-no-group-for)). The list holds at most 64 names. The count is exact. |
-| `child_processes`, `child_process_count` | The child processes: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING`, `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck` and `drain`. `drain` is `NoDrainClock`, or `DrainClockRunning(started_at, deadline)`. The clock runs only in `DRAINING`, and the worker kills the child process at `deadline` at the latest. The list holds at most 64 entries. The count is exact. |
+| `child_processes`, `child_process_count` | The child processes: `pid`, `execution`, `state` (`SERVING`, `CLOSING`, `DRAINING`, `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck` and `drain`. `drain` is `NoDrainClock`, or `DrainClockRunning(started_at, deadline)`. The clock runs only in `DRAINING`, and the worker kills the child process at `deadline` at the latest. The list holds at most 64 entries. The count is exact. |
 | `app_databases_without_listen` | One `AppDatabaseWithoutListen` for each app database whose relay should listen and has no `LISTEN`: its `name`, and `since`, the start of the worker or the time at which it lost the connection. The relay polls, and the worker tries the `LISTEN` again. |
 
 A `DECLARED_DEAD` worker lost its liveness. A reaper declared it dead after the worker had no heartbeat for `self_stop_after` plus `liveness_margin`, and recovery took over its work. See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).

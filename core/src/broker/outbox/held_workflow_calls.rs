@@ -161,7 +161,7 @@ impl HeldWorkflowCommand {
     }
 }
 
-/// A held workflow call: the deferred call record that `call_answer` reads
+/// A held workflow call: the held call record that `call_answer` reads
 /// later, and the caller's transaction id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeldWorkflowCall {
@@ -569,7 +569,7 @@ pub(crate) fn run_classes_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)
         .collect()
 }
 
-/// The entries of a deferred call of the starts, in item order.
+/// The entries of a held call of the starts, in item order.
 pub(crate) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<DeferredRunEntry> {
     DeferredRunEntry::in_classes(&run_classes_of(items))
 }

@@ -367,7 +367,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 | Method | Node |
 |--------|------|
-| `g.task(id, task, input, { waitsFor, deadline, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. |
+| `g.task(id, task, input, { waitsFor, startBy, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. |
 | `g.child(id, workflow, input, { waitsFor, deadline, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
 | `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a time (a `Date` or an `Instant`). A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
@@ -376,9 +376,9 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 ## End Hooks
 
-An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
+An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
 
-- `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
+- `EndHook.task(task, { startWithin })` starts a task run. `startWithin` is a length above 0 from the end of the run or the step in which every attempt, retries too, must begin, or absent for no bound.
 - `EndHook.workflow(definition)` starts a run of a durable function or a graph.
 - The input of the target is `RunEndHookInput` for a run (`run`, `input`, `end`, `endKind`) or `StepEndHookInput` for a step or a node (`run`, `step`, `input`, `end`, `endKind`). Declare the input of the target with `h.runEndHookInput(definition)` or `h.stepEndHookInput(definition)`.
 - A graph that an end hook starts takes a sample of this input in its `checkInputs`, as a plain object with these members.

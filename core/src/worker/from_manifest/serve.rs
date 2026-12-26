@@ -83,7 +83,7 @@ use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationSe
 use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
-use super::claimed_ahead::{ClaimedAhead, TakenAhead};
+use super::claimed_ahead::{ClaimedAhead, NotBegunAhead, TakenAhead};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftEntry, LeftOfRun};
 use super::notices::{
@@ -110,7 +110,7 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
-use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
+use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
@@ -1050,7 +1050,7 @@ pub(super) async fn begin_taken(
     stop: &CancellationToken,
 ) -> BegunAhead {
     let released = taken.to_release.len();
-    for attempt in taken.to_release {
+    for NotBegunAhead { attempt, reason } in taken.to_release {
         let log = attempt.read.log();
         tracing::warn!(
             task_run_id = %attempt.read.claimed.task_run_id,
@@ -1061,7 +1061,7 @@ pub(super) async fn begin_taken(
             execution_mode = %attempt.read.claimed.execution_mode,
             "a claimed attempt could not begin within the hold bound; the worker releases its claim"
         );
-        release_on_a_task(serving, UnbegunClaim::of_waiting(attempt));
+        release_on_a_task(serving, UnbegunClaim::of_waiting(attempt, reason));
     }
     if taken.to_begin.is_empty() {
         return BegunAhead {
@@ -1530,9 +1530,14 @@ fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
 /// resend rule of the end path ([`OutcomeWriter::release_unreached`], which
 /// logs what came of it). The worker holds the claim until the release ended.
 async fn release_unbegun(writer: OutcomeWriter, unbegun: UnbegunClaim) {
-    let UnbegunClaim { claimed, hold, due } = unbegun;
+    let UnbegunClaim {
+        claimed,
+        hold,
+        due,
+        reason,
+    } = unbegun;
     hold.stop_renewing();
-    let settlement = writer.release_unreached(&claimed, due).await;
+    let settlement = writer.release_unreached(&claimed, due, reason).await;
     hold.settled_as(settlement);
 }
 
@@ -2127,7 +2132,7 @@ async fn stop_serving(
     own_stop: OwnStopPolicy,
 ) -> WorkerStopped {
     for attempt in ahead.take_all() {
-        let unbegun = UnbegunClaim::of_waiting(attempt);
+        let unbegun = UnbegunClaim::of_waiting(attempt, ClaimReleaseReason::PoolStopping);
         settle_tasks.spawn(
             EndSubject::TaskRun(unbegun.claimed.task_run_id),
             release_unbegun(booted.serving.writer.clone(), unbegun),

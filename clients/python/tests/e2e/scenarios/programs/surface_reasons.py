@@ -195,7 +195,7 @@ async def _run_step_with_hooks_through_alias(
 
 def _new_segment_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 
@@ -361,8 +361,8 @@ def program() -> Program:
         'sr_wait_go', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def sr_wait_go(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -386,23 +386,35 @@ def program() -> Program:
         'sr_wait_rank', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def sr_wait_rank(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WaitSeen]:
-        members = tuple(Go.arrival(match_key=f'{value.label}:{index}') for index in range(8))
-        match await ctx.wait_first(*members, until=SIGNAL_WINDOW):
-            case horsies.First(answer):
+        def go(index: int) -> horsies.SignalArrival[horsies.SignalReceived[Go]]:
+            return Go.arrival(match_key=f'{value.label}:{index}')
+
+        match await ctx.wait_first(
+            horsies.Named('first', go(0)),
+            horsies.Named('second', go(1)),
+            horsies.Named('third', go(2)),
+            horsies.Named('fourth', go(3)),
+            horsies.Named('fifth', go(4)),
+            horsies.Named('sixth', go(5)),
+            horsies.Named('seventh', go(6)),
+            horsies.Named('eighth', go(7)),
+            until=SIGNAL_WINDOW,
+        ):
+            case horsies.First('first', answer):
                 return horsies.Ok(_signal_seen(1, answer))
-            case horsies.Second(answer):
+            case horsies.First('second', answer):
                 return horsies.Ok(_signal_seen(2, answer))
-            case horsies.Third(answer):
+            case horsies.First('third', answer):
                 return horsies.Ok(_signal_seen(3, answer))
-            case horsies.Fourth(answer):
+            case horsies.First('fourth', answer):
                 return horsies.Ok(_signal_seen(4, answer))
-            case horsies.Fifth(answer):
+            case horsies.First('fifth', answer):
                 return horsies.Ok(_signal_seen(5, answer))
-            case horsies.Sixth(answer):
+            case horsies.First('sixth', answer):
                 return horsies.Ok(_signal_seen(6, answer))
-            case horsies.Seventh(answer):
+            case horsies.First('seventh', answer):
                 return horsies.Ok(_signal_seen(7, answer))
-            case horsies.Eighth(answer):
+            case horsies.First('eighth', answer):
                 return horsies.Ok(_signal_seen(8, answer))
             case horsies.TimeReached():
                 return horsies.Ok(
@@ -415,12 +427,12 @@ def program() -> Program:
         'sr_wait_timeout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def sr_wait_timeout(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WaitSeen]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SHORT_WAIT):
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SHORT_WAIT):
             case horsies.TimeReached():
                 return horsies.Ok(
                     WaitSeen(position=0, outcome='TimeReached', note='', match_key='', window_ok=False)
                 )
-            case horsies.First(answer):
+            case horsies.SignalReceived() as answer:
                 return horsies.Ok(_signal_seen(1, answer))
             case other:
                 raise AssertionError(f'wait_first answered {other!r}')
@@ -430,9 +442,11 @@ def program() -> Program:
     )
     async def sr_wait_end(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WaitSeen]:
         match await ctx.wait_first(
-            horsies.EndRequest.arrival(), Go.arrival(match_key=value.label), until=SIGNAL_WINDOW
+            horsies.Named('end_request', horsies.EndRequest.arrival()),
+            horsies.Named('go', Go.arrival(match_key=value.label)),
+            until=SIGNAL_WINDOW,
         ):
-            case horsies.First(horsies.EndRequested() as requested):
+            case horsies.First('end_request', requested):
                 return horsies.Ok(
                     WaitSeen(
                         position=1,
@@ -442,16 +456,12 @@ def program() -> Program:
                         window_ok=requested.window_ends_at - requested.requested_at == END_WINDOW,
                     )
                 )
-            case horsies.First(answer):
-                return horsies.Ok(_signal_seen(1, answer))
-            case horsies.Second(answer):
+            case horsies.First('go', answer):
                 return horsies.Ok(_signal_seen(2, answer))
             case horsies.TimeReached():
                 return horsies.Ok(
                     WaitSeen(position=0, outcome='TimeReached', note='', match_key='', window_ok=False)
                 )
-            case other:
-                raise AssertionError(f'wait_first answered {other!r}')
 
     limit_one = horsies.RunLimit('sr_limit_one', initial_max_open=2, when_full=horsies.WhenFull.REFUSE)
     limit_two = horsies.RunLimit('sr_limit_two', initial_max_open=3, when_full=horsies.WhenFull.REFUSE)
@@ -465,8 +475,8 @@ def program() -> Program:
         run_limit=limit_one,
     )
     async def sr_limited_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -481,8 +491,8 @@ def program() -> Program:
         run_limit=limit_two,
     )
     async def sr_limited_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -496,8 +506,8 @@ def program() -> Program:
         signals=(Go, Extra),
     )
     async def sr_move_signal_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -511,8 +521,8 @@ def program() -> Program:
         signals=(Go,),
     )
     async def sr_move_signal_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')

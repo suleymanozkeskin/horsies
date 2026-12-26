@@ -463,6 +463,11 @@ paths = ["spec/model/**"]
 groups = ["spec-rules", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # Specification, fault harness and cross-client checks.
+# The lint tests of the TypeScript plugin read the declarations of the specification.
+[[rules]]
+paths = ["spec/typescript/**"]
+groups = ["spec-rules", "rust-client-generated", "typescript-eslint-plugin"]
+
 [[rules]]
 paths = ["spec/**"]
 groups = ["spec-rules", "rust-client-generated"]
@@ -891,11 +896,11 @@ lane = "live"
 targets = ["host::"]
 
 [groups.core-contracts]
-command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test listener_contract --test log_message_errors --test partition_seed_guard --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test leaf_lock_order --test listener_contract --test log_message_errors --test partition_seed_guard --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["db_statement_layer", "listener_contract", "log_message_errors", "partition_seed_guard", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
+targets = ["db_statement_layer", "leaf_lock_order", "listener_contract", "log_message_errors", "partition_seed_guard", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
 
 [groups.fallback]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test public_surface -- --test-threads 4"
@@ -1125,7 +1130,7 @@ lane = "static"
 targets = []
 
 [groups.spec-rules]
-command = "python3 -I spec/tools/test_check_parity_rules.py"
+command = "python3 -I spec/tools/test_check_parity_rules.py && python3 -I spec/tools/set_names.py"
 timeout_seconds = 120
 runner = "shell"
 lane = "static"

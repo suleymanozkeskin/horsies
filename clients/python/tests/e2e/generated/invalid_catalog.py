@@ -154,10 +154,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
-    'SIGNAL_MATCH_KEY_MISSING': PALETTE_PICKS_THE_SIGNAL,
-    'SIGNAL_MATCH_KEY_NOT_TAKEN': PALETTE_PICKS_THE_SIGNAL,
     'NODE_QUEUE_NOT_IN_DEFINITIONS': PYTHON_CANNOT + 'a graph node takes no queue (only the Rust client has the option)',
-    'NODE_DEFINITION_NOT_IN_CANDIDATES': GRAMMAR_HAS_NONE + 'a node call with `among`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
     'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
@@ -170,7 +167,12 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'NEW_SEGMENT_OF_ANOTHER_WORKFLOW': GRAMMAR_HAS_NONE + '`new_segment` (a later grammar extension adds it)',
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
-    'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
+    'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a run limit keyed by a field that the input does not have',
+    **{
+        code: NOT_BUILT + '; the members of `wait_first` (the palette bodies wait with `wait_first_list`, whose members have no name)'
+        for code in ('WAIT_MEMBER_NAME_REPEATED', 'WAIT_MEMBER_NAME_NOT_LITERAL', 'WAIT_MEMBER_NAME_EMPTY', 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM', 'WAIT_MEMBER_LIST_NOT_LITERAL')
+    },
+    'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER': NOT_BUILT + '; a run limit keyed by an optional field, or by a field that is no text and no integer',
     'NODE_INPUT_TYPE_MISMATCH': NOT_BUILT + '; a graph node with a static input of another type than the input type of its task or workflow (the palette graph builds node inputs from the generated work)',
     'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
     'UNION_MEMBERS_SHARE_JSON_FORM': NOT_BUILT + '; a union of two value types with one JSON form (the palette types hold no such union)',

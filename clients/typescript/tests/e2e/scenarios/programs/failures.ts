@@ -5,7 +5,7 @@
 // fails in one way, on the seat kind of the mode.
 
 import {
-  Deadline,
+  EveryAttempt,
   Duration,
   Retry,
   defineDurableFunction,
@@ -446,7 +446,7 @@ export function program(mode: Mode): Program {
 
         case "blocked_by_deadline": {
           const outcome = await ctx.runStep(blocked, input, {
-            deadline: Deadline.everyAttempt({ startBy: BLOCKED_DEADLINE }),
+            startBy: EveryAttempt(BLOCKED_DEADLINE),
           });
 
           ends.push(describe(outcome as unknown as StepOutcomeSummary));

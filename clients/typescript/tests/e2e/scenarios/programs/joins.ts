@@ -8,15 +8,16 @@
 //   must be required by the end join, so the AnyOf stands beside it).
 // - `end_quorum_graph`: a raises, b, c and `out` complete; the graph completes when AllOf(out, QuorumOf(2, a, b, c)) holds.
 // - `late_graph`: `blocker` (queue `grf02_first`, priority 1) holds the only seat for `BLOCKER_HOLD`; `late` has
-//   `Deadline.firstAttempt(LATE_START_BY)`: its deadline passes before a seat is free. The graph ends FAILED.
+//   `FirstAttempt(LATE_START_BY)`: its deadline passes before a seat is free. The graph ends FAILED.
 // - `retry_graph`: `flaky` returns the declared error `Late` and retries after `RETRY_AFTER`, but its
-//   `Deadline.everyAttempt(RETRY_START_BY)` ends before the retry would begin; `after` is skipped.
+//   `EveryAttempt(RETRY_START_BY)` ends before the retry would begin; `after` is skipped.
 // - `fan_graph`: 50 parents into one join node `fan`, then `final`. The graph completes.
 
 import {
   AllOf,
   AnyOf,
-  Deadline,
+  EveryAttempt,
+  FirstAttempt,
   Duration,
   Queue,
   QuorumOf,
@@ -338,7 +339,7 @@ export function program(mode: Mode): Program {
       const blocker = g.task("blocker", blockerNode, nodeIn(value, "blocker"));
 
       const late = g.task("late", lateNode, nodeIn(value, "late"), {
-        deadline: Deadline.firstAttempt({ startBy: LATE_START_BY }),
+        startBy: FirstAttempt(LATE_START_BY),
       });
 
       return g.end({ output: blocker, completesWhen: AllOf([blocker, late]) });
@@ -351,7 +352,7 @@ export function program(mode: Mode): Program {
     checkInputs: [{ label: "check" }],
     build(g, value) {
       const flaky = g.task("flaky", flakyNode, nodeIn(value, "flaky"), {
-        deadline: Deadline.everyAttempt({ startBy: RETRY_START_BY }),
+        startBy: EveryAttempt(RETRY_START_BY),
       });
 
       const after = g.task("after", okNode, nodeIn(value, "after"), { waitsFor: AllOf([flaky]) });

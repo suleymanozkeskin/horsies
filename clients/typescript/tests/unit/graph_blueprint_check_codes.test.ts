@@ -10,7 +10,7 @@ import { describe, it } from "node:test";
 import {
   AllOf,
   check,
-  Deadline,
+  FirstAttempt,
   defineGraph,
   defineTask,
   Definitions,
@@ -209,7 +209,7 @@ describe("check answers for a number that the blueprint cannot hold", () => {
   /** The codes for one task node that has to start `startBy` after its due time. */
   const deadlineCodes = (startBy: Duration): readonly string[] =>
     codesOf("ccc_node_deadline", (g) => {
-      const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { deadline: Deadline.firstAttempt({ startBy }) });
+      const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { startBy: FirstAttempt(startBy) });
 
       return g.end({ output: a, completesWhen: AllOf([a]) });
     });
@@ -230,7 +230,7 @@ describe("check answers for a number that the blueprint cannot hold", () => {
 
     const hookCodes = (deadline: Duration): readonly string[] =>
       codesOf("ccc_node_hook", (g) => {
-        const endHooks = [EndHook.task(hookTask, { deadline })];
+        const endHooks = [EndHook.task(hookTask, { startWithin: deadline })];
         const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { endHooks });
 
         return g.end({ output: a, completesWhen: AllOf([a]) });

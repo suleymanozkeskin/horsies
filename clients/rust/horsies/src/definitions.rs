@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies_core::check::{DefinitionSite, SourceLocation};
+use horsies_core::host::MatchKeyRule;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -28,7 +29,7 @@ use crate::outcomes::{MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
-    DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
+    DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, PatternData,
     Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetData,
     ScheduleTargetKind, ScopeData, SignalSpecData, StepCallOptions, TaskCallOptions, TaskEntry,
     TaskSpecData, WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData,
@@ -38,7 +39,7 @@ use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
     WorkflowRunId,
 };
-use crate::sealed::Sealed;
+use crate::sealed::{MatchKeyRuleSource, Sealed};
 
 /// A value that crosses the wire: an input, an output, a payload, a reply, a published value.
 pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
@@ -523,35 +524,23 @@ impl crate::sealed::BoundSource for Timestamp {
     }
 }
 
-/// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
-#[derive(Debug, Clone)]
-pub struct Deadline {
-    every_attempt: bool,
-    start_by: crate::registry::Bound,
+/// The latest time at which an attempt of a task run may begin: a `Duration` from the due time of the run, or a
+/// `Timestamp`. A workflow run has a `deadline`: its latest end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBy<B> {
+    /// Only the first attempt must begin by then.
+    FirstAttempt(B),
+    /// Every attempt, retries too, must begin by then.
+    EveryAttempt(B),
 }
 
-impl Deadline {
-    /// Only the first attempt must begin by `start_by`.
-    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: false,
-            start_by: start_by.to_bound(),
+impl<B: TimeBound> StartBy<B> {
+    /// The same start bound with its time as plain data.
+    pub(crate) fn to_bound(&self) -> StartBy<crate::registry::Bound> {
+        match self {
+            StartBy::FirstAttempt(time) => StartBy::FirstAttempt(time.to_bound()),
+            StartBy::EveryAttempt(time) => StartBy::EveryAttempt(time.to_bound()),
         }
-    }
-    /// Every attempt, retries too, must begin by `start_by`.
-    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: true,
-            start_by: start_by.to_bound(),
-        }
-    }
-    /// Whether every attempt (and not only the first) must begin by the bound.
-    pub(crate) fn covers_every_attempt(&self) -> bool {
-        self.every_attempt
-    }
-    /// The time bound that an attempt must begin by.
-    pub(crate) fn start_by(&self) -> crate::registry::Bound {
-        self.start_by
     }
 }
 
@@ -665,37 +654,18 @@ impl RunLimit {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
-    /// top-level input field that `key` reads (1 to 255 bytes).
-    pub fn per_key<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> String + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
+    /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
+    /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
+    /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
+    pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
         KeyedRunLimit {
             limit: self,
-            key: KeyScope::Text {
-                field,
-                key: std::sync::Arc::new(key),
-            },
-        }
-    }
-    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
-    pub fn per_key_int<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> i64 + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
-        KeyedRunLimit {
-            limit: self,
-            key: KeyScope::Int {
-                field,
-                key: std::sync::Arc::new(key),
-            },
+            key: KeyScope::InputField(field),
         }
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
-    pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
+    pub const fn per_creating_run(self) -> KeyedRunLimit {
         KeyedRunLimit {
             limit: self,
             key: KeyScope::CreatingRun,
@@ -704,47 +674,18 @@ impl RunLimit {
 }
 
 /// A run limit applied per key.
-#[derive(Clone)]
-pub struct KeyedRunLimit<In> {
+#[derive(Debug, Clone, Copy)]
+pub struct KeyedRunLimit {
     limit: RunLimit,
-    key: KeyScope<In>,
+    key: KeyScope,
 }
 
-/// What the key of a keyed run limit reads, typed by the input.
-enum KeyScope<In> {
-    Text {
-        field: &'static str,
-        key: std::sync::Arc<dyn Fn(&In) -> String + Send + Sync>,
-    },
-    Int {
-        field: &'static str,
-        key: std::sync::Arc<dyn Fn(&In) -> i64 + Send + Sync>,
-    },
+/// What the key of a keyed run limit is.
+#[derive(Debug, Clone, Copy)]
+enum KeyScope {
+    /// The value of this top-level field of the run's input.
+    InputField(&'static str),
     CreatingRun,
-}
-
-impl<In> Clone for KeyScope<In> {
-    fn clone(&self) -> Self {
-        match self {
-            KeyScope::Text { field, key } => KeyScope::Text {
-                field,
-                key: std::sync::Arc::clone(key),
-            },
-            KeyScope::Int { field, key } => KeyScope::Int {
-                field,
-                key: std::sync::Arc::clone(key),
-            },
-            KeyScope::CreatingRun => KeyScope::CreatingRun,
-        }
-    }
-}
-
-impl<In> std::fmt::Debug for KeyedRunLimit<In> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyedRunLimit")
-            .field("limit", &self.limit)
-            .finish()
-    }
 }
 
 impl RunLimit {
@@ -760,47 +701,23 @@ impl RunLimit {
 }
 
 /// A run limit as a spec takes it: the whole limit, or one key per run.
-pub trait RunLimitScope<In>: Sealed + crate::sealed::LimitSource<In> {}
+pub trait RunLimitScope: Sealed + crate::sealed::LimitSource {}
 
 impl Sealed for RunLimit {}
-impl<In> RunLimitScope<In> for RunLimit {}
-impl<In> crate::sealed::LimitSource<In> for RunLimit {
-    fn to_data(&self) -> RunLimitData
-    where
-        In: 'static,
-    {
+impl RunLimitScope for RunLimit {}
+impl crate::sealed::LimitSource for RunLimit {
+    fn to_data(&self) -> RunLimitData {
         self.data(ScopeData::WholeLimit)
     }
 }
-impl<In> Sealed for KeyedRunLimit<In> {}
-impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
-impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
-    fn to_data(&self) -> RunLimitData
-    where
-        In: 'static,
-    {
-        let scope = match &self.key {
+impl Sealed for KeyedRunLimit {}
+impl RunLimitScope for KeyedRunLimit {}
+impl crate::sealed::LimitSource for KeyedRunLimit {
+    fn to_data(&self) -> RunLimitData {
+        self.limit.data(match self.key {
             KeyScope::CreatingRun => ScopeData::CreatingRun,
-            KeyScope::Text { field, key } => {
-                let key = std::sync::Arc::clone(key);
-                ScopeData::InputField {
-                    field,
-                    key: KeyFn::Text(std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                        input.downcast_ref::<In>().map(|input| key(input))
-                    })),
-                }
-            }
-            KeyScope::Int { field, key } => {
-                let key = std::sync::Arc::clone(key);
-                ScopeData::InputField {
-                    field,
-                    key: KeyFn::Int(std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                        input.downcast_ref::<In>().map(|input| key(input))
-                    })),
-                }
-            }
-        };
-        self.limit.data(scope)
+            KeyScope::InputField(field) => ScopeData::InputField { field },
+        })
     }
 }
 
@@ -811,7 +728,7 @@ impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
 /// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
 /// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
 /// that has another key. Sealed.
-pub trait MatchKey: Sealed {}
+pub trait MatchKey: Sealed + MatchKeyRuleSource {}
 
 /// No send and no wait of the signal gives a match key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -822,8 +739,14 @@ pub enum MatchKeyNotTaken {}
 pub enum MatchKeyRequired {}
 
 impl Sealed for MatchKeyNotTaken {}
+impl MatchKeyRuleSource for MatchKeyNotTaken {
+    const RULE: MatchKeyRule = MatchKeyRule::NotTaken;
+}
 impl MatchKey for MatchKeyNotTaken {}
 impl Sealed for MatchKeyRequired {}
+impl MatchKeyRuleSource for MatchKeyRequired {
+    const RULE: MatchKeyRule = MatchKeyRule::Required;
+}
 impl MatchKey for MatchKeyRequired {}
 
 /// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
@@ -1492,9 +1415,10 @@ where
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
-    /// The deadline of the task run (no call: no deadline). Refused on schedules (use `Schedule::deadline_after`).
-    pub fn deadline(mut self, deadline: Deadline) -> TaskCall<In, T, E> {
-        self.options.deadline = Some(deadline);
+    /// The latest start of an attempt of the task run (no call: no bound). Refused on schedules (use
+    /// `Schedule::start_within`).
+    pub fn start_by<B: TimeBound>(mut self, start_by: StartBy<B>) -> TaskCall<In, T, E> {
+        self.options.start_by = Some(start_by.to_bound());
         self
     }
     /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
@@ -1535,9 +1459,9 @@ pub struct StepCall<In, T, E> {
 }
 
 impl<In, T, E> StepCall<In, T, E> {
-    /// The deadline of the step (no call: no deadline).
-    pub fn deadline(mut self, deadline: Deadline) -> StepCall<In, T, E> {
-        self.options.deadline = Some(deadline);
+    /// The time that bounds the start of the step (no call: no bound).
+    pub fn start_by<B: TimeBound>(mut self, start_by: StartBy<B>) -> StepCall<In, T, E> {
+        self.options.start_by = Some(start_by.to_bound());
         self
     }
     /// The priority of the step, 1 (highest) to 100 (no call: the queue's priority).
@@ -1630,8 +1554,8 @@ impl<D: Task> TaskSpec<D> {
         self.draft.published.push(value.name());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
-        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> TaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
 }
@@ -1688,8 +1612,8 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
         self.draft.published.push(value.name());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
-        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> BlockingTaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
 }
@@ -2011,7 +1935,6 @@ impl<In: Value, T: Value, E: HorsiesError> crate::sealed::StartCallData
             form: horsies_core::definitions::WorkflowForm::DurableFunction,
             encoded_input: &self.encoded_input,
             options: &self.options,
-            input: &self.input,
         }
     }
     fn run_of(&self, id: WorkflowRunId) -> DurableRunRef<In, T, E> {
@@ -2028,7 +1951,6 @@ impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
             form: horsies_core::definitions::WorkflowForm::Graph,
             encoded_input: &self.encoded_input,
             options: &self.options,
-            input: &self.input,
         }
     }
     fn run_of(&self, id: WorkflowRunId) -> GraphRunRef<In, T> {
@@ -2044,7 +1966,7 @@ pub struct NodeCall<In, T, E> {
     task_name: &'static str,
     input: In,
     encoded_input: Result<Vec<u8>, String>,
-    deadline: Option<Deadline>,
+    start_by: Option<StartBy<crate::registry::Bound>>,
     priority: Option<u8>,
     queue: Option<Queue>,
     /// The names that `among` gave.
@@ -2053,9 +1975,9 @@ pub struct NodeCall<In, T, E> {
 }
 
 impl<In, T, E> NodeCall<In, T, E> {
-    /// The deadline of the node (no call: no deadline).
-    pub fn deadline(mut self, deadline: Deadline) -> NodeCall<In, T, E> {
-        self.deadline = Some(deadline);
+    /// The time that bounds the start of the node (no call: no bound).
+    pub fn start_by<B: TimeBound>(mut self, start_by: StartBy<B>) -> NodeCall<In, T, E> {
+        self.start_by = Some(start_by.to_bound());
         self
     }
     /// The priority of the node, 1 (highest) to 100 (no call: the queue's priority).
@@ -2199,7 +2121,7 @@ impl<In: Serialize, T, E> NodeCall<In, T, E> {
             task_name,
             input,
             encoded_input,
-            deadline: None,
+            start_by: None,
             priority: None,
             queue: None,
             candidates: None,
@@ -2224,8 +2146,8 @@ impl<In, T, E> NodeCall<In, T, E> {
     pub(crate) fn node_queue(&self) -> Option<Queue> {
         self.queue
     }
-    pub(crate) fn node_deadline(&self) -> Option<&Deadline> {
-        self.deadline.as_ref()
+    pub(crate) fn node_start_by(&self) -> Option<&StartBy<crate::registry::Bound>> {
+        self.start_by.as_ref()
     }
     pub(crate) fn candidates(&self) -> Option<&[&'static str]> {
         self.candidates.as_deref()
@@ -2320,15 +2242,16 @@ pub struct EndHook<I> {
 }
 
 impl<I> EndHook<I> {
-    /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
+    /// A task end hook. `start_within`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
+    /// step in which every attempt, retries too, must begin, or `None` (no bound).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
-        deadline: Option<Duration>,
+        start_within: Option<Duration>,
     ) -> EndHook<I> {
         EndHook {
             data: EndHookTargetData::Task {
                 name: target.name(),
-                deadline,
+                deadline: start_within,
             },
             input: PhantomData,
         }
@@ -2385,9 +2308,7 @@ macro_rules! durable_function_spec {
                 mut self,
                 signal: Signal<P, R, M>,
             ) -> $spec<D> {
-                self.draft
-                    .shared
-                    .add_signal(signal.name(), signal.buffer_limit());
+                self.draft.shared.add_signal(signal.spec_data());
                 self
             }
             pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> $spec<D> {
@@ -2401,9 +2322,8 @@ macro_rules! durable_function_spec {
                 self.draft.shared.end_hooks.push(hook.into_data());
                 self
             }
-            pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
-                self.draft.shared.run_limit =
-                    Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+            pub fn run_limit(mut self, limit: impl RunLimitScope) -> $spec<D> {
+                self.draft.shared.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
                 self
             }
             pub fn patch(mut self, patch: Patch) -> $spec<D> {
@@ -2535,9 +2455,7 @@ impl<D: Graph> GraphSpec<D> {
         mut self,
         signal: Signal<P, std::convert::Infallible, M>,
     ) -> GraphSpec<D> {
-        self.draft
-            .shared
-            .add_signal(signal.name(), signal.buffer_limit());
+        self.draft.shared.add_signal(signal.spec_data());
         self
     }
     pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> GraphSpec<D> {
@@ -2551,8 +2469,8 @@ impl<D: Graph> GraphSpec<D> {
         self.draft.shared.end_hooks.push(hook.into_data());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
-        self.draft.shared.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> GraphSpec<D> {
+        self.draft.shared.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
     /// Declares a task or a workflow of a node that the check cannot see: the builder adds the node through a helper, or
@@ -2685,7 +2603,7 @@ impl Schedule {
                 timezone,
                 catch_up,
                 retention: None,
-                deadline_after: None,
+                start_within: None,
                 priority: None,
                 site: site_of(location.file(), location.line(), location.column()),
             },
@@ -2699,9 +2617,10 @@ impl Schedule {
         self.entry.retention = Some(retention);
         self
     }
-    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
-    pub fn deadline_after(mut self, deadline_after: Duration) -> Schedule {
-        self.entry.deadline_after = Some(deadline_after);
+    /// Task targets only: the length after each fire in which every attempt, retries too, must begin (above 0, no
+    /// maximum).
+    pub fn start_within(mut self, start_within: Duration) -> Schedule {
+        self.entry.start_within = Some(start_within);
         self
     }
     /// Task targets only: priority 1 (highest) to 100.
@@ -2776,6 +2695,7 @@ impl Definitions {
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
                 stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2799,6 +2719,7 @@ impl Definitions {
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
                 stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2852,6 +2773,7 @@ impl Definitions {
                     body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2878,6 +2800,7 @@ impl Definitions {
                     body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2901,6 +2824,7 @@ impl Definitions {
                     build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -3176,8 +3100,8 @@ impl WorkflowShared {
         }
     }
 
-    fn add_signal(&mut self, name: &'static str, buffer_limit: u32) {
-        self.signals.push(SignalSpecData { name, buffer_limit });
+    fn add_signal(&mut self, signal: SignalSpecData) {
+        self.signals.push(signal);
     }
 
     fn deadline_length(&self) -> Option<Duration> {
@@ -3338,9 +3262,6 @@ impl<In, T, E> TaskCall<In, T, E> {
     }
     pub(crate) fn send_facts(&self) -> TaskSendFacts {
         (self.send_facts)()
-    }
-    pub(crate) fn input(&self) -> &In {
-        &self.input
     }
     pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
         &self.encoded_input
@@ -3503,9 +3424,6 @@ macro_rules! workflow_call_data {
             pub(crate) fn workflow_version(&self) -> u16 {
                 self.workflow_version
             }
-            pub(crate) fn input(&self) -> &In {
-                &self.input
-            }
             pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
                 &self.encoded_input
             }
@@ -3559,8 +3477,8 @@ impl<In, T, E> crate::sealed::ScheduleTargetSource for TaskCall<In, T, E> {
         if options.delay.is_some() {
             forbidden_options.push("delay");
         }
-        if options.deadline.is_some() {
-            forbidden_options.push("deadline");
+        if options.start_by.is_some() {
+            forbidden_options.push("start_by");
         }
         if options.priority.is_some() {
             forbidden_options.push("priority");
@@ -3605,6 +3523,17 @@ impl<P, R, M> Signal<P, R, M> {
     /// How many signals of this name may wait in one run's buffer.
     pub(crate) fn buffer_limit(&self) -> u32 {
         self.buffer_limit
+    }
+}
+
+impl<P, R, M: MatchKey> Signal<P, R, M> {
+    /// The declaration of this signal in a workflow, as plain data.
+    pub(crate) fn spec_data(&self) -> SignalSpecData {
+        SignalSpecData {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            match_key_rule: M::RULE,
+        }
     }
 }
 
@@ -3733,7 +3662,6 @@ fn fire_times_refusal(
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::time::Duration;
 
     use chrono::TimeZone;
@@ -3949,7 +3877,7 @@ mod tests {
     fn a_whole_run_limit_holds_its_settings() {
         let limit = RunLimit::new("gateway", 3, WhenFull::Refuse)
             .place_reuse_delay(PlaceReuseDelay::FromTake(Duration::from_secs(2)));
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
+        let data = crate::sealed::LimitSource::to_data(&limit);
         assert_eq!(data.name, "gateway");
         assert_eq!(data.initial_max_open, 3);
         assert_eq!(data.when_full, WhenFull::Refuse);
@@ -3961,46 +3889,21 @@ mod tests {
     }
 
     #[test]
-    fn a_text_key_limit_reads_its_input_and_refuses_another_type() {
-        let limit = RunLimit::new("per_tenant", 2, WhenFull::Wait)
-            .per_key("tenant", |order: &Order| order.tenant.clone());
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
-        let ScopeData::InputField {
-            field,
-            key: KeyFn::Text(read),
-        } = data.scope
-        else {
-            panic!("expected a text key on an input field");
-        };
-        assert_eq!(field, "tenant");
-        assert_eq!(read(&order() as &dyn Any), Some("acme".to_owned()));
-        assert_eq!(read(&"another type" as &dyn Any), None);
+    fn a_limit_per_key_names_the_input_field() {
+        let limit = RunLimit::new("per_tenant", 2, WhenFull::Wait).per_key("tenant");
+        let data = crate::sealed::LimitSource::to_data(&limit);
+        assert_eq!(data.name, "per_tenant");
+        assert!(matches!(
+            data.scope,
+            ScopeData::InputField { field: "tenant" }
+        ));
     }
 
     #[test]
-    fn an_integer_key_limit_reads_its_input() {
-        let limit = RunLimit::new("per_order", 2, WhenFull::Wait)
-            .per_key_int("id", |order: &Order| order.id);
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
-        let ScopeData::InputField {
-            field,
-            key: KeyFn::Int(read),
-        } = data.scope
-        else {
-            panic!("expected an integer key on an input field");
-        };
-        assert_eq!((field, read(&order() as &dyn Any)), ("id", Some(7)));
-    }
-
-    #[test]
-    fn a_limit_per_creating_run_has_that_scope_and_a_clone_keeps_the_key() {
-        let limit = RunLimit::new("per_parent", 2, WhenFull::Wait).per_creating_run::<Order>();
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit.clone());
+    fn a_limit_per_creating_run_has_that_scope() {
+        let limit = RunLimit::new("per_parent", 2, WhenFull::Wait).per_creating_run();
+        let data = crate::sealed::LimitSource::to_data(&limit);
         assert!(matches!(data.scope, ScopeData::CreatingRun));
-        let keyed = RunLimit::new("k", 1, WhenFull::Wait)
-            .per_key("tenant", |order: &Order| order.tenant.clone());
-        let copy = crate::sealed::LimitSource::<Order>::to_data(&keyed.clone());
-        assert!(matches!(copy.scope, ScopeData::InputField { .. }));
     }
 
     // ---- Specs
@@ -4119,6 +4022,7 @@ mod tests {
                 }),
             },
             input_shape: crate::input_shape::InputShape::of::<Order>(),
+            input_member_kind: crate::input_shape::MemberKind::of::<Order>,
             input_type_check: crate::bodies::json_type_check::<Order>(),
             outcome_type_check: crate::bodies::json_type_check::<Order>(),
             site: DefinitionSite::NotCaptured,
@@ -4149,11 +4053,10 @@ mod tests {
             .queue(Queue::new("fast", 1))
             .retention(Retention::days(2))
             .delay(Duration::from_secs(10))
-            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
         let copy = call.clone();
         for call in [&call, &copy] {
             assert_eq!(call.task_name(), "charge");
-            assert_eq!(call.input(), &order());
             let options = call.options();
             assert_eq!(options.priority, Some(3));
             assert_eq!(options.queue.map(|queue| queue.name()), Some("fast"));
@@ -4161,7 +4064,7 @@ mod tests {
             assert!(
                 matches!(options.delay, Some(Bound::After(length)) if length == Duration::from_secs(10))
             );
-            assert!(options.deadline.is_some());
+            assert!(options.start_by.is_some());
             let text =
                 String::from_utf8(call.encoded_input().clone().expect("encodes")).expect("text");
             assert_eq!(
@@ -4198,7 +4101,6 @@ mod tests {
         let parts = crate::sealed::StartCallData::start_parts(&call);
         assert_eq!((parts.name, parts.version), ("order", 2));
         assert_eq!(parts.options.priority, Some(9));
-        assert!(parts.input.downcast_ref::<Order>().is_some());
     }
 
     #[test]
@@ -4275,12 +4177,12 @@ mod tests {
             3,
         )
         .retention(Retention::days(3))
-        .deadline_after(Duration::from_secs(600))
+        .start_within(Duration::from_secs(600))
         .priority(5);
         assert_eq!(schedule.name(), "nightly");
         let entry = &schedule.entry;
         assert_eq!((entry.catch_up, entry.priority), (3, Some(5)));
-        assert_eq!(entry.deadline_after, Some(Duration::from_secs(600)));
+        assert_eq!(entry.start_within, Some(Duration::from_secs(600)));
         assert_eq!(entry.retention.and_then(|r| r.period_days()), Some(3));
         assert_eq!(entry.target.name, "charge");
         assert!(matches!(entry.pattern, PatternData::Document(_)));

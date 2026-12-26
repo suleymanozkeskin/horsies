@@ -13,7 +13,7 @@ Horsies has two forms of workflow:
 |---|---|---|
 | You write | A builder that makes nodes from the input | An `async fn` body that calls steps, waits and sleeps |
 | Shape | A DAG known when the run starts | Any control flow; a replay rebuilds the state from recorded steps |
-| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes | `if`, `match`, loops, `wait_first`, `wait_all` |
+| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes | `if`, `match`, loops, `wait_first!`, `wait_all` |
 | Definition | `impl Graph for X` with `#[horsies::workflow]` | `impl DurableFunction for X` with `#[horsies::workflow]` |
 | Run ref | `GraphRunRef<Input, Output>` | `DurableRunRef<Input, Output, Error>` |
 
@@ -153,7 +153,7 @@ impl DurableFunction for OrderFlow {
 - A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) names the definition of that run with `.other_target(Definition::definition())`. A child of the run is another run too. `horsies::check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when it declares no `.other_target`, and when the call writes a definition that no `.other_target` names (`ChangeOf::end(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `InvalidCall` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. The scan reads the list of `ctx.start_steps` in the call itself and through a name of the same body: a `let` with the calls, and `push`, `extend` or `insert` on it. A side effect in a helper that reaches no recorded context call can repeat on every replay.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` passes the failure of a step or a child up: see [Pass a Failure Up](#pass-a-failure-up).
-- A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it (a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal): it panics too, and the detail of the quarantine names the call and the code of the refusal. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that `serde` does not encode is different: the panic comes before the call is made, and it quarantines the run only when it ends the body. A body that takes the panic goes on, and the run can complete without that call.
+- A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it (a step deadline of zero length, a sleep of zero, a second reply to one signal): it panics too, and the detail of the quarantine names the call and the code of the refusal. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that `serde` does not encode is different: the panic comes before the call is made, and it quarantines the run only when it ends the body. A body that takes the panic goes on, and the run can complete without that call.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - Use ordered collections in the input of a call on `ctx`: `Vec`, `BTreeMap`, `BTreeSet`. A `HashMap` or a `HashSet` writes its entries in another order in each process. A replay then sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
@@ -197,26 +197,26 @@ impl DurableFunction for SettleOrder {
 
 | Call | Meaning |
 |---|---|
-| `ctx.run_step(Task::step_call(input)).await` | Run a queued task and wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.deadline(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. A step whose deadline is a time that passed before the start of the step sends no task run: it gives `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
+| `ctx.run_step(Task::step_call(input)).await` | Run a queued task and wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.start_by(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. A step whose deadline is a time that passed before the start of the step sends no task run: it gives `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.start_steps(calls).await` | Start one step for each `StepCall` of a `Vec`, 1 to 10,000 calls of one task. Gives a `Vec` of `Pending` in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses is a step that failed; the other calls start. A list that does not fit into the segment starts nothing: raise `.max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. `start_steps_with_end_hooks` takes pairs of a call and its hooks. |
+| `ctx.start_steps(calls).await` | Start one step for each `StepCall` of a `Vec`, 1 to 10,000 calls of one task. Gives a `Vec` of `Pending` in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed start bound refuses is a step that failed; the other calls start. A list that does not fit into the segment starts nothing: raise `.max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. `start_steps_with_end_hooks` takes pairs of a call and its hooks. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction. Its writes commit once, together with the record of the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
 | `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
-| `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` | The first of 2 to 8 named members, or `until`. See [Wait for the First of Several Members](#wait-for-the-first-of-several-members). |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
-| `ctx.wait_first_and_stop_others(members, until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first` and `wait_first_list`, and the open steps and children that did not come first are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
-| `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { member, answer }` (`member` is the 0-based index) or `FirstOfList::TimeReached`. |
+| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.unfinished(Unfinished::Stop).wait_first_list(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
+| `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { index, answer }` (`index` is the 0-based position in the list) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. |
-| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. A segment on another version of the workflow needs the same run limit there, and a wait for each signal in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`. |
+| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A segment on another version of the workflow needs the same run limit there, and a wait for each signal in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`. |
 
 Wait members are `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`,
 `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)` and a `Pending` of a started
@@ -229,8 +229,8 @@ step is tried again only when the policy of `.retry(..)` lists the code. A datab
 nothing of it was recorded. An inline step has no live output: horsies records a call of `attempt.output().write` as a
 failure, and the body goes on.
 
-A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
-`ctx.wait_first_and_stop_others(..)` stops the members that did not come first before it answers, also when `until`
+A member that loses a `wait_first!` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
+`unfinished = Unfinished::Stop` stops the members that have not finished before the wait answers, also when `until`
 passes: the body never goes on beside one. A running attempt ends inside its cancel grace, so the answer can come that
 much after `until`. The history of the run shows the stop as a step of its own after the wait.
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
@@ -252,6 +252,25 @@ let receipt = ctx.run_step(ReserveStock::step_call(order)).await?;
 - `?` does not compile when the step declares another error type than the run. Match `StepError::Failed(error)` and say what the error means for the run.
 
 This works for `run_step`, `run_inline_step`, `run_database_step` and `run_child`, and for each outcome that `wait_all` gives for a `Pending`.
+
+### Wait for the First of Several Members
+
+<!-- rust-check: skip partial -- the end of a durable body; the page shows no body around it -->
+```rust
+wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop, {
+    paid = PAID.arrival() => Ok(paid.payload),
+    stop = EndRequest::arrival() => Err(stop.end_run_cancelled()),
+    timeout(reached) => Err(late(reached.reached_at)),
+})
+```
+
+- Each arm is `name = member => code`. The name is the answer of the member in its arm. The code is a part of the body: `return`, `?` and `.await` work in it.
+- The last arm is `timeout => code`, or `timeout(name) => code` when the code reads the bound that passed.
+- A call has 2 to 8 members, and each has its own name of ASCII letters, digits and `_`; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
+- `unfinished` says what happens to the members that have not finished when the answer comes. `Unfinished::LetRun` is the value when you leave it out. `Unfinished::Stop` stops the open steps and children, also when `until` passes, and the answer comes when they have ended.
+- For one member, write `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+- A blocking body uses `blocking::wait_first!`, with the same arms.
+- The run records the members by their position. A deploy that changes the order of the members of an open wait is a change of the body: give the durable function a new version.
 
 ### Database Steps
 
@@ -321,7 +340,7 @@ impl DatabaseStepTask for RecordPayment {
 
 - Declare a signal as a constant: `const APPROVAL: Signal<String, String> = Signal::new("approval", 5)`. The first type is the payload, the second is the reply type (`Infallible`: no reply). The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
 - Send it with `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat with the same payload write nothing (`SignalDelivery::Duplicate`); the same key with another payload gives `NotSignaled` with `SignalDedupKeyConflict`. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
-- A signal of `Signal::new(..)` takes no match key. `Signal::new("paid", 5).match_key_required()` (type `Signal<P, R, MatchKeyRequired>`) takes one in each send and each wait: `PAID.with_match_key(payload, "order-1")` and `PAID.arrival_matching("order-1")`. A wait takes only the signals of its key. A forgotten key does not compile.
+- A signal of `Signal::new(..)` takes no match key. `Signal::new("paid", 5).match_key_required()` (type `Signal<P, R, MatchKeyRequired>`) takes one in each send and each wait: `PAID.with_match_key(payload, "order-1")` and `PAID.arrival_matching("order-1")`. A wait takes only the signals of its key. A forgotten key does not compile. A match key has 1 to 255 bytes; the check of the app reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for a key of another size in a graph.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
 - `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload).dedup_key(text))` signals the open run of the key, or starts it with the signal. A signal with no dedup key does not compile here: the dedup key makes the same call again safe after a lost reply. In a caller transaction and in a durable body the dedup key is optional.
   A lost reply gives `MaybeSignaledOrStarted`. Make the same call again: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does.
@@ -344,12 +363,12 @@ version. A quarantined run has no wake-up until you unblock it: move it first, t
 
 ### End Hooks
 
-`.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` in a workflow spec starts a task when the run ends. The
+`.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in a workflow spec starts a task when the run ends. The
 task input is `RunEndHookInput<In, T, E>` for a durable function or `GraphRunEndHookInput<In, T>` for a graph, with
 `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use
 `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`. A hook target is a queued
 task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read the hook runs
-with `app.end_hooks(&run)`. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
+with `app.end_hooks(&run)`. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
 
 ## Register and Start
 
@@ -384,7 +403,7 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 <a id="workflowhandle"></a>
 
 ```rust
-use horsies::{Client, DurableRunRef, Reason, StateWaitAnswer, WaitAnswer};
+use horsies::{Client, DurableRunRef, Reason, ChangeWaitAnswer, WaitAnswer};
 
 pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, horsies::NoError>) -> String {
     match app.state(run).await {
@@ -394,8 +413,8 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 }
 ```
 
-- Reads: `app.state(&run)` gives `Ok(TaskRunFacts)` for a task or `Ok(WorkflowRunFacts)` for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
-- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen`, `NoNewValueYet` for an open run or `NoMoreValues` for a run that ended), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
+- Reads: `app.state(&run)` gives `Ok(TaskRunFacts)` for a task or `Ok(WorkflowRunFacts)` for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedReadAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksReadAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
+- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `ChangeWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen`, `NoNewValueYet` for an open run or `NoMoreValues` for a run that ended), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
 - Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).

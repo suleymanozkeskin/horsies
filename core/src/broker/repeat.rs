@@ -210,7 +210,7 @@ pub enum TextFormKind {
     FeedPosition,
     ChangeToken,
     PageCursor,
-    DeferredCall,
+    HeldCall,
     OutcomeUnknown,
 }
 
@@ -224,7 +224,7 @@ impl TextFormKind {
         Self::FeedPosition,
         Self::ChangeToken,
         Self::PageCursor,
-        Self::DeferredCall,
+        Self::HeldCall,
         Self::OutcomeUnknown,
     ];
 
@@ -238,7 +238,7 @@ impl TextFormKind {
             Self::FeedPosition => "fp_",
             Self::ChangeToken => "ct_",
             Self::PageCursor => "pc_",
-            Self::DeferredCall => "dc_",
+            Self::HeldCall => "dc_",
             Self::OutcomeUnknown => "ou_",
         }
     }
@@ -253,7 +253,7 @@ impl TextFormKind {
             Self::FeedPosition => 5,
             Self::ChangeToken => 6,
             Self::PageCursor => 7,
-            Self::DeferredCall => 8,
+            Self::HeldCall => 8,
             Self::OutcomeUnknown => 9,
         }
     }
@@ -268,7 +268,7 @@ impl TextFormKind {
             Self::FeedPosition => TEXT_FORM_MAX_FEED_POSITION,
             Self::ChangeToken => TEXT_FORM_MAX_CHANGE_TOKEN,
             Self::PageCursor => TEXT_FORM_MAX_PAGE_CURSOR,
-            Self::DeferredCall => TEXT_FORM_MAX_DEFERRED_CALL,
+            Self::HeldCall => TEXT_FORM_MAX_DEFERRED_CALL,
             Self::OutcomeUnknown => TEXT_FORM_MAX_OUTCOME_UNKNOWN,
         }
     }
@@ -284,7 +284,7 @@ impl TextFormKind {
             "fp_" => Some(Self::FeedPosition),
             "ct_" => Some(Self::ChangeToken),
             "pc_" => Some(Self::PageCursor),
-            "dc_" => Some(Self::DeferredCall),
+            "dc_" => Some(Self::HeldCall),
             "ou_" => Some(Self::OutcomeUnknown),
             _ => None,
         }
@@ -301,7 +301,7 @@ impl TextFormKind {
             | Self::FeedPosition
             | Self::ChangeToken
             | Self::PageCursor
-            | Self::DeferredCall => TEXT_FORM_FORMAT_VERSION,
+            | Self::HeldCall => TEXT_FORM_FORMAT_VERSION,
         }
     }
 
@@ -315,7 +315,7 @@ impl TextFormKind {
             5 => Some(Self::FeedPosition),
             6 => Some(Self::ChangeToken),
             7 => Some(Self::PageCursor),
-            8 => Some(Self::DeferredCall),
+            8 => Some(Self::HeldCall),
             9 => Some(Self::OutcomeUnknown),
             _ => None,
         }
@@ -759,17 +759,17 @@ impl PageCursorText {
     }
 }
 
-/// Opaque text form for a deferred caller-transaction call (`DeferredCall`).
+/// Opaque text form for a held caller-transaction call (`HeldCall`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeferredCallText(pub Vec<u8>);
 
 impl DeferredCallText {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        encode_text_form(TextFormKind::DeferredCall, &self.0)
+        encode_text_form(TextFormKind::HeldCall, &self.0)
     }
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
-        Ok(Self(decode_text_form(TextFormKind::DeferredCall, text)?))
+        Ok(Self(decode_text_form(TextFormKind::HeldCall, text)?))
     }
 }
 
@@ -3577,7 +3577,7 @@ mod tests {
         assert!(pc_text.starts_with("pc_"));
         assert_eq!(PageCursorText::parse(&pc_text).unwrap(), pc);
 
-        // 8. DeferredCall
+        // 8. HeldCall
         let dc = DeferredCallText(vec![0xaa; 1024]);
         let dc_text = dc.to_text().unwrap();
         assert!(dc_text.starts_with("dc_"));
@@ -3649,7 +3649,7 @@ mod tests {
             TextFormKind::FeedPosition,
             TextFormKind::ChangeToken,
             TextFormKind::PageCursor,
-            TextFormKind::DeferredCall,
+            TextFormKind::HeldCall,
         ] {
             let oversized = format!("{}{}", kind.prefix(), "A".repeat(kind.max_bytes()));
             assert!(oversized.len() > kind.max_bytes());

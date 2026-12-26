@@ -373,9 +373,23 @@ export interface PublishedValue {
   value: ShownValue;
 }
 
+/** The live output of one attempt that was cut. */
+export interface CutOutput {
+  attempt: number;
+  /** The number of the last stored chunk; 0 when no chunk was stored. */
+  last_chunk: number;
+}
+
+/** What the database holds of the live output of a task run. */
+export type TaskOutput =
+  | { kind: 'stored'; cuts: CutOutput[] }
+  /** The partition of the output does not exist; nothing says why. */
+  | { kind: 'gone'; partition: string };
+
 export interface TaskDetail {
   run: TaskRun;
   attempts: Attempt[];
+  output: TaskOutput;
   published_values: PublishedValue[];
 }
 
@@ -997,8 +1011,27 @@ export interface HealthCheck {
   detail: string;
 }
 
+/** What a refusal of a held call is about: the state of the runs, the deploy, or a wrong call. */
+export type RefusedCallKind = 'REASON' | 'DEPLOY' | 'INVALID_CALL';
+
+export interface RefusedCallCode {
+  kind: RefusedCallKind;
+  code: string;
+  calls: number;
+}
+
+/** The held calls that were refused after the commit of their transaction. */
+export interface RefusedHeldCalls {
+  /** How far back the counts go. */
+  window_seconds: number;
+  /** Each code that refused a call, the most frequent first. */
+  by_code: RefusedCallCode[];
+}
+
 export interface Health {
   checks: HealthCheck[];
+  /** A fact, never a check: a refusal is a result of the call. */
+  refused_held_calls: RefusedHeldCalls;
 }
 
 /** The lists that need no run: the run list page chooses among them. */

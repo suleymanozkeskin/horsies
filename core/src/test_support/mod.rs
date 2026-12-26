@@ -17,6 +17,7 @@ mod database;
 pub(crate) mod gated_server;
 pub(crate) mod isolation;
 pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;

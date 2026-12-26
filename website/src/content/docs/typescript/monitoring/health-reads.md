@@ -269,7 +269,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores`, `childrenCpuMillicores` | The memory and the CPU use of the worker process and of its children. Each can be absent. |
 | `queues` | The queues that the worker claims from. |
 | `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
-| `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
+| `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `execution`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
 | `appDatabasesWithoutListen` | One entry for each app database whose relay should listen and has no `LISTEN`: its `name`, and `since`, the start of the worker or the time at which it lost the connection. The relay polls, and the worker tries the `LISTEN` again. |
 
 The lists `tasksWithoutBody` and `childProcesses` hold up to 64 items each. The count fields hold the full number.
@@ -289,6 +289,10 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | `APP_DATABASE_RELAYS` | A relay of an app database on a live worker should listen and has no `LISTEN` now: it was never set up, or its connection was lost. The detail names the database and the time since when. The relay polls: each held call is still applied, at most about 5 seconds later. |
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is of kind `WORKER_FACTS`, and the check passes.
+
+### Refused Held Calls
+
+`refusedHeldCalls` counts the calls of `tx.afterCommit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
 
 ## `app.ops.replayTest({ maxRuns })`
 

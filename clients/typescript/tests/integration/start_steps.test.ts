@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
 import {
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Retention,
@@ -73,7 +73,7 @@ const DEFINITIONS = Definitions({
   workflows: [
     // Halves the numbers below `count`; the last one gets a deadline that passed long ago.
     implement(fanOut, async (ctx, count) => {
-      const late = { input: { n: count }, deadline: Deadline.firstAttempt({ startBy: LONG_AGO }) };
+      const late = { input: { n: count }, startBy: FirstAttempt(LONG_AGO) };
       const pending = await ctx.startSteps(halve, [...numbersBelow(count - 1), late]);
       const texts: string[] = [];
 

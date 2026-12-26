@@ -105,6 +105,7 @@ use crate::core::value_codec::{ValueCodec, ValueCodecError};
 #[cfg(test)]
 use crate::db::IsolationLevel;
 use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
+use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
@@ -348,6 +349,13 @@ pub struct AppOutboxRow {
     pub payload: Vec<u8>,
 }
 
+/// A held call that its apply refused, as its feed event tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusedCall {
+    pub verb: HeldCallVerbNotice,
+    pub refusal: HeldCallRefusalNotice,
+}
+
 /// Outcome of applying one [`AppOutboxRow`] to the horsies database before
 /// deleting the app-database outbox row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,7 +365,7 @@ pub enum OutboxApplyOutcome {
     /// Single keyed send replayed an existing task run (`state = 2, answer = 2`).
     KeyReplayed,
     /// Durably refused at apply time (`state = 2, answer = 3`).
-    Refused,
+    Refused(RefusedCall),
     /// Row was already committed in `horsies_caller_commands` (`state = 2`) by
     /// a prior relay run before a crash or by a concurrent worker. Nothing was
     /// re-applied; the app-database outbox row may now be deleted safely.
@@ -394,7 +402,7 @@ impl OutboxApplyOutcome {
     pub const fn safe_to_delete_app_outbox_row(self) -> bool {
         matches!(
             self,
-            Self::Applied | Self::KeyReplayed | Self::Refused | Self::AlreadyApplied
+            Self::Applied | Self::KeyReplayed | Self::Refused(_) | Self::AlreadyApplied
         )
     }
 }
@@ -419,8 +427,9 @@ pub struct RelayPassReport {
     pub applied: usize,
     /// Single keyed sends that replayed an existing run (`answer = 2`).
     pub replayed: usize,
-    /// Commands recorded with a durable apply-time refusal (`answer = 3`).
-    pub refused: usize,
+    /// The commands recorded with a durable apply-time refusal (`answer = 3`),
+    /// in pass order.
+    pub refused: Vec<RefusedCall>,
     /// Separate app-DB outbox rows whose `state = 2` record already existed on
     /// the horsies database (crash-replay cleanup without re-applying).
     pub already_applied_cleaned: usize,
@@ -459,7 +468,7 @@ pub struct RelayPassReport {
 impl RelayPassReport {
     /// Total commands finalized (applied, replayed, refused, or crash-cleaned).
     pub const fn total_processed(&self) -> usize {
-        self.applied + self.replayed + self.refused + self.already_applied_cleaned
+        self.applied + self.replayed + self.refused.len() + self.already_applied_cleaned
     }
 
     /// Whether the relay passes again at once, with no wait for its next wake
@@ -1398,7 +1407,7 @@ mod tests {
             .await
             .expect("relay same-db command");
         assert_eq!(report.applied, 1);
-        assert_eq!(report.refused, 0);
+        assert_eq!(report.refused.len(), 0);
 
         // After relay: Applied(TaskSent) and idempotency key has keep = NULL (Once.forever).
         assert_eq!(
@@ -1655,7 +1664,7 @@ mod tests {
         let report = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_BATCH)
             .await
             .expect("relay refusals");
-        assert_eq!(report.refused, 2);
+        assert_eq!(report.refused.len(), 2);
         assert_eq!(report.applied, 0);
 
         match call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_conflict)
@@ -1855,7 +1864,7 @@ mod tests {
         .expect("relay pass 1 after crash");
         assert_eq!(pass1.already_applied_cleaned, 1);
         assert_eq!(pass1.applied, 1);
-        assert_eq!(pass1.refused, 0);
+        assert_eq!(pass1.refused.len(), 0);
 
         // Row 3 is still pending before pass 2.
         assert_eq!(
@@ -1982,7 +1991,7 @@ mod tests {
         )
         .await
         .expect("relay app conflict");
-        assert_eq!(conflict_report.refused, 1);
+        assert_eq!(conflict_report.refused.len(), 1);
         assert!(fetch_app_outbox_page(
             &app_pool,
             &outbox,

@@ -6,7 +6,7 @@
 //! | [`WorkerTelemetry::wake_up_exit_settled`] | `horsies.workflow.wake_ups{workflow, seat_end}`, `horsies.workflow.wake_ups.unwritten{cause}` |
 //! | [`WorkerTelemetry::recorded_steps_read`] | `horsies.workflow.steps.recorded` |
 //! | [`WorkerTelemetry::schedule_fire_refused`] | `horsies.schedule.fires.refused{schedule, cause}` |
-//! | [`WorkerTelemetry::relay_pass`] | `horsies.relay.commands{source, result}` |
+//! | [`WorkerTelemetry::relay_pass`] | `horsies.relay.commands{source, result}`, `horsies.held_calls.refused{call, code}` |
 
 #![deny(
     clippy::too_many_lines,
@@ -256,7 +256,6 @@ impl TelemetryOn {
         let results = [
             (RelayResult::Applied, report.applied),
             (RelayResult::Replayed, report.replayed),
-            (RelayResult::Refused, report.refused),
             (
                 RelayResult::AlreadyAppliedCleaned,
                 report.already_applied_cleaned,
@@ -278,6 +277,12 @@ impl TelemetryOn {
                     .relay_commands
                     .add((source, result), u64_of_usize(commands));
             }
+        }
+        for refused in &report.refused {
+            let _counted = self
+                .metrics
+                .held_calls_refused
+                .add((refused.verb, refused.refusal), 1);
         }
     }
 }

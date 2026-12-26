@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, NodeEndFailure, NodeEndReason,
-    Origin, PublishedAnswer, PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps,
+    Origin, PublishedReadAnswer, PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps,
     StartOutcome, StepError, StepFacts, StepKind, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -274,7 +274,7 @@ async fn scenario(mode: Mode) {
     ]);
     assert_eq!(kinds, expected_kinds, "{kinds:?}");
     match app.published(&run, WATCH).await {
-        Ok(PublishedAnswer::Published(value)) => assert_eq!(value, 2),
+        Ok(PublishedReadAnswer::Published(value)) => assert_eq!(value, 2),
         other => panic!("published WATCH: {other:?}"),
     }
     let last_progress = match app
@@ -342,7 +342,7 @@ async fn scenario(mode: Mode) {
         .expect("the send step made a run");
     let feed = program::quote_feed_ref(task_id(feed_run, "quote feed"));
     match app.published(&feed, QUOTE).await {
-        Ok(PublishedAnswer::Published(value)) => assert_eq!(value, QUOTE_COUNT),
+        Ok(PublishedReadAnswer::Published(value)) => assert_eq!(value, QUOTE_COUNT),
         other => panic!("published QUOTE of the feed: {other:?}"),
     }
 
@@ -441,11 +441,11 @@ async fn scenario_oversize(mode: Mode) -> String {
     )
     .await;
     match app.published(&big_run, BULK).await {
-        Ok(PublishedAnswer::NotPublishedYet) => {}
+        Ok(PublishedReadAnswer::NotPublishedYet) => {}
         other => panic!("the oversize value was published: {other:?}"),
     }
     match app.published(&big_run, WATCH).await {
-        Ok(PublishedAnswer::Published(value)) => assert_eq!(value, 1),
+        Ok(PublishedReadAnswer::Published(value)) => assert_eq!(value, 1),
         other => panic!("published WATCH of the oversize run: {other:?}"),
     }
     assert_eq!(

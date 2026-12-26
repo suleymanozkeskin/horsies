@@ -51,18 +51,20 @@ export const basket = defineDurableFunction({
 export const basketBody = implement(basket, async (ctx, input): Promise<WorkflowResult<readonly string[]>> => {
   const items: string[] = [];
   while (items.length < input.size) {
-    const next = await ctx.waitFirst([addItem.arrival({ matchKey: input.basketId }), EndRequest.arrival()], {
-      until: Duration.minutes(5),
-    });
-    switch (next.kind) {
-      case "FIRST":
-        items.push(next.value.payload.item);
-        await ctx.reply(next.value, { position: items.length });
+    const next = await ctx.waitFirst(
+      { item: addItem.arrival({ matchKey: input.basketId }), endRequest: EndRequest.arrival() },
+      { until: Duration.minutes(5) },
+    );
+    if (next.kind === "TIME_REACHED") {
+      return ok(items);
+    }
+    switch (next.member) {
+      case "item":
+        items.push(next.answer.payload.item);
+        await ctx.reply(next.answer, { position: items.length });
         break;
-      case "SECOND":
-        return next.value.endRunCancelled();
-      case "TIME_REACHED":
-        return ok(items);
+      case "endRequest":
+        return next.answer.endRunCancelled();
       default:
         return next satisfies never;
     }
@@ -214,6 +216,10 @@ The declaration of the signal says whether it takes a match key:
 
 The type refuses a call of the other form. In plain JavaScript, a send gives `NOT_SIGNALED` with `INVALID_CALL`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
 
+Give each declaration of one signal name of a workflow the same rule, in all its versions. `horsies check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
+
+A match key has 1 to 255 bytes. A send with a key of another size gives `NOT_SIGNALED` with `TEXT_SIZE_OUT_OF_RANGE`. `horsies check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
+
 A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SIGNAL_NOT_CONSUMED_AT_END_EVENT` names the signal.
 
 ## Dedup Keys
@@ -222,7 +228,7 @@ A key with a wrong text is not refused: the signal stays in the buffer. When the
 
 ## Replies
 
-A body answers a received signal with `await ctx.reply(received, value)`, where `received` is the `value` of the `FIRST` (or `SECOND`, and so on) answer that the wait gave. A second reply to one signal is a defect (`HorsiesDefect`).
+A body answers a received signal with `await ctx.reply(received, value)`. `received` is the answer of the signal member: `ctx.wait` gives it directly. `ctx.waitFirst` and `ctx.waitFirstList` give it in `answer`: match `member` (or read `index`) first, then use `answer`. A second reply to one signal is a defect (`HorsiesDefect`).
 
 The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 
@@ -233,7 +239,7 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `STILL_OPEN` | `maxWait` passed. |
 | `NOT_READ` | The wait could not read. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

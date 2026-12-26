@@ -1581,9 +1581,9 @@ code_set!(ApplyRefusedInvalid => InvalidCallCode {
     SignalNotDeclared, SignalNameReserved, InputNotJson,
 });
 
-/// The `DeployError` codes of the calls of profile `call_answer`.
+/// The `DeployError` codes of the calls of profile `batch_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerDeploy {
+pub enum BatchSendDeploy {
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -1593,11 +1593,20 @@ pub enum CallAnswerDeploy {
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
-    AppDatabaseReadRefused,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
@@ -1608,34 +1617,54 @@ pub enum CallAnswerDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    TaskNotQueued,
     DatabaseConnectionVariableRefused,
 }
 
-code_set!(CallAnswerDeploy => DeployCode {
+code_set!(BatchSendDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
-/// The `InvalidCall` codes of the calls of profile `call_answer`.
+/// The `InvalidCall` codes of the calls of profile `batch_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerInvalid {
-    AppDatabaseNotInConfig,
-    CallOfAnotherDatabase,
-    CallStorageMismatch,
+pub enum BatchSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
 }
 
-code_set!(CallAnswerInvalid => InvalidCallCode {
-    AppDatabaseNotInConfig, CallOfAnotherDatabase, CallStorageMismatch,
+code_set!(BatchSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
+    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed, TextHasNul,
 });
 
-/// The `TransientError` codes of the calls of profile `call_answer`.
+/// The `TransientError` codes of the calls of profile `batch_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerTransient {
+pub enum BatchSendTransient {
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -1647,8 +1676,7 @@ pub enum CallAnswerTransient {
     DatabaseLockWaitTimedOut,
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    AppDatabaseUnreachable,
+    IdRangeNotOpen,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -1666,15 +1694,232 @@ pub enum CallAnswerTransient {
     DatabaseStorageFailed,
 }
 
-code_set!(CallAnswerTransient => TransientCode {
+code_set!(BatchSendTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, AppDatabaseUnreachable, DatabaseServerInternalError,
-    DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatchStartDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(BatchStartDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatchStartInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+}
+
+code_set!(BatchStartInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
+    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed,
+});
+
+/// The `TransientError` codes of the calls of profile `batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatchStartTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(BatchStartTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChangeWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(ChangeWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChangeWaitInvalid {
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(ChangeWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChangeWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(ChangeWaitTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `child_end`.
@@ -1773,101 +2018,6 @@ pub enum CommandInvalid {
 
 code_set!(CommandInvalid => InvalidCallCode {
     TextSizeOutOfRange, NameInvalid, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `command_move_version`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommandMoveVersionDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(CommandMoveVersionDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `command_move_version`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommandMoveVersionInvalid {
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(CommandMoveVersionInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `command_move_version`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommandMoveVersionTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(CommandMoveVersionTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `command_request_end`.
@@ -2009,6 +2159,200 @@ code_set!(CommandTransient => TransientCode {
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
     IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
     DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `durable_step_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DurableStepReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(DurableStepReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `durable_step_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DurableStepReadInvalid {
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    StepOfAnotherDefinition,
+    NodeIdOnDurableFunctionRun,
+    TextHasNul,
+}
+
+code_set!(DurableStepReadInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `durable_step_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DurableStepReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(DurableStepReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `end_hooks_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EndHooksReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(EndHooksReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `end_hooks_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EndHooksReadInvalid {
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    StepOfAnotherDefinition,
+    NodeIdOnDurableFunctionRun,
+    TextHasNul,
+}
+
+code_set!(EndHooksReadInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `end_hooks_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EndHooksReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(EndHooksReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
@@ -2314,9 +2658,9 @@ code_set!(FireTimesInvalid => InvalidCallCode {
     WindowEndsBeforeStart,
 });
 
-/// The `DeployError` codes of the calls of profile `limit_command`.
+/// The `DeployError` codes of the calls of profile `graph_step_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitCommandDeploy {
+pub enum GraphStepReadDeploy {
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -2326,11 +2670,11 @@ pub enum LimitCommandDeploy {
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
-    RunLimitNotRegistered,
-    ClientClockSkewTooLarge,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
@@ -2343,131 +2687,34 @@ pub enum LimitCommandDeploy {
     DatabaseConnectionVariableRefused,
 }
 
-code_set!(LimitCommandDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `limit_command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitCommandInvalid {
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(LimitCommandInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `limit_command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitCommandTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(LimitCommandTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
-    DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `limit_list`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitListDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunLimitNotRegistered,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(LimitListDeploy => DeployCode {
+code_set!(GraphStepReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
-/// The `InvalidCall` codes of the calls of profile `limit_list`.
+/// The `InvalidCall` codes of the calls of profile `graph_step_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitListInvalid {
-    InputRefused,
+pub enum GraphStepReadInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     NameInvalid,
-    TextFormMalformed,
-    TextFromNewerFormat,
-    CursorOfAnotherList,
-    RunLimitHasNoKeyField,
-    RunLimitNotKeyedByCreatingRun,
+    StepOfAnotherDefinition,
+    NodeIdOnDurableFunctionRun,
     TextHasNul,
 }
 
-code_set!(LimitListInvalid => InvalidCallCode {
-    InputRefused, CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextFormMalformed, TextFromNewerFormat,
-    CursorOfAnotherList, RunLimitHasNoKeyField, RunLimitNotKeyedByCreatingRun, TextHasNul,
+code_set!(GraphStepReadInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, TextHasNul,
 });
 
-/// The `TransientError` codes of the calls of profile `limit_list`.
+/// The `TransientError` codes of the calls of profile `graph_step_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitListTransient {
+pub enum GraphStepReadTransient {
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -2497,12 +2744,917 @@ pub enum LimitListTransient {
     DatabaseStorageFailed,
 }
 
-code_set!(LimitListTransient => TransientCode {
+code_set!(GraphStepReadTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
     DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
     DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    AppDatabaseReadRefused,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(HeldAnswerDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerInvalid {
+    AppDatabaseNotInConfig,
+    CallOfAnotherDatabase,
+    CallStorageMismatch,
+}
+
+code_set!(HeldAnswerInvalid => InvalidCallCode {
+    AppDatabaseNotInConfig, CallOfAnotherDatabase, CallStorageMismatch,
+});
+
+/// The `TransientError` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    AppDatabaseUnreachable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(HeldAnswerTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, AppDatabaseUnreachable, DatabaseServerInternalError,
+    DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `input_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InputReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(InputReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `input_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InputReadInvalid {
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(InputReadInvalid => InvalidCallCode {
+    NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `input_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InputReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(InputReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchSendDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedBatchSendDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(KeyedBatchSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
+    IdGenerationFailed, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchSendTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedBatchSendTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchStartDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedBatchStartDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchStartInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(KeyedBatchStartInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
+    IdGenerationFailed, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedBatchStartTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedBatchStartTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedSendDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedSendDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(KeyedSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedSendTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedSendTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedStartDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedStartDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedStartInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(KeyedStartInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedStartTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedStartTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedTaskRerunDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedTaskRerunDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedTaskRerunInvalid {
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    QueueNameInvalid,
+    TextHasNul,
+}
+
+code_set!(KeyedTaskRerunInvalid => InvalidCallCode {
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
+    QueueNameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedTaskRerunTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedTaskRerunTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `keyed_workflow_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedWorkflowRerunDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(KeyedWorkflowRerunDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `keyed_workflow_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedWorkflowRerunInvalid {
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(KeyedWorkflowRerunInvalid => InvalidCallCode {
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `keyed_workflow_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyedWorkflowRerunTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(KeyedWorkflowRerunTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
@@ -2597,6 +3749,200 @@ code_set!(LimitReadTransient => TransientCode {
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `limit_runs_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitRunsReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunLimitNotRegistered,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(LimitRunsReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `limit_runs_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitRunsReadInvalid {
+    InputRefused,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextFormMalformed,
+    TextFromNewerFormat,
+    CursorOfAnotherList,
+    RunLimitHasNoKeyField,
+    RunLimitNotKeyedByCreatingRun,
+    TextHasNul,
+}
+
+code_set!(LimitRunsReadInvalid => InvalidCallCode {
+    InputRefused, CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextFormMalformed, TextFromNewerFormat,
+    CursorOfAnotherList, RunLimitHasNoKeyField, RunLimitNotKeyedByCreatingRun, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `limit_runs_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitRunsReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(LimitRunsReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `limit_set_max_open`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitSetMaxOpenDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunLimitNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(LimitSetMaxOpenDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `limit_set_max_open`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitSetMaxOpenInvalid {
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(LimitSetMaxOpenInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `limit_set_max_open`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LimitSetMaxOpenTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(LimitSetMaxOpenTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `list_runs`.
@@ -2786,97 +4132,6 @@ code_set!(NodeEndFailure => FailureCause {
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
     SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError,
     TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
-});
-
-/// The `DeployError` codes of the calls of profile `ops_drain`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpsDrainDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(OpsDrainDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `ops_drain`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpsDrainInvalid {
-    TextSizeOutOfRange,
-    TextHasNul,
-}
-
-code_set!(OpsDrainInvalid => InvalidCallCode {
-    TextSizeOutOfRange, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `ops_drain`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpsDrainTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(OpsDrainTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
-    DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -3261,9 +4516,106 @@ code_set!(OutboxInstallTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `InvalidCall` codes of the calls of profile `parse_deferred`.
+/// The `DeployError` codes of the calls of profile `output_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ParseDeferredInvalid {
+pub enum OutputWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(OutputWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `output_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputWaitInvalid {
+    CountOutOfRange,
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(OutputWaitInvalid => InvalidCallCode {
+    CountOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `output_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(OutputWaitTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `InvalidCall` codes of the calls of profile `parse_held_call`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParseHeldCallInvalid {
     TextFormMalformed,
     TextOfAnotherKind,
     TextFromNewerFormat,
@@ -3271,7 +4623,7 @@ pub enum ParseDeferredInvalid {
     CallStorageMismatch,
 }
 
-code_set!(ParseDeferredInvalid => InvalidCallCode {
+code_set!(ParseHeldCallInvalid => InvalidCallCode {
     TextFormMalformed, TextOfAnotherKind, TextFromNewerFormat, CallOfAnotherDatabase, CallStorageMismatch,
 });
 
@@ -3298,6 +4650,198 @@ pub enum ParseLostInvalid {
 
 code_set!(ParseLostInvalid => InvalidCallCode {
     TextFormMalformed, TextOfAnotherKind, TextFromNewerFormat, TextOfAnotherDefinition,
+});
+
+/// The `DeployError` codes of the calls of profile `published_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(PublishedReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `published_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedReadInvalid {
+    NameInvalid,
+    PublishedValueNotDeclared,
+    TextHasNul,
+}
+
+code_set!(PublishedReadInvalid => InvalidCallCode {
+    NameInvalid, PublishedValueNotDeclared, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `published_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(PublishedReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(PublishedWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedWaitInvalid {
+    DurationOutOfRange,
+    NameInvalid,
+    PublishedValueNotDeclared,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(PublishedWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, NameInvalid, PublishedValueNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublishedWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(PublishedWaitTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `queue_command`.
@@ -3563,103 +5107,6 @@ code_set!(ReadByIdTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `read_end_hooks`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadEndHooksDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ReadEndHooksDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `read_end_hooks`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadEndHooksInvalid {
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    NameInvalid,
-    StepOfAnotherDefinition,
-    NodeIdOnDurableFunctionRun,
-    TextHasNul,
-}
-
-code_set!(ReadEndHooksInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `read_end_hooks`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadEndHooksTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ReadEndHooksTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `DeployError` codes of the calls of profile `read_pages`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadPagesDeploy {
@@ -3757,383 +5204,6 @@ code_set!(ReadPagesTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `read_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadPublishedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ReadPublishedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `read_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadPublishedInvalid {
-    NameInvalid,
-    PublishedValueNotDeclared,
-    TextHasNul,
-}
-
-code_set!(ReadPublishedInvalid => InvalidCallCode {
-    NameInvalid, PublishedValueNotDeclared, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `read_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadPublishedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ReadPublishedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `read_state`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStateDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ReadStateDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `read_state`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStateInvalid {
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(ReadStateInvalid => InvalidCallCode {
-    NameInvalid, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `read_state`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStateTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ReadStateTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `read_step`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStepDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ReadStepDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `read_step`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStepInvalid {
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    NameInvalid,
-    StepOfAnotherDefinition,
-    NodeIdOnDurableFunctionRun,
-    TextHasNul,
-}
-
-code_set!(ReadStepInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `read_step`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadStepTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ReadStepTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `read_value`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadValueDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ReadValueDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `read_value`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadValueInvalid {
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(ReadValueInvalid => InvalidCallCode {
-    NameInvalid, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `read_value`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadValueTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ReadValueTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `InvalidCall` codes of the calls of profile `recorded_command`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecordedCommandInvalid {
@@ -4146,28 +5216,40 @@ code_set!(RecordedCommandInvalid => InvalidCallCode {
     TextSizeOutOfRange, NameInvalid, TextHasNul,
 });
 
-/// The `InvalidCall` codes of the calls of profile `recorded_move_version`.
+/// The `InvalidCall` codes of the calls of profile `recorded_keyed_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecordedMoveVersionInvalid {
+pub enum RecordedKeyedSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
     CountOutOfRange,
     TextSizeOutOfRange,
-    NameInvalid,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    InputNotJson,
     TextHasNul,
 }
 
-code_set!(RecordedMoveVersionInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
+code_set!(RecordedKeyedSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
 });
 
-/// The `InvalidCall` codes of the calls of profile `recorded_published`.
+/// The `InvalidCall` codes of the calls of profile `recorded_published_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecordedPublishedInvalid {
+pub enum RecordedPublishedReadInvalid {
     NameInvalid,
     PublishedValueNotDeclared,
     TextHasNul,
 }
 
-code_set!(RecordedPublishedInvalid => InvalidCallCode {
+code_set!(RecordedPublishedReadInvalid => InvalidCallCode {
     NameInvalid, PublishedValueNotDeclared, TextHasNul,
 });
 
@@ -4219,31 +5301,6 @@ code_set!(RecordedSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
     TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
     InputNotJson, TextHasNul,
-});
-
-/// The `InvalidCall` codes of the calls of profile `recorded_send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecordedSendKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    InputNotJson,
-    TextHasNul,
-}
-
-code_set!(RecordedSendKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal`.
@@ -4306,53 +5363,22 @@ code_set!(RecordedValueInvalid => InvalidCallCode {
     ValueTooLarge,
 });
 
-/// The `DeployError` codes of the calls of profile `repeat_rerun_task`.
+/// The `InvalidCall` codes of the calls of profile `recorded_version_move`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatRerunTaskDeploy {
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    ValueCodecRefused,
-    TaskNotQueued,
+pub enum RecordedVersionMoveInvalid {
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
 }
 
-code_set!(RepeatRerunTaskDeploy => DeployCode {
-    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, TaskNotQueued,
+code_set!(RecordedVersionMoveInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
 });
 
-/// The `DeployError` codes of the calls of profile `repeat_rerun_workflow`.
+/// The `DeployError` codes of the calls of profile `repeat_batch_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatRerunWorkflowDeploy {
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    ValueCodecRefused,
-    WakeUpRouteNotRegistered,
-}
-
-code_set!(RepeatRerunWorkflowDeploy => DeployCode {
-    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, WakeUpRouteNotRegistered,
-});
-
-/// The `DeployError` codes of the calls of profile `repeat_send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatSendBatchDeploy {
+pub enum RepeatBatchSendDeploy {
     TaskNotRegistered,
     QueueNotRegistered,
     QueueNotServedForTaskMode,
@@ -4368,20 +5394,53 @@ pub enum RepeatSendBatchDeploy {
     TaskNotQueued,
 }
 
-code_set!(RepeatSendBatchDeploy => DeployCode {
+code_set!(RepeatBatchSendDeploy => DeployCode {
     TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused, TaskNotQueued,
 });
 
-/// The `InvalidCall` codes of the calls of profile `repeat_send_batch`.
+/// The `InvalidCall` codes of the calls of profile `repeat_batch_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatSendBatchInvalid {
+pub enum RepeatBatchSendInvalid {
     DeadlineNotAfterDueTime,
     DueTimeOverMaximum,
 }
 
-code_set!(RepeatSendBatchInvalid => InvalidCallCode {
+code_set!(RepeatBatchSendInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatBatchStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatBatchStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatBatchStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+}
+
+code_set!(RepeatBatchStartInvalid => InvalidCallCode {
     DeadlineNotAfterDueTime, DueTimeOverMaximum,
 });
 
@@ -4444,39 +5503,6 @@ code_set!(RepeatSignalInvalid => InvalidCallCode {
     SignalNotDeclared,
 });
 
-/// The `DeployError` codes of the calls of profile `repeat_start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatStartBatchDeploy {
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    ValueCodecRefused,
-    WakeUpRouteNotRegistered,
-}
-
-code_set!(RepeatStartBatchDeploy => DeployCode {
-    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, ValueCodecRefused, WakeUpRouteNotRegistered,
-});
-
-/// The `InvalidCall` codes of the calls of profile `repeat_start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RepeatStartBatchInvalid {
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-}
-
-code_set!(RepeatStartBatchInvalid => InvalidCallCode {
-    DeadlineNotAfterDueTime, DueTimeOverMaximum,
-});
-
 /// The `DeployError` codes of the calls of profile `repeat_start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RepeatStartDeploy {
@@ -4507,6 +5533,50 @@ pub enum RepeatStartInvalid {
 
 code_set!(RepeatStartInvalid => InvalidCallCode {
     DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatTaskRerunDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(RepeatTaskRerunDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, TaskNotQueued,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_workflow_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatWorkflowRerunDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatWorkflowRerunDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    ValueCodecRefused, WakeUpRouteNotRegistered,
 });
 
 /// The `DeployError` codes of the calls of profile `replay_test`.
@@ -4598,9 +5668,9 @@ code_set!(ReplayTestTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `rerun_task`.
+/// The `DeployError` codes of the calls of profile `reply_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskDeploy {
+pub enum ReplyWaitDeploy {
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -4610,20 +5680,10 @@ pub enum RerunTaskDeploy {
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
     RunValueUnreadable,
+    RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
@@ -4634,109 +5694,34 @@ pub enum RerunTaskDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    TaskNotQueued,
     DatabaseConnectionVariableRefused,
 }
 
-code_set!(RerunTaskDeploy => DeployCode {
+code_set!(ReplyWaitDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
-    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
-/// The `InvalidCall` codes of the calls of profile `rerun_task`.
+/// The `InvalidCall` codes of the calls of profile `reply_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskInvalid {
-    TextSizeOutOfRange,
-    NameInvalid,
-    QueueNameInvalid,
-    TextHasNul,
-}
-
-code_set!(RerunTaskInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, QueueNameInvalid, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `rerun_task_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(RerunTaskKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
-    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `rerun_task_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskKeyedInvalid {
-    TextSizeOutOfRange,
+pub enum ReplyWaitInvalid {
     DurationOutOfRange,
-    NameInvalid,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
-    QueueNameInvalid,
-    TextHasNul,
 }
 
-code_set!(RerunTaskKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
-    QueueNameInvalid, TextHasNul,
+code_set!(ReplyWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
-/// The `TransientError` codes of the calls of profile `rerun_task_keyed`.
+/// The `TransientError` codes of the calls of profile `reply_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskKeyedTransient {
+pub enum ReplyWaitTransient {
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -4748,7 +5733,7 @@ pub enum RerunTaskKeyedTransient {
     DatabaseLockWaitTimedOut,
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
-    IdRangeNotOpen,
+    DatabaseStatementCompletionUnknown,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -4766,270 +5751,12 @@ pub enum RerunTaskKeyedTransient {
     DatabaseStorageFailed,
 }
 
-code_set!(RerunTaskKeyedTransient => TransientCode {
+code_set!(ReplyWaitTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `TransientError` codes of the calls of profile `rerun_task`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunTaskTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(RerunTaskTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `rerun_workflow`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(RerunWorkflowDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `rerun_workflow`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowInvalid {
-    TextSizeOutOfRange,
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(RerunWorkflowInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `rerun_workflow_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(RerunWorkflowKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `rerun_workflow_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowKeyedInvalid {
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    NameInvalid,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(RerunWorkflowKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `rerun_workflow_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowKeyedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(RerunWorkflowKeyedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `TransientError` codes of the calls of profile `rerun_workflow`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RerunWorkflowTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(RerunWorkflowTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
@@ -5119,6 +5846,102 @@ pub enum RunForKeyTransient {
 }
 
 code_set!(RunForKeyTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `run_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(RunWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `run_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunWaitInvalid {
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(RunWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `run_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(RunWaitTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
@@ -5230,101 +6053,6 @@ pub enum ScheduleChangeTransient {
 }
 
 code_set!(ScheduleChangeTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
-    DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `schedule_command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScheduleCommandDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    ScheduleNotRegistered,
-    ScheduleTargetNotRegistered,
-    ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(ScheduleCommandDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `schedule_command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScheduleCommandInvalid {
-    TextSizeOutOfRange,
-    NameInvalid,
-    TextHasNul,
-}
-
-code_set!(ScheduleCommandInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `schedule_command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScheduleCommandTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(ScheduleCommandTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
@@ -5656,6 +6384,101 @@ code_set!(ScheduleFiresTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
+/// The `DeployError` codes of the calls of profile `schedule_pause`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SchedulePauseDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    ScheduleNotRegistered,
+    ScheduleTargetNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(SchedulePauseDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
+    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `schedule_pause`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SchedulePauseInvalid {
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(SchedulePauseInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `schedule_pause`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SchedulePauseTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(SchedulePauseTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
+});
+
 /// The `DeployError` codes of the calls of profile `schedule_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleReadDeploy {
@@ -5748,257 +6571,6 @@ code_set!(ScheduleReadTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(SendBatchDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
-    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(SendBatchInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(SendBatchKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
-    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(SendBatchKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
-    IdGenerationFailed, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchKeyedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(SendBatchKeyedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `TransientError` codes of the calls of profile `send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendBatchTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(SendBatchTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `DeployError` codes of the calls of profile `send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendDeploy {
@@ -6074,128 +6646,6 @@ code_set!(SendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
     TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
     InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(SendKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
-    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(SendKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SendKeyedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(SendKeyedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `TransientError` codes of the calls of profile `send`.
@@ -6623,252 +7073,6 @@ code_set!(SignalWaitEndFailure => FailureCause {
     SignalWaitTimedOut,
 });
 
-/// The `DeployError` codes of the calls of profile `start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(StartBatchDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-}
-
-code_set!(StartBatchInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `start_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(StartBatchKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `start_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(StartBatchKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
-    IdGenerationFailed, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `start_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchKeyedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(StartBatchKeyedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `TransientError` codes of the calls of profile `start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartBatchTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(StartBatchTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `DeployError` codes of the calls of profile `start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartDeploy {
@@ -6942,126 +7146,6 @@ code_set!(StartInvalid => InvalidCallCode {
     InputNotJson, IdGenerationFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `start_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartKeyedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(StartKeyedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `start_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(StartKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `start_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartKeyedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(StartKeyedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `TransientError` codes of the calls of profile `start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartTransient {
@@ -7100,6 +7184,99 @@ code_set!(StartTransient => TransientCode {
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
     IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
     DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(StateReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateReadInvalid {
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(StateReadInvalid => InvalidCallCode {
+    NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(StateReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
@@ -7177,6 +7354,115 @@ code_set!(StepEndFailure => FailureCause {
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
     ValueTooLargeToPublish,
+});
+
+/// The `DeployError` codes of the calls of profile `task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskRerunDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(TaskRerunDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
+    QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskRerunInvalid {
+    TextSizeOutOfRange,
+    NameInvalid,
+    QueueNameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskRerunInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, QueueNameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskRerunTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskRerunTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `Cancelled` codes of the calls of profile `task_run_end`.
@@ -7693,6 +7979,940 @@ code_set!(TestRunUntilIdleTransient => TransientCode {
     DatabaseStorageFailed,
 });
 
+/// The `DeployError` codes of the calls of profile `token_change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenChangeWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(TokenChangeWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `token_change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenChangeWaitInvalid {
+    DurationOutOfRange,
+    NameInvalid,
+    TextOfAnotherKind,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(TokenChangeWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, NameInvalid, TextOfAnotherKind, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `token_change_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenChangeWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TokenChangeWaitTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `token_published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenPublishedWaitDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(TokenPublishedWaitDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `token_published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenPublishedWaitInvalid {
+    DurationOutOfRange,
+    NameInvalid,
+    TextOfAnotherKind,
+    TextOfAnotherDefinition,
+    PublishedValueNotDeclared,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    TextHasNul,
+}
+
+code_set!(TokenPublishedWaitInvalid => InvalidCallCode {
+    DurationOutOfRange, NameInvalid, TextOfAnotherKind, TextOfAnotherDefinition, PublishedValueNotDeclared,
+    DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `token_published_wait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenPublishedWaitTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TokenPublishedWaitTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchSendCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxBatchSendCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchSendDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    CallerConnectionOtherDatabase,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(TxBatchSendDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused,
+    TaskNotQueued,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(TxBatchSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
+    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed, TextHasNul,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchStartCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxBatchStartCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    CallerConnectionOtherDatabase,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(TxBatchStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxBatchStartInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(TxBatchStartInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
+    IdGenerationFailed, TextHasNul,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedBatchSendCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedBatchSendDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    CallerConnectionOtherDatabase,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(TxKeyedBatchSendDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, RunValueUnreadable,
+    ValueCodecRefused, TaskNotQueued,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedBatchSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    BatchEmpty,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(TxKeyedBatchSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
+    IdGenerationFailed, TextHasNul,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_keyed_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedRerunCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedRerunDeploy {
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    CallerConnectionOtherDatabase,
+    RunValueUnreadable,
+    ValueCodecRefused,
+}
+
+code_set!(TxKeyedRerunDeploy => DeployCode {
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_keyed_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedRerunInvalid {
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    NameInvalid,
+    DurationOverMaximum,
+    DurationNotWholeMicroseconds,
+    QueueNameInvalid,
+    TextHasNul,
+}
+
+code_set!(TxKeyedRerunInvalid => InvalidCallCode {
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
+    QueueNameInvalid, TextHasNul,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedSendCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxKeyedSendCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedSendDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    CallerConnectionOtherDatabase,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(TxKeyedSendDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, CallerConnectionOtherDatabase, RunValueUnreadable,
+    ValueCodecRefused, TaskNotQueued,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedSendInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(TxKeyedSendInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
+});
+
+/// The `CallerTransactionFailed` codes of the calls of profile `tx_keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedStartCallerCause {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    IdRangeNotOpen,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+}
+
+code_set!(TxKeyedStartCallerCause => CallerStatementCause {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
+});
+
+/// The `DeployError` codes of the calls of profile `tx_keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    CallerConnectionOtherDatabase,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(TxKeyedStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `tx_keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxKeyedStartInvalid {
+    InputRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    TimeZoneMissing,
+    DurationOverMaximum,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
+    InputNotJson,
+    IdGenerationFailed,
+    TextHasNul,
+}
+
+code_set!(TxKeyedStartInvalid => InvalidCallCode {
+    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
+});
+
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TxRerunCallerCause {
@@ -7794,370 +9014,6 @@ pub enum TxRerunInvalid {
 
 code_set!(TxRerunInvalid => InvalidCallCode {
     TextSizeOutOfRange, NameInvalid, QueueNameInvalid, TextHasNul,
-});
-
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_rerun_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxRerunKeyedCallerCause {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-}
-
-code_set!(TxRerunKeyedCallerCause => CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-});
-
-/// The `DeployError` codes of the calls of profile `tx_rerun_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxRerunKeyedDeploy {
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    CallerConnectionOtherDatabase,
-    RunValueUnreadable,
-    ValueCodecRefused,
-}
-
-code_set!(TxRerunKeyedDeploy => DeployCode {
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `tx_rerun_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxRerunKeyedInvalid {
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    NameInvalid,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    QueueNameInvalid,
-    TextHasNul,
-}
-
-code_set!(TxRerunKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
-    QueueNameInvalid, TextHasNul,
-});
-
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchCallerCause {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-}
-
-code_set!(TxSendBatchCallerCause => CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-});
-
-/// The `DeployError` codes of the calls of profile `tx_send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchDeploy {
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    CallerConnectionOtherDatabase,
-    ValueCodecRefused,
-    TaskNotQueued,
-}
-
-code_set!(TxSendBatchDeploy => DeployCode {
-    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused,
-    TaskNotQueued,
-});
-
-/// The `InvalidCall` codes of the calls of profile `tx_send_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(TxSendBatchInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchKeyedCallerCause {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-}
-
-code_set!(TxSendBatchKeyedCallerCause => CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-});
-
-/// The `DeployError` codes of the calls of profile `tx_send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchKeyedDeploy {
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    CallerConnectionOtherDatabase,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    TaskNotQueued,
-}
-
-code_set!(TxSendBatchKeyedDeploy => DeployCode {
-    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, RunValueUnreadable,
-    ValueCodecRefused, TaskNotQueued,
-});
-
-/// The `InvalidCall` codes of the calls of profile `tx_send_batch_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendBatchKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(TxSendBatchKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
-    IdGenerationFailed, TextHasNul,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send`.
@@ -8280,131 +9136,6 @@ code_set!(TxSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
     TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
     InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendKeyedCallerCause {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-}
-
-code_set!(TxSendKeyedCallerCause => CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-});
-
-/// The `DeployError` codes of the calls of profile `tx_send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendKeyedDeploy {
-    TaskNotRegistered,
-    QueueNotRegistered,
-    QueueNotServedForTaskMode,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    CallerConnectionOtherDatabase,
-    RunValueUnreadable,
-    ValueCodecRefused,
-    TaskNotQueued,
-}
-
-code_set!(TxSendKeyedDeploy => DeployCode {
-    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, CallerConnectionOtherDatabase, RunValueUnreadable,
-    ValueCodecRefused, TaskNotQueued,
-});
-
-/// The `InvalidCall` codes of the calls of profile `tx_send_keyed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxSendKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(TxSendKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal`.
@@ -8642,132 +9373,6 @@ code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartBatchCallerCause {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    IdRangeNotOpen,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseReadOnly,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-}
-
-code_set!(TxStartBatchCallerCause => CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
-});
-
-/// The `DeployError` codes of the calls of profile `tx_start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartBatchDeploy {
-    WorkflowVersionNotRegistered,
-    RetentionClassNotRegistered,
-    RunLimitNotRegistered,
-    RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered,
-    SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit,
-    BatchTooLarge,
-    CallerConnectionOtherDatabase,
-    ValueCodecRefused,
-    WakeUpRouteNotRegistered,
-}
-
-code_set!(TxStartBatchDeploy => DeployCode {
-    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, CallerConnectionOtherDatabase, ValueCodecRefused, WakeUpRouteNotRegistered,
-});
-
-/// The `InvalidCall` codes of the calls of profile `tx_start_batch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartBatchInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
-    TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    BatchEmpty,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(TxStartBatchInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, BatchEmpty, InputNotJson,
-    IdGenerationFailed, TextHasNul,
-});
-
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TxStartCallerCause {
@@ -8887,9 +9492,61 @@ code_set!(TxStartInvalid => InvalidCallCode {
     InputNotJson, IdGenerationFailed,
 });
 
-/// The `CallerTransactionFailed` codes of the calls of profile `tx_start_keyed`.
+/// The `DeployError` codes of the calls of profile `version_move`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartKeyedCallerCause {
+pub enum VersionMoveDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    WorkflowVersionNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(VersionMoveDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `version_move`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VersionMoveInvalid {
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(VersionMoveInvalid => InvalidCallCode {
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `version_move`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VersionMoveTransient {
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -8917,6 +9574,22 @@ pub enum TxStartKeyedCallerCause {
     DatabaseObjectNotInPrerequisiteState,
     DatabaseObjectInUse,
     DatabaseStorageFailed,
+}
+
+code_set!(VersionMoveTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
+});
+
+/// The `DeployError` codes of the calls of profile `worker_drain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkerDrainDeploy {
     DatabaseServerDiskFull,
     DatabaseAuthenticationRefused,
     DatabasePermissionDenied,
@@ -8929,6 +9602,7 @@ pub enum TxStartKeyedCallerCause {
     DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
+    ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
@@ -8939,30 +9613,86 @@ pub enum TxStartKeyedCallerCause {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
 }
 
-code_set!(TxStartKeyedCallerCause => CallerStatementCause {
+code_set!(WorkerDrainDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `worker_drain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkerDrainInvalid {
+    TextSizeOutOfRange,
+    TextHasNul,
+}
+
+code_set!(WorkerDrainInvalid => InvalidCallCode {
+    TextSizeOutOfRange, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `worker_drain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkerDrainTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(WorkerDrainTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
-    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed, DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
 });
 
-/// The `DeployError` codes of the calls of profile `tx_start_keyed`.
+/// The `DeployError` codes of the calls of profile `workflow_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartKeyedDeploy {
+pub enum WorkflowRerunDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
     WorkflowVersionNotRegistered,
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
@@ -8971,101 +9701,49 @@ pub enum TxStartKeyedDeploy {
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
     ValueOverRegisteredLimit,
-    CallerConnectionOtherDatabase,
     RunValueUnreadable,
     ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
-code_set!(TxStartKeyedDeploy => DeployCode {
-    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    CallerConnectionOtherDatabase, RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+code_set!(WorkflowRerunDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
+    DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
-/// The `InvalidCall` codes of the calls of profile `tx_start_keyed`.
+/// The `InvalidCall` codes of the calls of profile `workflow_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TxStartKeyedInvalid {
-    InputRefused,
-    ValueTooLarge,
-    DeadlineNotAfterDueTime,
-    DueTimeOverMaximum,
-    CountOutOfRange,
+pub enum WorkflowRerunInvalid {
     TextSizeOutOfRange,
-    DurationOutOfRange,
-    TimeZoneMissing,
-    DurationOverMaximum,
-    TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
-    InputNotJson,
-    IdGenerationFailed,
-    TextHasNul,
-}
-
-code_set!(TxStartKeyedInvalid => InvalidCallCode {
-    InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, IdGenerationFailed, TextHasNul,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_change_after`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeAfterDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitChangeAfterDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_change_after`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeAfterInvalid {
-    DurationOutOfRange,
     NameInvalid,
-    TextOfAnotherKind,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
     TextHasNul,
 }
 
-code_set!(WaitChangeAfterInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextOfAnotherKind, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
+code_set!(WorkflowRerunInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, TextHasNul,
 });
 
-/// The `TransientError` codes of the calls of profile `wait_change_after`.
+/// The `TransientError` codes of the calls of profile `workflow_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeAfterTransient {
+pub enum WorkflowRerunTransient {
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -9077,7 +9755,7 @@ pub enum WaitChangeAfterTransient {
     DatabaseLockWaitTimedOut,
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
+    IdRangeNotOpen,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -9095,593 +9773,12 @@ pub enum WaitChangeAfterTransient {
     DatabaseStorageFailed,
 }
 
-code_set!(WaitChangeAfterTransient => TransientCode {
+code_set!(WorkflowRerunTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_change`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitChangeDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_change`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeInvalid {
-    DurationOutOfRange,
-    NameInvalid,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(WaitChangeInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_change`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitChangeTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitChangeTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_output`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitOutputDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitOutputDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_output`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitOutputInvalid {
-    CountOutOfRange,
-    DurationOutOfRange,
-    NameInvalid,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(WaitOutputInvalid => InvalidCallCode {
-    CountOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_output`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitOutputTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitOutputTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_published_after`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedAfterDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitPublishedAfterDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_published_after`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedAfterInvalid {
-    DurationOutOfRange,
-    NameInvalid,
-    TextOfAnotherKind,
-    TextOfAnotherDefinition,
-    PublishedValueNotDeclared,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(WaitPublishedAfterInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextOfAnotherKind, TextOfAnotherDefinition, PublishedValueNotDeclared,
-    DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_published_after`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedAfterTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitPublishedAfterTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitPublishedDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedInvalid {
-    DurationOutOfRange,
-    NameInvalid,
-    PublishedValueNotDeclared,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(WaitPublishedInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, PublishedValueNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
-    TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_published`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitPublishedTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitPublishedTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_reply`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitReplyDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitReplyDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_reply`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitReplyInvalid {
-    DurationOutOfRange,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-}
-
-code_set!(WaitReplyInvalid => InvalidCallCode {
-    DurationOutOfRange, DurationOverMaximum, DurationNotWholeMicroseconds,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_reply`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitReplyTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitReplyTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
-/// The `DeployError` codes of the calls of profile `wait_run`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitRunDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(WaitRunDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `wait_run`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitRunInvalid {
-    DurationOutOfRange,
-    NameInvalid,
-    DurationOverMaximum,
-    DurationNotWholeMicroseconds,
-    TextHasNul,
-}
-
-code_set!(WaitRunInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds, TextHasNul,
-});
-
-/// The `TransientError` codes of the calls of profile `wait_run`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitRunTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(WaitRunTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
-    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    IdRangeNotOpen, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
     DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
     DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
@@ -9918,10 +10015,10 @@ impl FromAnyRefusal for NoWaitSendReason {
 /// The reasons of `app.send_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyedSendReason {
-    InvalidCall(InvalidCall<SendKeyedInvalid>),
+    InvalidCall(InvalidCall<KeyedSendInvalid>),
     RunLimitFull(RunLimitFull),
-    DeployError(DeployError<SendKeyedDeploy>),
-    TransientError(TransientError<SendKeyedTransient>),
+    DeployError(DeployError<KeyedSendDeploy>),
+    TransientError(TransientError<KeyedSendTransient>),
 }
 
 reason_set!(KeyedSendReason {
@@ -10007,11 +10104,11 @@ impl FromAnyRefusal for KeyedSendReason {
 /// The reasons of `no_wait_app.send_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitKeyedSendReason {
-    InvalidCall(InvalidCall<SendKeyedInvalid>),
+    InvalidCall(InvalidCall<KeyedSendInvalid>),
     RunLimitFull(RunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    DeployError(DeployError<SendKeyedDeploy>),
-    TransientError(TransientError<SendKeyedTransient>),
+    DeployError(DeployError<KeyedSendDeploy>),
+    TransientError(TransientError<KeyedSendTransient>),
 }
 
 reason_set!(NoWaitKeyedSendReason {
@@ -10102,9 +10199,9 @@ impl FromAnyRefusal for NoWaitKeyedSendReason {
 pub enum BatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<SendBatchInvalid>),
-    DeployError(DeployError<SendBatchDeploy>),
-    TransientError(TransientError<SendBatchTransient>),
+    InvalidCall(InvalidCall<BatchSendInvalid>),
+    DeployError(DeployError<BatchSendDeploy>),
+    TransientError(TransientError<BatchSendTransient>),
 }
 
 reason_set!(BatchSendReason {
@@ -10196,9 +10293,9 @@ pub enum NoWaitBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<SendBatchInvalid>),
-    DeployError(DeployError<SendBatchDeploy>),
-    TransientError(TransientError<SendBatchTransient>),
+    InvalidCall(InvalidCall<BatchSendInvalid>),
+    DeployError(DeployError<BatchSendDeploy>),
+    TransientError(TransientError<BatchSendTransient>),
 }
 
 reason_set!(NoWaitBatchSendReason {
@@ -10295,9 +10392,9 @@ pub enum KeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemKeyConflict(BatchItemKeyConflict),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<SendBatchKeyedInvalid>),
-    DeployError(DeployError<SendBatchKeyedDeploy>),
-    TransientError(TransientError<SendBatchKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedBatchSendInvalid>),
+    DeployError(DeployError<KeyedBatchSendDeploy>),
+    TransientError(TransientError<KeyedBatchSendTransient>),
 }
 
 reason_set!(KeyedBatchSendReason {
@@ -10395,9 +10492,9 @@ pub enum NoWaitKeyedBatchSendReason {
     BatchItemKeyConflict(BatchItemKeyConflict),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<SendBatchKeyedInvalid>),
-    DeployError(DeployError<SendBatchKeyedDeploy>),
-    TransientError(TransientError<SendBatchKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedBatchSendInvalid>),
+    DeployError(DeployError<KeyedBatchSendDeploy>),
+    TransientError(TransientError<KeyedBatchSendTransient>),
 }
 
 reason_set!(NoWaitKeyedBatchSendReason {
@@ -10674,10 +10771,10 @@ impl FromAnyRefusal for NoWaitStartReason {
 /// The reasons of `app.start_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyedStartReason {
-    InvalidCall(InvalidCall<StartKeyedInvalid>),
+    InvalidCall(InvalidCall<KeyedStartInvalid>),
     RunLimitFull(RunLimitFull),
-    DeployError(DeployError<StartKeyedDeploy>),
-    TransientError(TransientError<StartKeyedTransient>),
+    DeployError(DeployError<KeyedStartDeploy>),
+    TransientError(TransientError<KeyedStartTransient>),
 }
 
 reason_set!(KeyedStartReason {
@@ -10763,11 +10860,11 @@ impl FromAnyRefusal for KeyedStartReason {
 /// The reasons of `no_wait_app.start_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitKeyedStartReason {
-    InvalidCall(InvalidCall<StartKeyedInvalid>),
+    InvalidCall(InvalidCall<KeyedStartInvalid>),
     RunLimitFull(RunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    DeployError(DeployError<StartKeyedDeploy>),
-    TransientError(TransientError<StartKeyedTransient>),
+    DeployError(DeployError<KeyedStartDeploy>),
+    TransientError(TransientError<KeyedStartTransient>),
 }
 
 reason_set!(NoWaitKeyedStartReason {
@@ -10858,9 +10955,9 @@ impl FromAnyRefusal for NoWaitKeyedStartReason {
 pub enum BatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<StartBatchInvalid>),
-    DeployError(DeployError<StartBatchDeploy>),
-    TransientError(TransientError<StartBatchTransient>),
+    InvalidCall(InvalidCall<BatchStartInvalid>),
+    DeployError(DeployError<BatchStartDeploy>),
+    TransientError(TransientError<BatchStartTransient>),
 }
 
 reason_set!(BatchStartReason {
@@ -10952,9 +11049,9 @@ pub enum NoWaitBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<StartBatchInvalid>),
-    DeployError(DeployError<StartBatchDeploy>),
-    TransientError(TransientError<StartBatchTransient>),
+    InvalidCall(InvalidCall<BatchStartInvalid>),
+    DeployError(DeployError<BatchStartDeploy>),
+    TransientError(TransientError<BatchStartTransient>),
 }
 
 reason_set!(NoWaitBatchStartReason {
@@ -11051,9 +11148,9 @@ pub enum KeyedBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemKeyConflict(BatchItemKeyConflict),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<StartBatchKeyedInvalid>),
-    DeployError(DeployError<StartBatchKeyedDeploy>),
-    TransientError(TransientError<StartBatchKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedBatchStartInvalid>),
+    DeployError(DeployError<KeyedBatchStartDeploy>),
+    TransientError(TransientError<KeyedBatchStartTransient>),
 }
 
 reason_set!(KeyedBatchStartReason {
@@ -11151,9 +11248,9 @@ pub enum NoWaitKeyedBatchStartReason {
     BatchItemKeyConflict(BatchItemKeyConflict),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<StartBatchKeyedInvalid>),
-    DeployError(DeployError<StartBatchKeyedDeploy>),
-    TransientError(TransientError<StartBatchKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedBatchStartInvalid>),
+    DeployError(DeployError<KeyedBatchStartDeploy>),
+    TransientError(TransientError<KeyedBatchStartTransient>),
 }
 
 reason_set!(NoWaitKeyedBatchStartReason {
@@ -11701,9 +11798,9 @@ pub enum TaskRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RerunTaskInvalid>),
-    DeployError(DeployError<RerunTaskDeploy>),
-    TransientError(TransientError<RerunTaskTransient>),
+    InvalidCall(InvalidCall<TaskRerunInvalid>),
+    DeployError(DeployError<TaskRerunDeploy>),
+    TransientError(TransientError<TaskRerunTransient>),
 }
 
 reason_set!(TaskRerunReason {
@@ -11813,9 +11910,9 @@ pub enum WorkflowRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RerunWorkflowInvalid>),
-    DeployError(DeployError<RerunWorkflowDeploy>),
-    TransientError(TransientError<RerunWorkflowTransient>),
+    InvalidCall(InvalidCall<WorkflowRerunInvalid>),
+    DeployError(DeployError<WorkflowRerunDeploy>),
+    TransientError(TransientError<WorkflowRerunTransient>),
 }
 
 reason_set!(WorkflowRerunReason {
@@ -11927,9 +12024,9 @@ pub enum KeyedTaskRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RerunTaskKeyedInvalid>),
-    DeployError(DeployError<RerunTaskKeyedDeploy>),
-    TransientError(TransientError<RerunTaskKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedTaskRerunInvalid>),
+    DeployError(DeployError<KeyedTaskRerunDeploy>),
+    TransientError(TransientError<KeyedTaskRerunTransient>),
 }
 
 reason_set!(KeyedTaskRerunReason {
@@ -12039,9 +12136,9 @@ pub enum KeyedWorkflowRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RerunWorkflowKeyedInvalid>),
-    DeployError(DeployError<RerunWorkflowKeyedDeploy>),
-    TransientError(TransientError<RerunWorkflowKeyedTransient>),
+    InvalidCall(InvalidCall<KeyedWorkflowRerunInvalid>),
+    DeployError(DeployError<KeyedWorkflowRerunDeploy>),
+    TransientError(TransientError<KeyedWorkflowRerunTransient>),
 }
 
 reason_set!(KeyedWorkflowRerunReason {
@@ -12405,8 +12502,8 @@ pub enum RepeatBatchSendReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<RepeatSendBatchInvalid>),
-    DeployError(DeployError<RepeatSendBatchDeploy>),
+    InvalidCall(InvalidCall<RepeatBatchSendInvalid>),
+    DeployError(DeployError<RepeatBatchSendDeploy>),
 }
 
 reason_set!(RepeatBatchSendReason {
@@ -12500,8 +12597,8 @@ pub enum NoWaitRepeatBatchSendReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<RepeatSendBatchInvalid>),
-    DeployError(DeployError<RepeatSendBatchDeploy>),
+    InvalidCall(InvalidCall<RepeatBatchSendInvalid>),
+    DeployError(DeployError<RepeatBatchSendDeploy>),
 }
 
 reason_set!(NoWaitRepeatBatchSendReason {
@@ -12777,8 +12874,8 @@ pub enum RepeatBatchStartReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
-    InvalidCall(InvalidCall<RepeatStartBatchInvalid>),
-    DeployError(DeployError<RepeatStartBatchDeploy>),
+    InvalidCall(InvalidCall<RepeatBatchStartInvalid>),
+    DeployError(DeployError<RepeatBatchStartDeploy>),
 }
 
 reason_set!(RepeatBatchStartReason {
@@ -12872,8 +12969,8 @@ pub enum NoWaitRepeatBatchStartReason {
     BatchItemRefused(BatchItemRefused),
     BatchItemRunLimitFull(BatchItemRunLimitFull),
     AttemptLostClaim(AttemptLostClaim),
-    InvalidCall(InvalidCall<RepeatStartBatchInvalid>),
-    DeployError(DeployError<RepeatStartBatchDeploy>),
+    InvalidCall(InvalidCall<RepeatBatchStartInvalid>),
+    DeployError(DeployError<RepeatBatchStartDeploy>),
 }
 
 reason_set!(NoWaitRepeatBatchStartReason {
@@ -13206,7 +13303,7 @@ pub enum RepeatTaskRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    DeployError(DeployError<RepeatRerunTaskDeploy>),
+    DeployError(DeployError<RepeatTaskRerunDeploy>),
 }
 
 reason_set!(RepeatTaskRerunReason {
@@ -13312,7 +13409,7 @@ pub enum RepeatWorkflowRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    DeployError(DeployError<RepeatRerunWorkflowDeploy>),
+    DeployError(DeployError<RepeatWorkflowRerunDeploy>),
 }
 
 reason_set!(RepeatWorkflowRerunReason {
@@ -13498,32 +13595,32 @@ impl FromAnyRefusal for RunForKeyReason {
 
 /// The reasons of `calls_now.send:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSendReason {
+pub enum TxSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
     InvalidCall(InvalidCall<TxSendInvalid>),
     DeployError(DeployError<TxSendDeploy>),
 }
 
-reason_set!(TransactionSendReason {
+reason_set!(TxSendReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSendReason {
+impl FromAnyRefusal for TxSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSendReason::CallerTransactionFailed)
+                .map(TxSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSendReason::InvalidCall)
+                .map(TxSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSendReason::DeployError)
+                .map(TxSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13585,32 +13682,32 @@ impl FromAnyRefusal for TransactionSendReason {
 
 /// The reasons of `calls_after_commit.send_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedSendReason {
-    CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
-    InvalidCall(InvalidCall<TxSendKeyedInvalid>),
-    DeployError(DeployError<TxSendKeyedDeploy>),
+pub enum TxKeyedSendReason {
+    CallerTransactionFailed(CallerTransactionFailed<TxKeyedSendCallerCause>),
+    InvalidCall(InvalidCall<TxKeyedSendInvalid>),
+    DeployError(DeployError<TxKeyedSendDeploy>),
 }
 
-reason_set!(TransactionKeyedSendReason {
+reason_set!(TxKeyedSendReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedSendReason {
+impl FromAnyRefusal for TxKeyedSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::CallerTransactionFailed)
+                .map(TxKeyedSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::InvalidCall)
+                .map(TxKeyedSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedSendReason::DeployError)
+                .map(TxKeyedSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13672,37 +13769,35 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
 
 /// The reasons of `calls_now.send_batch:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionBatchSendReason {
+pub enum TxBatchSendReason {
     BatchItemRefused(BatchItemRefused),
-    CallerTransactionFailed(CallerTransactionFailed<TxSendBatchCallerCause>),
-    InvalidCall(InvalidCall<TxSendBatchInvalid>),
-    DeployError(DeployError<TxSendBatchDeploy>),
+    CallerTransactionFailed(CallerTransactionFailed<TxBatchSendCallerCause>),
+    InvalidCall(InvalidCall<TxBatchSendInvalid>),
+    DeployError(DeployError<TxBatchSendDeploy>),
 }
 
-reason_set!(TransactionBatchSendReason {
+reason_set!(TxBatchSendReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionBatchSendReason {
+impl FromAnyRefusal for TxBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionBatchSendReason::BatchItemRefused(found))
-            }
+            AnyRefusal::BatchItemRefused(found) => Ok(TxBatchSendReason::BatchItemRefused(found)),
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::CallerTransactionFailed)
+                .map(TxBatchSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::InvalidCall)
+                .map(TxBatchSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionBatchSendReason::DeployError)
+                .map(TxBatchSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13763,37 +13858,37 @@ impl FromAnyRefusal for TransactionBatchSendReason {
 
 /// The reasons of `calls_after_commit.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedBatchSendReason {
+pub enum TxKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
-    CallerTransactionFailed(CallerTransactionFailed<TxSendBatchKeyedCallerCause>),
-    InvalidCall(InvalidCall<TxSendBatchKeyedInvalid>),
-    DeployError(DeployError<TxSendBatchKeyedDeploy>),
+    CallerTransactionFailed(CallerTransactionFailed<TxKeyedBatchSendCallerCause>),
+    InvalidCall(InvalidCall<TxKeyedBatchSendInvalid>),
+    DeployError(DeployError<TxKeyedBatchSendDeploy>),
 }
 
-reason_set!(TransactionKeyedBatchSendReason {
+reason_set!(TxKeyedBatchSendReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedBatchSendReason {
+impl FromAnyRefusal for TxKeyedBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionKeyedBatchSendReason::BatchItemRefused(found))
+                Ok(TxKeyedBatchSendReason::BatchItemRefused(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::CallerTransactionFailed)
+                .map(TxKeyedBatchSendReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::InvalidCall)
+                .map(TxKeyedBatchSendReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedBatchSendReason::DeployError)
+                .map(TxKeyedBatchSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13854,32 +13949,32 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
 
 /// The reasons of `calls_now.start:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionStartReason {
+pub enum TxStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
     InvalidCall(InvalidCall<TxStartInvalid>),
     DeployError(DeployError<TxStartDeploy>),
 }
 
-reason_set!(TransactionStartReason {
+reason_set!(TxStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionStartReason {
+impl FromAnyRefusal for TxStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionStartReason::CallerTransactionFailed)
+                .map(TxStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionStartReason::InvalidCall)
+                .map(TxStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionStartReason::DeployError)
+                .map(TxStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -13941,32 +14036,32 @@ impl FromAnyRefusal for TransactionStartReason {
 
 /// The reasons of `calls_after_commit.start_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedStartReason {
-    CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
-    InvalidCall(InvalidCall<TxStartKeyedInvalid>),
-    DeployError(DeployError<TxStartKeyedDeploy>),
+pub enum TxKeyedStartReason {
+    CallerTransactionFailed(CallerTransactionFailed<TxKeyedStartCallerCause>),
+    InvalidCall(InvalidCall<TxKeyedStartInvalid>),
+    DeployError(DeployError<TxKeyedStartDeploy>),
 }
 
-reason_set!(TransactionKeyedStartReason {
+reason_set!(TxKeyedStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedStartReason {
+impl FromAnyRefusal for TxKeyedStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::CallerTransactionFailed)
+                .map(TxKeyedStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::InvalidCall)
+                .map(TxKeyedStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedStartReason::DeployError)
+                .map(TxKeyedStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14028,37 +14123,35 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
 
 /// The reasons of `calls_now.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionBatchStartReason {
+pub enum TxBatchStartReason {
     BatchItemRefused(BatchItemRefused),
-    CallerTransactionFailed(CallerTransactionFailed<TxStartBatchCallerCause>),
-    InvalidCall(InvalidCall<TxStartBatchInvalid>),
-    DeployError(DeployError<TxStartBatchDeploy>),
+    CallerTransactionFailed(CallerTransactionFailed<TxBatchStartCallerCause>),
+    InvalidCall(InvalidCall<TxBatchStartInvalid>),
+    DeployError(DeployError<TxBatchStartDeploy>),
 }
 
-reason_set!(TransactionBatchStartReason {
+reason_set!(TxBatchStartReason {
     BatchItemRefused,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionBatchStartReason {
+impl FromAnyRefusal for TxBatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => {
-                Ok(TransactionBatchStartReason::BatchItemRefused(found))
-            }
+            AnyRefusal::BatchItemRefused(found) => Ok(TxBatchStartReason::BatchItemRefused(found)),
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::CallerTransactionFailed)
+                .map(TxBatchStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::InvalidCall)
+                .map(TxBatchStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionBatchStartReason::DeployError)
+                .map(TxBatchStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14119,32 +14212,32 @@ impl FromAnyRefusal for TransactionBatchStartReason {
 
 /// The reasons of `calls_after_commit.signal:NotSignaled`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSignalReason {
+pub enum TxSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
     InvalidCall(InvalidCall<TxSignalInvalid>),
     DeployError(DeployError<TxSignalDeploy>),
 }
 
-reason_set!(TransactionSignalReason {
+reason_set!(TxSignalReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSignalReason {
+impl FromAnyRefusal for TxSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSignalReason::CallerTransactionFailed)
+                .map(TxSignalReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSignalReason::InvalidCall)
+                .map(TxSignalReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSignalReason::DeployError)
+                .map(TxSignalReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14206,32 +14299,32 @@ impl FromAnyRefusal for TransactionSignalReason {
 
 /// The reasons of `calls_after_commit.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionSignalOrStartReason {
+pub enum TxSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
     InvalidCall(InvalidCall<TxSignalOrStartInvalid>),
     DeployError(DeployError<TxSignalOrStartDeploy>),
 }
 
-reason_set!(TransactionSignalOrStartReason {
+reason_set!(TxSignalOrStartReason {
     CallerTransactionFailed,
     InvalidCall,
     DeployError
 });
 
-impl FromAnyRefusal for TransactionSignalOrStartReason {
+impl FromAnyRefusal for TxSignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::CallerTransactionFailed)
+                .map(TxSignalOrStartReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::InvalidCall)
+                .map(TxSignalOrStartReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionSignalOrStartReason::DeployError)
+                .map(TxSignalOrStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14293,7 +14386,7 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
 
 /// The reasons of `calls_now.rerun.task:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionTaskRerunReason {
+pub enum TxTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RunNotFound(RunNotFound),
@@ -14305,7 +14398,7 @@ pub enum TransactionTaskRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionTaskRerunReason {
+reason_set!(TxTaskRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RunNotFound,
@@ -14317,36 +14410,36 @@ reason_set!(TransactionTaskRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionTaskRerunReason {
+impl FromAnyRefusal for TxTaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionTaskRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionTaskRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
-            AnyRefusal::RunNotFound(found) => Ok(TransactionTaskRerunReason::RunNotFound(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxTaskRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxTaskRerunReason::RerunRefusedSourceNotEnded(found))
+            }
+            AnyRefusal::RunNotFound(found) => Ok(TxTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionTaskRerunReason::RunDroppedByRetention(found))
+                Ok(TxTaskRerunReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(TransactionTaskRerunReason::RunNotFoundMayStillCommit(found))
+                Ok(TxTaskRerunReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(TransactionTaskRerunReason::RunOfAnotherDefinition(found))
+                Ok(TxTaskRerunReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::CallerTransactionFailed)
+                .map(TxTaskRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::InvalidCall)
+                .map(TxTaskRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionTaskRerunReason::DeployError)
+                .map(TxTaskRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14402,7 +14495,7 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
 
 /// The reasons of `calls_now.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionWorkflowRerunReason {
+pub enum TxWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -14415,7 +14508,7 @@ pub enum TransactionWorkflowRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionWorkflowRerunReason {
+reason_set!(TxWorkflowRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
@@ -14428,41 +14521,39 @@ reason_set!(TransactionWorkflowRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionWorkflowRerunReason {
+impl FromAnyRefusal for TxWorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionWorkflowRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionWorkflowRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxWorkflowRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxWorkflowRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RerunSourceIsChild(found) => {
-                Ok(TransactionWorkflowRerunReason::RerunSourceIsChild(found))
+                Ok(TxWorkflowRerunReason::RerunSourceIsChild(found))
             }
-            AnyRefusal::RunNotFound(found) => {
-                Ok(TransactionWorkflowRerunReason::RunNotFound(found))
-            }
+            AnyRefusal::RunNotFound(found) => Ok(TxWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionWorkflowRerunReason::RunDroppedByRetention(found))
+                Ok(TxWorkflowRerunReason::RunDroppedByRetention(found))
             }
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
-                TransactionWorkflowRerunReason::RunNotFoundMayStillCommit(found),
-            ),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(
-                TransactionWorkflowRerunReason::RunOfAnotherDefinition(found),
-            ),
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TxWorkflowRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TxWorkflowRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::CallerTransactionFailed)
+                .map(TxWorkflowRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::InvalidCall)
+                .map(TxWorkflowRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionWorkflowRerunReason::DeployError)
+                .map(TxWorkflowRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14517,7 +14608,7 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
 
 /// The reasons of `calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TransactionKeyedRerunReason {
+pub enum TxKeyedRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RerunSourceIsChild(RerunSourceIsChild),
@@ -14525,12 +14616,12 @@ pub enum TransactionKeyedRerunReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    CallerTransactionFailed(CallerTransactionFailed<TxRerunKeyedCallerCause>),
-    InvalidCall(InvalidCall<TxRerunKeyedInvalid>),
-    DeployError(DeployError<TxRerunKeyedDeploy>),
+    CallerTransactionFailed(CallerTransactionFailed<TxKeyedRerunCallerCause>),
+    InvalidCall(InvalidCall<TxKeyedRerunInvalid>),
+    DeployError(DeployError<TxKeyedRerunDeploy>),
 }
 
-reason_set!(TransactionKeyedRerunReason {
+reason_set!(TxKeyedRerunReason {
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
@@ -14543,39 +14634,39 @@ reason_set!(TransactionKeyedRerunReason {
     DeployError
 });
 
-impl FromAnyRefusal for TransactionKeyedRerunReason {
+impl FromAnyRefusal for TxKeyedRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
-                TransactionKeyedRerunReason::RerunRefusedSourceCompleted(found),
-            ),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
-                TransactionKeyedRerunReason::RerunRefusedSourceNotEnded(found),
-            ),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TxKeyedRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TxKeyedRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RerunSourceIsChild(found) => {
-                Ok(TransactionKeyedRerunReason::RerunSourceIsChild(found))
+                Ok(TxKeyedRerunReason::RerunSourceIsChild(found))
             }
-            AnyRefusal::RunNotFound(found) => Ok(TransactionKeyedRerunReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(TxKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(TransactionKeyedRerunReason::RunDroppedByRetention(found))
+                Ok(TxKeyedRerunReason::RunDroppedByRetention(found))
             }
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
-                TransactionKeyedRerunReason::RunNotFoundMayStillCommit(found),
-            ),
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TxKeyedRerunReason::RunNotFoundMayStillCommit(found))
+            }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(TransactionKeyedRerunReason::RunOfAnotherDefinition(found))
+                Ok(TxKeyedRerunReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::CallerTransactionFailed)
+                .map(TxKeyedRerunReason::CallerTransactionFailed)
                 .map_err(AnyRefusal::CallerTransactionFailed),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::InvalidCall)
+                .map(TxKeyedRerunReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(TransactionKeyedRerunReason::DeployError)
+                .map(TxKeyedRerunReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -14804,34 +14895,34 @@ impl FromAnyRefusal for OutboxBatchReason {
     }
 }
 
-/// The reasons of `app.call_answer:NotRead`.
+/// The reasons of `app.held_answer:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum CallAnswerReadReason {
-    InvalidCall(InvalidCall<CallAnswerInvalid>),
-    DeployError(DeployError<CallAnswerDeploy>),
-    TransientError(TransientError<CallAnswerTransient>),
+pub enum HeldAnswerReadReason {
+    InvalidCall(InvalidCall<HeldAnswerInvalid>),
+    DeployError(DeployError<HeldAnswerDeploy>),
+    TransientError(TransientError<HeldAnswerTransient>),
 }
 
-reason_set!(CallAnswerReadReason {
+reason_set!(HeldAnswerReadReason {
     InvalidCall,
     DeployError,
     TransientError
 });
 
-impl FromAnyRefusal for CallAnswerReadReason {
+impl FromAnyRefusal for HeldAnswerReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::InvalidCall)
+                .map(HeldAnswerReadReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::DeployError)
+                .map(HeldAnswerReadReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::TransientError)
+                .map(HeldAnswerReadReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -14898,9 +14989,9 @@ pub enum ReadReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<ReadStateInvalid>),
-    DeployError(DeployError<ReadStateDeploy>),
-    TransientError(TransientError<ReadStateTransient>),
+    InvalidCall(InvalidCall<StateReadInvalid>),
+    DeployError(DeployError<StateReadDeploy>),
+    TransientError(TransientError<StateReadTransient>),
 }
 
 reason_set!(ReadReason {
@@ -15086,18 +15177,18 @@ impl FromAnyRefusal for WorkflowRunReadReason {
 
 /// The reasons of `app.input:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ValueReadReason {
+pub enum InputReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<ReadValueInvalid>),
-    DeployError(DeployError<ReadValueDeploy>),
-    TransientError(TransientError<ReadValueTransient>),
+    InvalidCall(InvalidCall<InputReadInvalid>),
+    DeployError(DeployError<InputReadDeploy>),
+    TransientError(TransientError<InputReadTransient>),
 }
 
-reason_set!(ValueReadReason {
+reason_set!(InputReadReason {
     RunNotFound,
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
@@ -15108,31 +15199,31 @@ reason_set!(ValueReadReason {
     TransientError
 });
 
-impl FromAnyRefusal for ValueReadReason {
+impl FromAnyRefusal for InputReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RunNotFound(found) => Ok(ValueReadReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(InputReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(ValueReadReason::RunDroppedByRetention(found))
+                Ok(InputReadReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(ValueReadReason::RunNotFoundMayStillCommit(found))
+                Ok(InputReadReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(ValueReadReason::RunOfAnotherDefinition(found))
+                Ok(InputReadReason::RunOfAnotherDefinition(found))
             }
-            AnyRefusal::ValueErased(found) => Ok(ValueReadReason::ValueErased(found)),
+            AnyRefusal::ValueErased(found) => Ok(InputReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(ValueReadReason::InvalidCall)
+                .map(InputReadReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(ValueReadReason::DeployError)
+                .map(InputReadReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(ValueReadReason::TransientError)
+                .map(InputReadReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -15195,9 +15286,9 @@ pub enum PublishedReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<ReadPublishedInvalid>),
-    DeployError(DeployError<ReadPublishedDeploy>),
-    TransientError(TransientError<ReadPublishedTransient>),
+    InvalidCall(InvalidCall<PublishedReadInvalid>),
+    DeployError(DeployError<PublishedReadDeploy>),
+    TransientError(TransientError<PublishedReadTransient>),
 }
 
 reason_set!(PublishedReadReason {
@@ -15505,9 +15596,9 @@ pub enum DurableStepReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<ReadStepInvalid>),
-    DeployError(DeployError<ReadStepDeploy>),
-    TransientError(TransientError<ReadStepTransient>),
+    InvalidCall(InvalidCall<DurableStepReadInvalid>),
+    DeployError(DeployError<DurableStepReadDeploy>),
+    TransientError(TransientError<DurableStepReadTransient>),
 }
 
 reason_set!(DurableStepReadReason {
@@ -15613,9 +15704,9 @@ pub enum GraphStepReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<ReadStepInvalid>),
-    DeployError(DeployError<ReadStepDeploy>),
-    TransientError(TransientError<ReadStepTransient>),
+    InvalidCall(InvalidCall<GraphStepReadInvalid>),
+    DeployError(DeployError<GraphStepReadDeploy>),
+    TransientError(TransientError<GraphStepReadTransient>),
 }
 
 reason_set!(GraphStepReadReason {
@@ -15718,9 +15809,9 @@ pub enum DurableStepEndHooksReadReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<ReadEndHooksInvalid>),
-    DeployError(DeployError<ReadEndHooksDeploy>),
-    TransientError(TransientError<ReadEndHooksTransient>),
+    InvalidCall(InvalidCall<EndHooksReadInvalid>),
+    DeployError(DeployError<EndHooksReadDeploy>),
+    TransientError(TransientError<EndHooksReadTransient>),
 }
 
 reason_set!(DurableStepEndHooksReadReason {
@@ -15824,9 +15915,9 @@ pub enum GraphStepEndHooksReadReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<ReadEndHooksInvalid>),
-    DeployError(DeployError<ReadEndHooksDeploy>),
-    TransientError(TransientError<ReadEndHooksTransient>),
+    InvalidCall(InvalidCall<EndHooksReadInvalid>),
+    DeployError(DeployError<EndHooksReadDeploy>),
+    TransientError(TransientError<EndHooksReadTransient>),
 }
 
 reason_set!(GraphStepEndHooksReadReason {
@@ -16037,9 +16128,9 @@ pub enum WaitReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<WaitRunInvalid>),
-    DeployError(DeployError<WaitRunDeploy>),
-    TransientError(TransientError<WaitRunTransient>),
+    InvalidCall(InvalidCall<RunWaitInvalid>),
+    DeployError(DeployError<RunWaitDeploy>),
+    TransientError(TransientError<RunWaitTransient>),
 }
 
 reason_set!(WaitReadReason {
@@ -16172,17 +16263,17 @@ end_reason_wire! { GraphRunEndReason { BuiltInFailure, FailedOutcomeReturned, Ca
 
 /// The reasons of `app.wait_change:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum StateWaitReason {
+pub enum ChangeWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<WaitChangeInvalid>),
-    DeployError(DeployError<WaitChangeDeploy>),
-    TransientError(TransientError<WaitChangeTransient>),
+    InvalidCall(InvalidCall<ChangeWaitInvalid>),
+    DeployError(DeployError<ChangeWaitDeploy>),
+    TransientError(TransientError<ChangeWaitTransient>),
 }
 
-reason_set!(StateWaitReason {
+reason_set!(ChangeWaitReason {
     RunNotFound,
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
@@ -16192,30 +16283,30 @@ reason_set!(StateWaitReason {
     TransientError
 });
 
-impl FromAnyRefusal for StateWaitReason {
+impl FromAnyRefusal for ChangeWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RunNotFound(found) => Ok(StateWaitReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(ChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(StateWaitReason::RunDroppedByRetention(found))
+                Ok(ChangeWaitReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(StateWaitReason::RunNotFoundMayStillCommit(found))
+                Ok(ChangeWaitReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(StateWaitReason::RunOfAnotherDefinition(found))
+                Ok(ChangeWaitReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(StateWaitReason::InvalidCall)
+                .map(ChangeWaitReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(StateWaitReason::DeployError)
+                .map(ChangeWaitReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(StateWaitReason::TransientError)
+                .map(ChangeWaitReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -16273,18 +16364,18 @@ impl FromAnyRefusal for StateWaitReason {
 
 /// The reasons of `app.wait_change.after_token:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum StateWaitAfterReason {
+pub enum TokenChangeWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<WaitChangeAfterInvalid>),
-    DeployError(DeployError<WaitChangeAfterDeploy>),
-    TransientError(TransientError<WaitChangeAfterTransient>),
+    InvalidCall(InvalidCall<TokenChangeWaitInvalid>),
+    DeployError(DeployError<TokenChangeWaitDeploy>),
+    TransientError(TransientError<TokenChangeWaitTransient>),
 }
 
-reason_set!(StateWaitAfterReason {
+reason_set!(TokenChangeWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
@@ -16295,33 +16386,33 @@ reason_set!(StateWaitAfterReason {
     TransientError
 });
 
-impl FromAnyRefusal for StateWaitAfterReason {
+impl FromAnyRefusal for TokenChangeWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::TokenOfAnotherRun(found) => {
-                Ok(StateWaitAfterReason::TokenOfAnotherRun(found))
+                Ok(TokenChangeWaitReason::TokenOfAnotherRun(found))
             }
-            AnyRefusal::RunNotFound(found) => Ok(StateWaitAfterReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(TokenChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(StateWaitAfterReason::RunDroppedByRetention(found))
+                Ok(TokenChangeWaitReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(StateWaitAfterReason::RunNotFoundMayStillCommit(found))
+                Ok(TokenChangeWaitReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(StateWaitAfterReason::RunOfAnotherDefinition(found))
+                Ok(TokenChangeWaitReason::RunOfAnotherDefinition(found))
             }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(StateWaitAfterReason::InvalidCall)
+                .map(TokenChangeWaitReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(StateWaitAfterReason::DeployError)
+                .map(TokenChangeWaitReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(StateWaitAfterReason::TransientError)
+                .map(TokenChangeWaitReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -16381,9 +16472,9 @@ impl FromAnyRefusal for StateWaitAfterReason {
 pub enum ReplyWaitReason {
     RunDroppedByRetention(RunDroppedByRetention),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<WaitReplyInvalid>),
-    DeployError(DeployError<WaitReplyDeploy>),
-    TransientError(TransientError<WaitReplyTransient>),
+    InvalidCall(InvalidCall<ReplyWaitInvalid>),
+    DeployError(DeployError<ReplyWaitDeploy>),
+    TransientError(TransientError<ReplyWaitTransient>),
 }
 
 reason_set!(ReplyWaitReason {
@@ -16477,9 +16568,9 @@ pub enum PublishedWaitReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<WaitPublishedInvalid>),
-    DeployError(DeployError<WaitPublishedDeploy>),
-    TransientError(TransientError<WaitPublishedTransient>),
+    InvalidCall(InvalidCall<PublishedWaitInvalid>),
+    DeployError(DeployError<PublishedWaitDeploy>),
+    TransientError(TransientError<PublishedWaitTransient>),
 }
 
 reason_set!(PublishedWaitReason {
@@ -16574,19 +16665,19 @@ impl FromAnyRefusal for PublishedWaitReason {
 
 /// The reasons of `app.wait_published.after_token:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum PublishedWaitAfterReason {
+pub enum TokenPublishedWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<WaitPublishedAfterInvalid>),
-    DeployError(DeployError<WaitPublishedAfterDeploy>),
-    TransientError(TransientError<WaitPublishedAfterTransient>),
+    InvalidCall(InvalidCall<TokenPublishedWaitInvalid>),
+    DeployError(DeployError<TokenPublishedWaitDeploy>),
+    TransientError(TransientError<TokenPublishedWaitTransient>),
 }
 
-reason_set!(PublishedWaitAfterReason {
+reason_set!(TokenPublishedWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
@@ -16598,34 +16689,34 @@ reason_set!(PublishedWaitAfterReason {
     TransientError
 });
 
-impl FromAnyRefusal for PublishedWaitAfterReason {
+impl FromAnyRefusal for TokenPublishedWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::TokenOfAnotherRun(found) => {
-                Ok(PublishedWaitAfterReason::TokenOfAnotherRun(found))
+                Ok(TokenPublishedWaitReason::TokenOfAnotherRun(found))
             }
-            AnyRefusal::RunNotFound(found) => Ok(PublishedWaitAfterReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(TokenPublishedWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(PublishedWaitAfterReason::RunDroppedByRetention(found))
+                Ok(TokenPublishedWaitReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(PublishedWaitAfterReason::RunNotFoundMayStillCommit(found))
+                Ok(TokenPublishedWaitReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(PublishedWaitAfterReason::RunOfAnotherDefinition(found))
+                Ok(TokenPublishedWaitReason::RunOfAnotherDefinition(found))
             }
-            AnyRefusal::ValueErased(found) => Ok(PublishedWaitAfterReason::ValueErased(found)),
+            AnyRefusal::ValueErased(found) => Ok(TokenPublishedWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(PublishedWaitAfterReason::InvalidCall)
+                .map(TokenPublishedWaitReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(PublishedWaitAfterReason::DeployError)
+                .map(TokenPublishedWaitReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(PublishedWaitAfterReason::TransientError)
+                .map(TokenPublishedWaitReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -16687,9 +16778,9 @@ pub enum OutputWaitReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<WaitOutputInvalid>),
-    DeployError(DeployError<WaitOutputDeploy>),
-    TransientError(TransientError<WaitOutputTransient>),
+    InvalidCall(InvalidCall<OutputWaitInvalid>),
+    DeployError(DeployError<OutputWaitDeploy>),
+    TransientError(TransientError<OutputWaitTransient>),
 }
 
 reason_set!(OutputWaitReason {
@@ -18121,9 +18212,9 @@ pub enum VersionMoveReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<CommandMoveVersionInvalid>),
-    DeployError(DeployError<CommandMoveVersionDeploy>),
-    TransientError(TransientError<CommandMoveVersionTransient>),
+    InvalidCall(InvalidCall<VersionMoveInvalid>),
+    DeployError(DeployError<VersionMoveDeploy>),
+    TransientError(TransientError<VersionMoveTransient>),
 }
 
 reason_set!(VersionMoveReason {
@@ -18238,9 +18329,9 @@ pub enum NoWaitVersionMoveReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<CommandMoveVersionInvalid>),
-    DeployError(DeployError<CommandMoveVersionDeploy>),
-    TransientError(TransientError<CommandMoveVersionTransient>),
+    InvalidCall(InvalidCall<VersionMoveInvalid>),
+    DeployError(DeployError<VersionMoveDeploy>),
+    TransientError(TransientError<VersionMoveTransient>),
 }
 
 reason_set!(NoWaitVersionMoveReason {
@@ -18362,7 +18453,7 @@ pub enum RecordedVersionMoveReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedMoveVersionInvalid>),
+    InvalidCall(InvalidCall<RecordedVersionMoveInvalid>),
 }
 
 reason_set!(RecordedVersionMoveReason {
@@ -18648,9 +18739,9 @@ impl FromAnyRefusal for ScheduleChangeReason {
 pub enum ScheduleRemoveReason {
     ScheduleOwnedByCode(ScheduleOwnedByCode),
     ScheduleWasRemoved(ScheduleWasRemoved),
-    InvalidCall(InvalidCall<ScheduleCommandInvalid>),
-    DeployError(DeployError<ScheduleCommandDeploy>),
-    TransientError(TransientError<ScheduleCommandTransient>),
+    InvalidCall(InvalidCall<SchedulePauseInvalid>),
+    DeployError(DeployError<SchedulePauseDeploy>),
+    TransientError(TransientError<SchedulePauseTransient>),
 }
 
 reason_set!(ScheduleRemoveReason {
@@ -18742,9 +18833,9 @@ impl FromAnyRefusal for ScheduleRemoveReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SchedulePauseReason {
     ScheduleWasRemoved(ScheduleWasRemoved),
-    InvalidCall(InvalidCall<ScheduleCommandInvalid>),
-    DeployError(DeployError<ScheduleCommandDeploy>),
-    TransientError(TransientError<ScheduleCommandTransient>),
+    InvalidCall(InvalidCall<SchedulePauseInvalid>),
+    DeployError(DeployError<SchedulePauseDeploy>),
+    TransientError(TransientError<SchedulePauseTransient>),
 }
 
 reason_set!(SchedulePauseReason {
@@ -19286,32 +19377,32 @@ impl FromAnyRefusal for QueueCommandReason {
 
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum LimitCommandReason {
-    InvalidCall(InvalidCall<LimitCommandInvalid>),
-    DeployError(DeployError<LimitCommandDeploy>),
-    TransientError(TransientError<LimitCommandTransient>),
+pub enum LimitSetMaxOpenReason {
+    InvalidCall(InvalidCall<LimitSetMaxOpenInvalid>),
+    DeployError(DeployError<LimitSetMaxOpenDeploy>),
+    TransientError(TransientError<LimitSetMaxOpenTransient>),
 }
 
-reason_set!(LimitCommandReason {
+reason_set!(LimitSetMaxOpenReason {
     InvalidCall,
     DeployError,
     TransientError
 });
 
-impl FromAnyRefusal for LimitCommandReason {
+impl FromAnyRefusal for LimitSetMaxOpenReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(LimitCommandReason::InvalidCall)
+                .map(LimitSetMaxOpenReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(LimitCommandReason::DeployError)
+                .map(LimitSetMaxOpenReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(LimitCommandReason::TransientError)
+                .map(LimitSetMaxOpenReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -19461,9 +19552,9 @@ impl FromAnyRefusal for LimitReadReason {
 /// The reasons of `limits.list_runs:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LimitRunsReadReason {
-    InvalidCall(InvalidCall<LimitListInvalid>),
-    DeployError(DeployError<LimitListDeploy>),
-    TransientError(TransientError<LimitListTransient>),
+    InvalidCall(InvalidCall<LimitRunsReadInvalid>),
+    DeployError(DeployError<LimitRunsReadDeploy>),
+    TransientError(TransientError<LimitRunsReadTransient>),
 }
 
 reason_set!(LimitRunsReadReason {
@@ -19900,15 +19991,15 @@ impl FromAnyRefusal for OpsReadReason {
 
 /// The reasons of `ops.drain_worker:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum DrainReason {
+pub enum WorkerDrainReason {
     WorkerNotFound(WorkerNotFound),
     WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead),
-    InvalidCall(InvalidCall<OpsDrainInvalid>),
-    DeployError(DeployError<OpsDrainDeploy>),
-    TransientError(TransientError<OpsDrainTransient>),
+    InvalidCall(InvalidCall<WorkerDrainInvalid>),
+    DeployError(DeployError<WorkerDrainDeploy>),
+    TransientError(TransientError<WorkerDrainTransient>),
 }
 
-reason_set!(DrainReason {
+reason_set!(WorkerDrainReason {
     WorkerNotFound,
     WorkerAlreadyDeclaredDead,
     InvalidCall,
@@ -19916,24 +20007,24 @@ reason_set!(DrainReason {
     TransientError
 });
 
-impl FromAnyRefusal for DrainReason {
+impl FromAnyRefusal for WorkerDrainReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::WorkerNotFound(found) => Ok(DrainReason::WorkerNotFound(found)),
+            AnyRefusal::WorkerNotFound(found) => Ok(WorkerDrainReason::WorkerNotFound(found)),
             AnyRefusal::WorkerAlreadyDeclaredDead(found) => {
-                Ok(DrainReason::WorkerAlreadyDeclaredDead(found))
+                Ok(WorkerDrainReason::WorkerAlreadyDeclaredDead(found))
             }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(DrainReason::InvalidCall)
+                .map(WorkerDrainReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(DrainReason::DeployError)
+                .map(WorkerDrainReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(DrainReason::TransientError)
+                .map(WorkerDrainReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -20256,9 +20347,9 @@ impl FromAnyRefusal for ReplayTestReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttemptReadReason {
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<ReadPublishedInvalid>),
-    DeployError(DeployError<ReadPublishedDeploy>),
-    TransientError(TransientError<ReadPublishedTransient>),
+    InvalidCall(InvalidCall<PublishedReadInvalid>),
+    DeployError(DeployError<PublishedReadDeploy>),
+    TransientError(TransientError<PublishedReadTransient>),
 }
 
 reason_set!(AttemptReadReason {
@@ -20479,7 +20570,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
 /// The reasons of `workflow_context.send_keyed:NotSent`, `workflow_context.start_keyed:NotStarted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedKeyedNewRunReason {
-    InvalidCall(InvalidCall<RecordedSendKeyedInvalid>),
+    InvalidCall(InvalidCall<RecordedKeyedSendInvalid>),
     RunLimitFull(RunLimitFull),
 }
 
@@ -20850,16 +20941,16 @@ impl FromAnyRefusal for RecordedReadReason {
 
 /// The reasons of `workflow_context.published:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum RecordedValueReadReason {
+pub enum RecordedPublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
-reason_set!(RecordedValueReadReason {
+reason_set!(RecordedPublishedReadReason {
     RunNotFound,
     RunDroppedByRetention,
     RunNotFoundMayStillCommit,
@@ -20868,23 +20959,23 @@ reason_set!(RecordedValueReadReason {
     InvalidCall
 });
 
-impl FromAnyRefusal for RecordedValueReadReason {
+impl FromAnyRefusal for RecordedPublishedReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RunNotFound(found) => Ok(RecordedValueReadReason::RunNotFound(found)),
+            AnyRefusal::RunNotFound(found) => Ok(RecordedPublishedReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
-                Ok(RecordedValueReadReason::RunDroppedByRetention(found))
+                Ok(RecordedPublishedReadReason::RunDroppedByRetention(found))
             }
-            AnyRefusal::RunNotFoundMayStillCommit(found) => {
-                Ok(RecordedValueReadReason::RunNotFoundMayStillCommit(found))
-            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                RecordedPublishedReadReason::RunNotFoundMayStillCommit(found),
+            ),
             AnyRefusal::RunOfAnotherDefinition(found) => {
-                Ok(RecordedValueReadReason::RunOfAnotherDefinition(found))
+                Ok(RecordedPublishedReadReason::RunOfAnotherDefinition(found))
             }
-            AnyRefusal::ValueErased(found) => Ok(RecordedValueReadReason::ValueErased(found)),
+            AnyRefusal::ValueErased(found) => Ok(RecordedPublishedReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(RecordedValueReadReason::InvalidCall)
+                .map(RecordedPublishedReadReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::DeployError(_)
@@ -20923,6 +21014,87 @@ impl FromAnyRefusal for RecordedValueReadReason {
             | AnyRefusal::WorkerNotFound(_)
             | AnyRefusal::WorkerAlreadyDeclaredDead(_)
             | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `workflow_context.new_segment:Err`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewSegmentReason {
+    NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
+    InvalidCall(InvalidCall<RecordedValueInvalid>),
+}
+
+reason_set!(NewSegmentReason {
+    NewSegmentWithOpenSteps,
+    InvalidCall
+});
+
+impl FromAnyRefusal for NewSegmentReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::NewSegmentWithOpenSteps(found) => {
+                Ok(NewSegmentReason::NewSegmentWithOpenSteps(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NewSegmentReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::DeployError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
             | AnyRefusal::CommandNotAllowedInState(_)
             | AnyRefusal::CancelRefusedTaskRunning(_)
             | AnyRefusal::SignalBufferFull(_)
@@ -21236,7 +21408,7 @@ pub enum ChangeOfPublishedAfterReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedAfterReason {
@@ -21336,7 +21508,7 @@ pub enum ChangeOfPublishedReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedReason {
@@ -22871,49 +23043,40 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         &["app.repeat.rerun_workflow:NotRerun"],
     ),
     ("RunForKeyReason", &["app.run_for_key:NotRead"]),
-    ("TransactionSendReason", &["calls_now.send:NotSent"]),
+    ("TxSendReason", &["calls_now.send:NotSent"]),
     (
-        "TransactionKeyedSendReason",
+        "TxKeyedSendReason",
         &["calls_after_commit.send_keyed:NotSent"],
     ),
+    ("TxBatchSendReason", &["calls_now.send_batch:NotSent"]),
     (
-        "TransactionBatchSendReason",
-        &["calls_now.send_batch:NotSent"],
-    ),
-    (
-        "TransactionKeyedBatchSendReason",
+        "TxKeyedBatchSendReason",
         &["calls_after_commit.send_batch_keyed:NotSent"],
     ),
-    ("TransactionStartReason", &["calls_now.start:NotStarted"]),
+    ("TxStartReason", &["calls_now.start:NotStarted"]),
     (
-        "TransactionKeyedStartReason",
+        "TxKeyedStartReason",
         &["calls_after_commit.start_keyed:NotStarted"],
     ),
     (
-        "TransactionBatchStartReason",
+        "TxBatchStartReason",
         &[
             "calls_now.start_batch:NotStarted",
             "calls_after_commit.start_batch_keyed:NotStarted",
         ],
     ),
+    ("TxSignalReason", &["calls_after_commit.signal:NotSignaled"]),
     (
-        "TransactionSignalReason",
-        &["calls_after_commit.signal:NotSignaled"],
-    ),
-    (
-        "TransactionSignalOrStartReason",
+        "TxSignalOrStartReason",
         &["calls_after_commit.signal_or_start:NotSignaledOrStarted"],
     ),
+    ("TxTaskRerunReason", &["calls_now.rerun.task:NotRerun"]),
     (
-        "TransactionTaskRerunReason",
-        &["calls_now.rerun.task:NotRerun"],
-    ),
-    (
-        "TransactionWorkflowRerunReason",
+        "TxWorkflowRerunReason",
         &["calls_now.rerun.workflow:NotRerun"],
     ),
     (
-        "TransactionKeyedRerunReason",
+        "TxKeyedRerunReason",
         &["calls_after_commit.rerun_keyed:NotRerun"],
     ),
     (
@@ -22938,7 +23101,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "outbox_calls_after_commit.start_batch_keyed:NotStarted",
         ],
     ),
-    ("CallAnswerReadReason", &["app.call_answer:NotRead"]),
+    ("HeldAnswerReadReason", &["app.held_answer:NotRead"]),
     (
         "ReadReason",
         &[
@@ -22949,7 +23112,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         ],
     ),
     ("WorkflowRunReadReason", &["app.workflow_run:NotRead"]),
-    ("ValueReadReason", &["app.input:NotRead"]),
+    ("InputReadReason", &["app.input:NotRead"]),
     ("PublishedReadReason", &["app.published:NotRead"]),
     (
         "PageReadReason",
@@ -22996,15 +23159,15 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "change_of.end.graph:NotCompleted",
         ],
     ),
-    ("StateWaitReason", &["app.wait_change:NotRead"]),
+    ("ChangeWaitReason", &["app.wait_change:NotRead"]),
     (
-        "StateWaitAfterReason",
+        "TokenChangeWaitReason",
         &["app.wait_change.after_token:NotRead"],
     ),
     ("ReplyWaitReason", &["app.wait_reply:NotRead"]),
     ("PublishedWaitReason", &["app.wait_published:NotRead"]),
     (
-        "PublishedWaitAfterReason",
+        "TokenPublishedWaitReason",
         &["app.wait_published.after_token:NotRead"],
     ),
     ("OutputWaitReason", &["app.wait_output:NotRead"]),
@@ -23086,7 +23249,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "QueueCommandReason",
         &["queues.pause:NotApplied", "queues.resume:NotApplied"],
     ),
-    ("LimitCommandReason", &["limits.set_max_open:NotApplied"]),
+    ("LimitSetMaxOpenReason", &["limits.set_max_open:NotApplied"]),
     ("LimitReadReason", &["limits.state:NotRead"]),
     ("LimitRunsReadReason", &["limits.list_runs:NotRead"]),
     ("FeedRegisterReason", &["feed.register:ReaderNotRegistered"]),
@@ -23104,7 +23267,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "ops.check_live:NotChecked",
         ],
     ),
-    ("DrainReason", &["ops.drain_worker:NotApplied"]),
+    ("WorkerDrainReason", &["ops.drain_worker:NotApplied"]),
     (
         "RegisteredWorkflowReason",
         &["ops.registered_workflow:NotRead"],
@@ -23162,9 +23325,10 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "RecordedValueReadReason",
+        "RecordedPublishedReadReason",
         &["workflow_context.published:NotRead"],
     ),
+    ("NewSegmentReason", &["workflow_context.new_segment:Err"]),
     ("ChangeOfTaskEndReason", &["change_of.end.task:NotRead"]),
     (
         "ChangeOfWorkflowEndReason",
@@ -23248,22 +23412,64 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "CallAnswerDeploy",
-            CallAnswerDeploy::ALL
+            "BatchSendDeploy",
+            BatchSendDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "CallAnswerInvalid",
-            CallAnswerInvalid::ALL
+            "BatchSendInvalid",
+            BatchSendInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "CallAnswerTransient",
-            CallAnswerTransient::ALL
+            "BatchSendTransient",
+            BatchSendTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "BatchStartDeploy",
+            BatchStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "BatchStartInvalid",
+            BatchStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "BatchStartTransient",
+            BatchStartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChangeWaitDeploy",
+            ChangeWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChangeWaitInvalid",
+            ChangeWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChangeWaitTransient",
+            ChangeWaitTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23304,27 +23510,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "CommandMoveVersionDeploy",
-            CommandMoveVersionDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "CommandMoveVersionInvalid",
-            CommandMoveVersionInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "CommandMoveVersionTransient",
-            CommandMoveVersionTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "CommandRequestEndDeploy",
             CommandRequestEndDeploy::ALL
                 .iter()
@@ -23348,6 +23533,48 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "CommandTransient",
             CommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "DurableStepReadDeploy",
+            DurableStepReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "DurableStepReadInvalid",
+            DurableStepReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "DurableStepReadTransient",
+            DurableStepReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "EndHooksReadDeploy",
+            EndHooksReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "EndHooksReadInvalid",
+            EndHooksReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "EndHooksReadTransient",
+            EndHooksReadTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23423,43 +23650,190 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "LimitCommandDeploy",
-            LimitCommandDeploy::ALL
+            "GraphStepReadDeploy",
+            GraphStepReadDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "LimitCommandInvalid",
-            LimitCommandInvalid::ALL
+            "GraphStepReadInvalid",
+            GraphStepReadInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "LimitCommandTransient",
-            LimitCommandTransient::ALL
+            "GraphStepReadTransient",
+            GraphStepReadTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "LimitListDeploy",
-            LimitListDeploy::ALL
+            "HeldAnswerDeploy",
+            HeldAnswerDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "LimitListInvalid",
-            LimitListInvalid::ALL
+            "HeldAnswerInvalid",
+            HeldAnswerInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "LimitListTransient",
-            LimitListTransient::ALL
+            "HeldAnswerTransient",
+            HeldAnswerTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "InputReadDeploy",
+            InputReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "InputReadInvalid",
+            InputReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "InputReadTransient",
+            InputReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchSendDeploy",
+            KeyedBatchSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchSendInvalid",
+            KeyedBatchSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchSendTransient",
+            KeyedBatchSendTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchStartDeploy",
+            KeyedBatchStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchStartInvalid",
+            KeyedBatchStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedBatchStartTransient",
+            KeyedBatchStartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedSendDeploy",
+            KeyedSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedSendInvalid",
+            KeyedSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedSendTransient",
+            KeyedSendTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedStartDeploy",
+            KeyedStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedStartInvalid",
+            KeyedStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedStartTransient",
+            KeyedStartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedTaskRerunDeploy",
+            KeyedTaskRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedTaskRerunInvalid",
+            KeyedTaskRerunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedTaskRerunTransient",
+            KeyedTaskRerunTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedWorkflowRerunDeploy",
+            KeyedWorkflowRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedWorkflowRerunInvalid",
+            KeyedWorkflowRerunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "KeyedWorkflowRerunTransient",
+            KeyedWorkflowRerunTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23481,6 +23855,48 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "LimitReadTransient",
             LimitReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitRunsReadDeploy",
+            LimitRunsReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitRunsReadInvalid",
+            LimitRunsReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitRunsReadTransient",
+            LimitRunsReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitSetMaxOpenDeploy",
+            LimitSetMaxOpenDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitSetMaxOpenInvalid",
+            LimitSetMaxOpenInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitSetMaxOpenTransient",
+            LimitSetMaxOpenTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23523,27 +23939,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "NodeEndFailure",
             NodeEndFailure::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "OpsDrainDeploy",
-            OpsDrainDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "OpsDrainInvalid",
-            OpsDrainInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "OpsDrainTransient",
-            OpsDrainTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23626,8 +24021,29 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "ParseDeferredInvalid",
-            ParseDeferredInvalid::ALL
+            "OutputWaitDeploy",
+            OutputWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutputWaitInvalid",
+            OutputWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutputWaitTransient",
+            OutputWaitTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ParseHeldCallInvalid",
+            ParseHeldCallInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23642,6 +24058,48 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "ParseLostInvalid",
             ParseLostInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedReadDeploy",
+            PublishedReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedReadInvalid",
+            PublishedReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedReadTransient",
+            PublishedReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedWaitDeploy",
+            PublishedWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedWaitInvalid",
+            PublishedWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "PublishedWaitTransient",
+            PublishedWaitTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23703,27 +24161,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "ReadEndHooksDeploy",
-            ReadEndHooksDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadEndHooksInvalid",
-            ReadEndHooksInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadEndHooksTransient",
-            ReadEndHooksTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "ReadPagesDeploy",
             ReadPagesDeploy::ALL
                 .iter()
@@ -23745,90 +24182,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "ReadPublishedDeploy",
-            ReadPublishedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadPublishedInvalid",
-            ReadPublishedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadPublishedTransient",
-            ReadPublishedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStateDeploy",
-            ReadStateDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStateInvalid",
-            ReadStateInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStateTransient",
-            ReadStateTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStepDeploy",
-            ReadStepDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStepInvalid",
-            ReadStepInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadStepTransient",
-            ReadStepTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadValueDeploy",
-            ReadValueDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadValueInvalid",
-            ReadValueInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ReadValueTransient",
-            ReadValueTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "RecordedCommandInvalid",
             RecordedCommandInvalid::ALL
                 .iter()
@@ -23836,15 +24189,15 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RecordedMoveVersionInvalid",
-            RecordedMoveVersionInvalid::ALL
+            "RecordedKeyedSendInvalid",
+            RecordedKeyedSendInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RecordedPublishedInvalid",
-            RecordedPublishedInvalid::ALL
+            "RecordedPublishedReadInvalid",
+            RecordedPublishedReadInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23871,13 +24224,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RecordedSendKeyedInvalid",
-            RecordedSendKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "RecordedSignalInvalid",
             RecordedSignalInvalid::ALL
                 .iter()
@@ -23899,29 +24245,36 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RepeatRerunTaskDeploy",
-            RepeatRerunTaskDeploy::ALL
+            "RecordedVersionMoveInvalid",
+            RecordedVersionMoveInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RepeatRerunWorkflowDeploy",
-            RepeatRerunWorkflowDeploy::ALL
+            "RepeatBatchSendDeploy",
+            RepeatBatchSendDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RepeatSendBatchDeploy",
-            RepeatSendBatchDeploy::ALL
+            "RepeatBatchSendInvalid",
+            RepeatBatchSendInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RepeatSendBatchInvalid",
-            RepeatSendBatchInvalid::ALL
+            "RepeatBatchStartDeploy",
+            RepeatBatchStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatBatchStartInvalid",
+            RepeatBatchStartInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23955,20 +24308,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RepeatStartBatchDeploy",
-            RepeatStartBatchDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RepeatStartBatchInvalid",
-            RepeatStartBatchInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "RepeatStartDeploy",
             RepeatStartDeploy::ALL
                 .iter()
@@ -23978,6 +24317,20 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "RepeatStartInvalid",
             RepeatStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatTaskRerunDeploy",
+            RepeatTaskRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatWorkflowRerunDeploy",
+            RepeatWorkflowRerunDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24004,85 +24357,22 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RerunTaskDeploy",
-            RerunTaskDeploy::ALL
+            "ReplyWaitDeploy",
+            ReplyWaitDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RerunTaskInvalid",
-            RerunTaskInvalid::ALL
+            "ReplyWaitInvalid",
+            ReplyWaitInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "RerunTaskKeyedDeploy",
-            RerunTaskKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunTaskKeyedInvalid",
-            RerunTaskKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunTaskKeyedTransient",
-            RerunTaskKeyedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunTaskTransient",
-            RerunTaskTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowDeploy",
-            RerunWorkflowDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowInvalid",
-            RerunWorkflowInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowKeyedDeploy",
-            RerunWorkflowKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowKeyedInvalid",
-            RerunWorkflowKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowKeyedTransient",
-            RerunWorkflowKeyedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "RerunWorkflowTransient",
-            RerunWorkflowTransient::ALL
+            "ReplyWaitTransient",
+            ReplyWaitTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24109,6 +24399,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "RunWaitDeploy",
+            RunWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RunWaitInvalid",
+            RunWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RunWaitTransient",
+            RunWaitTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "ScheduleChangeDeploy",
             ScheduleChangeDeploy::ALL
                 .iter()
@@ -24125,27 +24436,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "ScheduleChangeTransient",
             ScheduleChangeTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ScheduleCommandDeploy",
-            ScheduleCommandDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ScheduleCommandInvalid",
-            ScheduleCommandInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "ScheduleCommandTransient",
-            ScheduleCommandTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24214,6 +24504,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "SchedulePauseDeploy",
+            SchedulePauseDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SchedulePauseInvalid",
+            SchedulePauseInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SchedulePauseTransient",
+            SchedulePauseTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "ScheduleReadDeploy",
             ScheduleReadDeploy::ALL
                 .iter()
@@ -24235,48 +24546,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "SendBatchDeploy",
-            SendBatchDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendBatchInvalid",
-            SendBatchInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendBatchKeyedDeploy",
-            SendBatchKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendBatchKeyedInvalid",
-            SendBatchKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendBatchKeyedTransient",
-            SendBatchKeyedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendBatchTransient",
-            SendBatchTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "SendDeploy",
             SendDeploy::ALL
                 .iter()
@@ -24286,27 +24555,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "SendInvalid",
             SendInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendKeyedDeploy",
-            SendKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendKeyedInvalid",
-            SendKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "SendKeyedTransient",
-            SendKeyedTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24396,48 +24644,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "StartBatchDeploy",
-            StartBatchDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartBatchInvalid",
-            StartBatchInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartBatchKeyedDeploy",
-            StartBatchKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartBatchKeyedInvalid",
-            StartBatchKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartBatchKeyedTransient",
-            StartBatchKeyedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartBatchTransient",
-            StartBatchTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "StartDeploy",
             StartDeploy::ALL
                 .iter()
@@ -24452,29 +24658,29 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "StartKeyedDeploy",
-            StartKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartKeyedInvalid",
-            StartKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "StartKeyedTransient",
-            StartKeyedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "StartTransient",
             StartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StateReadDeploy",
+            StateReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StateReadInvalid",
+            StateReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StateReadTransient",
+            StateReadTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24496,6 +24702,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "StepEndFailure",
             StepEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRerunDeploy",
+            TaskRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRerunInvalid",
+            TaskRerunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRerunTransient",
+            TaskRerunTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24613,6 +24840,174 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "TokenChangeWaitDeploy",
+            TokenChangeWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TokenChangeWaitInvalid",
+            TokenChangeWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TokenChangeWaitTransient",
+            TokenChangeWaitTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TokenPublishedWaitDeploy",
+            TokenPublishedWaitDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TokenPublishedWaitInvalid",
+            TokenPublishedWaitInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TokenPublishedWaitTransient",
+            TokenPublishedWaitTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchSendCallerCause",
+            TxBatchSendCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchSendDeploy",
+            TxBatchSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchSendInvalid",
+            TxBatchSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchStartCallerCause",
+            TxBatchStartCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchStartDeploy",
+            TxBatchStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxBatchStartInvalid",
+            TxBatchStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedBatchSendCallerCause",
+            TxKeyedBatchSendCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedBatchSendDeploy",
+            TxKeyedBatchSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedBatchSendInvalid",
+            TxKeyedBatchSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedRerunCallerCause",
+            TxKeyedRerunCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedRerunDeploy",
+            TxKeyedRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedRerunInvalid",
+            TxKeyedRerunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedSendCallerCause",
+            TxKeyedSendCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedSendDeploy",
+            TxKeyedSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedSendInvalid",
+            TxKeyedSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedStartCallerCause",
+            TxKeyedStartCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedStartDeploy",
+            TxKeyedStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxKeyedStartInvalid",
+            TxKeyedStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "TxRerunCallerCause",
             TxRerunCallerCause::ALL
                 .iter()
@@ -24634,69 +25029,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "TxRerunKeyedCallerCause",
-            TxRerunKeyedCallerCause::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxRerunKeyedDeploy",
-            TxRerunKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxRerunKeyedInvalid",
-            TxRerunKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchCallerCause",
-            TxSendBatchCallerCause::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchDeploy",
-            TxSendBatchDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchInvalid",
-            TxSendBatchInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchKeyedCallerCause",
-            TxSendBatchKeyedCallerCause::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchKeyedDeploy",
-            TxSendBatchKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendBatchKeyedInvalid",
-            TxSendBatchKeyedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "TxSendCallerCause",
             TxSendCallerCause::ALL
                 .iter()
@@ -24713,27 +25045,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "TxSendInvalid",
             TxSendInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendKeyedCallerCause",
-            TxSendKeyedCallerCause::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendKeyedDeploy",
-            TxSendKeyedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxSendKeyedInvalid",
-            TxSendKeyedInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -24781,27 +25092,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "TxStartBatchCallerCause",
-            TxStartBatchCallerCause::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxStartBatchDeploy",
-            TxStartBatchDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "TxStartBatchInvalid",
-            TxStartBatchInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "TxStartCallerCause",
             TxStartCallerCause::ALL
                 .iter()
@@ -24823,169 +25113,64 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "TxStartKeyedCallerCause",
-            TxStartKeyedCallerCause::ALL
+            "VersionMoveDeploy",
+            VersionMoveDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "TxStartKeyedDeploy",
-            TxStartKeyedDeploy::ALL
+            "VersionMoveInvalid",
+            VersionMoveInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "TxStartKeyedInvalid",
-            TxStartKeyedInvalid::ALL
+            "VersionMoveTransient",
+            VersionMoveTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeAfterDeploy",
-            WaitChangeAfterDeploy::ALL
+            "WorkerDrainDeploy",
+            WorkerDrainDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeAfterInvalid",
-            WaitChangeAfterInvalid::ALL
+            "WorkerDrainInvalid",
+            WorkerDrainInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeAfterTransient",
-            WaitChangeAfterTransient::ALL
+            "WorkerDrainTransient",
+            WorkerDrainTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeDeploy",
-            WaitChangeDeploy::ALL
+            "WorkflowRerunDeploy",
+            WorkflowRerunDeploy::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeInvalid",
-            WaitChangeInvalid::ALL
+            "WorkflowRerunInvalid",
+            WorkflowRerunInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
         ),
         (
-            "WaitChangeTransient",
-            WaitChangeTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitOutputDeploy",
-            WaitOutputDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitOutputInvalid",
-            WaitOutputInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitOutputTransient",
-            WaitOutputTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedAfterDeploy",
-            WaitPublishedAfterDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedAfterInvalid",
-            WaitPublishedAfterInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedAfterTransient",
-            WaitPublishedAfterTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedDeploy",
-            WaitPublishedDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedInvalid",
-            WaitPublishedInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitPublishedTransient",
-            WaitPublishedTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitReplyDeploy",
-            WaitReplyDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitReplyInvalid",
-            WaitReplyInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitReplyTransient",
-            WaitReplyTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitRunDeploy",
-            WaitRunDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitRunInvalid",
-            WaitRunInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "WaitRunTransient",
-            WaitRunTransient::ALL
+            "WorkflowRerunTransient",
+            WorkflowRerunTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -25012,4 +25197,119 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
     ]
+}
+
+/// What the root of the crate exports.
+pub mod in_root {
+    pub use super::{
+        ApplyRefusedDeploy, ApplyRefusedInvalid, AttemptReadReason, BatchSendDeploy,
+        BatchSendInvalid, BatchSendReason, BatchSendTransient, BatchStartDeploy, BatchStartInvalid,
+        BatchStartReason, BatchStartTransient, CallerStatementCause, CallerTransactionCode,
+        ChangeOfPublishedAfterReason, ChangeOfPublishedReason, ChangeOfReplyReason,
+        ChangeOfStateAfterReason, ChangeOfTaskEndReason, ChangeOfWorkflowEndReason,
+        ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitReason, ChangeWaitTransient, ChildEndCancel,
+        ChildEndDeadline, ChildEndFailure, ChildStepEndReason, ClockAdvanceReason, ClockNowReason,
+        CommandDeploy, CommandInvalid, CommandRequestEndDeploy, CommandRequestEndInvalid,
+        CommandRequestEndTransient, CommandTransient, DurableChildEndReason, DurableRunEndReason,
+        DurableStepEndHooksReadReason, DurableStepReadDeploy, DurableStepReadInvalid,
+        DurableStepReadReason, DurableStepReadTransient, EndHooksReadDeploy, EndHooksReadInvalid,
+        EndHooksReadTransient, FailureCause, FeedReadDeploy, FeedReadInvalid, FeedReadReason,
+        FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterReason,
+        FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterReason,
+        FeedUnregisterTransient, FireTimesInvalid, GraphChildEndReason, GraphChildStepEndReason,
+        GraphNodeEndReason, GraphRunEndReason, GraphStepEndHooksReadReason, GraphStepReadDeploy,
+        GraphStepReadInvalid, GraphStepReadReason, GraphStepReadTransient, GraphStepsReadReason,
+        InputReadDeploy, InputReadInvalid, InputReadReason, InputReadTransient,
+        KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendReason, KeyedBatchSendTransient,
+        KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartReason,
+        KeyedBatchStartTransient, KeyedSendDeploy, KeyedSendInvalid, KeyedSendReason,
+        KeyedSendTransient, KeyedStartDeploy, KeyedStartInvalid, KeyedStartReason,
+        KeyedStartTransient, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunReason,
+        KeyedTaskRerunTransient, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid,
+        KeyedWorkflowRerunReason, KeyedWorkflowRerunTransient, LimitReadDeploy, LimitReadInvalid,
+        LimitReadReason, LimitReadTransient, LimitRunsReadDeploy, LimitRunsReadInvalid,
+        LimitRunsReadReason, LimitRunsReadTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid,
+        LimitSetMaxOpenReason, LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid,
+        ListRunsReason, ListRunsTransient, MaybeReason, NewSegmentReason, NoWaitBatchSendReason,
+        NoWaitBatchStartReason, NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason,
+        NoWaitKeyedSendReason, NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason,
+        NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,
+        NoWaitRepeatStartReason, NoWaitRequestEndReason, NoWaitSendReason,
+        NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason, NoWaitTaskCancelReason,
+        NoWaitUnblockReason, NoWaitVersionMoveReason, NoWaitWorkflowCommandReason, NodeEndCancel,
+        NodeEndDeadline, NodeEndFailure, NodeEndReason, OpsReadDeploy, OpsReadReason,
+        OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid,
+        OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
+        OutboxInstallReason, OutboxInstallTransient, OutputWaitDeploy, OutputWaitInvalid,
+        OutputWaitReason, OutputWaitTransient, PageReadReason, ParseHeldCallInvalid, ParseInvalid,
+        ParseLostInvalid, PublishedReadDeploy, PublishedReadInvalid, PublishedReadReason,
+        PublishedReadTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitReason,
+        PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason,
+        QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadReason,
+        QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadPagesDeploy, ReadPagesInvalid,
+        ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
+        RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason,
+        RecordedPublishedReadInvalid, RecordedPublishedReadReason, RecordedReadInvalid,
+        RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
+        RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
+        RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
+        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveInvalid,
+        RecordedVersionMoveReason, RecordedWorkflowCommandReason, RegisteredWorkflowReason,
+        RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatBatchSendReason,
+        RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason, RepeatSendDeploy,
+        RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid,
+        RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
+        RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
+        RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason,
+        ReplayTestTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason,
+        ReplyWaitTransient, RequestEndReason, RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason,
+        RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid, RunWaitTransient,
+        ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient,
+        ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient,
+        ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient,
+        ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient,
+        SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient,
+        ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient,
+        ScheduleRemoveReason, SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy,
+        ServeInvalid, ServeReason, ServeTransient, SignalDeploy, SignalInvalid,
+        SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartReason, SignalOrStartTransient,
+        SignalReason, SignalTransient, SignalWaitEndCancel, SignalWaitEndFailure,
+        SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient,
+        StateReadDeploy, StateReadInvalid, StateReadTransient, StepEndCancel, StepEndDeadline,
+        StepEndFailure, StepEndReason, TaskCancelReason, TaskRerunDeploy, TaskRerunInvalid,
+        TaskRerunReason, TaskRerunTransient, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy, TestClockAdvanceInvalid,
+        TestClockAdvanceTransient, TestClockNowDeploy, TestClockNowTransient, TestCreateDeploy,
+        TestCreateInvalid, TestCreateTransient, TestRunDeploy, TestRunTransient,
+        TestRunUntilIdleDeploy, TestRunUntilIdleInvalid, TestRunUntilIdleTransient,
+        TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy, TokenChangeWaitInvalid,
+        TokenChangeWaitReason, TokenChangeWaitTransient, TokenPublishedWaitDeploy,
+        TokenPublishedWaitInvalid, TokenPublishedWaitReason, TokenPublishedWaitTransient,
+        UnblockReason, VersionMoveDeploy, VersionMoveInvalid, VersionMoveReason,
+        VersionMoveTransient, WaitReadReason, WorkerDrainDeploy, WorkerDrainInvalid,
+        WorkerDrainReason, WorkerDrainTransient, WorkflowCommandReason, WorkflowRerunDeploy,
+        WorkflowRerunInvalid, WorkflowRerunReason, WorkflowRerunTransient, WorkflowRunEndCancel,
+        WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunReadReason,
+    };
+}
+
+/// What `horsies::sets` exports: the sets of the calls of a caller transaction.
+pub mod in_sets {
+    pub use super::{
+        HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerReadReason, HeldAnswerTransient,
+        HeldBatchReason, HeldKeyedBatchReason, HeldKeyedRerunReason, HeldNewRunReason,
+        HeldRerunReason, HeldSignalOrStartReason, HeldSignalReason, OutboxBatchReason,
+        OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxCallReason,
+        TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid, TxBatchSendReason,
+        TxBatchStartCallerCause, TxBatchStartDeploy, TxBatchStartInvalid, TxBatchStartReason,
+        TxKeyedBatchSendCallerCause, TxKeyedBatchSendDeploy, TxKeyedBatchSendInvalid,
+        TxKeyedBatchSendReason, TxKeyedRerunCallerCause, TxKeyedRerunDeploy, TxKeyedRerunInvalid,
+        TxKeyedRerunReason, TxKeyedSendCallerCause, TxKeyedSendDeploy, TxKeyedSendInvalid,
+        TxKeyedSendReason, TxKeyedStartCallerCause, TxKeyedStartDeploy, TxKeyedStartInvalid,
+        TxKeyedStartReason, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxSendCallerCause,
+        TxSendDeploy, TxSendInvalid, TxSendReason, TxSignalCallerCause, TxSignalDeploy,
+        TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid,
+        TxSignalOrStartReason, TxSignalReason, TxStartCallerCause, TxStartDeploy, TxStartInvalid,
+        TxStartReason, TxTaskRerunReason, TxWorkflowRerunReason,
+    };
 }

@@ -271,7 +271,7 @@ function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDet
 }
 
 function TaskDetailBody({ detail, layout, onOpen }: { detail: TaskDetail; layout: DetailLayout; onOpen: (run: RunToOpen) => void }): ReactNode {
-  const { run, attempts, published_values } = detail;
+  const { run, attempts, output, published_values } = detail;
   const isPage = layout === 'page';
   const isWide = layout !== 'side';
   return (
@@ -282,7 +282,7 @@ function TaskDetailBody({ detail, layout, onOpen }: { detail: TaskDetail; layout
       {layout !== 'below' && <TaskDetailHeader detail={detail} isPage={isPage} onOpen={onOpen} />}
       <div className={cn('grid gap-6', isWide && 'lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]')}>
         {attempts.length > 0 ? (
-          <AttemptPanel attempts={attempts} dueAt={run.due_at} />
+          <AttemptPanel attempts={attempts} output={output} dueAt={run.due_at} />
         ) : (
           <p className="text-sm text-muted-foreground">No worker has claimed the run yet.</p>
         )}

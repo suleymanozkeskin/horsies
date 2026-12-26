@@ -10,8 +10,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedErrorData, EncodedValue,
-    EndHooksAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedAnswer, Reason, RunFilter,
-    RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunId, TaskRunRef,
+    EndHooksReadAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedReadAnswer, Reason,
+    RunFilter, RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunId, TaskRunRef,
     TaskRunState, TaskRunStateCode, WaitAnswer, WaitError, WorkflowForm,
     WorkflowRef as WorkflowRefTrait, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunFacts,
     WorkflowRunId, WorkflowRunState, WorkflowRunSummary,
@@ -387,14 +387,14 @@ async fn index_pass(
                 PaletteRef::Durable(run) => {
                     let Some(step) = number else { continue };
                     match captured(app.step_end_hooks(run, step)).await {
-                        Ok(Ok(EndHooksAnswer::Found(ids))) => ids,
+                        Ok(Ok(EndHooksReadAnswer::Found(ids))) => ids,
                         _ => continue,
                     }
                 }
                 PaletteRef::Graph(run) => {
                     let Some(node) = node else { continue };
                     match captured(app.step_end_hooks(run, node)).await {
-                        Ok(Ok(EndHooksAnswer::Found(ids))) => ids,
+                        Ok(Ok(EndHooksReadAnswer::Found(ids))) => ids,
                         _ => continue,
                     }
                 }
@@ -1118,10 +1118,10 @@ async fn observe_workflow(
                         }));
                         json!({"state": "UNREADABLE", "text": "None"})
                     }
-                    Ok(Ok(PublishedAnswer::Published(value))) => {
+                    Ok(Ok(PublishedReadAnswer::Published(value))) => {
                         json!({"state": "published", "text": value.text})
                     }
-                    Ok(Ok(PublishedAnswer::NotPublishedYet)) => json!({"state": "none"}),
+                    Ok(Ok(PublishedReadAnswer::NotPublishedYet)) => json!({"state": "none"}),
                     Ok(Err(reason)) => {
                         json!({"state": "UNREADABLE", "text": format!("{reason:?}")})
                     }

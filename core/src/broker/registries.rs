@@ -30,6 +30,7 @@ use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
+use crate::workflow_engine::signals::MatchKeyRule;
 use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -913,6 +914,8 @@ impl TaskDeclaration {
 pub struct SignalDeclaration {
     pub name: String,
     pub buffer_limit: i32,
+    /// Whether each send and each wait of the signal gives a match key.
+    pub match_key_rule: MatchKeyRule,
 }
 
 /// Workflow identity declaration for `horsies_workflows`, `horsies_signal_names`,
@@ -1991,7 +1994,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     }
                 }
                 if let Some(d) = deadline_after {
-                    let _ = duration_to_micros("schedule deadline_after", *d)?;
+                    let _ = duration_to_micros("schedule start_within", *d)?;
                 }
             }
             ScheduleTargetSpec::Workflow {
@@ -2549,29 +2552,31 @@ async fn version_signal_name_ids(
     Ok(Some(rows.iter().map(|row| row.get::<_, i32>(0)).collect()))
 }
 
+/// The registry row of one signal name of the workflow `workflow_id`: read,
+/// inserted when it is absent, and brought to `signal` when it differs.
 async fn ensure_signal_name(
     tx: &Transaction<'_>,
     workflow_id: i32,
-    signal_name: &str,
-    buffer_limit: i32,
-    update_existing: bool,
+    signal: &SignalDeclaration,
 ) -> Result<i32, RegistrationError> {
+    let rule = signal.match_key_rule.stored_code();
     let existing = tx
         .query_opt(
-            "SELECT signal_name_id, buffer_limit \
+            "SELECT signal_name_id, buffer_limit, match_key_rule \
              FROM horsies.horsies_signal_names \
              WHERE workflow_id = $1 AND name = $2",
-            &[&workflow_id, &signal_name],
+            &[&workflow_id, &signal.name],
         )
         .await?;
     match existing {
         Some(row) => {
             let id: i32 = row.get(0);
-            let stored_limit: i32 = row.get(1);
-            if update_existing && stored_limit != buffer_limit {
+            let stored: (i32, i16) = (row.get(1), row.get(2));
+            if stored != (signal.buffer_limit, rule) {
                 tx.execute(
-                    "UPDATE horsies.horsies_signal_names SET buffer_limit = $2 WHERE signal_name_id = $1",
-                    &[&id, &buffer_limit],
+                    "UPDATE horsies.horsies_signal_names SET buffer_limit = $2, match_key_rule = $3 \
+                     WHERE signal_name_id = $1",
+                    &[&id, &signal.buffer_limit, &rule],
                 )
                 .await?;
             }
@@ -2580,9 +2585,16 @@ async fn ensure_signal_name(
         None => {
             let new_id = next_int_id(tx, "horsies_signal_names", "signal_name_id").await?;
             tx.execute(
-                "INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
-                 VALUES ($1, $2, $3, $4)",
-                &[&new_id, &workflow_id, &buffer_limit, &signal_name],
+                "INSERT INTO horsies.horsies_signal_names \
+                 (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) \
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &new_id,
+                    &workflow_id,
+                    &signal.buffer_limit,
+                    &rule,
+                    &signal.name,
+                ],
             )
             .await?;
             Ok(new_id)
@@ -3316,14 +3328,12 @@ async fn write_workflows_and_schedules_in_tx(
 
         match wf.form {
             WorkflowForm::DurableFunction => {
-                let end_req_id = ensure_signal_name(
-                    tx,
-                    workflow_id,
-                    RESERVED_END_REQUEST_SIGNAL,
-                    END_REQUEST_BUFFER_LIMIT,
-                    false,
-                )
-                .await?;
+                let end_request = SignalDeclaration {
+                    name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+                    buffer_limit: END_REQUEST_BUFFER_LIMIT,
+                    match_key_rule: MatchKeyRule::NotTaken,
+                };
+                let end_req_id = ensure_signal_name(tx, workflow_id, &end_request).await?;
                 ids.signal_names.insert(
                     (wf.name.clone(), RESERVED_END_REQUEST_SIGNAL.to_owned()),
                     end_req_id,
@@ -3347,8 +3357,7 @@ async fn write_workflows_and_schedules_in_tx(
         }
 
         for sig in &wf.signals {
-            let sig_id =
-                ensure_signal_name(tx, workflow_id, &sig.name, sig.buffer_limit, true).await?;
+            let sig_id = ensure_signal_name(tx, workflow_id, sig).await?;
             ids.signal_names
                 .insert((wf.name.clone(), sig.name.clone()), sig_id);
         }

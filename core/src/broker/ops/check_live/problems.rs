@@ -18,12 +18,14 @@ use super::{
     SynchronousReplicationGap, TaskReference,
 };
 use crate::broker::ops::health::whole_seconds;
+use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
     ProblemLocation,
 };
 use crate::client::ConfigSites;
+use crate::feed::refusal_codes::code_text;
 use crate::host::StoredValueOwner;
 
 /// The current build's declared definitions and configuration sites, used to
@@ -154,6 +156,23 @@ fn advice(
     location: ProblemLocation,
 ) -> CheckProblem {
     CheckProblem::new(code, CheckSeverity::Finding, subject, detail, location)
+}
+
+/// The refused held calls in words: the total, the window and the count of each
+/// code. Pure.
+pub(super) fn refused_calls_text(refused: &RefusedHeldCalls) -> String {
+    let total: u64 = refused.by_code.iter().map(|count| count.calls).sum();
+    let codes: Vec<String> = refused
+        .by_code
+        .iter()
+        .map(|count| format!("{} {}", code_text(count.refusal), count.calls))
+        .collect();
+    format!(
+        "{total} held calls were refused at their apply in the last {} minutes, and their runs \
+         were not made: {}",
+        refused.window.as_secs() / 60,
+        codes.join(", ")
+    )
 }
 
 /// The owner of a stored value, as the subject of a problem names it. Pure.
@@ -315,6 +334,21 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &format!("workflow {workflow} signal {signal}"),
             &format!("{awaiting_runs} runs await it; this build does not declare it"),
             removed(),
+        ),
+        LiveFinding::SignalMatchKeyRuleDiffers {
+            workflow,
+            signal,
+            stored,
+            declared,
+        } => advice(
+            CheckProblemCode::SignalMatchKeyRuleChanged,
+            &format!("workflow {workflow} signal {signal}"),
+            &format!(
+                "the registry holds the match key rule {}, this build declares {}",
+                stored.word(),
+                declared.word()
+            ),
+            sites.workflow(workflow),
         ),
         LiveFinding::TaskRemovedWhileReferenced {
             task,
@@ -545,6 +579,12 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
                  tries it again",
                 whole_seconds(*since)
             ),
+            runtime_state(),
+        ),
+        LiveFinding::HeldCallsRefused { refused } => advice(
+            CheckProblemCode::HeldCallsRefused,
+            "held calls",
+            &refused_calls_text(refused),
             runtime_state(),
         ),
         LiveFinding::TaskRunsWithoutLiveWorker { task, task_runs } => advice(

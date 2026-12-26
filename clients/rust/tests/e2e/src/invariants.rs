@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts as AttemptRead, BuiltInCode, Client, EndedBy, EventAtPosition,
-    FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, HistoryRow, HorsiesError, Origin,
-    PageRequest, Reason, ReasonCode, RegisterOutcome, RunEndKind, RunFilter, RunId, RunRef,
-    SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, UnregisterOutcome,
-    WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId, WorkerStateCode, WorkflowForm,
-    WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunState,
+    FeedEvent, FeedPosition, FeedReadOutcome, FeedRegisterOutcome, FeedStart,
+    FeedUnregisterOutcome, HistoryRow, HorsiesError, Origin, PageRequest, Reason, ReasonCode,
+    RunEndKind, RunFilter, RunId, RunRef, SignalDelivery, StepFacts, StepKind, StepRun,
+    StepStateCode, TaskRunRef, WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId,
+    WorkerStateCode, WorkflowForm, WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent,
+    WorkflowRunState,
 };
 use serde::Serialize;
 
@@ -1003,10 +1004,10 @@ pub async fn feed_end_event<W: WorkflowRef>(app: &Client, run: &W) -> EndFacts {
         .register(&reader, FeedStart::Oldest, FEED_READER_MAX_LAG)
         .await
     {
-        RegisterOutcome::ReaderRegistered { position }
-        | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
-        other @ (RegisterOutcome::ReaderNotRegistered(_)
-        | RegisterOutcome::MaybeReaderRegistered(_)) => {
+        FeedRegisterOutcome::ReaderRegistered { position }
+        | FeedRegisterOutcome::ReaderAlreadyRegistered { position } => position,
+        other @ (FeedRegisterOutcome::ReaderNotRegistered(_)
+        | FeedRegisterOutcome::MaybeReaderRegistered(_)) => {
             panic!(
                 "{}: feed reader {reader} not registered: {other:?}",
                 run.id()
@@ -1015,9 +1016,9 @@ pub async fn feed_end_event<W: WorkflowRef>(app: &Client, run: &W) -> EndFacts {
     };
     let read = read_feed_end(app, &reader, position, run.id()).await;
     match app.feed().unregister(&reader).await {
-        UnregisterOutcome::ReaderRemoved | UnregisterOutcome::ReaderAlreadyAbsent => {}
-        other @ (UnregisterOutcome::ReaderNotRemoved(_)
-        | UnregisterOutcome::MaybeReaderRemoved(_)) => {
+        FeedUnregisterOutcome::ReaderRemoved | FeedUnregisterOutcome::ReaderAlreadyAbsent => {}
+        other @ (FeedUnregisterOutcome::ReaderNotRemoved(_)
+        | FeedUnregisterOutcome::MaybeReaderRemoved(_)) => {
             panic!("{}: feed reader {reader} not removed: {other:?}", run.id())
         }
     }

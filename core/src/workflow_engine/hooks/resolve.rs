@@ -32,6 +32,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, RunEndKind, WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM;
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
@@ -722,8 +723,12 @@ async fn read_step_end_row_in(
     step_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Option<Row>, BrokerError> {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     let sql = format!(
-        "SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, o.outcome_kind, \
+        "{in_drop_order}\
+         SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, o.outcome_kind, \
                 o.error_code_id, o.envelope, coalesce(t.input, c.input) AS work_input, \
                 (SELECT r.root_workflow_run_id FROM horsies.{runs} r \
                   WHERE r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id) \
@@ -747,6 +752,11 @@ async fn read_step_end_row_in(
            ON c.id = s.child_workflow_run_id AND c.retention_class_id = s.retention_class_id \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
            AND s.state IN (4, 5, 7, 8) AND s.kind IN (1, 2, 3, 4)",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_runs", &leaves.run),
+            ("horsies_workflow_run_steps", &leaves.steps),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+        ]),
         steps = leaves.steps,
         outcomes = leaves.outcomes,
         runs = leaves.run

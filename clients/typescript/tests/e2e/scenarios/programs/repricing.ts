@@ -2,7 +2,7 @@
 //
 // Durable function `reprice` starts one queued step `price_sku` per sku (40) under the run limit `dur03_pricing`
 // (4 open runs, `WAIT`, counted per creating run), collects them with `wait_all_list`, then starts 5 `probe` steps, waits
-// with `wait_first` until 2 have completed and stops the other 3 with `stop_steps`.
+// with `wait_first` (`ctx.waitFirstList`) until 2 have completed and stops the other 3 with `stop_steps`.
 //
 // The first `GATED_SKUS` price bodies stand at the gate `price`; the probes of the first `PROBES_NEEDED` regions complete
 // at once, the others stand at the gate `probe_hold` (never opened: only a stop ends them).
@@ -22,7 +22,6 @@ import {
   type Pending,
   type StepOutcome,
   type TaskDefinition,
-  type WorkflowContext,
 } from "../../../../horsies/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -93,61 +92,6 @@ function stopRequested(attempt: Attempt): boolean {
   return attempt.stopRequest().kind === "STOP_REQUESTED";
 }
 
-function answerIndex(answer: { readonly kind: string }): number {
-  const order = ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH"];
-
-  for (let index = 0; index < order.length; index += 1) {
-    if (answer.kind === order[index]) {
-      return index;
-    }
-  }
-
-  throw new Error(`a wait_first answer that names no member: ${JSON.stringify(answer)}`);
-}
-
-type ProbePending = Pending<StepOutcome<Probe, never>>;
-
-async function waitFirstOpenProbes(
-  ctx: WorkflowContext,
-  openProbes: readonly ProbePending[],
-): Promise<{ readonly kind: string; readonly value?: unknown }> {
-  const [p0, p1, p2, p3, p4] = openProbes;
-
-  switch (openProbes.length) {
-    case 5: {
-      const answer = await ctx.waitFirst([p0!, p1!, p2!, p3!, p4!], { until: WAIT_WINDOW });
-
-      return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
-    }
-
-    case 4: {
-      const answer = await ctx.waitFirst([p0!, p1!, p2!, p3!], { until: WAIT_WINDOW });
-
-      return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
-    }
-
-    case 3: {
-      const answer = await ctx.waitFirst([p0!, p1!, p2!], { until: WAIT_WINDOW });
-
-      return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
-    }
-
-    case 2: {
-      const answer = await ctx.waitFirst([p0!, p1!], { until: WAIT_WINDOW });
-
-      return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
-    }
-
-    case 1: {
-      const answer = await ctx.waitFirst([p0!], { until: WAIT_WINDOW });
-
-      return answer.kind === "TIME_REACHED" ? { kind: answer.kind } : { kind: answer.kind, value: answer.value };
-    }
-
-    default:
-      throw new Error(`waitFirstOpenProbes: ${String(openProbes.length)} open probes`);
-  }
-}
 
 export interface Program {
   readonly mode: Mode;
@@ -262,7 +206,7 @@ export function program(mode: Mode): Program {
       }
     }
 
-    const openProbes: ProbePending[] = [];
+    const openProbes: Pending<StepOutcome<Probe, never>>[] = [];
 
     for (let region = 0; region < PROBE_REGIONS; region += 1) {
       openProbes.push(
@@ -273,20 +217,17 @@ export function program(mode: Mode): Program {
     let completed = 0;
 
     while (completed < PROBES_NEEDED) {
-      const answer = await waitFirstOpenProbes(ctx, openProbes);
+      const first = await ctx.waitFirstList(openProbes, { until: WAIT_WINDOW });
 
-      if (answer.kind === "TIME_REACHED") {
+      if (first.kind === "TIME_REACHED") {
         throw new Error("no probe ended within the wait window");
       }
 
-      const index = answerIndex(answer);
-      const outcome = answer.value as { readonly kind: string };
-
-      if (outcome.kind === "COMPLETED") {
+      if (first.answer.kind === "COMPLETED") {
         completed += 1;
       }
 
-      openProbes.splice(index, 1);
+      openProbes.splice(first.index, 1);
     }
 
     await ctx.stopSteps(openProbes);

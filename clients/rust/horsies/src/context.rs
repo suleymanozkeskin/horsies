@@ -22,11 +22,12 @@ use crate::definitions::{
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
-    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
-    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
-    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeBatchSent,
+    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
+    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
+    RequestEndOutcome, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled,
+    SignaledOrStarted, StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome,
+    VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::registry::Bound;
@@ -209,7 +210,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         R::published(&self.runner, run, value).await
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
@@ -275,7 +276,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         crate::commands::request_end(&self.runner, run.id(), run.named_workflow(), window, reason)
             .await
     }
@@ -536,13 +537,13 @@ impl Attempt {
     pub async fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         use horsies_core::operations::attempts::{
             PublishedRead, PublishedValueName, ReadPublishedFromAttempt,
         };
         let run = match self.facts.progress_run {
             ProgressRun::Claimed(run) => run,
-            ProgressRun::InlineStep => return Ok(PublishedAnswer::NotPublishedYet),
+            ProgressRun::InlineStep => return Ok(PublishedReadAnswer::NotPublishedYet),
             ProgressRun::ClassNotGiven => retention_class_not_given("Attempt::read_published"),
         };
         let name = match PublishedValueName::new(value.name().to_owned()) {
@@ -557,13 +558,13 @@ impl Attempt {
             .run_own(ReadPublishedFromAttempt { run, name })
             .await
         {
-            Ok(PublishedRead::NotPublishedYet) => Ok(PublishedAnswer::NotPublishedYet),
+            Ok(PublishedRead::NotPublishedYet) => Ok(PublishedReadAnswer::NotPublishedYet),
             Ok(PublishedRead::Value(bytes)) => crate::reads::decoded(
                 CallName::ReadPublished,
                 RunId::Task(self.facts.run.clone()),
                 bytes.as_bytes(),
             )
-            .map(PublishedAnswer::Published),
+            .map(PublishedReadAnswer::Published),
             Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
         }
     }
@@ -971,7 +972,7 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     answer: WaitFirstAnswer,
     codec: &dyn CoreValueCodec,
 ) -> FirstOfList<M::Answer> {
-    let member = match &answer {
+    let index = match &answer {
         WaitFirstAnswer::StepEnded { member, .. }
         | WaitFirstAnswer::SignalReceived { member, .. }
         | WaitFirstAnswer::EndRequested { member, .. }
@@ -982,14 +983,14 @@ fn decode_wait_first_list<M: AnyWaitMember>(
             });
         }
     };
-    let chosen = members.get(member).unwrap_or_else(|| {
+    let chosen = members.get(index).unwrap_or_else(|| {
         crate::link::defect(
             "wait_first_list".to_owned(),
-            format!("the member {member} that came first is outside the members of the wait"),
+            format!("the member {index} that came first is outside the members of the wait"),
         )
     });
     FirstOfList::First {
-        member,
+        index,
         answer: chosen.decode_first(answer, codec),
     }
 }
@@ -1539,7 +1540,7 @@ fn decode_change_end<R: RunRef>(
     R::change_end_decode(kind, answer, codec).map(RunEndAnswer::Ended)
 }
 
-/// The members of a `wait_first`: a tuple of 1 to 8 members of any kind.
+/// The members of a `wait_first!`: a tuple of 2 to 8 members of any kind.
 pub trait WaitFirstMembers: Sealed + ops::WaitFirstMembersOps<FirstAnswer = Self::Answer> {
     type Answer;
 }
@@ -1580,16 +1581,7 @@ pub enum BoundedWaitAnswer<A> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
-/// bound.
-#[derive(Debug, PartialEq)]
-#[must_use = "a wait answer says which member came first"]
-pub enum FirstOf1<A> {
-    First(A),
-    TimeReached(TimeReached),
-}
-
-/// The answer of a `wait_first` of 2 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 2 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1599,7 +1591,7 @@ pub enum FirstOf2<A, B> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 3 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 3 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1610,7 +1602,7 @@ pub enum FirstOf3<A, B, C> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 4 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 4 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1622,7 +1614,7 @@ pub enum FirstOf4<A, B, C, D> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 5 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 5 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1635,7 +1627,7 @@ pub enum FirstOf5<A, B, C, D, E> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 6 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 6 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1649,7 +1641,7 @@ pub enum FirstOf6<A, B, C, D, E, F> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 7 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 7 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1664,7 +1656,7 @@ pub enum FirstOf7<A, B, C, D, E, F, G> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 8 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 8 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
@@ -1680,51 +1672,24 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first_list` over a runtime-length list: the member at `member` (0-based) came first with its
+/// The answer of a `wait_first_list` over a runtime-length list: the member at `index` (0-based) of the list came first with its
 /// `answer`, or the `until` bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOfList<A> {
-    First { member: usize, answer: A },
+    First { index: usize, answer: A },
     TimeReached(TimeReached),
 }
 
-// Rust has no anonymous named sums, so the answer of a `wait_first` is `FirstOfN`
-// with one variant per member in order, written out per arity.
-macro_rules! first_of {
-    ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
+// The members of `wait_all`, its bounded forms and `stop_steps`: a tuple of 1 to 8.
+macro_rules! wait_members {
+    ($($idx:tt => $param:ident),+) => {
         impl<$($param: AnyWaitMember),+> Sealed for ($($param,)+) {}
-        impl<$($param: AnyWaitMember),+> ops::WaitFirstMembersOps for ($($param,)+) {
-            type FirstAnswer = $name<$($param::Answer),+>;
-
-            fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
-                Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
-            }
-
-            fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer {
-                let member = match &answer {
-                    WaitFirstAnswer::StepEnded { member, .. }
-                    | WaitFirstAnswer::SignalReceived { member, .. }
-                    | WaitFirstAnswer::EndRequested { member, .. }
-                    | WaitFirstAnswer::Changed { member, .. } => *member,
-                    WaitFirstAnswer::TimeReached { reached_at } => {
-                        return $name::TimeReached(TimeReached { reached_at: *reached_at });
-                    }
-                };
-                match member {
-                    $($idx => $name::$variant(self.$idx.decode_first(answer, codec)),)+
-                    out_of_range => crate::link::defect(
-                        "wait_first".to_owned(),
-                        format!("the member {out_of_range} that came first is outside the members of the wait"),
-                    ),
-                }
-            }
-        }
         impl<$($param: BoundedWaitMember),+> ops::BoundedWaitMembersOps for ($($param,)+) {
             type AllTupleAnswers = ($($param::Answer,)+);
 
             fn to_bounded_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
-                ops::WaitFirstMembersOps::to_wait_wires(self, call)
+                Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
             }
 
             fn decode_wait_all_tuple(&self, answers: Vec<WaitAllMemberAnswer>, codec: &dyn CoreValueCodec) -> Self::AllTupleAnswers {
@@ -1739,9 +1704,6 @@ macro_rules! first_of {
                     ),
                 )+)
             }
-        }
-        impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
-            type Answer = $name<$($param::Answer),+>;
         }
         impl<$($param: BoundedWaitMember),+> BoundedWaitMembers for ($($param,)+) {
             type Answers = ($($param::Answer,)+);
@@ -1776,7 +1738,51 @@ macro_rules! first_of {
     };
 }
 
-first_of!(FirstOf1 { 0 => First: A });
+wait_members!(0 => A);
+wait_members!(0 => A, 1 => B);
+wait_members!(0 => A, 1 => B, 2 => C);
+wait_members!(0 => A, 1 => B, 2 => C, 3 => D);
+wait_members!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E);
+wait_members!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F);
+wait_members!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G);
+wait_members!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G, 7 => H);
+
+// Rust has no anonymous named sums, so the answer of a `wait_first!` is `FirstOfN`
+// with one variant per member in order, written out per arity.
+macro_rules! first_of {
+    ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
+        impl<$($param: AnyWaitMember),+> ops::WaitFirstMembersOps for ($($param,)+) {
+            type FirstAnswer = $name<$($param::Answer),+>;
+
+            fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
+                Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
+            }
+
+            fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer {
+                let member = match &answer {
+                    WaitFirstAnswer::StepEnded { member, .. }
+                    | WaitFirstAnswer::SignalReceived { member, .. }
+                    | WaitFirstAnswer::EndRequested { member, .. }
+                    | WaitFirstAnswer::Changed { member, .. } => *member,
+                    WaitFirstAnswer::TimeReached { reached_at } => {
+                        return $name::TimeReached(TimeReached { reached_at: *reached_at });
+                    }
+                };
+                match member {
+                    $($idx => $name::$variant(self.$idx.decode_first(answer, codec)),)+
+                    out_of_range => crate::link::defect(
+                        "wait_first".to_owned(),
+                        format!("the member {out_of_range} that came first is outside the members of the wait"),
+                    ),
+                }
+            }
+        }
+        impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
+            type Answer = $name<$($param::Answer),+>;
+        }
+    };
+}
+
 first_of!(FirstOf2 { 0 => First: A, 1 => Second: B });
 first_of!(FirstOf3 { 0 => First: A, 1 => Second: B, 2 => Third: C });
 first_of!(FirstOf4 { 0 => First: A, 1 => Second: B, 2 => Third: C, 3 => Fourth: D });
@@ -1982,7 +1988,7 @@ call_failure!(
     Signal(RecordedSignalReason),
     SignalOrStart(RecordedSignalOrStartReason),
     Read(RecordedReadReason),
-    ValueRead(RecordedValueReadReason),
+    PublishedRead(RecordedPublishedReadReason),
     TaskCancel(RecordedTaskCancelReason),
     WorkflowCommand(RecordedWorkflowCommandReason),
     RequestEnd(RecordedRequestEndReason),
@@ -1995,7 +2001,7 @@ call_failure!(
     ChangeOfPublishedAfter(ChangeOfPublishedAfterReason),
     ChangeOfReply(ChangeOfReplyReason),
     Record(InvalidCall<RecordedValueInvalid>),
-    NewSegment(NewSegmentWithOpenSteps),
+    NewSegment(NewSegmentReason),
 );
 
 /// Why a task body gives no output. The body returns `Result<T, AttemptStop<E>>`: a declared error becomes a stop
@@ -2150,18 +2156,18 @@ macro_rules! step_not_failure_from {
 }
 
 step_not_failure_from!(
-    TransactionSendReason => NotSent,
-    TransactionKeyedSendReason => NotSent,
-    TransactionBatchSendReason => NotSent,
-    TransactionKeyedBatchSendReason => NotSent,
-    TransactionStartReason => NotStarted,
-    TransactionKeyedStartReason => NotStarted,
-    TransactionBatchStartReason => NotStarted,
-    TransactionSignalReason => NotSignaled,
-    TransactionSignalOrStartReason => NotSignaledOrStarted,
-    TransactionTaskRerunReason => NotRerun,
-    TransactionWorkflowRerunReason => NotRerun,
-    TransactionKeyedRerunReason => NotRerun,
+    TxSendReason => NotSent,
+    TxKeyedSendReason => NotSent,
+    TxBatchSendReason => NotSent,
+    TxKeyedBatchSendReason => NotSent,
+    TxStartReason => NotStarted,
+    TxKeyedStartReason => NotStarted,
+    TxBatchStartReason => NotStarted,
+    TxSignalReason => NotSignaled,
+    TxSignalOrStartReason => NotSignaledOrStarted,
+    TxTaskRerunReason => NotRerun,
+    TxWorkflowRerunReason => NotRerun,
+    TxKeyedRerunReason => NotRerun,
 );
 
 macro_rules! attempt_keyed_maybe_from {
@@ -2282,6 +2288,79 @@ pub type ChildStepEndHookInput<S> = StepEndHookInput<
     <<S as ChildCall>::Run as RunRef>::ChildEndReason,
 >;
 
+/// What a wait does with its members that have not finished when its answer comes, also when `until` passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfinished {
+    /// They go on: a step or a child that the body does not stop runs to its end.
+    LetRun,
+    /// The open steps and children among them are stopped, as `stop_steps` does. The answer comes when they have ended,
+    /// so the body never goes on beside one. At most 1,000 members are steps or children.
+    Stop,
+}
+
+/// The waits of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`,
+/// and `.wait_first_list(members, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    context: &'c WorkflowContext,
+    unfinished: Unfinished,
+}
+
+impl Unfinished {
+    /// The option in the form of the core.
+    fn other_members(self) -> OtherMembers {
+        match self {
+            Unfinished::LetRun => OtherMembers::LetRun,
+            Unfinished::Stop => OtherMembers::Stop,
+        }
+    }
+}
+
+impl UnfinishedWait<'_> {
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant).
+    pub async fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        let wire = member
+            .to_wait_member_wire(CallName::Wait)
+            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let answer = durable_calls::run_wait_first(
+            &self.context.inner,
+            vec![wire],
+            crate::sealed::BoundSource::to_bound(&until),
+            self.unfinished.other_members(),
+        )
+        .await;
+        let codec = self.context.inner.codec.as_ref();
+        self.context.inner.reading(|| match answer {
+            WaitFirstAnswer::TimeReached { reached_at } => {
+                BoundedWaitAnswer::TimeReached(TimeReached { reached_at })
+            }
+            came @ (WaitFirstAnswer::StepEnded { .. }
+            | WaitFirstAnswer::SignalReceived { .. }
+            | WaitFirstAnswer::EndRequested { .. }
+            | WaitFirstAnswer::Changed { .. }) => {
+                BoundedWaitAnswer::Member(member.decode_first(came, codec))
+            }
+        })
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.context
+            .first_of_list(members, until, self.unfinished.other_members())
+            .await
+    }
+}
+
 /// The context of an `async fn` durable body. Every call is recorded; a replay gives the recorded answer. The body
 /// must not read the clock, randomness, files, the network or the database directly (`#[horsies::workflow]` scans).
 #[derive(Debug)]
@@ -2290,7 +2369,7 @@ pub struct WorkflowContext {
 }
 
 impl WorkflowContext {
-    /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
+    /// Runs a task as a queued step (its call carries the start bound and the priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: StepCall<In, T, E>,
@@ -2321,7 +2400,7 @@ impl WorkflowContext {
         durable_calls::start_step(&self.inner, call, hooks).await
     }
     /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
-    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed start bound refuses
     /// is a step that failed; the other calls start.
     pub async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         &self,
@@ -2463,7 +2542,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         crate::recorded_calls::published(&self.inner, run, value).await
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
@@ -2476,58 +2555,38 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         crate::recorded_calls::reply(&self.inner, received, value).await;
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A member that has not finished goes on:
+    /// `ctx.unfinished(Unfinished::Stop).wait(member, until)` stops it.
     pub async fn wait<M: AnyWaitMember>(
         &self,
         member: M,
         until: impl TimeBound,
     ) -> BoundedWaitAnswer<M::Answer> {
-        let wire = member
-            .to_wait_member_wire(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
-        let answer = durable_calls::run_wait_first(
-            &self.inner,
-            vec![wire],
-            crate::sealed::BoundSource::to_bound(&until),
-            OtherMembers::LetRun,
-        )
-        .await;
-        let codec = self.inner.codec.as_ref();
-        self.inner.reading(|| match answer {
-            WaitFirstAnswer::TimeReached { reached_at } => {
-                BoundedWaitAnswer::TimeReached(TimeReached { reached_at })
-            }
-            came @ (WaitFirstAnswer::StepEnded { .. }
-            | WaitFirstAnswer::SignalReceived { .. }
-            | WaitFirstAnswer::EndRequested { .. }
-            | WaitFirstAnswer::Changed { .. }) => {
-                BoundedWaitAnswer::Member(member.decode_first(came, codec))
-            }
-        })
+        self.unfinished(Unfinished::LetRun)
+            .wait(member, until)
+            .await
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
-    /// on: `wait_first_and_stop_others` stops them.
-    pub async fn wait_first<M: WaitFirstMembers>(
+    /// The wait for one member with a choice of what happens to a member that has not finished.
+    pub fn unfinished(&self, unfinished: Unfinished) -> UnfinishedWait<'_> {
+        UnfinishedWait {
+            context: self,
+            unfinished,
+        }
+    }
+    /// The wait that `wait_first!` writes: `Answer` is `FirstOf2` to `FirstOf8`, by the position of the member.
+    #[doc(hidden)]
+    pub async fn first_of_named_members<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
+        unfinished: Unfinished,
     ) -> M::Answer {
         let until = crate::sealed::BoundSource::to_bound(&until);
-        self.first_of(members, until, OtherMembers::LetRun).await
-    }
-    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
-    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
-    /// beside one.
-    pub async fn wait_first_and_stop_others<M: WaitFirstMembers>(
-        &self,
-        members: M,
-        until: impl TimeBound,
-    ) -> M::Answer {
-        let until = crate::sealed::BoundSource::to_bound(&until);
-        self.first_of(members, until, OtherMembers::Stop).await
+        self.first_of(members, until, unfinished.other_members())
+            .await
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -2536,16 +2595,6 @@ impl WorkflowContext {
         let until = crate::sealed::BoundSource::to_bound(&until);
         self.first_of_list(members, until, OtherMembers::LetRun)
             .await
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
-    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        let until = crate::sealed::BoundSource::to_bound(&until);
-        self.first_of_list(members, until, OtherMembers::Stop).await
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
@@ -2717,11 +2766,13 @@ impl WorkflowContext {
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
-    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
+    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`), right
+    /// after this call: an input over the stored value limit gives `InvalidCall` (`ValueTooLarge`), but with another
+    /// `ctx` call between the two it holds the run (`WorkflowCodeRaised`).
     pub fn new_segment<D: DurableFunction>(
         &self,
         input: D::Input,
-    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    ) -> Result<NewSegment, NewSegmentReason> {
         durable_calls::new_segment(&self.inner, D::NAME, D::VERSION, &input)
     }
     /// What made this run.
@@ -3417,8 +3468,8 @@ mod first_of_tests {
             },
             crate::bodies::core_codec_of(None).as_ref(),
         ) {
-            FirstOfList::First { member, answer } => {
-                assert_eq!(member, 1);
+            FirstOfList::First { index, answer } => {
+                assert_eq!(index, 1);
                 assert_eq!(answer.payload, 9);
             }
             other => panic!("another answer: {other:?}"),

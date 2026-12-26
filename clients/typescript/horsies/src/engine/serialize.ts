@@ -13,9 +13,9 @@ import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
 import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
-import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
+import type { AskedPatch, NamedWaitFaultCode, ParseProgram } from "../check/body_scan.ts";
 import { unreadStopRequestProblems } from "../check/stop_request.ts";
-import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import { positionInBody, problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
 import {
   dedupe,
@@ -74,9 +74,19 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  MatchKey,
   Schema,
   ValueCodec,
 } from "./types.ts";
+
+/** What each fault of the members of a `ctx.waitFirst` says. */
+const NAMED_WAIT_FAULT_TEXT: Readonly<Record<NamedWaitFaultCode, string>> = {
+  WAIT_MEMBER_LIST_NOT_LITERAL: "the members of ctx.waitFirst are not an object literal that the call writes; a list built at run time is ctx.waitFirstList",
+  WAIT_MEMBER_NAME_NOT_LITERAL: "a member name of ctx.waitFirst is computed",
+  WAIT_MEMBER_COUNT_ABOVE_MAXIMUM: "ctx.waitFirst names more than 8 members",
+  WAIT_MEMBER_NAME_EMPTY: "a member of ctx.waitFirst has the empty name",
+  WAIT_MEMBER_NAME_NOT_IDENTIFIER: "a member name of ctx.waitFirst is not an identifier, or is _ or __proto__",
+};
 
 /** The schema of the published value declaration `published`. Pure. */
 function publishedSchema(published: AnyPublishedValue): Schema<unknown> {
@@ -471,7 +481,7 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
     return {
       kind: "TASK",
       task_name: hook._taskName,
-      deadline_us: hook._deadline !== undefined ? declaredMicros(hook._deadline, "endHooks.deadline") : null,
+      deadline_us: hook._startWithin !== undefined ? declaredMicros(hook._startWithin, "endHooks.startWithin") : null,
     };
   }
 
@@ -621,8 +631,8 @@ export function serializeDefinitions(
   const tasksDto: unknown[] = [];
 
   /** One workflow of the bundle: the form of its first version, the distinct (name, buffer limit) signals of all its
-   * versions in version order (a name with two limits is two entries, which the check refuses:
-   * `SIGNAL_BUFFER_LIMIT_CONFLICT`), and its published value names (`mergePublishedNames`). */
+   * versions in version order (a name with two limits or two match key rules is two entries, which the check
+   * refuses: `SIGNAL_BUFFER_LIMIT_CONFLICT`, `SIGNAL_MATCH_KEY_RULE_CONFLICT`), and its published value names (`mergePublishedNames`). */
   const workflowsMap = new Map<
     string,
     {
@@ -631,7 +641,12 @@ export function serializeDefinitions(
       readonly site: ReturnType<typeof siteDto>;
       readonly signals: Map<
         string,
-        { readonly name: string; readonly buffer_limit: number; readonly site: ReturnType<typeof siteDto> }
+        {
+          readonly name: string;
+          readonly buffer_limit: number;
+          readonly match_key_rule: MatchKey;
+          readonly site: ReturnType<typeof siteDto>;
+        }
       >;
       readonly published: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[];
     }
@@ -933,12 +948,13 @@ export function serializeDefinitions(
     for (const sig of def._signals) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
-      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit });
+      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit, match_key_rule: s.matchKey });
 
       if (!wfAgg.signals.has(key)) {
         wfAgg.signals.set(key, {
           name: s.name,
           buffer_limit: s._bufferLimit,
+          match_key_rule: s.matchKey,
           site: siteDto(s._site),
         });
       }
@@ -993,6 +1009,16 @@ export function serializeDefinitions(
         const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            bodyScan.facts.namedWaitFaults.map(({ code, position }) => ({
+              code,
+              subject,
+              detail: `${NAMED_WAIT_FAULT_TEXT[code]}, at ${positionInBody(position)}`,
+              site: impl._site,
+            })),
+          ),
+        );
       }
 
       const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));
@@ -1344,7 +1370,7 @@ export function serializeDefinitions(
             task_name: target.name,
             priority: sched._priority ?? null,
             deadline_after_us:
-              sched._deadlineAfter !== undefined ? declaredMicros(sched._deadlineAfter, "deadlineAfter") : null,
+              sched._startWithin !== undefined ? declaredMicros(sched._startWithin, "startWithin") : null,
             retention: serializeRetention(retention),
           }
         : {
@@ -1370,7 +1396,11 @@ export function serializeDefinitions(
   const workflowsDto = workflowEntries.map((wf) => ({
     name: wf.name,
     form: wf.form,
-    signals: [...wf.signals.values()].map((signal) => ({ name: signal.name, buffer_limit: signal.buffer_limit })),
+    signals: [...wf.signals.values()].map((signal) => ({
+      name: signal.name,
+      buffer_limit: signal.buffer_limit,
+      match_key_rule: signal.match_key_rule,
+    })),
     published_value_names: wf.published.map((entry) => entry.name),
   }));
 

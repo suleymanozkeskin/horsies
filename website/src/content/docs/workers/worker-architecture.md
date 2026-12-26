@@ -348,7 +348,7 @@ async def main() -> None:
             print(f"worker {worker.profile}: {worker.state.value}, seats {worker.seats_busy}/{worker.seats_total}")
             print(f"  seats: isolated {worker.seats_isolated}, async {worker.seats_shared_async}, thread {worker.seats_shared_thread}")
             for child in worker.child_processes:
-                print(f"  child {child.pid}: {child.mode.value} {child.state}, occupants {child.occupants}")
+                print(f"  child {child.pid}: {child.execution.value} {child.state}, occupants {child.occupants}")
         for check in report.checks:
             print(f"check {check.name.value}: {check.status.value}")
 

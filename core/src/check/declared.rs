@@ -32,6 +32,7 @@ use crate::core::task::declared_options::{
     DeclaredTaskOptions, RetryCodeScope,
 };
 use crate::core::task::TaskOutputLimit;
+use crate::workflow_engine::signals::MatchKeyRule;
 
 /// A whole number as a client declares it, before the check reads it against
 /// the bound of its field. Each client reads its own number into one of the
@@ -485,6 +486,8 @@ pub struct DeclaredSignal {
     pub name: String,
     /// The most buffered signals of a run: 1 to `MAX_SIGNAL_BUFFER_LIMIT`.
     pub buffer_limit: DeclaredNumber,
+    /// Whether each send and each wait of the signal gives a match key.
+    pub match_key_rule: MatchKeyRule,
     /// The site of the signal declaration.
     pub site: DefinitionSite,
 }
@@ -1092,6 +1095,7 @@ mod widened_for_tests {
                 .map(|signal| DeclaredSignal {
                     name: signal.name.clone(),
                     buffer_limit: signal.buffer_limit.into(),
+                    match_key_rule: signal.match_key_rule,
                     site: DefinitionSite::NotCaptured,
                 })
                 .collect(),

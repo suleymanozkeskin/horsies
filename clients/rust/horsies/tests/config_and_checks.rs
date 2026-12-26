@@ -1,8 +1,7 @@
 //! Offline tests for configuration compilation, definitions, static checks,
 //! run limits, schedules, and graph shape validation.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -24,6 +23,10 @@ const Q_ZERO_CAP: Queue = Queue::new("zero_cap", 5).cap(Cap::AtMost(0));
 const LIMIT_WAIT: RunLimit = RunLimit::new("lim_wait", 2, WhenFull::Wait);
 const LIMIT_REFUSE: RunLimit = RunLimit::new("lim_refuse", 2, WhenFull::Refuse);
 const SIG_PING: Signal<String, std::convert::Infallible> = Signal::new("ping", 8);
+const SIG_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("keyed", 8).match_key_required();
+const SIG_PING_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("ping", 8).match_key_required();
 const SIG_PING_16: Signal<String, std::convert::Infallible> = Signal::new("ping", 16);
 const PUB_STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -439,6 +442,28 @@ impl DurableFunction for SimpleDurableV2ConflictSignal {
     }
 }
 
+struct SimpleDurableV2KeyedSignal;
+impl DurableFunction for SimpleDurableV2KeyedSignal {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .signal(SIG_PING_KEYED)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
 struct SimpleDurableAsGraph;
 impl Graph for SimpleDurableAsGraph {
     const NAME: &'static str = "simple_durable";
@@ -800,6 +825,28 @@ impl Graph for SleepsPastItsDeadline {
     }
 }
 
+/// A graph that waits for a signal with a match key of `KEY_BYTES` bytes.
+struct WaitsWithKeyOf<const KEY_BYTES: usize>;
+impl<const KEY_BYTES: usize> Graph for WaitsWithKeyOf<KEY_BYTES> {
+    const NAME: &'static str = "waits_with_key_of";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let deadline = RunDeadline::After(Duration::from_secs(3_600));
+        GraphSpec::new(Execution::Shared, deadline, ())
+            .queue(Q_DEFAULT)
+            .signal(SIG_KEYED)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()));
+        let arrival = SIG_KEYED.arrival_matching(&"k".repeat(KEY_BYTES));
+        let wait = g.signal_wait("wait", arrival, Duration::from_secs(60));
+        g.end(&work, AllOf::new().completed(&work).completed(&wait))
+    }
+}
+
 struct OneAttemptRetryTask;
 #[horsies::task]
 impl Task for OneAttemptRetryTask {
@@ -920,6 +967,30 @@ fn a_problem_of_a_graph_node_names_the_line_of_the_builder_call_that_made_the_no
     };
     assert!(source.file.ends_with("config_and_checks.rs"), "{source:?}");
     assert_eq!(source.line, SLEEP_LINE.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_graph_wait_with_a_match_key_outside_1_to_255_bytes_is_refused_with_its_code() {
+    let check_of = |graph: Definitions| horsies::check(&graph.task::<HighQueueTask>());
+    let refused = [
+        (0, Definitions::new().graph::<WaitsWithKeyOf<0>>()),
+        (256, Definitions::new().graph::<WaitsWithKeyOf<256>>()),
+    ];
+    for (bytes, graph) in refused {
+        let err = check_of(graph).expect_err("no send can have such a key");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::SignalMatchKeySizeOutOfRange,
+                "workflow waits_with_key_of version 1".to_owned()
+            )],
+            "{bytes} bytes"
+        );
+        let detail = &err.problems[0].detail;
+        assert!(detail.contains("the node `wait`"), "{detail}");
+        assert!(detail.contains(&format!("{bytes} bytes")), "{detail}");
+    }
+    check_of(Definitions::new().graph::<WaitsWithKeyOf<255>>()).expect("255 bytes are allowed");
 }
 
 #[test]
@@ -1735,7 +1806,7 @@ impl Task for MisspelledKeyTask {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key("tennant", |input: &KeyedIn| input.tenant.clone()))
+            .run_limit(LIMIT_REFUSE.per_key("tennant"))
     }
     async fn run(_attempt: Attempt, _input: KeyedIn) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -1752,7 +1823,7 @@ impl Graph for KeyOfAWholeNumberGraph {
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
+            .run_limit(LIMIT_REFUSE.per_key("id"))
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
         let work = g.task("work", HighQueueTask::node_call(()));
@@ -1787,6 +1858,81 @@ fn a_run_limit_whose_key_field_is_no_member_of_the_input_is_refused_with_the_mem
             "{err:?}"
         );
         assert!(err.problems[0].detail.ends_with(members), "{err:?}");
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FractionKeyIn {
+    weight: f64,
+    tenant: Option<String>,
+}
+
+struct FractionKeyTask;
+#[horsies::task]
+impl Task for FractionKeyTask {
+    const NAME: &'static str = "fraction_key_task";
+    type Input = FractionKeyIn;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("weight"))
+    }
+    async fn run(_attempt: Attempt, _input: FractionKeyIn) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct OptionalKeyGraph;
+impl Graph for OptionalKeyGraph {
+    const NAME: &'static str = "optional_key_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = FractionKeyIn;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let check_input = FractionKeyIn {
+            weight: 1.5,
+            tenant: Some("a".to_owned()),
+        };
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, check_input)
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("tenant"))
+    }
+    fn build(g: &mut GraphBuilder, _input: FractionKeyIn) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+#[test]
+fn a_run_limit_whose_key_field_gives_no_text_and_no_integer_is_refused_with_the_cause() {
+    let cases = [
+        (
+            Definitions::new().task::<FractionKeyTask>(),
+            "task fraction_key_task",
+            "a number with a fraction",
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<OptionalKeyGraph>(),
+            "workflow optional_key_graph version 1",
+            "it is optional",
+        ),
+    ];
+    for (definitions, subject, cause) in cases {
+        let err = horsies::check(&definitions).expect_err("the key field is refused");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::RunLimitKeyFieldNotTextOrInteger,
+                subject.to_owned()
+            )],
+            "{err:?}"
+        );
+        assert!(err.problems[0].detail.contains(cause), "{err:?}");
     }
 }
 
@@ -1834,34 +1980,6 @@ fn check_reports_a_check_input_that_does_not_encode_with_its_own_code_and_subjec
             == CheckProblemCode::GraphCheckInputDoesNotEncode
             && *subject == "workflow unencodable_graph version 1 check input 0"),
         "{listed:?}"
-    );
-}
-
-#[test]
-fn run_limit_per_key_drops_closure_without_leaking() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    struct DropGuard(Arc<AtomicUsize>);
-    impl Drop for DropGuard {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    {
-        let guard = DropGuard(Arc::clone(&drops));
-        let _scope = LIMIT_WAIT.per_key("tenant", move |i: &KeyedIn| {
-            let _ = &guard;
-            i.tenant.clone()
-        });
-        let guard2 = DropGuard(Arc::clone(&drops));
-        let _scope_int = LIMIT_WAIT.per_key_int("id", move |i: &KeyedIn| {
-            let _ = &guard2;
-            i.id
-        });
-    }
-    assert_eq!(
-        drops.load(Ordering::SeqCst),
-        2,
-        "RunLimit closures must be dropped via Arc"
     );
 }
 
@@ -2621,6 +2739,22 @@ fn a_signal_with_two_buffer_limits_on_two_versions_is_one_core_conflict() {
 }
 
 #[test]
+fn a_signal_with_two_match_key_rules_on_two_versions_is_one_core_conflict() {
+    refused_with(
+        || {
+            Definitions::new()
+                .durable_function::<SimpleDurableV1>()
+                .durable_function::<SimpleDurableV2KeyedSignal>()
+        },
+        &[(
+            CheckProblemCode::SignalMatchKeyRuleConflict,
+            "workflow simple_durable".to_owned(),
+            "signal `ping` is declared with the match key rules [NOT_TAKEN, REQUIRED]".to_owned(),
+        )],
+    );
+}
+
+#[test]
 fn a_signal_and_a_published_name_listed_twice_on_one_version_are_each_one_core_problem() {
     refused_with(
         || Definitions::new().durable_function::<DupSignalAndPubWf>(),
@@ -2894,7 +3028,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
                             Tz::UTC,
                             1,
                         )
-                        .deadline_after(Duration::from_secs(60))
+                        .start_within(Duration::from_secs(60))
                         .priority(2),
                     ),
             )
@@ -2921,7 +3055,7 @@ fn a_schedule_option_that_its_target_does_not_take_is_one_problem_per_schedule()
         );
         assert!(listed[0].2.contains("priority"), "{listed:?}");
         assert!(
-            listed[1].2.contains("deadline_after") && listed[1].2.contains("priority"),
+            listed[1].2.contains("start_within") && listed[1].2.contains("priority"),
             "{listed:?}"
         );
     }
