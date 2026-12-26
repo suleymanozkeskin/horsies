@@ -51,7 +51,7 @@ from horsies.core.codec import (
 )
 from horsies.core.codec_failures import BytesNotJson
 # SAFETY: the test pins the private stored-bytes helpers; no public name exposes them
-from horsies.core.durable import _unwrap_stored_bytes, _workflow_state_enum
+from horsies.core.durable import _unwrap_stored_bytes, _workflow_state_enum  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.events_conv import decode_feed_event_raw
 
 FIXTURES: Final[Path] = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures'

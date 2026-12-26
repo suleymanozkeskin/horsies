@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import live_worker_id
+from tests.e2e.scenarios.helpers_a import live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_h import wait_suspended_in
 from tests.e2e.scenarios.programs import fault_on_signal
 from tests.e2e.scenarios.programs.surface_ops import (
@@ -41,10 +41,6 @@ BOUND: Final = timedelta(seconds=90)
 APPEARS: Final = timedelta(milliseconds=250)
 """The short max_wait of a wait that must answer that no change came yet."""
 LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_ops:app_shared_async'
-
-
-async def wait_done(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> object:
-    return await app.wait(run, max_wait=BOUND)
 
 
 @pytest.mark.e2e
@@ -77,7 +73,7 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         assert isinstance(listed, horsies.Found), listed
         assert {row.run for row in listed.value.items} == {r.id for r in batch_runs}, listed.value.items
         for run, expected in zip(batch_runs, ('batch-a', 'batch-b'), strict=True):
-            assert await wait_done(app, run) == horsies.Completed(Done(label=expected))
+            assert await wait_for_end(app, run, bound=BOUND) == horsies.Completed(Done(label=expected))
 
         # app.start_batch on a durable function and on a graph.
         starts = await when_range_open(
@@ -93,9 +89,9 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         )
         assert isinstance(starts_graph, horsies.BatchStarted), starts_graph
         assert len(starts_graph.answers) == 1, starts_graph
-        assert await wait_done(app, starts.answers[0].run) == horsies.Completed(Done(label='start-d1'))
-        assert await wait_done(app, starts.answers[1].run) == horsies.Completed(Done(label='start-d2'))
-        graph_end = await wait_done(app, starts_graph.answers[0].run)
+        assert await wait_for_end(app, starts.answers[0].run, bound=BOUND) == horsies.Completed(Done(label='start-d1'))
+        assert await wait_for_end(app, starts.answers[1].run, bound=BOUND) == horsies.Completed(Done(label='start-d2'))
+        graph_end = await wait_for_end(app, starts_graph.answers[0].run, bound=BOUND)
         assert isinstance(graph_end, horsies.Completed) and isinstance(graph_end.value, OriginOut), graph_end
         assert graph_end.value.label == 'start-g1', graph_end
 
@@ -113,13 +109,13 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         assert isinstance(start_replay, horsies.BatchStarted), start_replay
         assert all(a.already_started for a in start_replay.answers), start_replay
         assert [a.run.id for a in start_replay.answers] == [r.id for r in keyed_runs], start_replay
-        assert await wait_done(app, keyed_runs[0]) == horsies.Completed(Done(label='start-k1'))
-        assert await wait_done(app, keyed_runs[1]) == horsies.Completed(Done(label='start-k2'))
+        assert await wait_for_end(app, keyed_runs[0], bound=BOUND) == horsies.Completed(Done(label='start-k1'))
+        assert await wait_for_end(app, keyed_runs[1], bound=BOUND) == horsies.Completed(Done(label='start-k2'))
 
         # app.rerun_keyed of a failed task: a new run with RerunOf lineage; the same key replays the same rerun.
         sent = await when_range_open(lambda: app.send(prog.surface_decline, Label(label='decline')))
         assert isinstance(sent, horsies.Sent), sent
-        decline_end = await wait_done(app, sent.run)
+        decline_end = await wait_for_end(app, sent.run, bound=BOUND)
         assert isinstance(decline_end, Declined), decline_end
         rerun_key = horsies.Once.forever('surface-rerun-key')
         rerun = await app.rerun_keyed(sent.run, reason='surface: rerun', key=rerun_key)
@@ -136,8 +132,8 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         assert isinstance(rerun_state, horsies.Found), rerun_state
         # guarantee: E11
         assert rerun_state.value.origin == horsies.RerunOf(source=sent.run.id), rerun_state.value.origin
-        assert isinstance(await wait_done(app, rerun.run), Declined)
-        assert isinstance(await wait_done(app, other.run), Declined)
+        assert isinstance(await wait_for_end(app, rerun.run, bound=BOUND), Declined)
+        assert isinstance(await wait_for_end(app, other.run, bound=BOUND), Declined)
 
         # feed.current_position reads a position that parses to itself, and the position advances after new events.
         before = await app.feed.current_position()
@@ -145,7 +141,7 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         assert horsies.FeedPosition.parse(before.value.to_text()) == horsies.Ok(before.value)
         after_send = await when_range_open(lambda: app.send(prog.surface_echo, Label(label='feed-marker')))
         assert isinstance(after_send, horsies.Sent), after_send
-        assert await wait_done(app, after_send.run) == horsies.Completed(Done(label='feed-marker'))
+        assert await wait_for_end(app, after_send.run, bound=BOUND) == horsies.Completed(Done(label='feed-marker'))
         async def moved() -> horsies.FeedPosition | None:
             position = await app.feed.current_position()
             if isinstance(position, horsies.Found) and position.value.to_text() != before.value.to_text():
@@ -272,7 +268,7 @@ async def test_surface_01_caller_change_and_published_waits(scenario: Scenario) 
         published_two = await app.wait_published(watched, PUB, after=token_pub, max_wait=BOUND)
         # guarantee: R17p
         assert isinstance(published_two, horsies.Seen) and published_two.value == 'two', published_two
-        assert await wait_done(app, watched) == horsies.Completed(Done(label='watch'))
+        assert await wait_for_end(app, watched, bound=BOUND) == horsies.Completed(Done(label='watch'))
         watched_ended = await app.wait_published(watched, PUB, after=published_two.token, max_wait=BOUND)
         assert watched_ended == horsies.NoMoreValues(horsies.RunEndKind.COMPLETED), watched_ended
 
@@ -293,7 +289,7 @@ async def test_surface_01_caller_change_and_published_waits(scenario: Scenario) 
         cross_published = await app.wait_published(task_run, PUB, after=published_two.token, max_wait=BOUND)
         assert isinstance(cross_published, horsies.NotRead), cross_published
         assert isinstance(cross_published.reason, horsies.TokenOfAnotherRun), cross_published
-        assert await wait_done(app, task_run) == horsies.Completed(Done(label='pub-task'))
+        assert await wait_for_end(app, task_run, bound=BOUND) == horsies.Completed(Done(label='pub-task'))
 
         cancel_bad = await app.cancel(bad, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='surface: end')
         assert isinstance(cancel_bad, horsies.Applied), cancel_bad
@@ -310,7 +306,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         # The graph builder reads its origin and root origin for a caller-started graph.
         graph_start = await when_range_open(lambda: app.start(prog.surface_graph, Label(label='graph-origin')))
         assert isinstance(graph_start, horsies.Started), graph_start
-        graph_end = await wait_done(app, graph_start.run)
+        graph_end = await wait_for_end(app, graph_start.run, bound=BOUND)
         assert isinstance(graph_end, horsies.Completed) and isinstance(graph_end.value, OriginOut), graph_end
         # guarantee: T08p
         assert graph_end.value.origin == repr(horsies.SentByCaller()), graph_end.value
@@ -322,7 +318,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         # target has ended before the flow reads its end.
         flow_graph = await when_range_open(lambda: app.start(prog.surface_graph, Label(label='flow:graph')))
         assert isinstance(flow_graph, horsies.Started), flow_graph
-        graph_target_end = await wait_done(app, flow_graph.run)
+        graph_target_end = await wait_for_end(app, flow_graph.run, bound=BOUND)
         assert isinstance(graph_target_end, horsies.Completed) and isinstance(graph_target_end.value, OriginOut), graph_target_end
         fail_target = await when_range_open(lambda: app.start(prog.surface_versioned_1, Label(label='flow:fail')))
         assert isinstance(fail_target, horsies.Started), fail_target
@@ -337,7 +333,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
             )
         )
         assert isinstance(flow_start, horsies.Started), flow_start
-        flow_end = await wait_done(app, flow_start.run)
+        flow_end = await wait_for_end(app, flow_start.run, bound=BOUND)
         assert isinstance(flow_end, horsies.Completed) and isinstance(flow_end.value, FlowOut), flow_end
         flow = flow_end.value
         # guarantee: T08p
@@ -362,7 +358,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         # guarantee: X01p
         assert flow.fail_result == 'Applied', flow
         assert flow.fail_run_id == fail_ref.id.to_text(), flow
-        failed_end = await wait_done(app, fail_ref)
+        failed_end = await wait_for_end(app, fail_ref, bound=BOUND)
         # guarantee: R42p
         assert isinstance(failed_end, horsies.NotCompleted), failed_end
         # guarantee: R42p
@@ -407,14 +403,14 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
             )
         )
         assert isinstance(admin_start, horsies.Started), admin_start
-        admin_end = await wait_done(app, admin_start.run)
+        admin_end = await wait_for_end(app, admin_start.run, bound=BOUND)
         assert isinstance(admin_end, horsies.Completed) and isinstance(admin_end.value, AdminOut), admin_end
         admin = admin_end.value
         # guarantee: R41p
         assert admin.unblock_result == 'Applied', admin
         assert admin.cancel_after_unblock in ('Applied', 'AlreadyInTargetState'), admin
         admin_child_ref = prog.surface_quarantine.ref(admin_quarantine_run.id)
-        admin_child_end = await wait_done(app, admin_child_ref)
+        admin_child_end = await wait_for_end(app, admin_child_ref, bound=BOUND)
         assert isinstance(admin_child_end, horsies.NotCompleted), admin_child_end
         assert isinstance(admin_child_end.reason, horsies.Cancelled), admin_child_end
         # guarantee: P8-10
@@ -422,7 +418,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         assert admin.move_run_id == admin_move_ref.id.to_text(), admin
         admin_signal = await app.signal(admin_move_ref, Go(note='moved'), match_key='admin:move')
         assert isinstance(admin_signal, horsies.Signaled), admin_signal
-        admin_moved_end = await wait_done(app, admin_move_ref)
+        admin_moved_end = await wait_for_end(app, admin_move_ref, bound=BOUND)
         # guarantee: P8-10
         assert (
             isinstance(admin_moved_end, horsies.Completed)
@@ -448,7 +444,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         )
         command_sent = await when_range_open(lambda: app.send(prog.surface_commands, command_in))
         assert isinstance(command_sent, horsies.Sent), command_sent
-        command_end = await wait_done(app, command_sent.run)
+        command_end = await wait_for_end(app, command_sent.run, bound=BOUND)
         assert isinstance(command_end, horsies.Completed) and isinstance(command_end.value, CommandReport), command_end
         report = command_end.value
         # guarantee: C16
@@ -469,7 +465,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         await wait_suspended_in(app, moved_ref, horsies.StepKind.WAIT_FOR_FIRST, what='the moved run waiting for Go')
         moved_signal = await app.signal(moved_ref, Go(note='moved'), match_key=moved_label)
         assert isinstance(moved_signal, horsies.Signaled), moved_signal
-        moved_end = await wait_done(app, moved_ref)
+        moved_end = await wait_for_end(app, moved_ref, bound=BOUND)
         # guarantee: P8-10
         assert isinstance(moved_end, horsies.Completed) and moved_end.value == Versioned(label=moved_label, version=2), moved_end
 
@@ -485,7 +481,7 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         )
         # guarantee: R42p
         assert isinstance(failed_quarantined, horsies.Applied), failed_quarantined
-        await wait_done(app, quarantine_run)
+        await wait_for_end(app, quarantine_run, bound=BOUND)
         await inv.check_workflow_not_completed(
             app,
             quarantine_run,

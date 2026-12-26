@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import uuid
 from datetime import datetime, timedelta
 from typing import Final
 
@@ -29,8 +28,8 @@ from tests.e2e.scenarios.programs.price_watch import (
     program,
     quote_gate,
 )
-from tests.integration.test_pt_web_shell import _asgi_get
-from tests.json_support import JsonObject, json_list, json_object
+from tests.integration.test_pt_web_shell import asgi_get
+from tests.json_support import JsonObject, json_int, json_list, json_object
 from tests.ss_support import uuid_of
 
 SKU: Final = 'obs04watch'
@@ -39,7 +38,7 @@ WEB_UI_LOCATOR: Final = 'tests.e2e.scenarios.programs.web_ui:app_shared_async'
 
 
 async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> JsonObject:
-    status, headers, body = await _asgi_get(asgi, path, query=query)
+    status, headers, body = await asgi_get(asgi, path, query=query)
     assert status == 200, (path, query, status, body[:500])
     assert headers['content-type'].startswith('application/json'), (path, headers)
     return json_object(json.loads(body))
@@ -262,7 +261,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         # guarantee: O17
         assert len(final_steps) == len(app_steps), (final_steps, app_steps)
         final_by_node = {str(step['node_id']): step for step in final_steps}
-        wait_seqs = [int(final_by_node[node]['step_seq']) for node in ('approval', 'nap')]
+        wait_seqs = [json_int(final_by_node[node]['step_seq']) for node in ('approval', 'nap')]
         with psycopg.connect(url, autocommit=True) as connection:
             due_rows = connection.execute(
                 'SELECT step_seq, due_at FROM horsies.horsies_workflow_run_steps '
@@ -275,7 +274,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
             due_text = final_by_node[node]['due_at']
             assert isinstance(due_text, str), final_by_node[node]
             # guarantee: E03p
-            assert datetime.fromisoformat(due_text.replace('Z', '+00:00')) == due_by_seq[int(final_by_node[node]['step_seq'])], (
+            assert datetime.fromisoformat(due_text.replace('Z', '+00:00')) == due_by_seq[json_int(final_by_node[node]['step_seq'])], (
                 node, due_text, due_by_seq
             )
 

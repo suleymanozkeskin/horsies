@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import pathlib
 import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -45,6 +47,8 @@ from tests.e2e.caller_tx_apps import (
     tx_graph,
     tx_wait,
 )
+from tests.integration.test_pt_web_shell import asgi_get
+from tests.json_support import json_list, json_object
 from tests.transaction_support import unkeyed_calls
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -298,6 +302,15 @@ async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_
 def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
     """The file where the notice handler of the worker writes one line for each refused held call."""
     return env.marker_dir.parent / 'refused-calls.log'
+
+
+async def _refused_calls_on_the_health_page(app: horsies.AsyncHorsies) -> Counter[tuple[object, object]]:
+    """The refused held calls that the health route of the web UI counts, by kind and code."""
+    status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/health')
+    assert status == 200, body[:500]
+    refused = json_object(json_object(json.loads(body))['refused_held_calls'])
+    counts = [json_object(item) for item in json_list(refused['by_code'])]
+    return Counter({(count['kind'], count['code']): int(str(count['calls'])) for count in counts})
 
 
 async def _refused_call_lines(env: LiveEnv, call_id: str) -> list[str]:
@@ -614,10 +627,12 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
 @pytest.mark.parametrize('form', FORMS, ids=lambda form: form.name)
 async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: LiveEnv, form: Form) -> None:
     """A held send, batch and signal that horsies refuses each give `on_notice` one `HeldCallRefusedEvent` with the id
-    of the held call. The id is the same on the call that `HeldCall.parse` reads back. An applied call gives none."""
+    of the held call. The id is the same on the call that `HeldCall.parse` reads back. An applied call gives none.
+    The health route of the web UI counts the three refused calls, each with the kind of its code."""
     label = f'send-refused-notice-{form.name}'
     other = _effect(live_env, f'{label}-other')
     async with _app_of(live_env) as app:
+        counted_before = await _refused_calls_on_the_health_page(app)
         ended = await _start_waiting_flow(app, live_env, label)
         released = await app.signal(ended, GoSignal(note=label), match_key=label)
         assert isinstance(released, horsies.Signaled), released
@@ -664,6 +679,8 @@ async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: Liv
             assert isinstance(parsed, horsies.Ok) and parsed.value.id == call.id, parsed
         written = _refused_calls_file(live_env).read_text(encoding='utf-8')
         assert str(applied.call.id) not in written, written
+        refused_here = Counter({('REASON', 'KEY_CONFLICT'): 2, ('REASON', 'RUN_ALREADY_ENDED'): 1})
+        assert await _refused_calls_on_the_health_page(app) - counted_before == refused_here
 
 
 @pytest.mark.e2e
