@@ -85,7 +85,7 @@ fn claimed_now() -> ClaimedTask {
 
 fn reported_value() -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(format!(
+        result: ReportedResult::of_envelope_text(format!(
             r#"{{"__h_task_result__":true,"ok":"{RESULT_TEXT}","err":null}}"#
         )),
         start: crate::events::AttemptStart::Reported {

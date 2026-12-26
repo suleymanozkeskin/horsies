@@ -54,7 +54,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 76] = [
+const DEPLOY_CODES: [RefusalCode; 78] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -131,6 +131,8 @@ const DEPLOY_CODES: [RefusalCode; 76] = [
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
     RefusalCode::DatabaseConnectionVariableRefused,
+    RefusalCode::DatabasePasswordMissing,
+    RefusalCode::DatabaseAuthenticationFailedInClient,
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.

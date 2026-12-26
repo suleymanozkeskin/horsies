@@ -14,7 +14,21 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 23 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 24 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 23, and changes the end of a run (`end`, `returned`): the kind
+//! `result`, whose body was a result envelope, is two kinds.
+//!
+//! - `value`: the task completed. The body is the plain stored form of the
+//!   value, the header byte 0 and then its JSON text, so the parent writes the
+//!   body to the database as it is.
+//! - `error`: the task failed. The body is the result envelope of the error.
+//!
+//! The parent checks the text of a value itself: the child runs user code. A
+//! text that is no user value, and an envelope that holds no error, make the
+//! frame malformed.
+//! A peer of version 23 is refused at boot.
+//!
+//! Version 23 ([`PROTOCOL_VERSION`] before version 24) keeps the framing and the content of
 //! version 22, and adds:
 //!
 //! - The child frame `feed_written`, which has no member: a wake-up of the
@@ -352,11 +366,11 @@ pub use timing::{
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
-    EnvelopeBlocks, FailureDetail, HandlerName, HeldEnvelope, LeftoverName, LoopHoldsTasks,
-    NameCountMismatch, PreloadReason, ProcessId, RefusalReason, ResultEnvelopeText, RssMb,
+    FailureDetail, HandlerName, HeldValue, LeftoverName, LoopHoldsTasks, NameCountMismatch,
+    PreloadReason, ProcessId, RefusalReason, ReportedError, ReportedResult, ReportedValue, RssMb,
     RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
