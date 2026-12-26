@@ -251,7 +251,7 @@ macro_rules! async_program {
                     if bug_in_this_process() && value.sku.starts_with(BUGGY_SKU_PREFIX) {
                         panic!("normalize_item {}: the bug of build 1", value.sku);
                     }
-                    Ok(ctx.run_step(NormalizeStep::call(value)).await?)
+                    Ok(ctx.run_step(NormalizeStep::step_call(value)).await?)
                 }
             }
 
@@ -286,7 +286,7 @@ macro_rules! async_program {
                         .map(|number| {
                             g.task(
                                 format!("shard_{number}"),
-                                ShardTask::call(ShardTaskIn {
+                                ShardTask::node_call(ShardTaskIn {
                                     label: value.label.clone(),
                                     number,
                                 }),
@@ -299,7 +299,7 @@ macro_rules! async_program {
                     };
                     let collect = g.task_after(
                         "collect",
-                        CollectTask::call(collect_input),
+                        CollectTask::node_call(collect_input),
                         AllOf::new().all_completed(&shards),
                     );
                     g.end(&collect, AllOf::new().completed(&collect))
@@ -335,7 +335,7 @@ macro_rules! async_program {
                         .map(|number| {
                             g.task(
                                 format!("shard_{number}"),
-                                ShardTask::call(ShardTaskIn {
+                                ShardTask::node_call(ShardTaskIn {
                                     label: value.label.clone(),
                                     number,
                                 }),
@@ -344,7 +344,7 @@ macro_rules! async_program {
                         .collect();
                     let collect = g.task_after(
                         "collect",
-                        CollectTask::call(CollectIn {
+                        CollectTask::node_call(CollectIn {
                             label: value.label,
                             parts: values_of(&shards),
                         }),
@@ -426,9 +426,12 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: Item,
                 ) -> Result<Normalized, RunStop<NoError>> {
-                    let _slow = ctx.start_step(FrontierStep::call(value.clone())).await;
+                    let _slow = ctx.start_step(FrontierStep::step_call(value.clone())).await;
                     let _kid = ctx
-                        .start_child(FrontierKid::call(value.clone()), ChildAtParentEnd::Cancel)
+                        .start_child(
+                            FrontierKid::child_call(value.clone()),
+                            ChildAtParentEnd::Cancel,
+                        )
                         .await;
                     let _go = ctx
                         .wait_first((FRONTIER.arrival_matching(&value.sku),), FRONTIER_WINDOW)
@@ -465,13 +468,13 @@ macro_rules! async_program {
                         .map(|sku| {
                             g.child(
                                 format!("n_{sku}"),
-                                NormalizeItem::call(Item { sku: sku.clone() }),
+                                NormalizeItem::child_call(Item { sku: sku.clone() }),
                             )
                         })
                         .collect();
                     let shards = g.child(
                         "shards",
-                        ShardIndex::call(ShardIn {
+                        ShardIndex::child_call(ShardIn {
                             label: "import".to_owned(),
                             count: value.shards,
                         }),
@@ -482,7 +485,7 @@ macro_rules! async_program {
                         sharded: shards.value(),
                     };
                     let waits = AllOf::new().all_completed(&items).completed(&shards);
-                    let report = g.task_after("report", ReportTask::call(report_input), waits);
+                    let report = g.task_after("report", ReportTask::node_call(report_input), waits);
                     g.end(&report, AllOf::new().completed(&report))
                 }
             }
@@ -507,7 +510,7 @@ macro_rules! async_program {
                 ) -> Result<Rebuilt, RunStop<NoError>> {
                     let shards = ctx
                         .start_child(
-                            ShardIndex::call(ShardIn {
+                            ShardIndex::child_call(ShardIn {
                                 label: "rebuild".to_owned(),
                                 count: value.shards,
                             }),
@@ -516,7 +519,7 @@ macro_rules! async_program {
                         .await;
                     let item = ctx
                         .start_child(
-                            NormalizeItem::call(Item { sku: value.sku }),
+                            NormalizeItem::child_call(Item { sku: value.sku }),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;

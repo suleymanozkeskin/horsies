@@ -17,9 +17,10 @@ use std::io::Write;
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses, StepError,
-    Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    ChildProcessStart, ChildStartFailure, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, RunStop,
+    SharedAsyncProcesses, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,8 +124,11 @@ fn start_hook(fault: BootFault) -> Option<ChildProcessStart> {
             move || {
                 if take_one_failure(&budget_path) {
                     record_hook_process(&budget_path);
-                    panic!("boot fault: the start hook failed on purpose");
+                    return Err(ChildStartFailure {
+                        message: "boot fault: the start hook failed on purpose".to_owned(),
+                    });
                 }
+                Ok(())
             },
             HOOK_BOUND,
         )),
@@ -134,6 +138,7 @@ fn start_hook(fault: BootFault) -> Option<ChildProcessStart> {
                     record_hook_process(&budget_path);
                     std::thread::sleep(Duration::from_secs_f64(HANG_SECONDS));
                 }
+                Ok(())
             },
             HOOK_BOUND,
         )),
@@ -142,6 +147,7 @@ fn start_hook(fault: BootFault) -> Option<ChildProcessStart> {
                 if take_one_failure(&budget_path) {
                     std::process::exit(1);
                 }
+                Ok(())
             },
             HOOK_BOUND,
         )),
@@ -191,7 +197,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Job) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(BootTask::call(value)).await {
+                    match ctx.run_step(BootTask::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(failure)) => Err(failure.into()),

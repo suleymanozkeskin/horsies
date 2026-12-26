@@ -59,7 +59,7 @@ impl DurableFunction for SimpleWf {
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
         let doubled = ctx
-            .run_step(DoubleTask::call(input))
+            .run_step(DoubleTask::step_call(input))
             .await
             .expect("step succeeds");
         Ok(doubled + 1)
@@ -470,7 +470,11 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
                 horsies::SendOutcome::MaybeSent(lost) => lost,
                 other => panic!("expected a lost send, got {other:?}"),
             };
-            match horsies::parse_lost_call(&lost_send.to_text()).expect("a lost send reads back") {
+            match lost_send
+                .to_text()
+                .parse::<horsies::LostCall>()
+                .expect("a lost send reads back")
+            {
                 horsies::LostCall::Send(read) => {
                     assert_eq!(
                         read.run.task_name(),
@@ -492,15 +496,16 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
                 horsies::BatchSendOutcome::MaybeBatchSent(lost) => lost,
                 other => panic!("expected a lost batch, got {other:?}"),
             };
-            match horsies::parse_lost_call(&lost_batch.to_text()).expect("a lost batch reads back")
+            match lost_batch
+                .to_text()
+                .parse::<horsies::LostCall>()
+                .expect("a lost batch reads back")
             {
                 horsies::LostCall::SendBatch(read) => {
                     assert_eq!(read.runs.len(), 2);
-                    assert!(
-                        read.runs
-                            .iter()
-                            .all(|run| run.task_name() == horsies::RefFact::Known(DoubleTask::NAME))
-                    );
+                    assert!(read.runs.iter().all(
+                            |run| run.task_name() == horsies::RefFact::Known(DoubleTask::NAME)
+                        ));
                 }
                 other => panic!("expected a lost batch, got {other:?}"),
             }
@@ -510,7 +515,10 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
                 horsies::StartOutcome::MaybeStarted(lost) => lost,
                 other => panic!("expected a lost start, got {other:?}"),
             };
-            match horsies::parse_lost_call(&lost_start.to_text()).expect("a lost start reads back")
+            match lost_start
+                .to_text()
+                .parse::<horsies::LostCall>()
+                .expect("a lost start reads back")
             {
                 horsies::LostCall::StartDurable(read) => {
                     assert_eq!(
@@ -586,7 +594,7 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
                 RerunOutcome::MaybeRerun(lost) => lost,
                 other => panic!("expected a lost task rerun, got {other:?}"),
             };
-            let read_task = match horsies::parse_lost_call(&lost_task.to_text()) {
+            let read_task = match lost_task.to_text().parse::<horsies::LostCall>() {
                 Ok(horsies::LostCall::RerunTask(read)) => read,
                 other => panic!("the text of a lost task rerun: {other:?}"),
             };

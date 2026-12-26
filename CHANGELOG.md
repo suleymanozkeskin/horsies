@@ -39,14 +39,17 @@ before you upgrade a 0.8 deployment.
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
   will be written (`NotSent`), or it may have happened because the reply was
-  lost (`MaybeSent`). A `Maybe...` outcome is repaired, never repeated
-  blind. A reason has a closed code and a `retry` value that says what must
+  lost (`MaybeSent`). In 0.8.2 both were `ENQUEUE_FAILED`. A `Maybe...`
+  outcome is repaired, never repeated blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
   safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
-  call was applied (`SAME_CALL_READS_THE_STATE`).
+  call was applied (`SAME_CALL_READS_THE_STATE`). `why` of a `LostReply`
+  names the case: the reply was lost, or a repeat was refused while the first
+  call can still arrive (`final_from` is the time from which a repeat gives
+  the final answer) or still runs.
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
@@ -232,10 +235,12 @@ before you upgrade a 0.8 deployment.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
   thresholds and the liveness lock. With the defaults, a lost worker is
   declared dead 185 s after its last beat, and its running work is recovered
-  within 310 s of that beat. Set
-  `idle_in_transaction_session_timeout` on the server above 0 and below the
-  wake-up time limit (60 s by default): a frozen worker holds its locks until
-  the server ends its session. `horsies check --live` reports
+  within 310 s of that beat. A worker that freezes inside a transaction holds
+  its locks for 40 s at most with the defaults: horsies gives each of its
+  transactions that bound, and a shorter `idle_in_transaction_session_timeout`
+  of the server holds in its place. Your own connections have only the setting
+  of the server, so set it above 0 and below the wake-up time limit (60 s by
+  default). `horsies check --live` reports
   `IDLE_TRANSACTION_TIMEOUT_OFF` and
   `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. Migration: replace
   `RecoveryConfig` with the settings of `Worker`.
@@ -419,7 +424,9 @@ before you upgrade a 0.8 deployment.
   repeat. A call that picks its target at run time lists its candidates in
   `among`. `other_targets` lists the definitions that the check cannot see at
   a call, for example of a run that the body reads or waits on. `check`
-  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`).
+  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`). A body
+  passes the failure of a step or a child up to its run with
+  `outcome.passed_up()` (TypeScript `passedUp(outcome)`, Rust `outcome?`).
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
@@ -485,7 +492,9 @@ before you upgrade a 0.8 deployment.
   `ValueErased`.
 - **`give_up_after`.** Every call repeats a lost or failed database call, with
   the same run id, for 5 s by default. It replaces
-  `resend_on_transient_error`.
+  `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript
+  `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
+  calls.
 - **The report of `horsies check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`

@@ -4,7 +4,6 @@ use serde_json::json;
 
 use super::closed_values::names_of;
 use super::db_tests::{get, handler_on};
-use super::recent_tasks::{RunStatus, SortDirection, SortKey};
 use super::StatusCode;
 use crate::catalog::{QuarantineReason, RunEndKind, WorkflowOrigin, WorkflowRunState};
 use crate::core::task::TaskRunOrigin;
@@ -28,6 +27,21 @@ const RUN_LISTS: &[&str] = &[
     "STEPS_OF",
     "RERUNS_OF",
 ];
+const RUN_STATUSES: &[&str] = &[
+    "WAITING",
+    "WAITS_FOR_PLACE",
+    "WAITS_FOR_WORKFLOW_RUN",
+    "CLAIMED",
+    "RUNNING",
+    "CANCELLING",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+    "DEADLINE_PASSED",
+];
+const SORT_KEYS: &[&str] = &[
+    "SENT_AT", "ENDED_AT", "TASK", "QUEUE", "WORKER", "STATUS", "ATTEMPT", "WAIT", "RUN_TIME",
+];
 const LIMIT_KEYS: &[&str] = &[
     "EVERY_KEY",
     "INPUT_VALUE",
@@ -50,17 +64,13 @@ fn task_and_workflow_parameters() -> Vec<Parameter> {
         (
             "/api/tasks/recent-summary?status=".into(),
             "status",
-            names_of::<RunStatus>(),
+            RUN_STATUSES,
         ),
-        (
-            "/api/tasks/recent-summary?sort=".into(),
-            "sort",
-            names_of::<SortKey>(),
-        ),
+        ("/api/tasks/recent-summary?sort=".into(), "sort", SORT_KEYS),
         (
             "/api/tasks/recent-summary?dir=".into(),
             "dir",
-            names_of::<SortDirection>(),
+            &["ASC", "DESC"],
         ),
         ("/api/tasks/recent-summary?retried=".into(), "retried", FLAG),
         (

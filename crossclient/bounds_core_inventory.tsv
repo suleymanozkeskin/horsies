@@ -45,6 +45,7 @@ clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
+clients/rust/horsies/src/lib.rs	LARGE_ERROR_BYTES	usize	128	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
@@ -346,6 +347,7 @@ core/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	1_000	no
 core/src/core/defaults.rs	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
 core/src/core/defaults.rs	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	GIVE_UP_AFTER_MAXIMUM_MICROSECONDS	u64	u64::MAX	yes
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
 core/src/core/defaults.rs	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
@@ -895,6 +897,8 @@ core/src/worker/executor/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/executor/wake_up_host.rs	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	PHASE_INLINE_STEP	u8	1	no
 core/src/worker/executor/wake_up_host.rs	PHASE_REPLAY_OR_USER_CODE	u8	0	no
+core/src/worker/finalize_batch/statement.rs	HELD_LOCK_PART_OF_DEADLINE	u32	2	no
+core/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Duration::from_secs(1)	no
 core/src/worker/finalize_batch/statement.rs	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no

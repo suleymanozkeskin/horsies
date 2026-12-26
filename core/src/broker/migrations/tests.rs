@@ -1404,11 +1404,24 @@ async fn row_rule_calls(client: &tokio_postgres::Client) -> Vec<String> {
         .collect()
 }
 
+/// The name of each function that the contract snapshot lists, sorted. A function with two
+/// signatures is in the list twice. Pure.
+fn functions_of_the_contract() -> Vec<String> {
+    let snapshot = include_str!("../../../contract/contract.snapshot");
+    let mut names: Vec<String> = snapshot
+        .lines()
+        .filter_map(|line| line.strip_prefix("function ")?.split_once('('))
+        .map(|(name, _signature)| name.to_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// Every object of the install is in the schema `horsies` and none is in
 /// `public`; each function binds its search path, except the functions of
 /// [`QUALIFIED_BODY_FUNCTIONS`] and the row rule functions; and those
 /// bodies, with a bound function, run on a session whose search path is
-/// empty.
+/// empty. The functions of the install are the ones that the contract snapshot lists.
 #[tokio::test]
 async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() {
     let database = TestDatabase::create_empty().await;
@@ -1445,7 +1458,9 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 69 + ROW_RULE_FUNCTIONS);
+    let mut names: Vec<String> = functions.iter().map(|row| row.get(0)).collect();
+    names.sort_unstable();
+    assert_eq!(names, functions_of_the_contract());
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);

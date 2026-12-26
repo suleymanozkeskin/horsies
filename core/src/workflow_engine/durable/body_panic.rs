@@ -36,6 +36,10 @@ use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 pub(super) type BodyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
 
+/// The start of a durable function body over the handle of its context. One type for all bodies:
+/// what drives a body is compiled once, and not once for each body.
+pub(super) type BodyStart<'a> = Box<dyn FnOnce(DurableContextHandle) -> BodyFuture<'a> + Send + 'a>;
+
 /// How a body ended, before the engine's rule decides what the end means.
 #[derive(Debug)]
 pub(super) enum RawBodyEnd {
@@ -68,26 +72,28 @@ pub(super) struct EndedBody {
 
 /// A durable function body whose panic is caught, in the poll or in the drop
 /// that panicked. The body is not polled after its panic.
-pub(super) struct CaughtBody<Body> {
-    body: Pin<Box<Body>>,
+pub(super) struct CaughtBody<'body> {
+    body: BodyFuture<'body>,
     watched: Option<DurableContextHandle>,
 }
 
-impl<Body> CaughtBody<Body> {
+impl<'body> CaughtBody<'body> {
     /// A body that ends only by finishing or by panicking.
-    pub(super) fn new(body: Body) -> Self {
+    pub(super) fn new(body: BodyFuture<'body>) -> Self {
         Self {
-            body: Box::pin(body),
+            body,
             watched: None,
         }
     }
 
-    /// A body whose context is `handle`: a poll that returns `Pending` while
+    /// The body that `start` makes, whose context is `handle`. The start runs in the first
+    /// poll, so its panic is caught as one of the body. A poll that returns `Pending` while
     /// the handle is sealed and no call is in flight ends the body
     /// ([`RawBodyEnd::SealedPending`]); the engine then drops it.
-    pub(super) fn watching(body: Body, handle: DurableContextHandle) -> Self {
+    pub(super) fn watching(start: BodyStart<'body>, handle: DurableContextHandle) -> Self {
+        let started_with = handle.clone();
         Self {
-            body: Box::pin(body),
+            body: Box::pin(async move { start(started_with).await }),
             watched: Some(handle),
         }
     }
@@ -104,12 +110,7 @@ impl<Body> CaughtBody<Body> {
         };
         EndedBody { end, drop }
     }
-}
 
-impl<Body> CaughtBody<Body>
-where
-    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
-{
     /// Runs the body to its end and drops it, outside of a wake-up (a dry
     /// replay).
     pub(super) async fn run_and_drop(mut self) -> EndedBody {
@@ -135,14 +136,11 @@ where
 ///
 /// Not done: the wait for the work of a body that gave its end
 /// ([`WakeUpBodyScope::all_ended`]).
-pub(super) async fn run_body_to_its_end<Body>(
-    mut body: CaughtBody<Body>,
+pub(super) async fn run_body_to_its_end(
+    mut body: CaughtBody<'_>,
     handle: &DurableContextHandle,
     work: &WakeUpBodyScope,
-) -> EndedBody
-where
-    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
-{
+) -> EndedBody {
     let end = work
         .run_body(async {
             let end = (&mut body).await;
@@ -177,10 +175,7 @@ impl RawBodyEnd {
     }
 }
 
-impl<Body> Future for CaughtBody<Body>
-where
-    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
-{
+impl Future for CaughtBody<'_> {
     type Output = RawBodyEnd;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -381,10 +376,10 @@ mod tests {
     #[tokio::test]
     async fn a_panic_in_the_drop_of_a_body_is_a_panic_of_the_body() {
         let held = PanicsInItsDrop;
-        let pending = CaughtBody::new(async move {
+        let pending = CaughtBody::new(Box::pin(async move {
             let _held = held;
             std::future::pending::<Result<DurableBodyResult, DurableBodyError>>().await
-        });
+        }));
         let text = match pending.dropped(RawBodyEnd::SealedPending).drop {
             BodyDrop::Panicked(text) => text,
             BodyDrop::Done => panic!("the destructor of the body panics"),
