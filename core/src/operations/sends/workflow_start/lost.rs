@@ -12,7 +12,7 @@
 
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    CheckedTextForm, NotCommittedCause, OutcomeUnknownWorkflowStart,
+    CheckedTextForm, LeftOutOptions, NotCommittedCause, OutcomeUnknownWorkflowStart,
     OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
     NOT_COMMITTED_AND_OPTIONS_DIFFER,
 };
@@ -43,15 +43,17 @@ fn text_failure(error: &TextFormError) -> Failure {
     )
 }
 
-/// The lost call record of one prepared start.
+/// The lost call record of one prepared start. `class` says whether its retention
+/// class was remembered and not compared.
 ///
 /// Errors: an invalid-call failure when the text form of the start is over its
 /// size bound.
 pub(crate) fn start_record(
     start: &PreparedWorkflowStart,
     form: WorkflowForm,
+    class: LeftOutOptions,
 ) -> Result<LostCallRecord, Failure> {
-    let text = OutcomeUnknownWorkflowStart::checked_text_of(start, form)
+    let text = OutcomeUnknownWorkflowStart::checked_text_of(start, form, class)
         .map_err(|error| text_failure(&error))?;
     record_of(CallName::Start, std::slice::from_ref(start), text)
 }

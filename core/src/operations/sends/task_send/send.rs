@@ -125,7 +125,7 @@ pub struct SendTask {
 
 /// The defect of a value that repeats a lost call from its text and ran as a first
 /// copy: the call `repeat` runs only the repeat copy of it.
-fn repeat_by_text_ran_as_first_copy() -> ! {
+pub(crate) fn repeat_by_text_ran_as_first_copy() -> ! {
     HorsiesDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
@@ -311,7 +311,10 @@ impl CoreOperation for SendTask {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
                 CallCopy::Repeat => {
                     let outcome = self.repeat_outcome(on, mode.origin).await?;
-                    tried_of_repeat_in_call(outcome, &[RunId::Task(self.task_run_id())])
+                    let run_ids = [RunId::Task(self.task_run_id())];
+                    tried_of_repeat_in_call(outcome, |outcome| {
+                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                    })
                 }
             }
         })
@@ -341,7 +344,7 @@ impl SendTask {
         };
         let lineage = send_lineage_of(origin);
         match first_copy_statement(on, &site, items, first_copy, lineage).await? {
-            AfterFirstStatement::Sent(answer) => Ok(Tried::Answered(only_answer(answer))),
+            AfterFirstStatement::Written(answer) => Ok(Tried::Answered(only_answer(answer))),
             AfterFirstStatement::NewBuild => Ok(Tried::BuildAgain),
             AfterFirstStatement::Transaction => self
                 .send_by_transaction(on, origin)
@@ -610,7 +613,10 @@ impl CoreOperation for SendTaskBatch {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
                 CallCopy::Repeat => {
                     let outcome = self.repeat_outcome(on, mode.origin).await?;
-                    tried_of_repeat_in_call(outcome, &self.run_ids())
+                    let run_ids = self.run_ids();
+                    tried_of_repeat_in_call(outcome, |outcome| {
+                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                    })
                 }
             }
         })
@@ -633,7 +639,7 @@ impl SendTaskBatch {
         };
         let lineage = send_lineage_of(origin);
         match first_copy_statement(on, &site, items, first_copy, lineage).await? {
-            AfterFirstStatement::Sent(answer) => Ok(Tried::Answered(answer)),
+            AfterFirstStatement::Written(answer) => Ok(Tried::Answered(answer)),
             AfterFirstStatement::NewBuild => Ok(Tried::BuildAgain),
             AfterFirstStatement::Transaction => self
                 .send_by_transaction(on, origin)

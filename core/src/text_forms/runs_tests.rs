@@ -7,8 +7,9 @@ use super::{runs_of_text, LostCallRuns, LostCallSubtag};
 use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    encode_text_form, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
+    encode_text_form, LeftOutOptions, OptionsOfLostSend, OutcomeUnknownTaskSend,
+    OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+    TextFormError, TextFormKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::{
@@ -104,6 +105,7 @@ fn a_lost_workflow_start_names_its_run() {
     let text = OutcomeUnknownWorkflowStart {
         start,
         form: crate::broker::registries::WorkflowForm::Graph,
+        class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
     .expect("text");
@@ -317,7 +319,8 @@ fn a_lost_workflow_start_names_the_form_that_its_text_holds() {
     for form in [WorkflowForm::Graph, WorkflowForm::DurableFunction] {
         let start = workflow_start(b"{}");
         let run = start.workflow_run_id;
-        let text = OutcomeUnknownWorkflowStart { start, form }
+        let class = LeftOutOptions::AsTheCallReadThem;
+        let text = OutcomeUnknownWorkflowStart { start, form, class }
             .to_text()
             .expect("text");
         assert_eq!(
@@ -338,6 +341,7 @@ fn a_lost_workflow_start_that_names_no_version_is_refused() {
     let text = OutcomeUnknownWorkflowStart {
         start,
         form: WorkflowForm::Graph,
+        class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
     .expect("text");

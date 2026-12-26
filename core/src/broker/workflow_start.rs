@@ -38,7 +38,7 @@ mod tests {
         TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
     };
     use crate::broker::repeat::{
-        repeat_workflow_start, repeat_workflow_start_batch, NotCommittedCause,
+        repeat_workflow_start, repeat_workflow_start_batch, LeftOutOptions, NotCommittedCause,
         OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RemovedRecord,
         RepeatOutcome,
     };
@@ -1496,6 +1496,7 @@ mod tests {
         let tok = OutcomeUnknownWorkflowStart {
             start: prep.clone(),
             form: crate::broker::registries::WorkflowForm::Graph,
+            class: LeftOutOptions::AsTheCallReadThem,
         };
         let tok_text = tok.to_text().unwrap();
         assert!(tok_text.starts_with("ou_"));

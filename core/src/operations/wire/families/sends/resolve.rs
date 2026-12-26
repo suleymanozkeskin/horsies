@@ -212,7 +212,7 @@ pub(crate) fn task_default_retention_class_id(
 
 /// The registered default retention class of workflow `workflow_name` version
 /// `version`. The schema (`horsies_workflow_versions.retention_class_id`) is
-/// `NOT NULL`.
+/// `NOT NULL`. The pool remembers what the read gave.
 ///
 /// Errors: `DeployError(WORKFLOW_VERSION_NOT_REGISTERED)` when the version is
 /// absent.
@@ -241,8 +241,37 @@ pub(crate) async fn workflow_default_retention_class_id(
     let Some(row) = first_row(rows) else {
         return Err(workflow_version_not_registered(workflow_name, version));
     };
-    column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
-        .map_err(|error| error.failure(&site))
+    let class_id: i16 = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))?;
+    pool.send_defaults()
+        .remember_workflow_class(workflow_name, version, class_id);
+    Ok(class_id)
+}
+
+/// As [`workflow_default_retention_class_id`], from what the pool remembers when it
+/// remembers the class, and whether the pool remembered it. Only for the start of one
+/// run, which compares a remembered class with the registry before it writes
+/// (`operations::sends::workflow_start::class_of_version`).
+///
+/// Errors: as [`workflow_default_retention_class_id`].
+pub(crate) async fn remembered_workflow_class(
+    on: &Connected,
+    call: CallName,
+    workflow_name: &str,
+    version: i16,
+) -> Result<(i16, DefaultsOrigin), Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    match pools
+        .main()
+        .send_defaults()
+        .workflow_class(workflow_name, version)
+    {
+        Some(class) => Ok((class, DefaultsOrigin::Remembered)),
+        None => workflow_default_retention_class_id(on, call, workflow_name, version)
+            .await
+            .map(|class| (class, DefaultsOrigin::ReadForThisCall)),
+    }
 }
 
 /// Resolves the retention class id of each task send item: explicit values via
@@ -384,13 +413,13 @@ pub(crate) async fn task_send_defaults(
     Ok(defaults)
 }
 
-/// Where the defaults of one send came from.
+/// Where the defaults of one send, or the retention class of one start, came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultsOrigin {
     /// A read of the registry for this call. The call writes what it read.
     ReadForThisCall,
     /// The memory of the pool. Nothing compared them with the registry yet: the first
-    /// statement of the send does, or a read when that statement writes nothing, and a
+    /// statement of the call does, or a read when that statement writes nothing, and a
     /// repeat that must write does.
     Remembered,
 }

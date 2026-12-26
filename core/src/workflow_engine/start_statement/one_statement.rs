@@ -71,6 +71,9 @@ use crate::workflow_engine::start::{
 ///
 /// The inserts name every column that the inserts of the transaction name, so no column
 /// default can make a row differ (`start_statement/insert.rs`).
+///
+/// An expected retention class of the version that is NULL is not compared
+/// ([`ClassCompare`]).
 static START_ONE_RUN: TypedStatement = TypedStatement::new(
     "wf_start_one_run_in_one_statement",
     concat!("WITH held AS MATERIALIZED ( \
@@ -103,6 +106,7 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
              END AS deadline \
          ) e \
          WHERE $24::bigint <= s.stored_value_limit \
+             AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \
              AND (e.deadline IS NULL OR e.deadline > t.due_at) \
              AND held.at IS NOT NULL \
              AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \
@@ -212,8 +216,22 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Text, // $23 the payload of the doorbell
         ParameterType::Int8, // $24 stored bytes of the start
         ParameterType::Int4, // $25 the class id of the call lock
+        ParameterType::Int2, // $26 the expected retention class of the version, NULL: not compared
     ],
 );
+
+/// Whether the statement compares the retention class of the start with the class that
+/// the registry has for the version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassCompare {
+    /// The process remembered the class of the version
+    /// (`broker::send_defaults_cache`). A registration can change it, so the statement
+    /// writes only when the version still has it.
+    WithTheRegistry,
+    /// The caller gave the class, or a read of the registry gave it for this call: the
+    /// statement writes it as it is.
+    NotCompared,
+}
 
 /// Whether the statement started the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,10 +247,10 @@ pub(crate) enum OneStatementStart {
 pub(crate) enum NotWritten {
     /// The client saw it before the statement: no round trip was used.
     NotAsked(NotAsked),
-    /// The server saw it: a version that is not registered or that has a run limit, a key
-    /// that exists, a closed id range, a value over the limit, a time that the rules
-    /// refuse, a call lock that a repeat holds, or a statement that does not run at READ
-    /// COMMITTED.
+    /// The server saw it: a version that is not registered or that has a run limit, a
+    /// compared retention class that the version has no more, a key that exists, a closed
+    /// id range, a value over the limit, a time that the rules refuse, a call lock that a
+    /// repeat holds, or a statement that does not run at READ COMMITTED.
     AtTheServer,
 }
 
@@ -296,6 +314,9 @@ struct Asked {
     due: DueAs,
     deadline: DeadlineAs,
     stored_bytes: i64,
+    /// The class that the version must have in the registry, when the statement compares
+    /// it ([`ClassCompare`]).
+    expected_class: Option<i16>,
 }
 
 /// `length` in whole microseconds, when it has no part of a microsecond and the server
@@ -398,13 +419,15 @@ pub(crate) fn version_for_the_statement(
     item.version.ok_or(NotAsked::NoVersionNamed)
 }
 
-/// What the statement takes of `item`, a start of `lineage` on `pool`.
+/// What the statement takes of `item`, a start of `lineage` on `pool` whose retention
+/// class is compared as `compare` says.
 ///
 /// Errors: the first reason of [`NotAsked`] that the start gives.
 fn asked_of(
     pool: &CorePool,
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
+    compare: ClassCompare,
 ) -> Result<Asked, NotAsked> {
     if pool.commit_has_a_duty() {
         return Err(NotAsked::CommitHasADuty);
@@ -424,6 +447,10 @@ fn asked_of(
         due,
         deadline: deadline_of(item, due)?,
         stored_bytes,
+        expected_class: match compare {
+            ClassCompare::WithTheRegistry => Some(item.retention_class_id),
+            ClassCompare::NotCompared => None,
+        },
     })
 }
 
@@ -521,6 +548,7 @@ async fn run_statement(
         .value(&START_DOORBELL_PAYLOAD)
         .value(&asked.stored_bytes)
         .value(&LOCK_NS_CALL)
+        .value(&asked.expected_class)
         .finish();
     let mut connection = checkout_batch(pool, &START_ONE_RUN, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)
@@ -529,7 +557,8 @@ async fn run_statement(
 }
 
 /// Starts the run of `item`, a start of `lineage`, in one statement in autocommit, or
-/// writes no run.
+/// writes no run. `compare` says whether the statement compares the retention class of
+/// `item` with the class of its version: a class that differs writes no run.
 ///
 /// The commit holds every row of the start: the run, its feed event, its key, its
 /// wake-up entry and the notice owed, and `drain` is told after it. A `NotWritten` answer
@@ -545,8 +574,9 @@ pub(crate) async fn start_in_one_statement(
     drain: NoticeDrain<'_>,
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
+    compare: ClassCompare,
 ) -> Result<OneStatementStart, StartWorkflowError> {
-    let asked = match asked_of(pool, item, lineage) {
+    let asked = match asked_of(pool, item, lineage, compare) {
         Ok(asked) => asked,
         Err(why) => return Ok(OneStatementStart::NotWritten(NotWritten::NotAsked(why))),
     };

@@ -21,7 +21,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::repeat::{repeat_workflow_start, OutcomeUnknownWorkflowStart, RepeatOutcome};
+use crate::broker::repeat::{
+    repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
+};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -129,6 +131,7 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     let text = OutcomeUnknownWorkflowStart {
         start: prepared.clone(),
         form: crate::broker::registries::WorkflowForm::Graph,
+        class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
     .expect("the repeat text");

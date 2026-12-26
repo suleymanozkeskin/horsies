@@ -58,7 +58,7 @@ const PLAIN_TASK: &str = "plain_task";
 
 /// A time above the window in which a first copy with a young id can still start (300
 /// seconds).
-const PAST_THE_WINDOW_OF_AN_ID: Duration = Duration::from_secs(360);
+pub(super) const PAST_THE_WINDOW_OF_AN_ID: Duration = Duration::from_secs(360);
 
 /// The bound of the call that loses every reply: 0.3 seconds, so the test is short. The
 /// call needs only one try inside it.
@@ -122,7 +122,7 @@ async fn deploy_the_class(fixture: &TaskSendFixture, class: i16) {
 }
 
 /// The answer of `reply`, or a panic that names the defect that the call met.
-fn answer_of(reply: std::thread::Result<WireReply>, what: &str) -> Value {
+pub(super) fn answer_of(reply: std::thread::Result<WireReply>, what: &str) -> Value {
     match reply {
         Ok(reply) => answered(reply).0,
         Err(payload) => panic!("{what} met a defect: {:?}", defect_of(payload).cause),
@@ -132,7 +132,7 @@ fn answer_of(reply: std::thread::Result<WireReply>, what: &str) -> Value {
 /// Calls the operation `op` of the call `lost` with `args` and `values` while every reply
 /// of it is lost, until the call gives up. Then repeats the lost call by its text. Gives
 /// the answer of the repeat.
-async fn lost_and_repeated(
+pub(super) async fn lost_and_repeated(
     client: &ClientCore,
     hooks: &LostReplyHooks,
     (lost, op): (CallName, &str),
@@ -145,7 +145,7 @@ async fn lost_and_repeated(
 
 /// Calls the operation `op` of the call `lost` with `args` and `values` while every reply
 /// of it is lost, until the call gives up. Gives the text of the lost call.
-async fn text_of_the_lost_call(
+pub(super) async fn text_of_the_lost_call(
     client: &ClientCore,
     hooks: &LostReplyHooks,
     (lost, op): (CallName, &str),
@@ -163,7 +163,7 @@ async fn text_of_the_lost_call(
 }
 
 /// The answer of the repeat of the lost call with the text `text`.
-async fn repeated_by_its_text(client: &ClientCore, text: &[u8]) -> Value {
+pub(super) async fn repeated_by_its_text(client: &ClientCore, text: &[u8]) -> Value {
     let args = json!({ "lost": whole(text) });
     let reply = AssertUnwindSafe(call(client, "repeat", args, text))
         .catch_unwind()
@@ -375,13 +375,14 @@ async fn send_made_with_the_defaults_of_now(
         .expect("a valid send")
 }
 
-/// Why the one statement of a send wrote nothing, for each send that `capture` saw.
-fn causes_of_no_write(capture: &LogCapture) -> Vec<String> {
+/// The log line of a send whose one statement wrote nothing.
+const SEND_WROTE_NOTHING: &str = "the one statement of a send wrote nothing";
+
+/// Why the one statement of a call wrote nothing, for each line `wrote_nothing` that
+/// `capture` saw.
+pub(super) fn causes_of_no_write(capture: &LogCapture, wrote_nothing: &str) -> Vec<String> {
     capture
-        .lines_starting(
-            tracing::Level::DEBUG,
-            "the one statement of a send wrote nothing",
-        )
+        .lines_starting(tracing::Level::DEBUG, wrote_nothing)
         .iter()
         .filter_map(|event| event.field("why").map(str::to_owned))
         .collect()
@@ -417,7 +418,10 @@ async fn a_send_with_remembered_options_whose_key_exists_is_answered_by_its_tran
     let replayed = dispatch(&on, again, CallMode::FIRST_FROM_APP, &no_faults).await;
 
     drop(installed);
-    assert_eq!(causes_of_no_write(&capture), ["AtTheServer"]);
+    assert_eq!(
+        causes_of_no_write(&capture, SEND_WROTE_NOTHING),
+        ["AtTheServer"]
+    );
     let replayed = replayed.expect("the send of a key that exists");
     assert!(
         matches!(
@@ -454,7 +458,10 @@ async fn a_batch_with_remembered_options_that_the_statement_does_not_serve_takes
     let sent = dispatch(&on, batch, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await;
 
     drop(installed);
-    assert_eq!(causes_of_no_write(&capture), ["NotAsked(SeveralKeys)"]);
+    assert_eq!(
+        causes_of_no_write(&capture, SEND_WROTE_NOTHING),
+        ["NotAsked(SeveralKeys)"]
+    );
     let sent = sent.expect("the batch is sent");
     assert_eq!(sent.items.len(), 2, "{sent:?}");
     assert!(
@@ -465,11 +472,11 @@ async fn a_batch_with_remembered_options_that_the_statement_does_not_serve_takes
     );
 }
 
-/// Calls `send` while every try loses its reply before it writes, until the call gives
+/// Calls `op` while every try loses its reply before it writes, until the call gives
 /// up. Gives the text of the lost call.
-async fn lost_before_any_write(on: &Connected, send: SendTask) -> String {
-    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
-        panic!("a send is repaired by its record");
+pub(super) async fn lost_before_any_write<O: CoreOperation>(on: &Connected, op: O) -> String {
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("the call is repaired by its record");
     };
     let text = lost.text().as_str().to_owned();
     let steps = vec![Step::LoseReplyWithoutWriting; TRIES_OF_THE_SCRIPT];
@@ -480,16 +487,20 @@ async fn lost_before_any_write(on: &Connected, send: SendTask) -> String {
         started: Instant::now(),
         counts: &counts,
     };
-    let unknown = dispatch_within_bound(on, send, CallMode::FIRST_FROM_APP, &faults, &within).await;
+    let refusal =
+        match dispatch_within_bound(on, op, CallMode::FIRST_FROM_APP, &faults, &within).await {
+            Err(refusal) => refusal,
+            Ok(_answer) => panic!("the call answered, and every reply of it is lost"),
+        };
     assert!(
-        matches!(&unknown, Err(refusal) if matches!(refusal.kind, RefusalKind::OutcomeUnknown { .. })),
-        "the call knows nothing of its send: {unknown:?}"
+        matches!(refusal.kind, RefusalKind::OutcomeUnknown { .. }),
+        "the call knows nothing of its write: {refusal:?}"
     );
     text
 }
 
 /// The refusal of the repeat of the lost call with the text `text`.
-async fn refusal_of_the_repeat(on: &Connected, text: &str) -> Refusal {
+pub(super) async fn refusal_of_the_repeat(on: &Connected, text: &str) -> Refusal {
     let repeat = Repeat::of_text(text).expect("the text of the lost call");
     let call = dispatch(on, repeat, CallMode::FIRST_FROM_APP, &FaultSeam::Production);
     match call.await {

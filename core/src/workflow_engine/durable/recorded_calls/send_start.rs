@@ -982,7 +982,8 @@ pub(super) fn start_refusal(
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
-        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => {
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }) => {
             Err(start_deployment_end(step_seq, call, deployment))
         }
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
