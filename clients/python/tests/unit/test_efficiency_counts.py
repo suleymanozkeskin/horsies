@@ -1273,7 +1273,7 @@ def test_f_s04_parse_lost_call_makes_one_ffi_call(monkeypatch: pytest.MonkeyPatc
         nonlocal ffi_calls
         _ = text
         ffi_calls += 1
-        return 'SEND_TASK'
+        return 'TASK_SEND'
 
     def spy_runs(text: str) -> BridgeDict:
         nonlocal ffi_calls
@@ -1281,8 +1281,15 @@ def test_f_s04_parse_lost_call_makes_one_ffi_call(monkeypatch: pytest.MonkeyPatc
         ffi_calls += 1
         return {'kind': 'TASK', 'task_name': 'eff_simple_task', 'runs': [uuid.UUID(int=1)]}
 
+    def spy_parse(text: str) -> tuple[str, BridgeDict]:
+        nonlocal ffi_calls
+        _ = text
+        ffi_calls += 1
+        return 'TASK_SEND', {'kind': 'TASK', 'task_name': 'eff_simple_task', 'runs': [uuid.UUID(int=1)]}
+
     monkeypatch.setattr(_core, 'lost_call_subtag', spy_subtag)
     monkeypatch.setattr(_core, 'lost_call_runs', spy_runs)
+    monkeypatch.setattr(_core, 'lost_call_parse', spy_parse, raising=False)
     res = lost_calls._read_text('lc_fake')
     assert isinstance(res, tuple)
     assert ffi_calls <= 1, f'F-S04: lost_calls._read_text made {ffi_calls} FFI calls parsing the same text twice'
@@ -1371,7 +1378,7 @@ def test_f_s05_all_non_exempt_classes_have_slots() -> None:
             if not has_slots and not has_dc_slots:
                 missing_handwritten.append(f'{rel}:{node.lineno}:{node.name}')
     # Verify WireRecord subclasses actually receive __slots__ at runtime via WireRecordType.
-    assert '__slots__' in wire_ops.CancelTaskReq.__dict__
+    assert '__slots__' in wire_context.CtxPatchAppliesReq.__dict__
     assert not missing_handwritten, (
         f'F-S05: {len(missing_handwritten)} non-exempt class(es) lack __slots__: {missing_handwritten}'
     )

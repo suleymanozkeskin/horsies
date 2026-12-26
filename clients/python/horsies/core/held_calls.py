@@ -10,7 +10,6 @@ a run ref is made from the definition that the call names (a typed call checks t
 
 from __future__ import annotations
 
-import re
 import typing
 import uuid
 from collections.abc import Callable
@@ -275,14 +274,18 @@ def _wire_suffix(member: object, marker: str, subject: str) -> str:
     return suffix
 
 
-# SAFETY: `verb` is the generated wire class of a held verb (`...Verb<Name>`); `_wire_suffix` reads its name and `HeldVerb` refuses a name that this client does not know.
+_VERB_BY_SUFFIX: dict[str, HeldVerb] = {
+    ''.join(part.capitalize() for part in verb.value.split('_')): verb for verb in HeldVerb
+}
+
+
+# SAFETY: `verb` is the generated wire class of a held verb (`...Verb<Name>`); `_wire_suffix` reads its name and `_VERB_BY_SUFFIX` refuses a name that this client does not know.
 def _verb_of_wire(verb: object, subject: str) -> HeldVerb:
     suffix = _wire_suffix(verb, 'Verb', subject)
-    name = re.sub(r'(?<!^)(?=[A-Z])', '_', suffix).upper()
-    try:
-        return HeldVerb(name)
-    except ValueError:
-        raise HorsiesDefect(subject, f'the core named the held verb {name}, which this client does not know') from None
+    found = _VERB_BY_SUFFIX.get(suffix)
+    if found is None:
+        raise HorsiesDefect(subject, f'the core named the held verb {suffix}, which this client does not know')
+    return found
 
 
 # SAFETY: `definition` is a generated wire class `...Definition<Task|Workflow|SignalTarget>`: the variant name that `_wire_suffix` reads says which fields it has (`task_name`; `workflow_name`, `version` and `form`; none), and the catalog has no common type for them.

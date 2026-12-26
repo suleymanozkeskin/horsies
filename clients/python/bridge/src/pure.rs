@@ -340,6 +340,16 @@ pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, P
 }
 
 #[pyfunction]
+pub fn lost_call_parse<'py>(
+    py: Python<'py>,
+    text: &str,
+) -> PyResult<(&'static str, Bound<'py, PyDict>)> {
+    let subtag = lost_call_subtag(text)?;
+    let runs = lost_call_runs(py, text)?;
+    Ok((subtag, runs))
+}
+
+#[pyfunction]
 pub fn schedule_fire_times(
     pattern_json: &str,
     time_zone: &str,
@@ -492,6 +502,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(held_call_id, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
+    module.add_function(wrap_pyfunction!(lost_call_parse, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
     module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;
     module.add_function(wrap_pyfunction!(reset_installation_async, module)?)?;

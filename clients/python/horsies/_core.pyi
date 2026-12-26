@@ -131,6 +131,7 @@ LostSignalRuns = TypedDict('LostSignalRuns', {'kind': Literal['SIGNAL_TARGET'], 
 
 
 def lost_call_runs(text: str) -> LostTaskRuns | LostWorkflowRuns | LostSignalRuns: ...
+def lost_call_parse(text: str) -> tuple[LostCallName, LostTaskRuns | LostWorkflowRuns | LostSignalRuns]: ...
 def schedule_fire_times(
     pattern_json: str,
     time_zone: str,
