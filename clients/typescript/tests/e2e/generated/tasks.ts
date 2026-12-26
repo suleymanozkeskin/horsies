@@ -16,7 +16,6 @@ import {
 } from "../../../horsies/src/index.ts";
 import type { ExecutionKind, RetryableBuiltInCode } from "../../../horsies/src/index.ts";
 import type { ErrorOf, GraphNodeEndReason, NodeOutcome as ProductNodeOutcome, Schema } from "../../../horsies/src/api/types.ts";
-import { unionSchema } from "../../../horsies/src/engine/schema.ts";
 
 import * as ledger from "./ledger.ts";
 import { digestOfBound } from "./views.ts";
@@ -52,9 +51,10 @@ export const GenError = defineError(
 
 export type ScriptBehaviour = "ok" | "declared" | "raises";
 
+/** One entry of a work script. `error_code` is set only for `declared`. */
 export interface ScriptStep {
   readonly behaviour: ScriptBehaviour;
-  readonly error_code: string | null;
+  readonly error_code?: string | undefined;
 }
 
 export interface BoundSpec {
@@ -81,14 +81,14 @@ export interface GenTightValue {
 
 export type NodeValue = WorkOut | RunSummary | GenNoteValue | GenTightValue;
 
-export type NodeOutcome = ProductNodeOutcome<NodeValue | null, ErrorOf<typeof GenError>, GraphNodeEndReason>;
+export type NodeOutcome = ProductNodeOutcome<NodeValue | undefined,ErrorOf<typeof GenError>, GraphNodeEndReason>;
 
 export const BoundSpecSchema = h.object({
   bound: h.enumOf(["value", "outcome"] as const),
   node: h.string(),
 });
 
-export const NodeValueSchema = unionSchema<NodeValue>([
+export const NodeValueSchema = h.union([
   RunSummarySchema,
   h.object({ path: h.string() }),
   GenNotePayloadSchema,
@@ -97,13 +97,13 @@ export const NodeValueSchema = unionSchema<NodeValue>([
 
 const NodeOutcomeSchema = h.nodeOutcome({
   input: h.json(),
-  output: unionSchema<NodeValue | null>([NodeValueSchema, h.none()]),
+  output: h.optional(NodeValueSchema),
   errors: [GenError],
 } as never) as unknown as Schema<NodeOutcome>;
 
 const ScriptStepSchema = h.object({
   behaviour: h.enumOf(["ok", "declared", "raises"] as const),
-  error_code: unionSchema<string | null>([h.string(), h.none()]),
+  error_code: h.optional(h.string()),
 });
 
 export const WorkInSchema = h.object({
@@ -258,7 +258,7 @@ function scriptedResult(value: WorkInput, number: number): unknown {
     case "ok":
       return ok({ path: value.path });
     case "declared": {
-      if (step.error_code === null || step.error_code === undefined) {
+      if (step.error_code === undefined) {
         throw new ScriptedRaise(`${value.path}: a declared entry without a code`);
       }
 

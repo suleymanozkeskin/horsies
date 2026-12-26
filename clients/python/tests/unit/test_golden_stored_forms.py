@@ -30,7 +30,7 @@ import math
 from decimal import Decimal
 from enum import Enum, IntEnum
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 from uuid import UUID
 
 import pytest
@@ -146,6 +146,46 @@ class Order:
     amount: float
 
 
+@dataclasses.dataclass(frozen=True)
+class Noted:
+    id: int
+    note: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Card:
+    kind: Literal['card']
+    last4: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Transfer:
+    kind: Literal['transfer']
+    iban: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Section:
+    title: str
+    children: list['Section']
+
+
+def _payment(notation: object) -> Card | Transfer:  # SAFETY: `notation` is the value of a vector in the neutral notation of the fixtures; each member is checked as text
+    fields = {key: _as_text(item) for key, item in _as_row(notation).items()}
+    match fields:
+        case {'kind': 'card', 'last4': last4}:
+            return Card(kind='card', last4=last4)
+        case {'kind': 'transfer', 'iban': iban}:
+            return Transfer(kind='transfer', iban=iban)
+        case _:
+            raise AssertionError(f'unknown payment {fields!r}')
+
+
+def _section(notation: object) -> Section:  # SAFETY: `notation` is the value of a vector in the neutral notation of the fixtures; each member is checked before its use
+    fields = _as_row(notation)
+    return Section(title=_as_text(fields['title']), children=[_section(one) for one in _as_list(fields['children'])])
+
+
 def _annotation(type_name: str) -> object:
     match type_name:
         case 'none':
@@ -184,6 +224,12 @@ def _annotation(type_name: str) -> object:
             return object
         case 'record_order':
             return Order
+        case 'record_optional':
+            return Noted
+        case 'record_union':
+            return Card | Transfer
+        case 'recursive_section':
+            return Section
         case _:
             raise AssertionError(f'unknown vector type {type_name!r}')
 
@@ -221,6 +267,13 @@ def _expected(type_name: str, notation: object) -> object:  # SAFETY: `notation`
         case 'record_order':
             fields = {key: _as_text(item) for key, item in _as_row(notation).items()}
             return Order(id=int(fields['id']), amount=float(fields['amount']))
+        case 'record_optional':
+            noted = _as_row(notation)
+            return Noted(id=int(_as_text(noted['id'])), note=_as_text_or_none(noted['note']))
+        case 'record_union':
+            return _payment(notation)
+        case 'recursive_section':
+            return _section(notation)
         case _:
             raise AssertionError(f'unknown vector type {type_name!r}')
 

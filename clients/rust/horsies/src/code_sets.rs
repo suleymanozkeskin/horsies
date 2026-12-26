@@ -1493,6 +1493,7 @@ impl QuarantineReason {
             QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             QuarantineReason::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             QuarantineReason::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
+            QuarantineReason::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 }

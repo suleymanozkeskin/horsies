@@ -1265,7 +1265,8 @@ jobs:
         if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
         run: >-
           cargo test --locked -p horsies-core --features web,metrics-endpoint --test core_integration --
-          --skip db_statement_layer:: --skip listener_contract:: --skip writer_inventory::
+          --skip db_statement_layer:: --skip listener_contract::
+          --skip writer_inventory::postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
 
       # The scripts render three files of the Rust client from the spec model,
       # the core enums and the async surface. They need rustfmt and no build.
@@ -1632,6 +1633,14 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
+      # As clients/typescript/ci/unit.sh: a unit test starts the parity checker of
+      # the specification, and the docs check starts the oldest supported compiler.
+      - name: Install the compilers that tests start
+        if: needs.scope.outputs.typescript_tests != ''
+        run: |
+          (cd spec/typescript && bun install --frozen-lockfile)
+          (cd clients/typescript/ci/typescript-floor && bun install --frozen-lockfile)
 
       - name: Build the dev addon
         if: needs.scope.outputs.typescript_tests != ''
