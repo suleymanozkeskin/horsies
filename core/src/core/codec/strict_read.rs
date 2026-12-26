@@ -33,9 +33,51 @@
 //! offset where the text breaks the rule.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
+
+/// Inline stack slots for object keys before spilling to a hash set + vector.
+/// Keeps common small JSON objects (`<= 8` keys) completely heap-free.
+const INLINE_OBJECT_KEYS: usize = 8;
+
+/// Reference to an object key's unescaped UTF-8 text: either borrowed directly
+/// from an in-memory [`SliceSource`] (0 copies, 0 allocs) or stored in
+/// [`Reader::key_arena`].
+#[derive(Clone, Copy)]
+enum KeyRef {
+    Source(usize, usize),
+    Arena(usize, usize),
+}
+
+#[derive(Default)]
+struct IdentityKeyHasher(u64);
+
+impl Hasher for IdentityKeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 << 8) | u64::from(byte);
+        }
+    }
+
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+}
+
+fn fnv1a_key_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
 
 /// The deepest nesting of arrays and objects that the boundary accepts
 /// (Python `MAX_JSON_DEPTH`).
@@ -220,7 +262,7 @@ fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
     if text.is_empty() {
         return Err(StrictJsonError::Empty);
     }
-    read_source(SliceSource::new(text.as_bytes()), rule)
+    read_source(SliceSource::new(text), rule)
 }
 
 /// Read the text that `source` gives under `rule` and give its shape. The
@@ -233,6 +275,7 @@ fn read_source<S: ByteSource>(source: S, rule: TextRule) -> Result<TextShape, St
         engine_key: None,
         members: None,
         array_items: None,
+        key_arena: Vec::new(),
     };
     reader.skip_whitespace();
     reader.value(0)?;
@@ -256,12 +299,13 @@ pub(crate) fn stored_object_member_ranges(
         return Err(StrictJsonError::Empty);
     }
     let mut reader = Reader {
-        source: SliceSource::new(text.as_bytes()),
+        source: SliceSource::new(text),
         rule: TextRule::Stored,
         deepest: 0,
         engine_key: None,
         members: Some(Vec::new()),
         array_items: None,
+        key_arena: Vec::new(),
     };
     reader.skip_whitespace();
     if reader.peek() != Some(b'{') {
@@ -272,12 +316,7 @@ pub(crate) fn stored_object_member_ranges(
     if reader.peek().is_some() {
         return Err(reader.syntax(SyntaxReason::TrailingData));
     }
-    Ok(reader
-        .members
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(key, start, end)| (key, start..end))
-        .collect())
+    Ok(reader.members.unwrap_or_default())
 }
 
 /// The byte ranges of the items of the top-level JSON array `text` that
@@ -288,12 +327,13 @@ pub(crate) fn stored_array_item_ranges(text: &str) -> Result<Vec<Range<usize>>, 
         return Err(StrictJsonError::Empty);
     }
     let mut reader = Reader {
-        source: SliceSource::new(text.as_bytes()),
+        source: SliceSource::new(text),
         rule: TextRule::Stored,
         deepest: 0,
         engine_key: None,
         members: None,
         array_items: Some(Vec::new()),
+        key_arena: Vec::new(),
     };
     reader.skip_whitespace();
     if reader.peek() != Some(b'[') {
@@ -304,12 +344,7 @@ pub(crate) fn stored_array_item_ranges(text: &str) -> Result<Vec<Range<usize>>, 
     if reader.peek().is_some() {
         return Err(reader.syntax(SyntaxReason::TrailingData));
     }
-    Ok(reader
-        .array_items
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(start, end)| start..end)
-        .collect())
+    Ok(reader.array_items.unwrap_or_default())
 }
 
 /// Where a reader takes its bytes from: a text in memory, or a stream that
@@ -330,6 +365,17 @@ trait ByteSource {
     fn pinned_text(&self) -> &[u8];
     /// Drop the pin.
     fn unpin(&mut self);
+    /// When the source backs a whole valid UTF-8 text in memory and the string
+    /// starting at the current `"` contains no `\` escape or control byte,
+    /// advances past the closing `"` and returns the content byte range.
+    fn read_plain_string_range(&mut self) -> Option<Range<usize>> {
+        None
+    }
+    /// Returns the valid UTF-8 slice for a range returned by
+    /// [`Self::read_plain_string_range`].
+    fn plain_str(&self, _range: Range<usize>) -> &str {
+        ""
+    }
 }
 
 impl<S: ByteSource + ?Sized> ByteSource for &mut S {
@@ -356,19 +402,27 @@ impl<S: ByteSource + ?Sized> ByteSource for &mut S {
     fn unpin(&mut self) {
         (**self).unpin();
     }
+
+    fn read_plain_string_range(&mut self) -> Option<Range<usize>> {
+        (**self).read_plain_string_range()
+    }
+
+    fn plain_str(&self, range: Range<usize>) -> &str {
+        (**self).plain_str(range)
+    }
 }
 
 /// A text in memory.
 struct SliceSource<'a> {
-    bytes: &'a [u8],
+    text: &'a str,
     pos: usize,
     pinned: usize,
 }
 
 impl<'a> SliceSource<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    fn new(text: &'a str) -> Self {
         Self {
-            bytes,
+            text,
             pos: 0,
             pinned: 0,
         }
@@ -377,7 +431,7 @@ impl<'a> SliceSource<'a> {
 
 impl ByteSource for SliceSource<'_> {
     fn peek_at(&mut self, ahead: usize) -> Option<u8> {
-        self.bytes.get(self.pos + ahead).copied()
+        self.text.as_bytes().get(self.pos + ahead).copied()
     }
 
     fn advance(&mut self, count: usize) {
@@ -393,10 +447,34 @@ impl ByteSource for SliceSource<'_> {
     }
 
     fn pinned_text(&self) -> &[u8] {
-        &self.bytes[self.pinned..self.pos]
+        &self.text.as_bytes()[self.pinned..self.pos]
     }
 
     fn unpin(&mut self) {}
+
+    fn read_plain_string_range(&mut self) -> Option<Range<usize>> {
+        let bytes = self.text.as_bytes();
+        if bytes.get(self.pos) != Some(&b'"') {
+            return None;
+        }
+        let start = self.pos + 1;
+        let mut cursor = start;
+        while let Some(&byte) = bytes.get(cursor) {
+            match byte {
+                b'"' => {
+                    self.pos = cursor + 1;
+                    return Some(start..cursor);
+                }
+                b'\\' | 0..0x20 => return None,
+                _ => cursor += 1,
+            }
+        }
+        None
+    }
+
+    fn plain_str(&self, range: Range<usize>) -> &str {
+        &self.text[range]
+    }
 }
 
 /// Where the read of a string puts its characters: an object key keeps its
@@ -438,9 +516,12 @@ struct Reader<S: ByteSource> {
     /// The first key read so far that only the engine writes.
     engine_key: Option<EngineKeyFound>,
     /// When set, the keys and value byte ranges of the top-level object.
-    members: Option<Vec<(String, usize, usize)>>,
+    members: Option<Vec<(String, Range<usize>)>>,
     /// When set, the byte ranges of the items of the top-level array.
-    array_items: Option<Vec<(usize, usize)>>,
+    array_items: Option<Vec<Range<usize>>>,
+    /// Shared scratch arena for escaped keys and streaming keys (0 heap allocs
+    /// for in-memory unescaped JSON texts).
+    key_arena: Vec<u8>,
 }
 
 impl<S: ByteSource> Reader<S> {
@@ -517,6 +598,14 @@ impl<S: ByteSource> Reader<S> {
         }
     }
 
+    fn key_str(&self, key: KeyRef) -> &str {
+        match key {
+            KeyRef::Source(start, end) => self.source.plain_str(start..end),
+            KeyRef::Arena(start, end) => std::str::from_utf8(&self.key_arena[start..end])
+                .expect("arena keys are validated as UTF-8 on insert"),
+        }
+    }
+
     fn object(&mut self, depth: usize) -> Result<(), StrictJsonError> {
         if depth > self.rule.max_depth() {
             return Err(StrictJsonError::TooDeep {
@@ -530,7 +619,19 @@ impl<S: ByteSource> Reader<S> {
             self.advance(1);
             return Ok(());
         }
-        let mut keys: HashSet<String> = HashSet::new();
+        let arena_mark = self.key_arena.len();
+        let outcome = self.object_entries(depth);
+        self.key_arena.truncate(arena_mark);
+        outcome
+    }
+
+    fn object_entries(&mut self, depth: usize) -> Result<(), StrictJsonError> {
+        let mut inline_keys = [KeyRef::Source(0, 0); INLINE_OBJECT_KEYS];
+        let mut inline_len = 0_usize;
+        let mut many_keys: Option<(
+            HashSet<u64, BuildHasherDefault<IdentityKeyHasher>>,
+            Vec<KeyRef>,
+        )> = None;
         loop {
             let key_offset = self.position();
             match self.peek() {
@@ -538,22 +639,62 @@ impl<S: ByteSource> Reader<S> {
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
-            let key = self.key()?;
+            let key_ref = self.key()?;
+            let key_text = self.key_str(key_ref);
             let recorded_key = match depth == 1 && self.members.is_some() {
-                true => Some(key.clone()),
+                true => Some(key_text.to_owned()),
                 false => None,
             };
-            let engine_written = is_engine_key(&key);
+            let engine_written = is_engine_key(key_text);
             if self.rule == TextRule::UserValue && engine_written {
                 return Err(StrictJsonError::EngineKey { offset: key_offset });
             }
             if engine_written && self.engine_key.is_none() {
                 self.engine_key = Some(EngineKeyFound {
-                    key: key.clone(),
+                    key: key_text.to_owned(),
                     deepest_before: self.deepest,
                 });
             }
-            if !keys.insert(key) {
+            let is_duplicate = match &mut many_keys {
+                None => {
+                    let dup = inline_keys[..inline_len]
+                        .iter()
+                        .any(|&prev| self.key_str(prev) == key_text);
+                    if !dup {
+                        if inline_len < INLINE_OBJECT_KEYS {
+                            inline_keys[inline_len] = key_ref;
+                            inline_len += 1;
+                        } else {
+                            let mut set = HashSet::with_capacity_and_hasher(
+                                INLINE_OBJECT_KEYS * 2,
+                                BuildHasherDefault::default(),
+                            );
+                            let mut refs = Vec::with_capacity(INLINE_OBJECT_KEYS * 2);
+                            for &prev in &inline_keys {
+                                set.insert(fnv1a_key_hash(self.key_str(prev).as_bytes()));
+                                refs.push(prev);
+                            }
+                            set.insert(fnv1a_key_hash(key_text.as_bytes()));
+                            refs.push(key_ref);
+                            many_keys = Some((set, refs));
+                        }
+                    }
+                    dup
+                }
+                Some((set, refs)) => {
+                    let hash = fnv1a_key_hash(key_text.as_bytes());
+                    if set.insert(hash) {
+                        refs.push(key_ref);
+                        false
+                    } else if refs.iter().any(|&prev| self.key_str(prev) == key_text) {
+                        true
+                    } else {
+                        refs.push(key_ref);
+                        false
+                    }
+                }
+            };
+            if is_duplicate {
                 return Err(StrictJsonError::DuplicateKey { offset: key_offset });
             }
             self.skip_whitespace();
@@ -567,7 +708,7 @@ impl<S: ByteSource> Reader<S> {
             self.value(depth)?;
             let value_end = self.position();
             if let (Some(key), Some(members)) = (recorded_key, self.members.as_mut()) {
-                members.push((key, value_start, value_end));
+                members.push((key, value_start..value_end));
             }
             self.skip_whitespace();
             match self.peek() {
@@ -604,7 +745,7 @@ impl<S: ByteSource> Reader<S> {
             let item_end = self.position();
             if depth == 1 {
                 if let Some(items) = self.array_items.as_mut() {
-                    items.push((item_start, item_end));
+                    items.push(item_start..item_end);
                 }
             }
             self.skip_whitespace();
@@ -623,19 +764,30 @@ impl<S: ByteSource> Reader<S> {
         }
     }
 
-    /// An object key at the current `"`; returns its unescaped text (keys
-    /// compare by it).
-    fn key(&mut self) -> Result<String, StrictJsonError> {
+    /// An object key at the current `"`; returns a reference to its unescaped
+    /// UTF-8 text (borrowed directly from [`SliceSource`] when plain, or
+    /// stored in [`Self::key_arena`]).
+    fn key(&mut self) -> Result<KeyRef, StrictJsonError> {
+        if let Some(range) = self.source.read_plain_string_range() {
+            return Ok(KeyRef::Source(range.start, range.end));
+        }
         let start = self.position();
-        let mut text: Vec<u8> = Vec::new();
-        self.string(&mut text)?;
+        let arena_start = self.key_arena.len();
+        let mut arena = std::mem::take(&mut self.key_arena);
+        let result = self.string(&mut arena);
+        let arena_end = arena.len();
+        self.key_arena = arena;
+        result?;
         // The escapes push whole characters, and the raw bytes are UTF-8
         // when the text is: a text that is not UTF-8 is refused as such
         // before this refusal is read.
-        String::from_utf8(text).map_err(|_| StrictJsonError::Syntax {
-            offset: start,
-            reason: SyntaxReason::InvalidEscape,
-        })
+        std::str::from_utf8(&self.key_arena[arena_start..arena_end]).map_err(|_| {
+            StrictJsonError::Syntax {
+                offset: start,
+                reason: SyntaxReason::InvalidEscape,
+            }
+        })?;
+        Ok(KeyRef::Arena(arena_start, arena_end))
     }
 
     /// A string at the current `"`. Each character goes to `characters`.
@@ -754,17 +906,20 @@ impl<S: ByteSource> Reader<S> {
         if self.peek() == Some(b'-') {
             self.advance(1);
         }
-        match self.peek() {
-            Some(b'0') => self.advance(1),
-            Some(b'1'..=b'9') => {
-                let _integer_digits = self.digits();
+        let integer_digits = match self.peek() {
+            Some(b'0') => {
+                self.advance(1);
+                1
             }
+            Some(b'1'..=b'9') => self.digits(),
             None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
             Some(_) => return Err(self.syntax(SyntaxReason::InvalidNumber)),
-        }
+        };
+        let mut is_float = false;
         if self.peek() == Some(b'.') && matches!(self.source.peek_at(1), Some(b'0'..=b'9')) {
             self.advance(1);
             let _fraction_digits = self.digits();
+            is_float = true;
         }
         if let Some(b'e' | b'E') = self.peek() {
             // `1e` reads as `1` followed by data: the exponent counts only
@@ -776,19 +931,21 @@ impl<S: ByteSource> Reader<S> {
             if let Some(b'0'..=b'9') = self.source.peek_at(1 + sign_length) {
                 self.advance(1 + sign_length);
                 let _exponent_digits = self.digits();
+                is_float = true;
             }
+        }
+        if !is_float {
+            return match integer_digits > MAX_INT_DIGITS {
+                true => Err(StrictJsonError::IntegerTooLong { offset: start }),
+                false => Ok(()),
+            };
         }
         let literal = std::str::from_utf8(self.source.pinned_text())
             .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-        match check_number_token(literal) {
-            Ok(_kind) => Ok(()),
-            Err(NumberTokenRefused::IntegerTooLong) => {
-                Err(StrictJsonError::IntegerTooLong { offset: start })
-            }
-            Err(NumberTokenRefused::NonFiniteFloat) => {
-                Err(StrictJsonError::NonFiniteFloat { offset: start })
-            }
-            Err(NumberTokenRefused::NotANumber) => Err(self.syntax(SyntaxReason::InvalidNumber)),
+        match literal.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(()),
+            Ok(_) => Err(StrictJsonError::NonFiniteFloat { offset: start }),
+            Err(_) => Err(self.syntax(SyntaxReason::InvalidNumber)),
         }
     }
 }
@@ -1593,5 +1750,48 @@ mod tests {
             peak <= bound,
             "the check held up to {peak} bytes at one time; the bound is {bound} bytes",
         );
+    }
+
+    /// CD-01 exact-count test: checking 100 nested 4-key unescaped objects
+    /// borrows keys directly from `SliceSource` into inline stack slots with
+    /// 0 heap allocations, while still catching duplicates above the inline
+    /// threshold and across escaped keys.
+    #[test]
+    fn cd01_check_json_text_on_nested_unescaped_objects_makes_zero_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut json = String::new();
+        for i in 0..100 {
+            json.push_str(&format!(r#"{{"id":{i},"flag":true,"rate":1.25,"next":"#));
+        }
+        json.push_str("null");
+        for _ in 0..100 {
+            json.push('}');
+        }
+
+        let before = alloc_count_of_this_thread();
+        assert_eq!(check_json_text(&json), Ok(()));
+        assert_eq!(check_json_text_with(&json, TextRule::UserValue), Ok(()));
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "check_json_text on 100 nested 4-key unescaped objects must make 0 heap allocs, got {allocs}"
+        );
+
+        // Verify duplicate detection across inline (<= 8), spilled (> 8), and escaped keys.
+        assert!(matches!(
+            check_json_text(r#"{"a":1,"b":2,"a":3}"#),
+            Err(StrictJsonError::DuplicateKey { .. })
+        ));
+        assert!(matches!(
+            check_json_text(
+                r#"{"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k3":99}"#
+            ),
+            Err(StrictJsonError::DuplicateKey { .. })
+        ));
+        assert!(matches!(
+            check_json_text(r#"{"a":1,"\u0061":2}"#),
+            Err(StrictJsonError::DuplicateKey { .. })
+        ));
     }
 }
