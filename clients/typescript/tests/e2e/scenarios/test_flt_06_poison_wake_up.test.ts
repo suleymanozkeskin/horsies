@@ -98,6 +98,8 @@ describe("FLT-06 poison wake-up", () => {
               return [];
             }
 
+            assert.deepEqual(comparable(H.ChildProcessIncidentId.parse(event.incidentId.toText())), comparable(H.ok(event.incidentId)));
+
             const runs = event.suspects.flatMap((group) => group.runs.map((run) => run.toText())).sort();
 
             return [[event.worker.toText(), event.execution, event.exitValue, ...runs]];

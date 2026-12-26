@@ -6,6 +6,7 @@ export {
   Cap,
   ChangeOf,
   ChangeToken,
+  ChildProcessIncidentId,
   EveryAttempt,
   FirstAttempt,
   DatabaseStatementFailed,

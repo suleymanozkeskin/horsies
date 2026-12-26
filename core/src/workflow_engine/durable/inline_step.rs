@@ -290,8 +290,6 @@ pub struct InlineStepConfig {
     pub retry: StepRetry,
     /// Optional per-attempt timeout (independent of the enclosing wake-up limit).
     pub attempt_timeout: Option<Duration>,
-    /// Cluster `stored_value_limit` in bytes.
-    pub stored_value_limit: usize,
     /// The definitions that the call can start.
     pub candidates: crate::workflow_engine::durable::CallCandidates,
 }
@@ -301,7 +299,6 @@ impl Default for InlineStepConfig {
         Self {
             retry: StepRetry::NoRetry,
             attempt_timeout: None,
-            stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
             candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
         }
     }
@@ -326,6 +323,8 @@ pub struct InlineStepRequest {
     pub(crate) encoded_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: InlineStepConfig,
+    /// The stored value limit that the cluster registered, in bytes: it judges the output.
+    pub(crate) stored_value_limit: usize,
     /// The trace of the run's start; the step's task run copies it.
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
@@ -1099,7 +1098,7 @@ fn end_of_returned_body(
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::Output,
     };
-    let limit = Some(req.config.stored_value_limit);
+    let limit = Some(req.stored_value_limit);
     let refusal = match encode_stored_bytes(Some(codec), &plain, &context, limit) {
         Ok(stored) => return InlineAttemptEnd::Succeeded(InlineResult { plain, stored }),
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
@@ -1141,7 +1140,7 @@ fn failure_with_data(
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
-    let limit = Some(req.config.stored_value_limit);
+    let limit = Some(req.stored_value_limit);
     match encode_stored_bytes(Some(codec), &plain, &context, limit) {
         Ok(stored) => InlineFailure {
             error_data: Some(RecordedErrorData { plain, stored }),
