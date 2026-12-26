@@ -136,6 +136,7 @@ pub use tls::{
     DEFAULT_ROOT_CERTIFICATE_FILE, DEFAULT_ROOT_CRL_FILE,
 };
 pub(crate) use transaction::owe_permit_returns;
+pub(crate) use transaction::return_owed_permits;
 pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,
