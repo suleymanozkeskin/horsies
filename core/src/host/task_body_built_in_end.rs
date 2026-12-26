@@ -64,7 +64,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::FailedOutcomeReturned
         | BuiltInCode::UnhandledMaybeOutcome
         | BuiltInCode::WorkerResolutionError
-        | BuiltInCode::WorkerSerializationError
+        | BuiltInCode::ResultRefusedByStorage
         | BuiltInCode::TaskCancelled
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => end_of_a_refused_code(code),

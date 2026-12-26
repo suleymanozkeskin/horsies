@@ -972,8 +972,8 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::WorkerResolutionError => {
             horsies_core::catalog::BuiltInCode::WorkerResolutionError
         }
-        BuiltInCode::WorkerSerializationError => {
-            horsies_core::catalog::BuiltInCode::WorkerSerializationError
+        BuiltInCode::ResultRefusedByStorage => {
+            horsies_core::catalog::BuiltInCode::ResultRefusedByStorage
         }
         BuiltInCode::TaskCancelled => horsies_core::catalog::BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord => {
@@ -1059,8 +1059,8 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::WorkerResolutionError => {
             BuiltInCode::WorkerResolutionError
         }
-        horsies_core::catalog::BuiltInCode::WorkerSerializationError => {
-            BuiltInCode::WorkerSerializationError
+        horsies_core::catalog::BuiltInCode::ResultRefusedByStorage => {
+            BuiltInCode::ResultRefusedByStorage
         }
         horsies_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
         horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
@@ -3197,7 +3197,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::FailedOutcomeReturned => None,
         ReasonCode::UnhandledMaybeOutcome => None,
         ReasonCode::WorkerResolutionError => None,
-        ReasonCode::WorkerSerializationError => None,
+        ReasonCode::ResultRefusedByStorage => None,
         ReasonCode::TaskCancelled => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,

@@ -2667,6 +2667,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RESULT_REFUSED_BY_STORAGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_REFUSED_BY_STORAGE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RESULT_TOO_LARGE",
       "wire": [
         "FeedNotice",
@@ -2967,24 +2985,6 @@
             [
               "BuiltIn",
               "WORKER_RESOLUTION_ERROR"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_WORKER_SERIALIZATION_ERROR",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "WORKER_SERIALIZATION_ERROR"
             ]
           ]
         ]

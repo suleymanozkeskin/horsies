@@ -568,7 +568,7 @@ async fn a_task_whose_stored_options_no_seat_can_use_ends_without_its_body() {
     idle(&task.runtime).await;
     assert_eq!(
         end_of(&task.database, run).await,
-        End::failed(SeatEndCode::BodyEnded, "WORKER_SERIALIZATION_ERROR")
+        End::failed(SeatEndCode::BodyEnded, "TASK_RUN_RECORD_UNREADABLE")
     );
     assert!(!ran.load(Ordering::SeqCst), "no body ran");
     task.close().await;
