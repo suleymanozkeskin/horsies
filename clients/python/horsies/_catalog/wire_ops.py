@@ -2008,6 +2008,7 @@ __all__ = [
     'WaitOutputAnsChunksChunksItemData',
     'WaitOutputAnsChunksChunksItem',
     'WaitOutputAnsChunks',
+    'WaitOutputAnsCut',
     'WaitOutputAnsDoneEndCauseNoCause',
     'WaitOutputAnsDoneEndCauseBuiltIn',
     'WaitOutputAnsDoneEndCauseCancel',
@@ -4941,16 +4942,20 @@ class WaitOutputAnsChunksChunksItem(WireRecord):
 class WaitOutputAnsChunks(WireRecord):
     attempt: int
     chunks: tuple[WaitOutputAnsChunksChunksItem, ...]
-    end_marker: int | None = None
     has_more: bool
     attempt_ended: bool
+
+
+class WaitOutputAnsCut(WireRecord):
+    attempt: int
+    seq: int
 
 
 class WaitOutputAnsDone(WireRecord):
     end: ReadTaskStateAnsStateEndedEnd
 
 
-type WaitOutputAns = WaitOutputAnsChunks | WaitOutputAnsDone | WaitTaskRunAnsTimedOut
+type WaitOutputAns = WaitOutputAnsChunks | WaitOutputAnsCut | WaitOutputAnsDone | WaitTaskRunAnsTimedOut
 
 
 class CancelTaskRunReq(WireRecord):
@@ -12703,8 +12708,6 @@ def _dec_WaitOutputAnsChunks(raw: object, dec: WireDecoder) -> WaitOutputAnsChun
         raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.chunks'))
     raw_v = obj['chunks']
     f_chunks = tuple(_dec_WaitOutputAnsChunksChunksItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'WaitOutputAnsChunks.chunks'))
-    raw_v = obj.get('end_marker')
-    f_end_marker = None if raw_v is None else dec.expect_int(raw_v, 'WaitOutputAnsChunks.end_marker')
     if 'has_more' not in obj:
         raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsChunks.has_more'))
     raw_v = obj['has_more']
@@ -12716,9 +12719,24 @@ def _dec_WaitOutputAnsChunks(raw: object, dec: WireDecoder) -> WaitOutputAnsChun
     return WaitOutputAnsChunks(
         attempt=f_attempt,
         chunks=f_chunks,
-        end_marker=f_end_marker,
         has_more=f_has_more,
         attempt_ended=f_attempt_ended,
+    )
+
+
+def _dec_WaitOutputAnsCut(raw: object, dec: WireDecoder) -> WaitOutputAnsCut:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsCut')
+    if 'attempt' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsCut.attempt'))
+    raw_v = obj['attempt']
+    f_attempt = dec.expect_int(raw_v, 'WaitOutputAnsCut.attempt')
+    if 'seq' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member WaitOutputAnsCut.seq'))
+    raw_v = obj['seq']
+    f_seq = dec.expect_int(raw_v, 'WaitOutputAnsCut.seq')
+    return WaitOutputAnsCut(
+        attempt=f_attempt,
+        seq=f_seq,
     )
 
 
@@ -12738,6 +12756,8 @@ def _dec_WaitOutputAns(raw: object, dec: WireDecoder) -> WaitOutputAns:
     tag_val = dec.expect_str(obj.get('kind'), 'WaitOutputAns.kind')
     if tag_val == 'chunks':
         return _dec_WaitOutputAnsChunks(obj, dec)
+    elif tag_val == 'cut':
+        return _dec_WaitOutputAnsCut(obj, dec)
     elif tag_val == 'done':
         return _dec_WaitOutputAnsDone(obj, dec)
     elif tag_val == 'timed_out':

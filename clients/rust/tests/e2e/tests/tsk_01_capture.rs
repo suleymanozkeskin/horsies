@@ -708,9 +708,12 @@ async fn output_while_running(mode: Mode) {
         Ok(OutputWaitAnswer::OutputRead { chunks, .. }) => {
             Some(chunks.iter().map(|chunk| chunk.data.clone()).collect())
         }
-        Ok(OutputWaitAnswer::OutputDone { .. } | OutputWaitAnswer::NoOutputYet { .. }) | Err(_) => {
-            None
-        }
+        Ok(
+            OutputWaitAnswer::OutputCut { .. }
+            | OutputWaitAnswer::OutputDone { .. }
+            | OutputWaitAnswer::NoOutputYet { .. },
+        )
+        | Err(_) => None,
     };
     // guarantee: E19p
     assert_eq!(

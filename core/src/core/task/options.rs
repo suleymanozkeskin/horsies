@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::TaskErrorCode;
 use super::execution::{ExecutionMode, MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
+use super::output_limit::{StoredOutputLimit, TaskOutputLimit};
 use crate::core::python_text::python_isoformat_utc;
 
 /// The cancel grace of a task that names none, in microseconds: five
@@ -392,6 +393,10 @@ pub struct TaskOptions {
     /// outside the bounds (`stored_execution`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_grace_micros: Option<u64>,
+
+    /// How much live output one attempt of the task may store.
+    #[serde(default)]
+    pub output_limit: TaskOutputLimit,
 }
 
 impl TaskOptions {
@@ -431,6 +436,8 @@ impl TaskOptions {
     ///   a grace on `SHARED_THREAD`, or a `SHARED_ASYNC` task without one, is
     ///   refused at enqueue (`stored_execution`), and a shared class without
     ///   `timeout_micros` is refused at a new send (`check_shared_timeout`).
+    /// - `output_limit` is there only when the task declares one: a number of
+    ///   bytes, or `"UNLIMITED"`.
     ///
     /// Every task gets the text, as every Python task does: an `ISOLATED`
     /// task with no grace, no retry policy and no timeout stores the text
@@ -473,6 +480,7 @@ impl TaskOptions {
             timeout_micros: self.timeout_micros,
             execution: self.execution.as_str(),
             cancel_grace_micros: self.cancel_grace_micros,
+            output_limit: self.output_limit.stored(),
         };
         // Every field is a plain number, string, bool or list of them, so the
         // encode cannot fail.
@@ -574,6 +582,8 @@ struct StoredTaskOptions<'a> {
     timeout_micros: Option<u64>,
     execution: &'static str,
     cancel_grace_micros: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_limit: Option<StoredOutputLimit>,
 }
 
 /// Stored retry policy object inside `task_options`.
@@ -732,6 +742,7 @@ mod tests {
             timeout_micros: None,
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
 
         let json = opts.stored_options_text();
@@ -771,6 +782,7 @@ mod tests {
             timeout_micros: Some(5_000_000),
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -810,6 +822,7 @@ mod tests {
             timeout_micros: Some(2_000_000),
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         let json = opts.stored_options_text();
 
@@ -818,6 +831,7 @@ mod tests {
                 timeout: StoredTimeout::Limit(limit),
                 cancel_grace: StoredCancelGrace::NotStored,
                 retry: StoredRetry::Policy(_),
+                output_limit: _,
             } => assert_eq!(limit, std::time::Duration::from_millis(2_000)),
             other => panic!("the dispatch reader refused the stored options: {other:?}"),
         }
@@ -837,6 +851,7 @@ mod tests {
             timeout_micros,
             execution,
             cancel_grace_micros,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         }
     }
 
@@ -989,6 +1004,7 @@ mod tests {
             timeout_micros: None,
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         assert_eq!(
             opts.stored_options_text(),
@@ -1009,6 +1025,7 @@ mod tests {
             timeout_micros: Some(2_000_000),
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1082,6 +1099,7 @@ mod tests {
             timeout_micros: None,
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();

@@ -29,6 +29,7 @@ use super::options::{
     check_cancel_grace_micros, retries_of_attempts, DatabaseStepOptions, RetryPolicy,
     RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MICROS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
+use super::output_limit::TaskOutputLimit;
 
 /// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
 ///
@@ -109,6 +110,7 @@ pub struct DeclaredTaskOptions {
     pub execution: ExecutionMode,
     pub timeout_micros: DeclaredMicroseconds,
     pub cancel_grace_micros: DeclaredMicroseconds,
+    pub output_limit: TaskOutputLimit,
     pub retry: DeclaredRetry,
     pub retry_codes: RetryCodeScope,
 }
@@ -245,6 +247,7 @@ pub fn check_declared_options(
                 timeout_micros,
                 execution: declared.execution,
                 cancel_grace_micros,
+                output_limit: declared.output_limit,
             })
         }
         (retry, timeout, grace) => Err(retry
@@ -421,6 +424,7 @@ mod tests {
             cancel_grace_micros: DeclaredMicroseconds::NotSet,
             retry: DeclaredRetry::NoRetry,
             retry_codes: RetryCodeScope::AnyCustomCode,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         }
     }
 
