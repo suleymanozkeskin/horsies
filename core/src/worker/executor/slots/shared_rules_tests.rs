@@ -15,10 +15,10 @@ use super::shared_stop::*;
 use super::RetryPlacement;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ReportedResult,
-    RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
-    TaskTimeoutMicros,
+    BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, HostSeatReport,
+    LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    ProcessId, ReportedResult, RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, StuckWork, TaskTimeoutMicros, HOST_SEAT_START_BOUND,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
@@ -50,7 +50,7 @@ fn seat(dispatch: u64, work: RunWork, sent_at: Instant) -> SeatRun<()> {
     SeatRun {
         run: run_ref(dispatch),
         work,
-        sent_at,
+        clock: BodyClock::From(sent_at),
         report: RunStopReport::NotReported,
         attached: (),
     }
@@ -386,6 +386,54 @@ fn a_child_closed_at_a_deadline_keeps_its_culprit() {
 // ---------------------------------------------------------------------------
 // Ends at a loss or a kill
 // ---------------------------------------------------------------------------
+
+/// The timeout of a thread run counts from the word that its seat is ready, and
+/// its first backstop moves with it.
+#[test]
+fn the_start_of_a_host_seat_does_not_count_against_the_timeout() {
+    let work = thread_work();
+    let sent_at = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::MIN);
+    runs.add(seat(1, work, sent_at));
+    let run = run_ref(1);
+    let state = |runs: &SeatRuns<()>, now| {
+        let seat = runs.get(run.dispatch).expect("the run is in flight");
+        deadline_state(seat, CloseCulprit::NotNamed, now)
+    };
+
+    let starting = runs.note_host_seat(run, HostSeatReport::Starting, sent_at);
+    let whole_run = first_backstop(work);
+    let bound = HOST_SEAT_START_BOUND + whole_run;
+    assert_eq!(starting, Ok(FirstRearm::NoEarlierThan(bound)));
+    let ready_at = sent_at + Duration::from_secs(20);
+    assert_eq!(state(&runs, ready_at), DeadlineState::Pending);
+
+    let ready = runs.note_host_seat(run, HostSeatReport::Ready, ready_at);
+    assert_eq!(ready, Ok(FirstRearm::NoEarlierThan(whole_run)));
+    let before = ready_at + Duration::from_millis(999);
+    assert_eq!(state(&runs, before), DeadlineState::Pending);
+    let after = ready_at + Duration::from_millis(1_000);
+    assert_eq!(state(&runs, after), DeadlineState::Passed);
+}
+
+#[test]
+fn a_host_seat_report_out_of_order_or_of_an_async_run_is_out_of_turn() {
+    let now = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::new(2).unwrap());
+    runs.add(seat(1, thread_work(), now));
+    runs.add(seat(2, async_work(), now));
+    let why = |noted: Result<FirstRearm, FrameOutOfTurn>| noted.unwrap_err().why;
+
+    let ready_first = runs.note_host_seat(run_ref(1), HostSeatReport::Ready, now);
+    assert_eq!(why(ready_first), OutOfTurn::StepOutOfOrder);
+    let _starting = runs
+        .note_host_seat(run_ref(1), HostSeatReport::Starting, now)
+        .expect("the first report of a run");
+    let twice = runs.note_host_seat(run_ref(1), HostSeatReport::Starting, now);
+    assert_eq!(why(twice), OutOfTurn::StepOutOfOrder);
+    let of_async = runs.note_host_seat(run_ref(2), HostSeatReport::Starting, now);
+    assert_eq!(why(of_async), OutOfTurn::NoSuchStep);
+}
 
 #[test]
 fn the_deadline_state_comes_from_the_report_the_clock_and_the_closer() {
