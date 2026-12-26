@@ -317,6 +317,7 @@ enum RecordedRefusalCode {
     RunNotFound,
     RunNotFoundMayStillCommit,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunOfAnotherDefinition,
     ValueNotPublished,
     ValueNotDeclared,
@@ -339,6 +340,7 @@ impl RecordedRefusalCode {
             Self::RunNotFound => "RUN_NOT_FOUND",
             Self::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             Self::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            Self::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             Self::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
             Self::ValueNotPublished => "VALUE_NOT_PUBLISHED",
             Self::ValueNotDeclared => "PUBLISHED_VALUE_NOT_DECLARED",
@@ -477,7 +479,7 @@ impl DurableContext {
             | DurableStepState::Started
             | DurableStepState::Skipped
             | DurableStepState::Cancelled
-            | DurableStepState::Released => Ok(envelope),
+            | DurableStepState::KeptRunning => Ok(envelope),
         }
     }
 
@@ -1138,7 +1140,7 @@ impl DurableContext {
             | DurableStepState::Started
             | DurableStepState::Skipped
             | DurableStepState::Cancelled
-            | DurableStepState::Released) => Err(DurableBodyError::Quarantine(
+            | DurableStepState::KeptRunning) => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::RecordedCall,
                     &format!("reply step {} is in state {other:?}", row.step_seq),

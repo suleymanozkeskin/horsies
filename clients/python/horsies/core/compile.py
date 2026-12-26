@@ -48,6 +48,7 @@ from horsies.core.codec import (
     encode_value,
 )
 from horsies.core.pieces import Pieces, at_once, in_turns
+from horsies.core.read_back import difference_after_read_in_pieces, error_difference_after_read_in_pieces, read_can_differ
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.import_path import words_before_the_module
 from horsies.core.worker.child_entry import (
@@ -803,14 +804,29 @@ def _task_result_in_pieces(
 
     `Ok(value)`: the value must encode and fit the declared type in one native pass, or the end is
     `RETURN_VALUE_NOT_STORABLE` or `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work`
-    is not encoded to its end: the end is `RESULT_TOO_LARGE`. `Err(error)`: a declared error whose data must encode. Anything
-    else is `RETURN_NOT_A_TASK_RESULT`.
+    is not encoded to its end: the end is `RESULT_TOO_LARGE`. A value that reads back as another one ends
+    `RESULT_DOES_NOT_READ_BACK`, and so does the data of an error. `Err(error)`: a declared error whose data must encode.
+    Anything else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
         plan = plan_of(ok_tp) if ok_plan is None else ok_plan
         # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; the compiled plan takes any value.
         encoded = yield from encode_plan_output_in_pieces(plan, cast('Ok[object]', res).value, limit=work.limit)
         if isinstance(encoded, Ok):
+            if read_can_differ(ok_tp):
+                written = encoded.value.to_bytes()
+                read_back = yield from decode_plan_bytes_in_pieces(plan, written)
+                if isinstance(read_back, Err):
+                    return _built_in_failure_end(
+                        BuiltInCode.RETURN_TYPE_MISMATCH,
+                        f'the return value does not fit the declared type: {read_back.error.message}',
+                    )
+                difference = yield from difference_after_read_in_pieces(written, read_back.value, ok_tp)
+                if difference is not None:
+                    return _built_in_failure_end(
+                        BuiltInCode.RESULT_DOES_NOT_READ_BACK,
+                        f'the return value does not read back as it was returned: {difference.message}',
+                    )
             return {'kind': 'OK', 'output': encoded.value}
         phase, failure = encoded.error
         if phase == 'over_bound':
@@ -837,6 +853,13 @@ def _task_result_in_pieces(
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
             )
         code, msg, data_bytes = payload.value
+        # SAFETY: as above: the declared error is taken as `object`.
+        changed = yield from error_difference_after_read_in_pieces(cast('Err[object]', res).error, data_bytes)
+        if changed is not None:
+            return _built_in_failure_end(
+                BuiltInCode.RESULT_DOES_NOT_READ_BACK,
+                f'the data of the declared error does not read back as it was returned: {changed.message}',
+            )
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
     if isinstance(res, StopRequested):
         return {'kind': 'STOP_REQUESTED'}

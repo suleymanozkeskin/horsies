@@ -185,6 +185,7 @@ pub(crate) use database_step::{
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
+    StepStopCause,
 };
 pub use frontier::step_batch::{DurableTaskBatch, DurableTaskBatchItem};
 pub(crate) use frontier::{
@@ -456,7 +457,7 @@ pub enum DurableStepState {
     Failed = 5,
     Skipped = 6,
     Cancelled = 7,
-    Released = 8,
+    KeptRunning = 8,
 }
 
 impl DurableStepState {
@@ -473,7 +474,7 @@ impl DurableStepState {
             5 => Some(Self::Failed),
             6 => Some(Self::Skipped),
             7 => Some(Self::Cancelled),
-            8 => Some(Self::Released),
+            8 => Some(Self::KeptRunning),
             _ => None,
         }
     }
@@ -724,9 +725,9 @@ pub enum DurableStepOutcome {
         deadline_cause: Option<crate::catalog::DeadlineCause>,
     },
     /// The parent run ended and left the child run running.
-    Released {
+    KeptRunning {
         child: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
 }
 

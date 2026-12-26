@@ -20,7 +20,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `app.discover_tasks([...])` | No discovery. Import each definition and list it in `Definitions`. |
 | `@app.task("name", ...)` | `@horsies.task("name", execution=, timeout=)`. The three arguments are required. In 0.8.2, `execution` was `ISOLATED` by default, and a task with no `timeout_ms` had no time limit. |
 | Keyword parameters: `def send_email(*, to: str)`, `send_email.send(to="ada")` | One input value of one type: `def send_email(attempt: Attempt, input: Email)`, `app.send(send_email, Email(to="ada"))`. The input is a dataclass or another value type. |
-| `TaskRuntime` | The first parameter of the body, an `AsyncAttempt` or an `Attempt`: `attempt.run`, `attempt.number`, `attempt.fencing_token`, `attempt.stop_request()`, `attempt.wait_stop_request()` |
+| `TaskRuntime` | The first parameter of the body, an `AsyncAttempt` or an `Attempt`: `attempt.run_id`, `attempt.number`, `attempt.fencing_token`, `attempt.stop_request()`, `attempt.wait_stop_request()` |
 | `Result[T, TaskError]`, `TaskError` with a free code | `TaskResult[T, E]` with declared errors: `class CardDeclined(horsies.Error, code="CARD_DECLINED")`. A body returns `Ok(value)` or `Err(error)`. A code starts with `A-Z` and has at most 64 bytes of `A-Z`, `0-9` and `_`: rename a code of another form. |
 | `timeout_ms` | `timeout=timedelta(...)`, 1 s to 49.7 days |
 | `execution=Execution.SHARED_ASYNC`, `SHARED_THREAD` or `ISOLATED` | `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of the body (`async def` or `def`) chooses the seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/). |
@@ -131,7 +131,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 |-------|-------|
 | `WAIT_TIMEOUT`, `RESULT_NOT_READY` | The outcome `StillOpen` of a wait |
 | `WORKFLOW_PAUSED` | The outcome `StillOpen` of a wait, with the state `PAUSED`. In 0.8.2 the read of a paused workflow returned at once. In 0.9.0 the wait goes on until `max_wait`, because a resume can continue the run. `app.state(run)` reads the state at once: `WorkflowRunPaused`, with its `pause_reason`. |
-| `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit` or `RunDroppedByRetention` |
+| `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention` |
 | `NODE_NOT_FOUND` | The reason `StepNotInGraph` |
 | `DATABASE_ERROR` | The reason `TransientError` or `DeployError` of the call, with its own code |
 | `RESULT_DESERIALIZATION_ERROR` | The reason `DeployError` with the code `RUN_VALUE_UNREADABLE` |

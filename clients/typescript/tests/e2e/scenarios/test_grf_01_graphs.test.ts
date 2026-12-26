@@ -235,12 +235,12 @@ function stepView(step: H.StepFacts): unknown {
     return base;
   }
 
-  if (step.state === "RELEASED") {
-    return { ...base, child: step.child.toText(), releasedAt: step.releasedAt.toDate().toISOString() };
+  if (step.state === "KEPT_RUNNING") {
+    return { ...base, child: step.child.toText(), parentEndedAt: step.parentEndedAt.toDate().toISOString() };
   }
 
   const run = step.run.kind === "RUN"
-    ? { kind: "RUN", run: step.run.run.toText() }
+    ? { kind: "RUN", run: step.run.runId.toText() }
     : { kind: step.run.kind };
 
   if (step.state === "ENDED") {
@@ -315,7 +315,7 @@ async function checkDagNodes(
       assert.equal(facts.run.kind, "RUN", JSON.stringify(facts));
 
       if (facts.run.kind === "RUN") {
-        runs.set(node, definitionOf(prog, node).ref(facts.run.run));
+        runs.set(node, definitionOf(prog, node).ref(facts.run.runId));
       }
     }
   }
@@ -532,7 +532,7 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
             throw new Error(JSON.stringify(soloFacts));
           }
 
-          const soloTaskRun = prog.chainStep.ref(soloFacts.run.run as H.TaskRunId);
+          const soloTaskRun = prog.chainStep.ref(soloFacts.run.runId as H.TaskRunId);
           const chainRuns = new Map<string, invariants.AnyTaskRunRef>();
 
           for (const [node, definition] of [
@@ -556,7 +556,7 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
               assert.equal(facts.run.kind, "RUN", JSON.stringify(facts));
 
               if (facts.run.kind === "RUN") {
-                chainRuns.set(node, definition.ref(facts.run.run as H.TaskRunId));
+                chainRuns.set(node, definition.ref(facts.run.runId as H.TaskRunId));
               }
             }
           }

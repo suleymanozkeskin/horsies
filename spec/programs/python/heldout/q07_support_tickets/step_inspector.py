@@ -27,7 +27,7 @@ from horsies import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepSkipped,
     StillOpen,
     TaskRunId,
@@ -217,7 +217,7 @@ async def inspect_failed_steps(
                                     code=step.state.value,
                                 )
                             )
-                        case StepReleased():
+                        case StepKeptRunning():
                             failed.append(
                                 _report_of_non_task_step(
                                     number=step.number,
@@ -231,7 +231,7 @@ async def inspect_failed_steps(
                             continue
                         case StepEnded():
                             match step.run:
-                                case StepHasRun(run=made):
+                                case StepHasRun(run_id=made):
                                     match made:
                                         case TaskRunId():
                                             failed.append(

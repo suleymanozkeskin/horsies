@@ -216,7 +216,7 @@ describe("TXN-03 the payout desk", () => {
 
           if (listed.kind === "FOUND") {
             invariants.assertSameIds(
-              listed.value.items.map((item) => item.run),
+              listed.value.items.map((item) => item.runId),
               [rerunRun.id],
               "the reruns of the source",
             );

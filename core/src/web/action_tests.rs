@@ -952,6 +952,11 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             ApiCode::RunDroppedByRetention,
         ),
         (
+            RefusalKind::RunDroppedOutsideRetention,
+            StatusCode::NOT_FOUND,
+            ApiCode::RunDroppedOutsideRetention,
+        ),
+        (
             RefusalKind::RunNotFoundMayStillCommit,
             StatusCode::NOT_FOUND,
             ApiCode::RunNotFoundMayStillCommit,

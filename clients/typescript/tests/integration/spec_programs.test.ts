@@ -469,8 +469,8 @@ describe("frozen v10 programs on the test runtime", () => {
 
         assert.equal(page.kind, "FOUND", `expected FOUND, got ${page.kind}`);
 
-        const unblockSummary = page.value.items.find((item) => item.run.toText() === unblockStarted.run.id.toText());
-        const moveSummary = page.value.items.find((item) => item.run.toText() === moveStarted.run.id.toText());
+        const unblockSummary = page.value.items.find((item) => item.runId.toText() === unblockStarted.run.id.toText());
+        const moveSummary = page.value.items.find((item) => item.runId.toText() === moveStarted.run.id.toText());
 
         assert.ok(quarantineOf(unblockSummary) !== undefined, "expected the unblock-case run in the quarantined list");
         assert.ok(quarantineOf(moveSummary) !== undefined, "expected the move-case run in the quarantined list");

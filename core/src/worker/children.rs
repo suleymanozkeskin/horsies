@@ -792,16 +792,17 @@ enum SnapshotChild {
 }
 
 /// The monotonic clock and the wall clock, read together once for a
-/// snapshot: a drain clock of the board, kept on the monotonic clock, is
-/// written in wall-clock time against this pair.
+/// snapshot: a time that the worker keeps on the monotonic clock (a drain clock
+/// of the board, the loss of a LISTEN) is written in wall-clock time against
+/// this pair.
 #[derive(Debug, Clone, Copy)]
-struct SnapshotClock {
+pub(super) struct SnapshotClock {
     monotonic: tokio::time::Instant,
     wall: DateTime<Utc>,
 }
 
 impl SnapshotClock {
-    fn now() -> Self {
+    pub(super) fn now() -> Self {
         Self {
             monotonic: tokio::time::Instant::now(),
             wall: Utc::now(),
@@ -821,9 +822,10 @@ impl SnapshotClock {
     /// # Panics
     ///
     /// When `instant` is so far from this snapshot that the wall clock
-    /// cannot hold it: an instant of a drain clock of this process is at most
-    /// a `max_drain_time` away from its start, far within the range.
-    fn wall_time_of(self, instant: tokio::time::Instant) -> DateTime<Utc> {
+    /// cannot hold it: an instant of this process is not before its start, and
+    /// one of a drain clock is at most a `max_drain_time` ahead, far within the
+    /// range.
+    pub(super) fn wall_time_of(self, instant: tokio::time::Instant) -> DateTime<Utc> {
         let wall = match instant.checked_duration_since(self.monotonic) {
             Some(ahead) => chrono::TimeDelta::from_std(ahead)
                 .ok()
@@ -834,7 +836,7 @@ impl SnapshotClock {
         };
         wall.unwrap_or_else(|| {
             panic!(
-                "the drain clock instant {instant:?} is too far from the snapshot at {:?} ({}) \
+                "the instant {instant:?} is too far from the snapshot at {:?} ({}) \
                  for a wall-clock time",
                 self.monotonic, self.wall
             )

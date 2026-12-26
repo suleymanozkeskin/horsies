@@ -373,7 +373,7 @@ async function runL2Body(
   attempt: Attempt,
   input: h.infer<typeof L2L5Input>,
 ): Promise<AttemptOutcomeValue> {
-  const taskId = taskRunIdToUuid(attempt.run);
+  const taskId = taskRunIdToUuid(attempt.runId);
   const token = attempt.fencingToken;
   const attemptNumber = attempt.number;
 
@@ -418,7 +418,7 @@ async function runL5Body(
   input: h.infer<typeof L2L5Input>,
   modeTag: "ISOLATED" | "SHARED_ASYNC",
 ): Promise<AttemptOutcomeValue> {
-  const taskId = taskRunIdToUuid(attempt.run);
+  const taskId = taskRunIdToUuid(attempt.runId);
   const token = attempt.fencingToken;
   const attemptNumber = attempt.number;
 
@@ -480,7 +480,7 @@ const l3StartProbeBody = implement(
   faultL3StartProbe,
   async (attempt, input): Promise<TaskResult<string, ExternalStoreError>> => {
     try {
-      const taskId = taskRunIdToUuid(attempt.run);
+      const taskId = taskRunIdToUuid(attempt.runId);
       appendMarkerJsonl(input.run_id, `body_${taskId}.jsonl`, {
         task_id: taskId,
         label: input.label,

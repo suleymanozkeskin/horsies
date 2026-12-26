@@ -330,6 +330,21 @@ class ErrorCodeNotDeclared(_FailureOfAPart):
         return f'the stored error code {self.code!r} is not declared by the definition of this reader'
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class ReadsBackAsAnother(_FailureOfAPart):
+    """The stored form of the value reads back as another value: a class on the way changes a field when it is made (a
+    `__post_init__`, a validator), or its constructor does not take the field (`init=False`). `path` is the first part that
+    differs, and `record` is the class that has it."""
+
+    record: str
+
+    @property
+    def problem(self) -> str:
+        owner = f'{self.record} reads' if self.record else 'the value reads'
+        return f'{owner} back with another value here than the one that was given; the class changes this part when it is made'
+
+
 type DecodeFailure = (
     BytesNotJson
     | TextNotUtf8

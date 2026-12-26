@@ -61,7 +61,7 @@ Rules of a definition:
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
-  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
   The data schema has no field named `kind`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.
@@ -137,6 +137,7 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
   JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body, and give `attempt.stopSignal` to its calls. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. After a cancel the run ends cancelled at that moment, not before. A retry never starts beside the body. To retry after a timeout, list both codes; the retry of a stuck attempt runs in an isolated child.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
+  A body that returned, and whose result horsies could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
   or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()` in its loop, or uses `attempt.stopSignal`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
@@ -163,7 +164,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
-- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -203,7 +204,7 @@ The first argument of a body is the attempt.
 |---|---|
 | `attempt.operationKey` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencingToken` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
+| `attempt.number`, `attempt.runId`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
 | `attempt.origin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |

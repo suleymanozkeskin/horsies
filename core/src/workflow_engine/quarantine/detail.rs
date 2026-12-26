@@ -306,6 +306,9 @@ pub enum ReturnFault {
     ValueNotStorable,
     /// A text that is no JSON, so no row can hold it.
     TextNotJson,
+    /// A value, or the data of a declared error, whose stored form reads back as
+    /// another value.
+    ReadsBackAsAnother,
 }
 
 /// The detail of a quarantine: one variant per reason.
@@ -406,6 +409,8 @@ pub enum QuarantineDetail {
     ReturnValueNotStorable { message: DetailText },
     /// 23: the text of the returned value is no JSON.
     ReturnTextNotJson { message: DetailText },
+    /// 24: the returned value reads back from its stored form as another value.
+    ResultDoesNotReadBack { message: DetailText },
     /// 25: the value codec of the app failed on the value that ends the run.
     ResultRefusedByValueCodec { message: DetailText },
 }
@@ -453,6 +458,7 @@ impl QuarantineDetail {
             Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
             Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
             Self::ReturnTextNotJson { .. } => QuarantineReason::ReturnTextNotJson,
+            Self::ResultDoesNotReadBack { .. } => QuarantineReason::ResultDoesNotReadBack,
             Self::ResultRefusedByValueCodec { .. } => QuarantineReason::ResultRefusedByValueCodec,
         }
     }
@@ -466,7 +472,7 @@ impl QuarantineDetail {
     }
 
     /// The detail of a function whose return the run cannot end with (reasons
-    /// 20 to 23). Pure.
+    /// from 20). Pure.
     pub fn return_refused(fault: ReturnFault, message: &str) -> Self {
         let message = DetailText::cut(message);
         match fault {
@@ -474,6 +480,7 @@ impl QuarantineDetail {
             ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
             ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
             ReturnFault::TextNotJson => Self::ReturnTextNotJson { message },
+            ReturnFault::ReadsBackAsAnother => Self::ResultDoesNotReadBack { message },
         }
     }
 
@@ -627,6 +634,7 @@ impl QuarantineDetail {
             | Self::ReturnNotATaskResult { .. }
             | Self::ReturnValueNotStorable { .. }
             | Self::ReturnTextNotJson { .. }
+            | Self::ResultDoesNotReadBack { .. }
             | Self::ResultRefusedByValueCodec { .. } => &mut data,
         };
         data.bytes
@@ -821,6 +829,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message }
         | D::ReturnTextNotJson { message }
+        | D::ResultDoesNotReadBack { message }
         | D::ResultRefusedByValueCodec { message } => message.as_str().to_owned(),
     }
 }

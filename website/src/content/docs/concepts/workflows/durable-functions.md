@@ -514,8 +514,8 @@ The `cause` of `DatabaseStatementFailed` is one of three:
 | `cause` | Meaning |
 |---------|---------|
 | `StatementRefusedByDatabase(sqlstate)` | PostgreSQL refused the statement. `sqlstate` is its SQLSTATE, for example `23505`. |
-| `StatementConnectionLost()` | The connection was lost, or horsies did not send the statement. Nothing of the body commits, whatever it does next. After a lost connection the next wake-up runs the body again, and this uses no attempt of the policy. When the `timeout` of the step passed before the statement, the attempt ends with `TASK_TIMEOUT`, and the retry policy decides. |
-| `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
+| `StatementConnectionLost()` | The connection was lost. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
+| `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `STEP_TIMEOUT_PASSED` (the `timeout` of the step passed before the statement; the attempt ends with `TASK_TIMEOUT`), `WAKE_UP_STOPPED` (the next wake-up runs the body again), `WORKFLOW_RUN_ENDING`, `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
 
 ## Wait for the First of Several Members
 

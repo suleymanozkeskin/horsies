@@ -26,7 +26,7 @@ from horsies import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepRun,
     StepRunNotMadeYet,
     OpenStepRun,
@@ -370,7 +370,7 @@ def v26_open_step_has_no_end(step: StepFacts) -> RunEndKind | None:
             return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V26: an end read on an open step
         case StepEnded():
             return step.end
-        case StepSkipped() | StepReleased():
+        case StepSkipped() | StepKeptRunning():
             return None
 
 
@@ -380,7 +380,7 @@ def v28_skipped_step_has_no_end(step: StepFacts) -> RunEndKind | None:
             return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V28: an end read on a skipped step
         case StepEnded():
             return step.end
-        case StepOpen() | StepReleased():
+        case StepOpen() | StepKeptRunning():
             return None
 
 
@@ -389,7 +389,7 @@ def v31_step_with_no_run_has_no_run(run: StepRun) -> TaskRunId | WorkflowRunId:
         case StepHasNoRun():
             return run.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V31: a run read on a step kind that has no run; the run exists only in StepHasRun
         case StepHasRun():
-            return run.run
+            return run.run_id
 
 
 def v32_run_not_made_yet_has_no_run(run: OpenStepRun) -> TaskRunId | WorkflowRunId | None:
@@ -397,7 +397,7 @@ def v32_run_not_made_yet_has_no_run(run: OpenStepRun) -> TaskRunId | WorkflowRun
         case StepRunNotMadeYet():
             return run.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V32: a run read on a step whose run is not made yet; the run exists only in StepHasRun
         case StepHasRun():
-            return run.run
+            return run.run_id
         case StepHasNoRun():
             return None
 
@@ -759,3 +759,7 @@ async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
             pass
         case forgotten:
             assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P70: a match that forgets the member `end`
+
+
+def run_of_an_attempt_is_an_id(attempt: AsyncAttempt) -> object:
+    return attempt.run  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P71: a raw id is `run_id`; a field `run` is a run ref

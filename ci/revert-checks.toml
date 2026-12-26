@@ -9,8 +9,8 @@
 [[check]]
 id = "a-leaf-creation-has-a-lock-wait-for-each-of-its-statements"
 file = "core/src/core/history/maintenance/coverage.rs"
-find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
-replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {"
+find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(6) {"
+replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -19,9 +19,9 @@ timeout_minutes = 45
 id = "a-new-leaf-keeps-no-range-check"
 file = "core/src/core/history/partitions/manager.rs"
 find = '''        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        Ok(true)
+        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
-replace = '''        Ok(true)
+replace = '''        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
 expect = "fail"
@@ -53,19 +53,6 @@ find = '''        .chain(gap_notice)
 '''
 replace = ''
 command = 'cargo test -p horsies-contract-check -- tests::the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "each-release-reason-has-its-own-label"
-file = "core/src/telemetry/labels.rs"
-find = '''
-            Self::AwaitingCapableWorker => 9,
-'''
-replace = '''
-            Self::AwaitingCapableWorker => 8,
-'''
-command = 'cargo test -p horsies-core --lib -- telemetry::labels::tests::each_label_enum_has_one_value_per_variant_at_its_position --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3023,5 +3010,24 @@ find = '''            note_unchecked_session(config, &unproven);
 replace = '''            Err(SessionCheckFailure::from(unproven))
 '''
 command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::an_app_connects_when_its_session_url_cannot_be_checked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-relay-without-its-listen-tries-it-again"
+file = "core/src/worker/relay/app_databases.rs"
+find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"
+replace = '''    let _never_again = &schedule;
+    let listen = std::future::pending::<()>();'''
+command = 'cargo test -p horsies-core --lib -- worker::relay::wake_tests::a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-database-that-does-not-answer-stops-no-start"
+file = "core/src/worker/relay/wake.rs"
+find = "            Ok(Err(cause)) if cause.is_retryable() => {"
+replace = "            Ok(Err(cause)) if false && cause.is_retryable() => {"
+command = 'cargo test -p horsies-core --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
 expect = "fail"
 timeout_minutes = 45

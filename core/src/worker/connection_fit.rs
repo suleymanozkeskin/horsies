@@ -39,7 +39,7 @@ mod servers;
 pub use app_database_relays::AppDatabaseRelayConnections;
 pub use servers::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on, ServerAddress,
-    ServerConnectionFit,
+    ServerConnectionCount, ServerConnectionFit,
 };
 
 use crate::broker::core_rows::{column, one_row, StatementLog};

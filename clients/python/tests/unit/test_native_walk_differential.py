@@ -41,6 +41,7 @@ from horsies.core.codec_failures import (
     MemberNotInType,
     NestingTooDeep,
     NumberNotFinite,
+    ReadsBackAsAnother,
     TextNotUtf8,
     ValueRefused,
 )
@@ -264,8 +265,8 @@ class BigEnvelope:
 
 
 def _assert_same_encode_result(
-    got: Ok[bytes] | Err[EncodeFailure | DecodeFailure],
-    ref: Ok[bytes] | Err[EncodeFailure | DecodeFailure],
+    got: Ok[bytes] | Err[EncodeFailure | DecodeFailure | ReadsBackAsAnother],
+    ref: Ok[bytes] | Err[EncodeFailure | DecodeFailure | ReadsBackAsAnother],
     context: str,
 ) -> None:
     if isinstance(ref, Ok):

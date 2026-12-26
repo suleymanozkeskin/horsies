@@ -17,7 +17,7 @@ def _wake_up_loss(run_id: horsies.WorkflowRunId, worker: horsies.WorkerId, gener
     return (
         ended,
         horsies.WakeUpEndedEvent(
-            run=run_id,
+            run_id=run_id,
             worker=worker,
             generation=generation,
             began_at=began,

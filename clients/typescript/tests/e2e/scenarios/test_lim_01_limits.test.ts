@@ -142,7 +142,6 @@ async function checkRefusedStep(
   assert.ok(facts !== undefined, JSON.stringify(found));
   // guarantee: W10
   assert.equal(facts.kind, kind, JSON.stringify(facts));
-  // guarantee: S14
   assert.equal(facts.state, "ENDED", JSON.stringify(facts));
 
   if (facts.state === "ENDED") {
@@ -201,7 +200,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
 
   assert.equal(held.length, 1, `places held: ${JSON.stringify(held)}`);
   invariants.assertSameIds(
-    held.map((item) => item.run),
+    held.map((item) => item.runId),
     [holder.id],
     "places held",
   );
@@ -265,7 +264,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
 
   await waitSuspendedWaiting(app, orchestrated.run);
   invariants.assertSameIds(
-    (await placesHeld(app)).map((item) => item.run),
+    (await placesHeld(app)).map((item) => item.runId),
     [holder.id],
     "a refused call took the place",
   );
@@ -384,7 +383,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   }
 
   invariants.assertSameIds(
-    notCompleted.value.items.map((item) => item.run),
+    notCompleted.value.items.map((item) => item.runId),
     [delayed.run.id],
     "not-completed task runs",
   );
@@ -402,7 +401,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
 
     if (foundRuns.kind === "FOUND") {
       invariants.assertSameIds(
-        foundRuns.value.items.map((item) => item.run),
+        foundRuns.value.items.map((item) => item.runId),
         wantedRuns,
         `runs of workflow ${workflow.name}`,
       );
@@ -417,7 +416,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
 
   if (refusedTasks.kind === "FOUND") {
     invariants.assertSameIds(
-      refusedTasks.value.items.map((item) => item.run),
+      refusedTasks.value.items.map((item) => item.runId),
       [delayed.run.id],
       "refused vendor task runs",
     );
@@ -527,7 +526,7 @@ test("lim_01_the_feed_holds_the_end_of_a_refused_task_step", async () => {
 
       // Step 1 has a task run and step 2 has none; the later steps are the wait of the function.
       const recorded = fed.flatMap((event) =>
-        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.run, run.id) && event.step <= 2
+        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.runId, run.id) && event.step <= 2
           ? [[event.step, event.stepKind, event.state]]
           : []
       );

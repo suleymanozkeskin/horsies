@@ -100,7 +100,7 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
   const actions: RunActionRecord[] = [];
 
   for (const summary of listed.runs) {
-    const rawId = summary.run.toText();
+    const rawId = summary.runId.toText();
     if (summary.kind === "TASK") {
       printLine(`run=${rawId} state=${summary.state.kind} skipped: not a workflow run`);
       actions.push({ runId: rawId, action: "left alone (not a workflow run id)" });
@@ -123,7 +123,7 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
       actions.push({ runId: rawId, action: "left alone (a graph run)" });
       continue;
     }
-    const ref = DurableRunRef.ofId(summary.run);
+    const ref = DurableRunRef.ofId(summary.runId);
     let action: string;
     switch (quarantine.reason) {
       case "WORKFLOW_CODE_RAISED":
@@ -152,6 +152,7 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
       case "RETURN_NOT_A_TASK_RESULT":
       case "RETURN_VALUE_NOT_STORABLE":
       case "RETURN_TEXT_NOT_JSON":
+      case "RESULT_DOES_NOT_READ_BACK":
       case "RESULT_REFUSED_BY_VALUE_CODEC":
         printLine(`leaving run ${rawId} alone (reason=${quarantine.reason})`);
         action = `left alone (reason=${quarantine.reason})`;

@@ -143,11 +143,14 @@ fn is_built_in_code(code: &str) -> bool {
         "UNHANDLED_EXCEPTION"
             | "RETURN_TYPE_MISMATCH"
             | "RETURN_NOT_A_TASK_RESULT"
+            | "RESULT_DOES_NOT_READ_BACK"
             | "STORED_INPUT_UNREADABLE"
             | "TASK_RUN_RECORD_UNREADABLE"
+            | "TASK_RUN_BEGIN_REFUSED"
             | "RESULT_TOO_LARGE"
             | "TASK_TIMEOUT"
             | "TASK_STUCK"
+            | "TASK_STUCK_AFTER_RETURN"
             | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
             | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
             | "STEP_TRANSACTION_ABORTED"
@@ -389,7 +392,7 @@ pub fn view_of_raw_outcome(raw: &Value) -> Value {
             }
             unmodelled("Cancelled", "STEP_CANCELLED")
         }
-        "released" => unmodelled("ChildStepReleased", "CHILD_STEP_RELEASED"),
+        "kept_running" => unmodelled("ChildStepKeptRunning", "CHILD_STEP_KEPT_RUNNING"),
         "err" => {
             let code = object.get("code").and_then(Value::as_str).unwrap_or("");
             let message = object.get("message").and_then(Value::as_str).unwrap_or("");

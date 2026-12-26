@@ -8,6 +8,7 @@ rule of the Rust projection (tools/parity_facts.py).
    Maybe on `Err`, where `?` passes it on, or on `Ok`, where `is_ok()` calls it a success).
 5. The name of an exact set has the word order of `model/set-names.toml`: a name in another order and a name with a
    refused word give the ruled name, and a name with other words is not judged.
+6. A public attribute `run` that is a raw run id is a difference, as a field and as a property; a run ref is none.
 
 Usage: python3 -I tools/test_check_parity_rules.py. Exit 0: every rule holds.
 """
@@ -167,11 +168,31 @@ def rule_write_with_maybe_is_not_a_result() -> list[str]:
     return problems
 
 
+def rule_run_is_never_a_raw_id() -> list[str]:
+    loaded = package({"__init__.py": """
+class TaskRunId: ...
+class WorkflowRunId: ...
+class AField:
+    run: TaskRunId | WorkflowRunId
+class AProperty:
+    @property
+    def run(self) -> TaskRunId: ...
+class ARef[R]:
+    run: R
+class AnId:
+    run_id: TaskRunId
+"""})
+    report = check_parity.Report()
+    check_parity.check_run_fields(loaded, report)
+    found = [name for name in ("AField", "AProperty", "ARef", "AnId") if any(name in text for text in report.differences)]
+    return [] if found == ["AField", "AProperty"] else [f"differences for {found}, want AField and AProperty"]
+
+
 def main() -> int:
     rules = (rule_overload_implementation_is_not_public, rule_last_binding_wins, rule_set_names_have_one_word_order,
              rule_property_and_field_are_one_attribute,
              rule_imports_run_before_the_importing_module, rule_public_name_is_the_binding_of_the_package_init,
-             rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result)
+             rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result, rule_run_is_never_a_raw_id)
     failed = 0
     for rule in rules:
         problems = rule()

@@ -65,7 +65,7 @@ impl Task for Charge {
     }
 
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
-        let key = effect_key(&input.r#ref, attempt.run());
+        let key = effect_key(&input.r#ref, attempt.run_id());
         start_only("charge", &key, &attempt).await;
         hold_at_gate(&input).await;
         apply("charge", &key, &attempt).await;
@@ -86,7 +86,7 @@ impl Task for FulfilNode {
     }
 
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
-        let key = effect_key(&input.r#ref, attempt.run());
+        let key = effect_key(&input.r#ref, attempt.run_id());
         start_only("fulfil", &key, &attempt).await;
         hold_at_gate(&input).await;
         apply("fulfil", &key, &attempt).await;
@@ -107,7 +107,7 @@ impl Task for CheckoutStep {
     }
 
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
-        let key = effect_key(&input.r#ref, attempt.run());
+        let key = effect_key(&input.r#ref, attempt.run_id());
         start_only("checkout", &key, &attempt).await;
         hold_at_gate(&input).await;
         apply("checkout", &key, &attempt).await;

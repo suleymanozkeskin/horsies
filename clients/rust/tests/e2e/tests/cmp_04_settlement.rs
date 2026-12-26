@@ -164,7 +164,7 @@ fn describe_durable_step(
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
             horsies::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::ChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::ChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
         },
     }
 }
@@ -192,7 +192,7 @@ fn describe_graph_step(
             horsies::GraphChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::GraphChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::GraphChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
         },
     }
 }
@@ -663,7 +663,7 @@ async fn scenario(mode: Mode) {
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (name, child) in &children {
         let expected_origin = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(child_step(name)),
         };
         child.check_origin(&app, &expected_origin).await;

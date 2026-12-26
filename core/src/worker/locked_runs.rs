@@ -1,5 +1,5 @@
 //! The delays of the claimed wake-ups that a worker gives back because another
-//! session holds the run.
+//! session holds the run, or because the database refused the begin.
 //!
 //! The first time, the wake-up is due again after [`FIRST_DELAY`]; each further
 //! time of the same run doubles the delay, up to [`LONGEST_DELAY`]. So a session

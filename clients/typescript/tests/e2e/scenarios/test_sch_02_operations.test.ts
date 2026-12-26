@@ -63,7 +63,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         // guarantee: SC10
         // guarantee: T05p
         assert.equal(
-          countDistinctIds(ticks.map((fire) => fire.run)),
+          countDistinctIds(ticks.map((fire) => fire.runId)),
           ticks.length,
           `one run for two fire times: ${JSON.stringify(ticks)}`,
         );
@@ -195,7 +195,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         assert.equal(listed.length, 1, JSON.stringify(listed));
         assert.ok(
-          listed[0] !== undefined && invariants.isSameId(listed[0].run, fired.run.id),
+          listed[0] !== undefined && invariants.isSameId(listed[0].runId, fired.run.id),
           JSON.stringify(listed),
         );
 
@@ -370,14 +370,14 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
             `${name}: a fire time listed twice`,
           );
           assert.equal(
-            countDistinctIds(fires.map((fire) => fire.run)),
+            countDistinctIds(fires.map((fire) => fire.runId)),
             fires.length,
             `${name}: one run for two fire times: ${JSON.stringify(fires)}`,
           );
 
           for (const fire of fires) {
             if (name === "tick") {
-              const ref = prog.tick.ref(fire.run as H.TaskRunId);
+              const ref = prog.tick.ref(fire.runId as H.TaskRunId);
 
               await invariants.checkOrigin(app, ref, {
                 kind: "SCHEDULED_FIRE",
@@ -403,7 +403,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
               freshReads.push([ref, expected]);
             } else if (name === "nightly") {
-              const ref = prog.nightlyGraph.ref(fire.run as H.WorkflowRunId);
+              const ref = prog.nightlyGraph.ref(fire.runId as H.WorkflowRunId);
               const made = await app.state(ref);
 
               // guarantee: SC11
@@ -418,7 +418,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
               await invariants.checkWorkflowEnd(app, ref, "COMPLETED", expected);
               freshReads.push([ref, expected]);
             } else {
-              const ref = prog.audit.ref(fire.run as H.WorkflowRunId);
+              const ref = prog.audit.ref(fire.runId as H.WorkflowRunId);
               const expected = { kind: "COMPLETED", value: { label: name } };
 
               await invariants.checkOrigin(app, ref, {

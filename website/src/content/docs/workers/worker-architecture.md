@@ -189,6 +189,8 @@ A database call that fails is no time limit. When a database call of a wake-up f
 
 The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up then ends with `DATABASE_STATEMENT_REFUSED`. When a row that horsies keeps for the run, or an answer of the database, breaks its contract, the wake-up ends with `RECORD_UNREADABLE`. The run is due again after the same delays as after `DATABASE_CALL_FAILED`, and all three ends make one row for the delay. Both ends count toward `wake_up_crash_limit`. The wake-up that reaches the limit quarantines the run with the reason of the same name. The detail names the cause: for a refused statement, the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
 
+The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, so it has no wake-up record, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. When the database refuses every write of the row of the run, nothing can be counted, and the run keeps coming back. The metric `horsies.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
+
 A value codec can fail on the value that ends a run: its output, or the data of its error. The wake-up then ends with `RESULT_REFUSED_BY_VALUE_CODEC`. The error of a codec does not say whether its cause clears, so this end counts toward `wake_up_crash_limit` too. Its key service can be away for some time, so the run is due again after 30 s each time, from the first failure on. With a limit of `n`, the run is quarantined `(n - 1) x 30 s` after the first failure: 60 s for a limit of 3. Set a higher limit when an outage of your key service can last longer. The recorded steps stay.
 
 ### What Counts Toward the Crash Limit
@@ -202,6 +204,8 @@ Each run has one count of failed wake-ups. The run is quarantined when the count
 | `BLOCKED_SHARED_EVENT_LOOP`: the wake-up blocked the event loop of its shared child process | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
 | `STUCK_CHILD_KILLED`: the code of the run did not stop, and its child process was killed | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
 | `DATABASE_STATEMENT_REFUSED`: the database refused a statement for a cause that stays | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin for a cause that stays, and the same claim pass began another wake-up | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin, and the claim pass began no other wake-up | No | |
 | `RECORD_UNREADABLE`: a row that horsies keeps for the run, or an answer of the database, broke its contract | Yes | `RECORD_UNREADABLE` |
 | `RESULT_REFUSED_BY_VALUE_CODEC`: the value codec of the app failed on the output or the error data of the run | Yes | `RESULT_REFUSED_BY_VALUE_CODEC` |
 | `DATABASE_CALL_FAILED`: a database failure that can clear, such as a lost connection, a deadlock (40P01) or a serialization failure (40001) | No | |
@@ -398,6 +402,7 @@ check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 check UNSERVED_ROUTES: PASSING
+check APP_DATABASE_RELAYS: PASSING
 ```
 
 A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.

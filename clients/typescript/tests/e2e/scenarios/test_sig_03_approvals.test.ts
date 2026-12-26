@@ -341,11 +341,11 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
               throw new Error(`${spec.label} ${spec.nodeId}: no task run: ${JSON.stringify(facts)}`);
             }
 
-            const ref = (spec.task as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.run as never);
+            const ref = (spec.task as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.runId as never);
             const label = invariants.pairKey(spec.nodeId, spec.key);
 
             taskRuns.set(label, ref);
-            taskOrigins.set(label, { kind: "SENT_BY_RUN", run: spec.target.id, step: facts.number });
+            taskOrigins.set(label, { kind: "SENT_BY_RUN", runId: spec.target.id, step: facts.number });
           }
 
           for (const [label, ref] of taskRuns) {

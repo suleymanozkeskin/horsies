@@ -71,7 +71,7 @@ async def test_obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_rea
         refusals = [e for e in fed if isinstance(e, horsies.ScheduleFireRefusedEvent)]
         # guarantee: E11p
         assert [e.schedule for e in refusals if e.fire.code is horsies.FireRefusalCode.RUN_LIMIT_FULL] == [observed_blocked.SCHEDULE] * refused, (refused, refusals)
-        held_back = [(e.run, e.reason) for e in fed if isinstance(e, horsies.WorkflowRunQuarantinedEvent)]
+        held_back = [(e.run_id, e.reason) for e in fed if isinstance(e, horsies.WorkflowRunQuarantinedEvent)]
         # guarantee: E11p
         assert held_back == [(started.run.id, horsies.QuarantineReason.WORKFLOW_CODE_RAISED)], held_back
 

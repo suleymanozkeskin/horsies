@@ -361,7 +361,7 @@ macro_rules! big_task_struct {
                 ensure_probes();
                 tokio::time::sleep(until(input.return_at)).await;
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -383,7 +383,7 @@ macro_rules! big_task_struct {
                 ensure_probes();
                 std::thread::sleep(until(input.return_at));
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -406,7 +406,7 @@ macro_rules! big_task_struct {
                 let _ = input.return_at;
                 std::thread::sleep(ISOLATED_SLEEP);
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -486,7 +486,7 @@ impl Task for InStrAsync {
 
     async fn run(attempt: Attempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -506,7 +506,7 @@ impl BlockingTask for InStrThread {
 
     fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -526,7 +526,7 @@ impl BlockingTask for InStrIsolated {
 
     fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -549,7 +549,7 @@ impl Task for ShortAsync {
 
     async fn run(attempt: Attempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_short(attempt.run());
+        note_short(attempt.run_id());
         let started = Instant::now();
         while started.elapsed() < SHORT_SLEEP {
             match attempt.stop_request() {
@@ -577,7 +577,7 @@ impl BlockingTask for ShortThread {
 
     fn run(attempt: BlockingAttempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_short(attempt.run());
+        note_short(attempt.run_id());
         std::thread::sleep(THREAD_SHORT_SLEEP);
         Ok(input.seq)
     }
@@ -671,7 +671,11 @@ fn build_app() -> Result<Client, String> {
 
 fn install_notice_handler(app: &Client) {
     app.ops().on_notice(|event: &FeedEvent| match event {
-        FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, cause }) => {
+        FeedEvent::TaskRun(TaskRunEvent::Ended {
+            run_id: run,
+            end,
+            cause,
+        }) => {
             let decided = matches!(end, RunEndKind::DeadlinePassed | RunEndKind::Cancelled);
             let end_text = match decided {
                 true => "DecidedByWorker".to_owned(),

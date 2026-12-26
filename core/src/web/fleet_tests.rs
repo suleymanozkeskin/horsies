@@ -401,6 +401,7 @@ async fn write_test_snapshot(
         tasks_without_body: Vec::new(),
         hostname: "fleet-test".to_owned(),
         profile_name: Some("default".to_owned()),
+        app_databases_without_listen: Vec::new(),
     };
     let _at = write_worker_state_snapshot(&fx.core, StatementLog::Off, &snapshot)
         .await

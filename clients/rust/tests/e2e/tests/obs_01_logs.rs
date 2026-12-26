@@ -128,7 +128,7 @@ async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_
     assert_eq!(task_steps.len(), 1, "{steps:?}");
     let task_id: TaskRunId = match task_steps[0] {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => match &made.run {
+            StepRun::StepHasRun(made) => match &made.run_id {
                 RunId::Task(id) => id.clone(),
                 RunId::Workflow(id) => panic!("the task step made the workflow run {id}"),
             },

@@ -260,11 +260,13 @@ no_retry: ended on the first error | attempts: 1
 
 A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
+A body that returned does not run again after a timeout code. When the work of horsies after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on` names `"TASK_STUCK_AFTER_RETURN"`. Name it only for a body that can run twice: its effects already happened once.
+
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Horsies.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `Horsies.create` and `horsies check` also refuse these policies:
 
-- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
+- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 ## A Retried Body Must Be Safe to Run Again

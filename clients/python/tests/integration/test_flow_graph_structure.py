@@ -414,7 +414,7 @@ async def test_a_task_with_a_deadline_that_is_still_ahead_runs_and_the_graph_com
         assert is_completed_step(only.facts)
         assert isinstance(only.facts, (horsies.StepEnded, horsies.StepOpen)), only.facts
         assert isinstance(only.facts.run, horsies.StepHasRun)
-        task_run = only.facts.run.run
+        task_run = only.facts.run.run_id
         assert isinstance(task_run, horsies.TaskRunId)
         state = await runtime.app.state(horsies.TaskRunRef.of_id(task_run))
     assert isinstance(state, horsies.Found), state

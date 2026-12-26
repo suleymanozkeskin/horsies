@@ -76,7 +76,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
             else:
                 assert horsies.BuiltInCode.FAILED_OUTCOME_RETURNED.value in detail, (level, detail)
             if level > 0:
-                await inv.check_origin(app, run, horsies.SentByRun(run=walk_runs[level - 1].id, step=2))
+                await inv.check_origin(app, run, horsies.SentByRun(run_id=walk_runs[level - 1].id, step=2))
 
         # A walk that starts at level 30 stays within the limit (ten levels below it) and completes at level 40.
         started = await when_range_open(lambda: app.start(prog.walk, Walk(label='shallow', level=SHALLOW_START_LEVEL)))
@@ -100,7 +100,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
         last_hooks = await app.end_hooks(chain_runs[-1])
         assert isinstance(last_hooks, horsies.Found) and last_hooks.value.runs == (), last_hooks
         not_started = inv.events_of(await inv.history(app, chain_runs[-1]), horsies.EndHookNotStartedEvent)
-        assert [(e.run, e.step, e.code) for e in not_started] == [(chain_runs[-1].id, None, 'DEPTH_LIMIT_REACHED')], not_started
+        assert [(e.run_id, e.step, e.code) for e in not_started] == [(chain_runs[-1].id, None, 'DEPTH_LIMIT_REACHED')], not_started
         for level, run in enumerate(chain_runs):
             end = await app.wait(run, max_wait=timedelta(0))
             assert end == horsies.Completed(Done(level=level)), (level, end)
@@ -108,7 +108,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
             if level < TREE_DEPTH_LIMIT:
                 assert inv.events_of(await inv.history(app, run), horsies.EndHookNotStartedEvent) == [], level
             if level > 0:
-                await inv.check_origin(app, run, horsies.EndHookOf(run=chain_runs[level - 1].id, step=None))
+                await inv.check_origin(app, run, horsies.EndHookOf(run_id=chain_runs[level - 1].id, step=None))
         await inv.check_origin(app, chain_runs[0], horsies.SentByCaller())
 
         # effects_once and bodies_bounded: every walk level and every chain level stamped once.

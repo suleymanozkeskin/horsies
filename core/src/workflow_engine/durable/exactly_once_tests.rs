@@ -129,7 +129,9 @@ fn runs_one_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
             DurableStepOutcome::Succeeded(bytes) => Ok(DurableBodyResult::Completed(bytes)),
             other @ (DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. }) => panic!("the step did not succeed: {other:?}"),
+            | DurableStepOutcome::KeptRunning { .. }) => {
+                panic!("the step did not succeed: {other:?}")
+            }
         }
     })
 }

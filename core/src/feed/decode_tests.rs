@@ -607,6 +607,7 @@ fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unk
             Reason::KeyRunEndedKeyKeptForever,
         ),
         (18, "", Reason::RerunSourceIsChild),
+        (19, "", Reason::RunDroppedOutsideRetention),
     ] {
         assert_eq!(
             refusal_of(tag, text),
@@ -626,7 +627,7 @@ fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unk
             code: InvalidCallCode::InputRefused
         })
     );
-    for (tag, text) in [(19, ""), (5, "NO_SUCH_CODE"), (6, ""), (17, "")] {
+    for (tag, text) in [(20, ""), (5, "NO_SUCH_CODE"), (6, ""), (17, "")] {
         assert!(
             matches!(
                 refusal_of(tag, text),
@@ -1128,7 +1129,7 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shor
     released.data = [run(8).as_bytes().to_vec(), vec![1, 0, 0, 0, 3, 0]].concat();
     assert!(matches!(
         decoded(&released),
-        FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased {
+        FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning {
             step: 3,
             child: _,
             ..

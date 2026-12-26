@@ -521,7 +521,7 @@ export async function runWorkflowExample(url: string): Promise<void> {
 
     assert.ok(nodeRun?.kind === "WORKFLOW" && nodeRun.form === "DURABLE_FUNCTION");
     // The row names the run and its form. `definition.ref(id)` makes the typed ref of that definition.
-    assert.equal((await app.signal(orderFlow.ref(nodeRun.run), Approval, { by: "bob" })).kind, "SIGNALED");
+    assert.equal((await app.signal(orderFlow.ref(nodeRun.runId), Approval, { by: "bob" })).kind, "SIGNALED");
     await idle();
     ignore(await runtime.clock.advance(Duration.minutes(11)));
     await idle();

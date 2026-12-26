@@ -172,7 +172,7 @@ pub fn order_outcome_cause(
 
 pub fn step_outcome_tag<T, E, N: Reason>(end: &StepEnd<T, E, N>, declared: &'static str) -> String {
     match end {
-        StepEnd::ChildReleased { .. } => "child_released".to_owned(),
+        StepEnd::ChildKeptRunning { .. } => "child_kept_running".to_owned(),
         StepEnd::Ended(Ok(_)) => "completed".to_owned(),
         StepEnd::Ended(Err(StepError::Failed(_))) => declared.to_owned(),
         StepEnd::Ended(Err(StepError::NotCompleted(failure))) => {
@@ -196,7 +196,7 @@ pub fn step_end_kind_text(kind: horsies::StepEndKind) -> &'static str {
         horsies::StepEndKind::Failed => "FAILED",
         horsies::StepEndKind::Cancelled => "CANCELLED",
         horsies::StepEndKind::DeadlinePassed => "DEADLINE_PASSED",
-        horsies::StepEndKind::ChildReleased => "CHILD_RELEASED",
+        horsies::StepEndKind::ChildKeptRunning => "CHILD_KEPT_RUNNING",
     }
 }
 
@@ -518,7 +518,7 @@ macro_rules! async_program {
                     let tag = step_outcome_tag(&value.end, "label_refused");
                     let key = format!(
                         "{}|{}|{}|{kind}|{tag}",
-                        value.run, value.step, value.input.order_id
+                        value.run_id, value.step, value.input.order_id
                     );
                     apply("label_hook", &key, &attempt).await;
                     panic!("the label hook always fails");
@@ -546,7 +546,7 @@ macro_rules! async_program {
                     let tag = step_outcome_tag(&value.end, "unexpected");
                     let key = format!(
                         "{}|{}|{}|{kind}|{tag}",
-                        value.run, value.step, value.input.order_id
+                        value.run_id, value.step, value.input.order_id
                     );
                     apply("charge_hook", &key, &attempt).await;
                     Ok(HookDone {

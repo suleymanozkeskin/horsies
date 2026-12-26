@@ -76,8 +76,8 @@ pub enum ResolvedEndCause {
 pub enum ResolvedStepEndCause {
     /// The step's task run or child run ended for this cause.
     WorkEnded(ResolvedEndCause),
-    /// The run ended and released its child run, which goes on running.
-    ChildReleased,
+    /// The run ended and left its child run, which goes on running.
+    ChildKeptRunning,
 }
 
 /// What a run's ending event says about its end.
@@ -250,7 +250,8 @@ pub fn cancel_cause_of_stopper(ended_by: AttemptEndedBy) -> Option<CancelCause> 
         AttemptEndedBy::Worker
         | AttemptEndedBy::Recovery
         | AttemptEndedBy::DeadlineExpiry
-        | AttemptEndedBy::TaskRunRecordUnreadable => None,
+        | AttemptEndedBy::TaskRunRecordUnreadable
+        | AttemptEndedBy::TaskRunBeginRefused => None,
     }
 }
 

@@ -80,7 +80,7 @@ async fn holders(
         )
         .await
         .expect("limits().list_runs");
-    page.items.iter().map(RunSummary::run).collect()
+    page.items.iter().map(RunSummary::run_id).collect()
 }
 
 async fn wait_places(

@@ -185,6 +185,9 @@ fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
         HeldCallReasonNotice::RerunSourceIsChild => HeldCallReason::RerunSourceIsChild,
         HeldCallReasonNotice::RunNotFound => HeldCallReason::RunNotFound,
         HeldCallReasonNotice::RunDroppedByRetention => HeldCallReason::RunDroppedByRetention,
+        HeldCallReasonNotice::RunDroppedOutsideRetention => {
+            HeldCallReason::RunDroppedOutsideRetention
+        }
         HeldCallReasonNotice::RunNotFoundMayStillCommit => {
             HeldCallReason::RunNotFoundMayStillCommit
         }
@@ -269,14 +272,14 @@ fn origin_of_notice(origin: &OriginNotice) -> Origin {
             fire_time: *fire_time,
         },
         OriginNotice::SentByRun { run, step } => Origin::SentByRun {
-            run: run_id_of_notice(*run),
+            run_id: run_id_of_notice(*run),
             step: optional_step_of(step),
         },
         OriginNotice::RerunOf { source } => Origin::RerunOf {
             source: run_id_of_notice(*source),
         },
         OriginNotice::EndHookOf { run, step } => Origin::EndHookOf {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             step: optional_step_of(step),
         },
     }
@@ -289,12 +292,12 @@ fn task_run_event_of(event: &TaskRunNotice) -> TaskRunEvent {
             task_name,
             origin,
         } => TaskRunEvent::Sent {
-            run: task_run_id_of(*run),
+            run_id: task_run_id_of(*run),
             task_name: task_name.as_str().to_owned(),
             origin: origin_of_notice(origin),
         },
         TaskRunNotice::Ended { run, end, cause } => TaskRunEvent::Ended {
-            run: task_run_id_of(*run),
+            run_id: task_run_id_of(*run),
             end: crate::mirror::run_end_kind_of_core(*end),
             cause: match cause {
                 TaskEndCauseNotice::NoCause => None,
@@ -323,7 +326,7 @@ fn task_run_event_of(event: &TaskRunNotice) -> TaskRunEvent {
             ended_how: _,
             code,
         } => TaskRunEvent::AttemptSuperseded {
-            run: task_run_id_of(*run),
+            run_id: task_run_id_of(*run),
             attempt: attempt.get(),
             code: match code {
                 FailureNotice::BuiltIn { code } => {
@@ -347,7 +350,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             workflow_version,
             origin,
         } => WorkflowRunEvent::Started {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             workflow_name: workflow_name.as_str().to_owned(),
             workflow_version: crate::link::narrowed::<_, u16>(
                 "events_map.rs",
@@ -363,7 +366,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             command: _,
             reason: _,
         } => WorkflowRunEvent::Ended {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             end: crate::mirror::run_end_kind_of_core(*end),
             cause: match cause {
                 WorkflowEndCauseNotice::NoCause => None,
@@ -393,7 +396,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             signal,
             delivery,
         } => WorkflowRunEvent::SignalAccepted {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             signal: signal.as_str().to_owned(),
             delivery: match delivery {
                 SignalDeliveryNotice::Delivered => SignalDelivery::Delivered,
@@ -406,7 +409,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             signal_seq: _,
             step,
         } => WorkflowRunEvent::SignalConsumed {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             signal: signal.as_str().to_owned(),
             step: step.get(),
         },
@@ -415,7 +418,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             event_seq: _,
             signal,
         } => WorkflowRunEvent::SignalNotConsumedAtEnd {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             signal: signal.as_str().to_owned(),
         },
         WorkflowRunNotice::WakeUpEnded {
@@ -429,7 +432,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             exit_kind,
             exit_value,
         } => WorkflowRunEvent::WakeUpEnded {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             began_at: *began_at,
             ended_at: *ended_at,
             steps_recorded: crate::link::narrowed::<_, u32>("events_map.rs", *steps_recorded),
@@ -447,7 +450,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             command: _,
             reason: _,
         } => WorkflowRunEvent::StateChanged {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             state: crate::mirror::workflow_run_state_code_of_core(*state),
             cause: state_change_cause_of(*cause),
         },
@@ -463,7 +466,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
                     &wf_id,
                     horsies_core::operations::reads::QuarantineId::from_event_seq(*quarantine_seq),
                 ),
-                run: wf_id,
+                run_id: wf_id,
                 reason: crate::mirror::quarantine_reason_of_core(*reason),
                 since: *since,
             }
@@ -475,7 +478,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             command,
             reason,
         } => WorkflowRunEvent::CommandApplied {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             command: crate::mirror::workflow_command_of_core(*action),
             reason: optional_reason_of(reason),
             issued_by: command_issuer_of(command),
@@ -485,7 +488,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             window_ends_at,
             reason,
         } => WorkflowRunEvent::EndRequested {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             window_ends_at: *window_ends_at,
             reason: end_request_reason_of(reason),
         },
@@ -495,7 +498,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             hook,
             cause,
         } => WorkflowRunEvent::EndHookNotStarted {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             step: optional_step_of(step),
             hook: hook.get(),
             code: match cause {
@@ -508,13 +511,13 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
                 }
             },
         },
-        WorkflowRunNotice::ChildStepReleased {
+        WorkflowRunNotice::ChildStepKeptRunning {
             run,
             event_seq: _,
             step,
             child,
-        } => WorkflowRunEvent::ChildStepReleased {
-            run: workflow_run_id_of(*run),
+        } => WorkflowRunEvent::ChildStepKeptRunning {
+            run_id: workflow_run_id_of(*run),
             step: step.get(),
             child: workflow_run_id_of(*child),
         },
@@ -525,14 +528,14 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             kind,
             state,
         } => WorkflowRunEvent::StepRecorded {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             step: step.get(),
             kind: step_kind_notice_of(*kind),
             state: step_state_notice_of(*state),
         },
         WorkflowRunNotice::DuplicateInboxItemDropped { run, item_kind } => {
             WorkflowRunEvent::DuplicateInboxItemDropped {
-                run: workflow_run_id_of(*run),
+                run_id: workflow_run_id_of(*run),
                 item_kind: match item_kind {
                     InboxItemNotice::StepEnded => InboxItemKind::StepEnded,
                     InboxItemNotice::SignalArrived => InboxItemKind::SignalArrived,
@@ -548,7 +551,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             event_seq: _,
             version,
         } => WorkflowRunEvent::VersionMoved {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
         },
         WorkflowRunNotice::VersionMoveRefused {
@@ -557,7 +560,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             version,
             detail,
         } => WorkflowRunEvent::VersionMoveRefused {
-            run: workflow_run_id_of(*run),
+            run_id: workflow_run_id_of(*run),
             version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
             detail: detail.as_str().to_owned(),
         },
@@ -675,7 +678,7 @@ fn step_state_notice_of(state: StepStateNotice) -> StepStateCode {
         StepStateNotice::Failed => StepStateCode::Failed,
         StepStateNotice::Skipped => StepStateCode::Skipped,
         StepStateNotice::Cancelled => StepStateCode::Cancelled,
-        StepStateNotice::Released => StepStateCode::Released,
+        StepStateNotice::KeptRunning => StepStateCode::KeptRunning,
     }
 }
 

@@ -261,7 +261,7 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         assert isinstance(echo_node, horsies.Found) and echo_node.value.outcome == horsies.Completed(EXPECTED_ECHO), echo_node
         assert isinstance(echo_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), echo_node.value.facts
         assert isinstance(echo_node.value.facts.run, horsies.StepHasRun), echo_node.value.facts
-        echo_run = echo_node.value.facts.run.run
+        echo_run = echo_node.value.facts.run.run_id
         assert isinstance(echo_run, horsies.WorkflowRunId), echo_run
         echo_child = prog.echo_all.ref(echo_run)
         assert await app.wait(echo_child, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_ECHO)
@@ -286,7 +286,7 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         ]
         assert isinstance(report_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), report_node.value.facts
         assert isinstance(report_node.value.facts.run, horsies.StepHasRun), report_node.value.facts
-        report_run = report_node.value.facts.run.run
+        report_run = report_node.value.facts.run.run_id
         assert isinstance(report_run, horsies.TaskRunId), report_run
         report_task = prog.report_task.ref(report_run)
         assert await app.wait(report_task, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_REPORT)

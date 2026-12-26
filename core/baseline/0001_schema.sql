@@ -952,8 +952,9 @@ CREATE TABLE horsies_attempt_queue (
                                           -- stays on the ISOLATED route for the rest of its life. A retry entry
                                           -- carries it from the entry it replaces
     failed_begins smallint NOT NULL DEFAULT 0, -- the claims of this task run whose begin failed because the stored
-                                          -- record of the run could not be read. At the max_attempts of the run
-                                          -- the claim ends it (ended_by 9). No other release counts, and a begin
+                                          -- record of the run could not be read, or because the database refused
+                                          -- it for a value of the run's own row. At the max_attempts of the run
+                                          -- the claim ends it (ended_by 9 or 10). No other release counts, and a begin
                                           -- that works keeps the count. A retry entry carries it from the entry
                                           -- it replaces
     stop_cause smallint NULL,             -- state 5 only: the ended_by code of the stopper, which its task run end
@@ -1208,7 +1209,7 @@ CREATE TABLE horsies_workflow_run_quarantines (
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
     -- the reasons of horsies_workflow_runs.quarantine_reason
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25)
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 25)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1601,12 +1602,13 @@ CREATE TABLE horsies_task_run_ends (
                                           -- a feed column
     CONSTRAINT horsies_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id),
     CONSTRAINT horsies_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4)),
-    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 9),
+    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 10),
     -- a refusal at the arrival names no attempt (the run never began)
     CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
-    -- a run whose stored record could not be read ends failed and names no attempt (its last claim never began)
-    CONSTRAINT horsies_task_run_ends_unreadable_never_began CHECK (
-        ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)
+    -- a run whose stored record could not be read (9), or whose begin the database refused for a value of its row
+    -- (10), ends failed and names no attempt (its last claim never began)
+    CONSTRAINT horsies_task_run_ends_unbegun_never_began CHECK (
+        ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)
     ),
     CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
@@ -1882,8 +1884,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- for this run, in the wake-up that reached the crash limit), 18
                                           -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20
                                           -- RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22
-                                          -- RETURN_VALUE_NOT_STORABLE, 23 RETURN_TEXT_NOT_JSON, 25
-                                          -- RESULT_REFUSED_BY_VALUE_CODEC.
+                                          -- RETURN_VALUE_NOT_STORABLE, 23 RETURN_TEXT_NOT_JSON, 24
+                                          -- RESULT_DOES_NOT_READ_BACK, 25 RESULT_REFUSED_BY_VALUE_CODEC.
                                           -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
@@ -1891,7 +1893,9 @@ CREATE TABLE horsies_workflow_runs (
     depth smallint NOT NULL,
     wake_up_state smallint NOT NULL,      -- 1 idle, 2 running
     wake_up_crash_count smallint NOT NULL, -- the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28,
-                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit
+                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit.
+                                          -- A wake-up whose begin the database refused has no end, and counts too when
+                                          -- the same claim pass began another wake-up
     wake_up_suspect_count smallint NOT NULL, -- the unexplained shared child process deaths that took a wake-up of
                                              -- this
                                           -- workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next
@@ -1946,7 +1950,7 @@ CREATE TABLE horsies_workflow_runs (
     -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
     -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25))
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25)
          OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
@@ -2577,7 +2581,7 @@ CREATE TABLE horsies_workflow_run_events (
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND (code BETWEEN 1 AND 23 OR code = 25)))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),
@@ -2601,6 +2605,9 @@ CREATE TABLE horsies_partition_ranges (
     purged_at timestamptz NULL,           -- set when sealed for pinned-leaf purge (state 5) or marked
                                           -- for purge on a long-closed range (state 2); monotonic once set
     dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped
+    run_rows_lost_at timestamptz NULL,    -- the latest loss of run rows that retention did not make: the partition
+                                          -- pass found the leaf missing and made an empty one, or retention found
+                                          -- it missing at the start of its drop. Never cleared
     range_id integer NOT NULL,            -- the second key of the id range lock
     retention_class_id smallint NOT NULL,
     state smallint NOT NULL,              -- 1 open, 2 closed, 3 detaching, 4 dropped, 5 pinned (admission sealed,
@@ -2950,6 +2957,10 @@ CREATE TABLE horsies_worker_states (
     hostname text NOT NULL,
     profile_name text NULL,               -- the name of the worker, a free text with no control character (the check
                                           -- and the start of the worker refuse one); NULL: none
+    app_databases_without_listen text[] NOT NULL, -- the app databases whose relay should listen and has no LISTEN now:
+                                                  -- it polls (at most MAX_APP_DATABASES)
+    app_databases_without_listen_since timestamptz[] NOT NULL, -- the same databases: since when the relay has no LISTEN
+                                                               -- (the start of the worker, or the lost connection)
     CONSTRAINT horsies_worker_states_counts CHECK (
         attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
         AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0
@@ -2975,6 +2986,15 @@ CREATE TABLE horsies_worker_states (
             (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END)
         AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count
         AND array_position(tasks_without_body, NULL) IS NULL
+    ),
+    CONSTRAINT horsies_worker_states_app_databases_list CHECK (
+        array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL
+        AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen)
+        AND array_position(app_databases_without_listen_since, NULL) IS NULL
     ),
     CONSTRAINT horsies_worker_states_child_list CHECK (
         array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)

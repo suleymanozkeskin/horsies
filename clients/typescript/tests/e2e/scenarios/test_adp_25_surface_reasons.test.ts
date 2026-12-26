@@ -225,7 +225,7 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
         lateKeyed.kind === "NOT_SIGNALED_OR_STARTED"
           && lateKeyed.reason.kind === "KEY_RUN_ENDING"
           && lateKeyed.reason.code === "KEY_RUN_ENDING"
-          && invariants.isSameId(lateKeyed.reason.run, run.id),
+          && invariants.isSameId(lateKeyed.reason.runId, run.id),
         JSON.stringify(lateKeyed),
       );
 
@@ -636,7 +636,7 @@ test("surface_02_schedule_ownership_and_fire_time_reasons", async () => {
       mustBe(again, "NOT_FIRED");
       mustBe(again.reason, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
       assert.equal(again.reason.code, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", JSON.stringify(again));
-      assert.equal(again.reason.run.toText(), fired.run.id.toText(), JSON.stringify(again));
+      assert.equal(again.reason.runId.toText(), fired.run.id.toText(), JSON.stringify(again));
       assert.equal(again.reason.subject.call, "FIRE_SCHEDULE", JSON.stringify(again));
       const firedEnd = await completedValue(app.wait(prog.echo.ref(fired.run.id as H.TaskRunId), { maxWait: BOUND }));
 
@@ -1507,7 +1507,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.deepEqual(statusFacts(pausedState.state), ["PAUSED", "OPERATOR"], JSON.stringify(pausedState));
         assert.deepEqual([...pausedState.allowedCommands].sort(), ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME"]);
         const rows = await listRunRows(app, H.RunFilter.openWorkflowRuns({ workflow: prog.waitGo }));
-        const pausedRows = rows.filter((row) => invariants.isSameId(row.run, pausedRun.id));
+        const pausedRows = rows.filter((row) => invariants.isSameId(row.runId, pausedRun.id));
 
         assert.equal(pausedRows.length, 1, JSON.stringify(pausedRows));
         const pausedRow = helpersH.must(pausedRows[0], "the paused row");
@@ -1567,7 +1567,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         mustBe(failedEnd, "NOT_COMPLETED");
         const taskRows = await listRunRows(app, H.RunFilter.endedTaskRuns({ task: prog.raiseTask }));
-        const failedRows = taskRows.filter((row) => invariants.isSameId(row.run, failedTask.run.id));
+        const failedRows = taskRows.filter((row) => invariants.isSameId(row.runId, failedTask.run.id));
 
         assert.equal(failedRows.length, 1, JSON.stringify(failedRows));
         const failedRow = helpersH.must(failedRows[0], "the failed row");
@@ -1663,7 +1663,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         assert.equal(graphState.form, "GRAPH", JSON.stringify(graphState));
         const graphRows = await listRunRows(app, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: prog.graph }));
-        const graphSummary = graphRows.filter((row) => invariants.isSameId(row.run, graphRun.id));
+        const graphSummary = graphRows.filter((row) => invariants.isSameId(row.runId, graphRun.id));
 
         assert.equal(graphSummary.length, 1, JSON.stringify(graphSummary));
         const row = helpersH.must(graphSummary[0], "the graph row");

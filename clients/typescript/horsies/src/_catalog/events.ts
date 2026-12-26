@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 27;
+export const EVENT_CONTRACT_VERSION = 29;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -188,7 +188,7 @@ export type StepStateNotice =
   | "FAILED"
   | "SKIPPED"
   | "CANCELLED"
-  | "RELEASED";
+  | "KEPT_RUNNING";
 
 export interface FailureNoticeBuiltIn {
   readonly tag: "BuiltIn";
@@ -469,8 +469,8 @@ export interface WorkflowRunNoticeStepRecorded {
   readonly state: StepStateNotice;
 }
 
-export interface WorkflowRunNoticeChildStepReleased {
-  readonly tag: "ChildStepReleased";
+export interface WorkflowRunNoticeChildStepKeptRunning {
+  readonly tag: "ChildStepKeptRunning";
   readonly run: string;
   readonly eventSeq: bigint;
   readonly step: number;
@@ -517,7 +517,7 @@ export type WorkflowRunNotice =
   | WorkflowRunNoticeCommandApplied
   | WorkflowRunNoticeEndHookNotStarted
   | WorkflowRunNoticeStepRecorded
-  | WorkflowRunNoticeChildStepReleased
+  | WorkflowRunNoticeChildStepKeptRunning
   | WorkflowRunNoticeSignalNotConsumedAtEnd
   | WorkflowRunNoticeDuplicateInboxItemDropped
   | WorkflowRunNoticeVersionMoved
@@ -610,6 +610,7 @@ export type HeldCallReasonNotice =
   | "RERUN_SOURCE_IS_CHILD"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -1009,13 +1010,16 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "UNHANDLED_EXCEPTION",
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
+  "RESULT_DOES_NOT_READ_BACK",
   "RETURN_VALUE_NOT_STORABLE",
   "RETURN_TEXT_NOT_JSON",
   "STORED_INPUT_UNREADABLE",
   "TASK_RUN_RECORD_UNREADABLE",
+  "TASK_RUN_BEGIN_REFUSED",
   "RESULT_TOO_LARGE",
   "TASK_TIMEOUT",
   "TASK_STUCK",
+  "TASK_STUCK_AFTER_RETURN",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
@@ -1238,6 +1242,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
   "RETURN_TEXT_NOT_JSON",
+  "RESULT_DOES_NOT_READ_BACK",
   "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
@@ -1933,7 +1938,7 @@ const VALUES_STEP_STATE_NOTICE: ReadonlyArray<StepStateNotice> = Object.freeze([
   "FAILED",
   "SKIPPED",
   "CANCELLED",
-  "RELEASED",
+  "KEPT_RUNNING",
 ]);
 
 function readStepStateNotice(value: EventWireValue | undefined): FieldResult<StepStateNotice> {
@@ -3133,7 +3138,7 @@ function readWorkflowRunNoticeStepRecorded(fields: ReadonlyArray<EventWireValue>
   );
 }
 
-function readWorkflowRunNoticeChildStepReleased(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepReleased> {
+function readWorkflowRunNoticeChildStepKeptRunning(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepKeptRunning> {
   if (fields.length !== 4) {
     return refuse(`expected 4 items, found ${fields.length}`);
   }
@@ -3164,7 +3169,7 @@ function readWorkflowRunNoticeChildStepReleased(fields: ReadonlyArray<EventWireV
 
   return accept(
     Object.freeze({
-      tag: "ChildStepReleased",
+      tag: "ChildStepKeptRunning",
       run: decodedRun.value,
       eventSeq: decodedEventSeq.value,
       step: decodedStep.value,
@@ -3337,8 +3342,8 @@ function readWorkflowRunNotice(value: EventWireValue | undefined): FieldResult<W
       return within("EndHookNotStarted", readWorkflowRunNoticeEndHookNotStarted(fields));
     case "StepRecorded":
       return within("StepRecorded", readWorkflowRunNoticeStepRecorded(fields));
-    case "ChildStepReleased":
-      return within("ChildStepReleased", readWorkflowRunNoticeChildStepReleased(fields));
+    case "ChildStepKeptRunning":
+      return within("ChildStepKeptRunning", readWorkflowRunNoticeChildStepKeptRunning(fields));
     case "SignalNotConsumedAtEnd":
       return within("SignalNotConsumedAtEnd", readWorkflowRunNoticeSignalNotConsumedAtEnd(fields));
     case "DuplicateInboxItemDropped":
@@ -3604,6 +3609,7 @@ const VALUES_HELD_CALL_REASON_NOTICE: ReadonlyArray<HeldCallReasonNotice> = Obje
   "RERUN_SOURCE_IS_CHILD",
   "RUN_NOT_FOUND",
   "RUN_DROPPED_BY_RETENTION",
+  "RUN_DROPPED_OUTSIDE_RETENTION",
   "RUN_NOT_FOUND_MAY_STILL_COMMIT",
   "RUN_OF_ANOTHER_DEFINITION",
   "RUN_ALREADY_ENDED",
