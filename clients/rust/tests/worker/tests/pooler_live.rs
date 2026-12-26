@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use horsies::{Graph, ReasonCode, SendOutcome, Task};
+use horsies::{Graph, SendDeploy, SendOutcome, SendReason, Task};
 use horsies_test_support::database::{
     TRANSACTION_POOL_URL_VARIABLE, TestDatabase, Topology, connect, url_with_query_parameter,
 };
@@ -163,8 +163,8 @@ async fn an_app_whose_listen_goes_through_a_transaction_pooler_refuses_its_calls
         let outcome = app.send(DoubleTask::call(21)).await;
         // guarantee: O20p
         assert!(
-            matches!(&outcome, SendOutcome::NotSent(reason)
-                if reason.code() == ReasonCode::SessionUrlKeepsNoSessionState),
+            matches!(&outcome, SendOutcome::NotSent(SendReason::DeployError(error))
+                if error.code == SendDeploy::SessionUrlKeepsNoSessionState),
             "call {call}: {outcome:?}"
         );
     }
