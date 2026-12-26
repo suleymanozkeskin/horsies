@@ -1275,7 +1275,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE horsies.horsies_attempt_queue \
-         SET origin = 4, workflow_run_id = $1 \
+         SET origin = 4, workflow_run_id = $1, step_seq = 1 \
          WHERE task_run_id = $2",
     )
     .bind(wf_run_id)

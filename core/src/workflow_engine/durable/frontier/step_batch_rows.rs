@@ -96,7 +96,7 @@ static INSERT_ATTEMPTS: TypedStatement = TypedStatement::new(
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
+         task_name_id, run_limit_id, step_seq, priority, state, attempt, claims, \
          origin, suspect_count, stop_cause, retention_class_id, \
          queue_stripe, cluster_stripe \
      ) \
@@ -104,12 +104,13 @@ static INSERT_ATTEMPTS: TypedStatement = TypedStatement::new(
          u.task_run_id, $1, u.limit_key_digest, u.due_at, NULL, \
          NULL, NULL, CASE WHEN u.limit_wait_seq IS NOT NULL THEN $3 END, NULL, u.limit_wait_seq, \
          NULL, NULL, u.deadline, $4, NULL, \
-         $5, $6, u.priority, u.state, 1::smallint, 0::smallint, \
+         $5, $6, u.step_seq, u.priority, u.state, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $2, \
          NULL, NULL \
      FROM unnest($7::uuid[], $8::uuid[], $9::timestamptz[], $10::int8[], \
-                 $11::timestamptz[], $12::int2[], $13::int2[]) \
-          AS u(task_run_id, limit_key_digest, due_at, limit_wait_seq, deadline, priority, state) \
+                 $11::timestamptz[], $12::int2[], $13::int2[], $14::int4[]) \
+          AS u(task_run_id, limit_key_digest, due_at, limit_wait_seq, deadline, priority, state, \
+               step_seq) \
      ORDER BY u.task_run_id \
      ON CONFLICT (task_run_id) DO NOTHING",
     &[
@@ -126,6 +127,7 @@ static INSERT_ATTEMPTS: TypedStatement = TypedStatement::new(
         ParameterType::TimestamptzArray, // $11 deadline
         ParameterType::Int2Array,        // $12 priority
         ParameterType::Int2Array,        // $13 state
+        ParameterType::Int4Array,        // $14 step_seq
     ],
 );
 
@@ -301,6 +303,7 @@ impl DurableContext {
         let priorities: Vec<i16> = starting.iter().map(|(_, e)| e.priority).collect();
         let wait_seqs: Vec<Option<i64>> = starting.iter().map(|(_, e)| e.limit_wait_seq).collect();
         let states: Vec<i16> = starting.iter().map(|(_, e)| e.queue_state()).collect();
+        let step_seqs: Vec<i32> = starting.iter().map(|(step, _)| step.step_seq).collect();
 
         let upsert = UPSERT_PRIORITIES_OF_ROUTE
             .bind()
@@ -325,6 +328,7 @@ impl DurableContext {
             .value(&deadlines)
             .value(&priorities)
             .value(&states)
+            .value(&step_seqs)
             .finish();
         let _entries: u64 = execute_in(tx, self.log, &attempts, deadline).await?;
         Ok(())

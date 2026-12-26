@@ -61,8 +61,8 @@ $f$;
 -- The send: one waiting entry (origin 1, or origin 4 with its workflow run), suspect count 0, claims 0.
 CREATE FUNCTION bench_send(p_id uuid, p_due timestamptz, p_origin int DEFAULT 1, p_run uuid DEFAULT NULL,
                            p_deadline timestamptz DEFAULT NULL, p_route int DEFAULT 1) RETURNS void LANGUAGE sql AS $f$
-INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe) VALUES (p_id, p_run, p_due, NULL, NULL, NULL, NULL, NULL, p_deadline, p_route, NULL, 1, 50, 1, 1, 0, p_origin, 0, 1,
-        NULL, NULL)
+INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, step_seq) VALUES (p_id, p_run, p_due, NULL, NULL, NULL, NULL, NULL, p_deadline, p_route, NULL, 1, 50, 1, 1, 0, p_origin, 0, 1,
+        NULL, NULL, CASE WHEN p_origin = 4 THEN 1 END)
 $f$;
 
 -- The claim (2.1.2): its worker row FOR SHARE with dead_at IS NULL first (no row: the worker was declared dead;
@@ -147,10 +147,10 @@ WITH d AS (DELETE FROM horsies_attempt_queue e
     WHERE e.task_run_id = p_id AND e.claim_generation = p_gen AND e.worker_id = p_worker AND e.state = 3
     RETURNING e.task_run_id, e.attempt, e.origin, e.workflow_run_id, e.deadline, e.task_name_id, e.priority,
               e.retention_class_id),
-i AS (INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe)
+i AS (INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, step_seq)
       SELECT d.task_run_id, d.workflow_run_id, horsies_now() + p_backoff, NULL, NULL, NULL, NULL, NULL, d.deadline, p_route,
              NULL, d.task_name_id, d.priority, 1, d.attempt + 1, 0, d.origin, p_suspects, d.retention_class_id,
-             NULL, NULL
+             NULL, NULL, CASE WHEN d.origin = 4 THEN 1 END
       FROM d RETURNING 1)
 SELECT count(*) FROM i
 $f$;
@@ -164,10 +164,10 @@ WITH d AS (DELETE FROM horsies_attempt_queue e
     WHERE e.task_run_id = p_id AND e.claim_generation = p_gen AND e.worker_id = p_worker AND e.state = 3
     RETURNING e.task_run_id, e.attempt, e.origin, e.workflow_run_id, e.deadline, e.task_name_id, e.priority,
               e.retention_class_id, e.suspect_count, e.queue_stripe, e.cluster_stripe),
-i AS (INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe)
+i AS (INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, step_seq)
       SELECT d.task_run_id, d.workflow_run_id, horsies_now() + p_backoff, horsies_now() + p_lease, horsies_now(), NULL,
              nextval('horsies_claim_generation'), NULL, d.deadline, p_route, p_worker, d.task_name_id, d.priority, 2, d.attempt + 1, 1, d.origin, d.suspect_count + 1, d.retention_class_id, d.queue_stripe,
-             d.cluster_stripe
+             d.cluster_stripe, CASE WHEN d.origin = 4 THEN 1 END
       FROM d RETURNING claim_generation)
 SELECT claim_generation FROM i
 $f$;
