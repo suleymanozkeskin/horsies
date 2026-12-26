@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     first_row, query_leaf_in, query_leaf_on, query_unnamed_in, RowDecodeError, StatementLog,
@@ -73,6 +74,7 @@ use crate::workflow_engine::durable::waits::{
     OtherRunReads, RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
 };
 use crate::workflow_engine::durable::DurableStepState;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::signals::matching::{
     read_oldest_signals_in_tx, FirstAnswer, OpenSignalWait, UnconsumedSignal, WaitInboxItem,
@@ -160,16 +162,19 @@ async fn load_open_wait(
     open_wait_of(rows)
 }
 
-/// As [`load_open_wait`], in autocommit on `conn`.
+/// As [`load_open_wait`], in autocommit on `conn`. [`LeafAnswer::LeafGone`]: the
+/// leaf of the steps is gone.
+///
+/// Errors: the statement failed, or the open wait does not decode.
 pub(super) async fn load_open_wait_on(
     conn: &mut PooledConnection,
     log: StatementLog,
     leaves: &LeafNames,
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<OpenWait>, BrokerError> {
+) -> Result<LeafAnswer<Option<OpenWait>>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = query_leaf_on(
+    let rows = match query_leaf_on(
         conn,
         log,
         LOAD_OPEN_WAIT,
@@ -178,8 +183,13 @@ pub(super) async fn load_open_wait_on(
         &[&run.workflow_run_id, &run.retention_class_id],
         deadline,
     )
-    .await?;
-    open_wait_of(rows)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    open_wait_of(rows).map(LeafAnswer::Answered)
 }
 
 /// The open wait of the rows of [`open_wait_sql`]. Pure.
@@ -245,6 +255,13 @@ impl LockedTargets {
 /// other runs than one transaction locks gets the locks of the targets of its
 /// first change items that `look` does not confirm, and then of the runs that
 /// `look` leaves to this read.
+///
+/// Its first statement is the first one of phase 1 that names the leaf of the
+/// steps. [`LeafAnswer::LeafGone`]: that leaf is gone. A statement that ran on
+/// the leaf holds it until the transaction ends, so no later statement of
+/// phase 1 finds it gone.
+///
+/// Errors: a statement failed, or the open wait does not decode.
 pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase1(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -252,8 +269,14 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     run: WorkflowRunLocation,
     look: &EarlyLook,
     deadline: WorkDeadline,
-) -> Result<LockedTargets, BrokerError> {
-    let unlocked = load_open_wait(tx, log, leaves, run, deadline).await?;
+) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+    let unlocked = match load_open_wait(tx, log, leaves, run, deadline).await {
+        Ok(open) => open,
+        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+            return Ok(LeafAnswer::LeafGone)
+        }
+        Err(error) => return Err(error),
+    };
     let targets = match &unlocked {
         Some(open) => targets_to_lock(tx, log, run, &open.stored, look, deadline).await?,
         None => TargetsToLock {
@@ -273,7 +296,7 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
     let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
     assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
-    Ok(targets.locked)
+    Ok(LeafAnswer::Answered(targets.locked))
 }
 
 /// The workflow runs that phase 1 locks for its open wait, and what that says

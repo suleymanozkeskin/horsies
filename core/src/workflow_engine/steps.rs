@@ -62,7 +62,7 @@ use crate::workflow_engine::args_merge::{
 };
 use crate::workflow_engine::child_cascade::{
     deliver_child_cascades, is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent,
-    ChildCascades, ParentRun,
+    ParentRun,
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::durable::{
@@ -91,6 +91,7 @@ use crate::workflow_engine::hooks::target_ids::{
 use crate::workflow_engine::join_tree::{
     collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     self, commit_quarantine, CodePlace, CurrentQuarantine, DetailProblem, LastWriteQuarantine,
@@ -112,7 +113,7 @@ pub(crate) use root_dispatch::owe_start_notices_on_routes_in;
 use root_dispatch::upstream_value_role;
 #[cfg(test)]
 pub(crate) use root_dispatch::ROOT_ROUTE_NOTICES_OWE;
-use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceInput};
+use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
 use step_outcomes::StepOutcomes;
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
@@ -1091,12 +1092,22 @@ pub async fn run_graph_wake_up(
         let paused_with_items = initial_run.state == 2 && !pre_inbox.is_empty();
         let pre_outcome = if pre_has_commands || paused_with_items {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-            let outcome = Box::pin(apply_stage2_commands_in(
+            let applied = Box::pin(apply_stage2_commands_in(
                 &mut tx, log, &run_leaf, begun, deadline,
             ))
             .await?;
-            tx.commit(deadline).await?;
-            outcome
+            match applied {
+                LeafAnswer::Answered(outcome) => {
+                    tx.commit(deadline).await?;
+                    outcome
+                }
+                LeafAnswer::LeafGone => {
+                    let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                    return Ok(GraphWakeUpReport::with_no_step(
+                        GraphWakeUpOutcome::RunAbsent,
+                    ));
+                }
+            }
         } else if initial_run.state == 2 {
             Stage2PreOutcome::Paused
         } else {
@@ -1328,10 +1339,17 @@ pub async fn run_graph_wake_up(
             ))
             .await
             {
-                Ok(res) => {
+                Ok(LeafAnswer::Answered(res)) => {
                     tx.commit(deadline).await?;
                     crash_site(CrashPoint::AfterFrontierCommit);
                     res
+                }
+                // The build found a leaf of the run gone: nothing of it is written.
+                Ok(LeafAnswer::LeafGone) => {
+                    let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                    return Ok(GraphWakeUpReport::with_no_step(
+                        GraphWakeUpOutcome::RunAbsent,
+                    ));
                 }
                 Err(err) => {
                     let _ = roll_back(tx, deadline).await;
@@ -1391,10 +1409,17 @@ pub async fn run_graph_wake_up(
         ))
         .await
         {
-            Ok(res) => {
+            Ok(LeafAnswer::Answered(res)) => {
                 tx.commit(deadline).await?;
                 crash_site(CrashPoint::AfterFrontierCommit);
                 res
+            }
+            // The slice found a leaf of the run gone: nothing of it is written.
+            Ok(LeafAnswer::LeafGone) => {
+                let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                return Ok(GraphWakeUpReport::with_no_step(
+                    GraphWakeUpOutcome::RunAbsent,
+                ));
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
@@ -1453,13 +1478,19 @@ enum Stage2PreOutcome {
     Continue,
 }
 
+/// Applies the commands in the inbox of a run whose graph is not built, in `tx`: it
+/// deletes their items and writes a pause or a resume of the parent. It does not
+/// commit. [`LeafAnswer::LeafGone`]: the leaf of the run is gone, and nothing is
+/// written.
+///
+/// Errors: a statement failed, or a row does not decode.
 async fn apply_stage2_commands_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run_leaf: &str,
     begun: &BegunWakeUp,
     deadline: WorkDeadline,
-) -> Result<Stage2PreOutcome, BrokerError> {
+) -> Result<LeafAnswer<Stage2PreOutcome>, BrokerError> {
     let run = match load_run_row_in(
         tx,
         log,
@@ -1471,8 +1502,11 @@ async fn apply_stage2_commands_in(
     )
     .await?
     {
-        RunRowProbe::Found(r) => r,
-        RunRowProbe::Absent => return Ok(Stage2PreOutcome::Continue),
+        LeafAnswer::Answered(RunRowProbe::Found(r)) => r,
+        LeafAnswer::Answered(RunRowProbe::Absent) => {
+            return Ok(LeafAnswer::Answered(Stage2PreOutcome::Continue))
+        }
+        LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
     };
     let _ = query_in(
         tx,
@@ -1487,7 +1521,7 @@ async fn apply_stage2_commands_in(
     .await?;
 
     if run.wake_up_state != 2 || run.wake_up_generation != Some(begun.claim_generation) {
-        return Ok(Stage2PreOutcome::Continue);
+        return Ok(LeafAnswer::Answered(Stage2PreOutcome::Continue));
     }
     let inbox = load_inbox_in(tx, log, begun.workflow_run_id, deadline).await?;
     // Commands 1, 2 and 4 are follow-ups of a state that a command already set;
@@ -1558,11 +1592,11 @@ async fn apply_stage2_commands_in(
         ))
         .await?;
     }
-    if state == 2 {
-        Ok(Stage2PreOutcome::Paused)
+    Ok(LeafAnswer::Answered(if state == 2 {
+        Stage2PreOutcome::Paused
     } else {
-        Ok(Stage2PreOutcome::Continue)
-    }
+        Stage2PreOutcome::Continue
+    }))
 }
 
 /// The build of a graph run in `tx`: see [`slice::build_in`].
@@ -1583,7 +1617,7 @@ async fn commit_stage2_build_and_dispatch_in(
     options: GraphWakeUpOptions,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
-) -> Result<(PostSliceAction, ChildCascades, bool), BrokerError> {
+) -> Result<LeafAnswer<SliceAnswer>, BrokerError> {
     let input = SliceInput {
         log,
         deadline,
@@ -1622,7 +1656,7 @@ async fn execute_stage1_slice_in(
     options: GraphWakeUpOptions,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
-) -> Result<(PostSliceAction, ChildCascades, bool), BrokerError> {
+) -> Result<LeafAnswer<SliceAnswer>, BrokerError> {
     let input = SliceInput {
         log,
         deadline,
@@ -1931,6 +1965,9 @@ enum DispatchStepResult {
     StaysReady,
     /// The step stays ready: a value of its start is refused.
     Refused(ValueRefusal),
+    /// The leaf of the signals is gone, and the transaction is aborted: nothing of
+    /// the slice is written.
+    LeafGone,
 }
 
 impl DispatchStepResult {
@@ -2639,6 +2676,11 @@ async fn load_run_row_on(
     }
 }
 
+/// Reads the graph run `workflow_run_id` from `leaf` in `tx`; with `for_update` it
+/// locks the row. A leaf that is gone is [`LeafAnswer::LeafGone`], never a run with no
+/// row.
+///
+/// Errors: the statement failed, or the row does not decode.
 async fn load_run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2647,7 +2689,7 @@ async fn load_run_row_in(
     retention_class_id: i16,
     for_update: bool,
     deadline: WorkDeadline,
-) -> Result<RunRowProbe, BrokerError> {
+) -> Result<LeafAnswer<RunRowProbe>, BrokerError> {
     let sql = build_run_select_sql(leaf, for_update);
     let rows = match query_unnamed_in(
         tx,
@@ -2661,13 +2703,14 @@ async fn load_run_row_in(
     .await
     {
         Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(RunRowProbe::Absent),
+        // The leaf of the run is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
-    match first_row(rows) {
-        Some(row) => Ok(RunRowProbe::Found(Box::new(decode_run_row(&row)?))),
-        None => Ok(RunRowProbe::Absent),
-    }
+    Ok(LeafAnswer::Answered(match first_row(rows) {
+        Some(row) => RunRowProbe::Found(Box::new(decode_run_row(&row)?)),
+        None => RunRowProbe::Absent,
+    }))
 }
 
 async fn load_workflow_version_meta_on(
@@ -3767,6 +3810,11 @@ async fn error_code_id_in(
 // Graph Signal-Wait Matching Helpers (`kind = 6`)
 // ---------------------------------------------------------------------------
 
+/// Gives the signal `signal_seq` to the first open signal wait that takes it, and
+/// gives that step; `None` when no open wait takes the signal. Writes in `tx`; it does
+/// not commit. A leaf of the signals that is gone is [`LeafAnswer::LeafGone`].
+///
+/// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
 async fn try_match_graph_signal_in(
     tx: &mut Transaction<'_>,
@@ -3785,7 +3833,7 @@ async fn try_match_graph_signal_in(
     published_value_ids: &mut Vec<i32>,
     db_now: DateTime<Utc>,
     deadline: WorkDeadline,
-) -> Result<Option<i32>, BrokerError> {
+) -> Result<LeafAnswer<Option<i32>>, BrokerError> {
     let sql = format!(
         "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq \
          FROM horsies.{signals_leaf} \
@@ -3807,11 +3855,12 @@ async fn try_match_graph_signal_in(
     .await
     {
         Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
+        // The leaf of the signals is gone: no wait gets this signal.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
     let consumed: Option<i32> =
         row.try_get("consumed_by_step_seq")
@@ -3821,7 +3870,7 @@ async fn try_match_graph_signal_in(
                 cause,
             })?;
     if consumed.is_some() {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     }
     let sig_name_id: i32 =
         row.try_get("signal_name_id")
@@ -3859,7 +3908,7 @@ async fn try_match_graph_signal_in(
         .map(|s| s.step_seq);
 
     let Some(step_seq) = matched_step else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
 
     let consume_sql = format!(
@@ -3892,7 +3941,7 @@ async fn try_match_graph_signal_in(
     )
     .await?;
     let Some(consumed_row) = first_row(updated_rows) else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
     record_signal_consumed_event_in(
         tx,
@@ -3964,7 +4013,7 @@ async fn try_match_graph_signal_in(
         }
     }
 
-    Ok(Some(step_seq))
+    Ok(LeafAnswer::Answered(Some(step_seq)))
 }
 
 /// The facts of the step that consumes a buffered signal of a graph run.
@@ -4035,6 +4084,11 @@ fn signal_row_column_error(column: &'static str, cause: tokio_postgres::Error) -
     }
 }
 
+/// Gives the oldest buffered signal of the name and key of `sig_spec` to the starting
+/// step `step_seq`, and says whether there was one. Writes in `tx`; it does not commit.
+/// A leaf of the signals that is gone is [`LeafAnswer::LeafGone`], never "no signal".
+///
+/// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
 async fn try_consume_buffered_signal_in(
     tx: &mut Transaction<'_>,
@@ -4052,9 +4106,9 @@ async fn try_consume_buffered_signal_in(
     outcomes: &mut StepOutcomes,
     published_value_ids: &mut Vec<i32>,
     deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
+) -> Result<LeafAnswer<bool>, BrokerError> {
     let Some(&sig_name_id) = reg.signal_ids_by_name.get(&sig_spec.signal_name) else {
-        return Ok(false);
+        return Ok(LeafAnswer::Answered(false));
     };
 
     let match_key_digest = waited_key_digest(step_seq, sig_spec.match_key)?;
@@ -4136,11 +4190,12 @@ async fn try_consume_buffered_signal_in(
     };
     let rows = match rows {
         Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(false),
+        // The leaf of the signals is gone: the step cannot start.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(false);
+        return Ok(LeafAnswer::Answered(false));
     };
     let signal_seq: i64 = row
         .try_get("signal_seq")
@@ -4180,7 +4235,7 @@ async fn try_consume_buffered_signal_in(
     )
     .await?;
     let Some(consumed_row) = first_row(updated_rows) else {
-        return Ok(false);
+        return Ok(LeafAnswer::Answered(false));
     };
     record_signal_consumed_event_in(
         tx,
@@ -4237,11 +4292,12 @@ async fn try_consume_buffered_signal_in(
         published_value_ids.push(val_id);
     }
 
-    Ok(true)
+    Ok(LeafAnswer::Answered(true))
 }
 
 /// Loads the stored payloads of the signals `signal_seqs` of `run`, by their seqs,
-/// in one statement. A signal with no row is not in the answer. Reads only.
+/// in one statement. A signal with no row is not in the answer. A leaf of the signals
+/// that is gone is [`LeafAnswer::LeafGone`], never an empty map. Reads only.
 ///
 /// Errors: the statement failed, or a row does not decode.
 async fn load_signal_payloads_in(
@@ -4251,10 +4307,10 @@ async fn load_signal_payloads_in(
     run: WorkflowRunLocation,
     signal_seqs: &[i64],
     deadline: WorkDeadline,
-) -> Result<BTreeMap<i64, Vec<u8>>, BrokerError> {
+) -> Result<LeafAnswer<BTreeMap<i64, Vec<u8>>>, BrokerError> {
     const STATEMENT: &str = "graph_steps_load_signal_payloads";
     if signal_seqs.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(LeafAnswer::Answered(BTreeMap::new()));
     }
     let sql = format!(
         "SELECT signal_seq, payload FROM horsies.{signals_leaf} \
@@ -4276,7 +4332,8 @@ async fn load_signal_payloads_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(BTreeMap::new()),
+        // The leaf of the signals is gone: the input has no payload to take.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let not_read = |column: &'static str, cause| RowDecodeError::Column {
@@ -4294,9 +4351,14 @@ async fn load_signal_payloads_in(
             .map_err(|cause| not_read("payload", cause))?;
         let _one_row_each = payloads.insert(signal_seq, payload);
     }
-    Ok(payloads)
+    Ok(LeafAnswer::Answered(payloads))
 }
 
+/// Loads the stored payload of the signal `signal_seq` of the run; `None` when the leaf
+/// has no row of it. A leaf of the signals that is gone is [`LeafAnswer::LeafGone`].
+/// Reads only.
+///
+/// Errors: the statement failed, or the row does not decode.
 async fn load_signal_payload_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -4305,7 +4367,7 @@ async fn load_signal_payload_in(
     retention_class_id: i16,
     signal_seq: i64,
     deadline: WorkDeadline,
-) -> Result<Option<Vec<u8>>, BrokerError> {
+) -> Result<LeafAnswer<Option<Vec<u8>>>, BrokerError> {
     let sql = format!(
         "SELECT payload FROM horsies.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3"
@@ -4326,11 +4388,12 @@ async fn load_signal_payload_in(
     .await
     {
         Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
+        // The leaf of the signals is gone: the value of this signal is gone with it.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
     let payload: Vec<u8> = row
         .try_get("payload")
@@ -4339,7 +4402,7 @@ async fn load_signal_payload_in(
             column: "payload",
             cause,
         })?;
-    Ok(Some(payload))
+    Ok(LeafAnswer::Answered(Some(payload)))
 }
 
 mod commands;
