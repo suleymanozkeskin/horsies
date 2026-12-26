@@ -7,7 +7,7 @@ clients/python/bridge/src/bridge/completion_queue.rs	MAX_DRAIN_BATCH	usize	4_096
 clients/python/bridge/src/bridge/completion_queue.rs	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/text.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+clients/python/bridge/src/encode/text.rs	LONGEST_FLOAT_TEXT	usize	24	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/levels.rs	DEFAULT_THRESHOLD	u8	30	no

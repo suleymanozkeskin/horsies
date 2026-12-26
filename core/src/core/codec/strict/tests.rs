@@ -296,7 +296,19 @@ fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
             python,
             "the oracle"
         );
+        let mut text = "[".to_owned();
+        assert_eq!(push_stored_float(&mut text, float), Ok(()));
+        assert_eq!(text, format!("[{python}"));
         assert_eq!(serde_json::from_str::<f64>(python).expect("reads"), float);
+    }
+}
+
+#[test]
+fn a_float_that_is_not_finite_has_no_stored_text() {
+    for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut text = "[".to_owned();
+        assert_eq!(push_stored_float(&mut text, float), Err(FloatNotFinite));
+        assert_eq!(text, "[");
     }
 }
 

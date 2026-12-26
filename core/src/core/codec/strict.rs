@@ -1016,6 +1016,25 @@ const MOST_FLOAT_DIGITS: usize = 17;
 /// 16).
 const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
 
+/// A float that is NaN or an infinity: it has no JSON text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a float that is not finite has no JSON text")]
+pub struct FloatNotFinite;
+
+/// Appends `value` to `text` as every stored text writes a float: the shortest digits that read back to it, in the notation
+/// of Python's `repr`.
+///
+/// Errors: [`FloatNotFinite`], and `text` is unchanged. Pure apart from `text`.
+pub fn push_stored_float(text: &mut String, value: f64) -> Result<(), FloatNotFinite> {
+    match value.is_finite() {
+        true => {
+            push_float(text, value);
+            Ok(())
+        }
+        false => Err(FloatNotFinite),
+    }
+}
+
 /// Appends a finite float as Python's `repr` writes it. The shortest digits that read back to the float are the same in
 /// both notations.
 fn push_float(text: &mut String, value: impl FloatText) {
