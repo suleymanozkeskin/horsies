@@ -8,7 +8,8 @@
 //!   connection with no open transaction; a begin that was not sent keeps its
 //!   connection; the begin and the commit are one round trip each.
 //! - A database step whose body resets every setting of the session: a return in
-//!   the end of the step is still owed up to the commit command.
+//!   the end of the step is still owed up to the commit command, and a return that
+//!   is owed before the body is made before it, so the reset loses none.
 //! - The writers of the engine that send several statements: each one waits for
 //!   a held stripe in its commit command and in no statement before it, and the
 //!   permits in use equal the entries that hold a stripe after it. A run that
@@ -52,6 +53,9 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{
     IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::durable::database_step::{
+    run_script_after_a_body, scripts_around_a_body,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
@@ -132,6 +136,9 @@ static ROLLBACK_TO_SAVEPOINT: SqlScript = SqlScript::new(
     "test_rollback_to_savepoint",
     "ROLLBACK TO SAVEPOINT test_owed_permits",
 );
+
+/// The SQL of a body that resets every setting of its session.
+static RESET_ALL: SqlScript = SqlScript::new("test_reset_all", "RESET ALL");
 
 /// A harness with two claimed attempts that hold the one stripe of a cluster cap
 /// of 8, and their claims.
@@ -867,6 +874,93 @@ async fn a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its
     );
     assert_eq!(entry_state_of(&h, &claimed).await, WAITS_FOR_A_CLAIM);
     assert_eq!(use_of_each_pool(&h).await, each_of(1, 0));
+    h.teardown().await;
+}
+
+/// A transaction owes a return when the scope of a database step body opens, and the SQL
+/// of the body resets every setting, which also clears the list of the owed returns. The
+/// script of the scope made the return before that: the stripe is locked before the body,
+/// and after the commit the permit is free.
+#[tokio::test]
+async fn a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it() {
+    let (h, first, _second) = with_two_claims().await;
+    let watcher = h.db.connect().await;
+    let deadline = h.pool.caller_work_deadline();
+    let scripts = scripts_around_a_body();
+    let mut connection = connection_of(&h).await;
+    let mut tx = begin_owing(&mut connection, deadline).await;
+    release_in(&mut tx, &h, &first, deadline).await;
+    assert_eq!(locked_stripes(&watcher).await, 0, "the return is owed");
+
+    tx.run_script(scripts.before, deadline)
+        .await
+        .expect("the scope of the body");
+    assert_eq!(
+        locked_stripes(&watcher).await,
+        1,
+        "the return is made before the body"
+    );
+    tx.run_script(&RESET_ALL, deadline)
+        .await
+        .expect("the reset of the body");
+    run_script_after_a_body(&mut tx, deadline)
+        .await
+        .expect("the session of the engine");
+    tx.commit(deadline).await.expect("commit");
+
+    assert_eq!(use_of_each_pool(&h).await, each_of(1, 1));
+    h.teardown().await;
+}
+
+/// A late cancel can end a statement of the failed end of a database step. The engine then
+/// goes back to the savepoint of the body and sends the script after the body again. What the
+/// first try of the end released goes back with the savepoint, and so does the return that
+/// it owed: the second try releases the claim again, and the commit returns the permit once.
+#[tokio::test]
+async fn a_return_that_the_first_try_of_an_end_owed_goes_back_with_the_savepoint_of_the_body() {
+    let (h, first, _second) = with_two_claims().await;
+    let watcher = h.db.connect().await;
+    let deadline = h.pool.caller_work_deadline();
+    let scripts = scripts_around_a_body();
+    let mut connection = connection_of(&h).await;
+    let mut tx = begin_owing(&mut connection, deadline).await;
+    tx.run_script(scripts.before, deadline)
+        .await
+        .expect("the scope of the body");
+
+    // The first try of the end: the session of the engine, then a release that owes a return.
+    run_script_after_a_body(&mut tx, deadline)
+        .await
+        .expect("the session of the engine");
+    release_in(&mut tx, &h, &first, deadline).await;
+    assert_eq!(locked_stripes(&watcher).await, 0, "the return is owed");
+
+    // The late cancel: back to the savepoint, and the session of the engine again.
+    tx.rollback_to_savepoint(scripts.back_to_the_savepoint, deadline)
+        .await
+        .expect("the way back to the savepoint");
+    run_script_after_a_body(&mut tx, deadline)
+        .await
+        .expect("the session of the engine, again");
+    let owed = tx
+        .query(&RETURN_OWED.bind().finish(), deadline)
+        .await
+        .expect("the return of the owed permits");
+    assert!(
+        !owed[0].get::<_, bool>("returned"),
+        "the return of the first try went back with the savepoint"
+    );
+
+    // The second try of the end: the release is new, so the first one went back too.
+    release_in(&mut tx, &h, &first, deadline).await;
+    assert_eq!(
+        locked_stripes(&watcher).await,
+        0,
+        "the return is owed again"
+    );
+    tx.commit(deadline).await.expect("commit");
+
+    assert_eq!(use_of_each_pool(&h).await, each_of(1, 1));
     h.teardown().await;
 }
 

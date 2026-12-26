@@ -92,7 +92,7 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix='horsies-parity-') as scratch:
         for source in sorted(PACKAGE.glob('*.py')):
             (Path(scratch) / (source.stem + '.pyi')).write_text(stub_form(source.read_text()))
-        module.PYTHON_PACKAGE = Path(scratch)
+        setattr(module, 'PYTHON_PACKAGE', Path(scratch))
         sys.argv = ['check_parity.py', '--language', 'python', *checker_args]
         return int(module.main())
 

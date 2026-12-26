@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from tests.e2e.history.adapter import adapt_scenario
-from tests.e2e.history.form import RawRecord, RawValue, Record, write_history_file
+from tests.e2e.history.form import RawRecord, RawValue, Record, is_raw_list, is_raw_record, write_history_file
 
 EVENT_NAMES: Final[dict[str, str]] = {
     'WorkflowRunStarted': 'WorkflowRunStartedEvent',
@@ -39,13 +39,13 @@ EVENT_NAMES: Final[dict[str, str]] = {
 
 
 def _object(value: RawValue, subject: str) -> RawRecord:
-    if not isinstance(value, dict):
+    if not is_raw_record(value):
         raise ValueError(f'{subject}: expected object, got {type(value).__name__}')
     return value
 
 
 def _list(value: RawValue, subject: str) -> list[RawValue]:
-    if not isinstance(value, list):
+    if not is_raw_list(value):
         raise ValueError(f'{subject}: expected list, got {type(value).__name__}')
     return value
 
@@ -140,7 +140,8 @@ def _history_event(raw: RawRecord) -> RawRecord:
                 'event': activity, 'run': run_id, 'version': raw.get('version'),
                 'detail': _text(raw.get('detail'), 'detail'),
             }
-    raise AssertionError(native)
+        case _:
+            raise AssertionError(native)
 
 
 def _step(raw: RawRecord) -> RawRecord:

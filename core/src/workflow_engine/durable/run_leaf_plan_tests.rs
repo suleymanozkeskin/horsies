@@ -39,8 +39,11 @@ const OWN_PROCESS: OwnProcess =
 /// statement that reads a run in any form holds it.
 const RUNS: &str = "horsies_workflow_runs";
 
-/// The look for an accepted stop. Each call that starts work sends it.
+/// The look for an accepted stop, as a statement of its own.
 const STOP_LOOK: &str = "durable_frontier_read_stop_accepted";
+
+/// The begin of a new inline step. Its text has the look for an accepted stop.
+const INLINE_BEGIN: &str = "durable_inline_begin_new_step";
 
 /// The insert of the task run of one queued step.
 const STEP_INSERT: &str = "durable_frontier_insert_step_task_run_with_feed";
@@ -170,7 +173,7 @@ const EXPECTED: [(&str, &[&str]); 4] = [
     ("the start of a queued step", &[STOP_LOOK]),
     ("the start of a child run", &[STOP_LOOK]),
     ("a batch start", &[STOP_LOOK]),
-    ("an inline step", &[STOP_LOOK]),
+    ("an inline step", &[INLINE_BEGIN]),
 ];
 
 /// The insert of each call that starts a row, and how many times its text names
