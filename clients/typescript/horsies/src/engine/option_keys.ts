@@ -195,15 +195,15 @@ export function unknownOption(options: object | undefined, known: Readonly<Recor
     return undefined;
   }
 
-  const found = Object.entries(options).find(([key, value]) => value !== undefined && !Object.hasOwn(known, key));
-
-  if (found === undefined) {
-    return undefined;
+  // A `for...in` loop with the own-key test allocates nothing for a call whose keys are all known.
+  for (const field in options) {
+    // SAFETY: `field` is an own key of the non-null object `options`.
+    if (Object.hasOwn(options, field) && !Object.hasOwn(known, field) && (options as Readonly<Record<string, unknown>>)[field] !== undefined) {
+      return { code: "OPTION_KEY_UNKNOWN", field, message: `the call takes no option ${JSON.stringify(field)}` };
+    }
   }
 
-  const [field] = found;
-
-  return { code: "OPTION_KEY_UNKNOWN", field, message: `the call takes no option ${JSON.stringify(field)}` };
+  return undefined;
 }
 
 /** The check of a call of a body or a builder, which has no refusal outcome: an unknown key is a defect of the program. */
