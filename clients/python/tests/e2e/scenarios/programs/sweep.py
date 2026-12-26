@@ -190,8 +190,8 @@ def program() -> Program:
                 return horsies.Err(PackFailed(order_id=order_id))
             case horsies.NotCompleted() as failure:
                 return failure
-        match await ctx.wait_first(Approved.arrival(match_key=order_id), until=APPROVAL_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Approved(approver=approver))):
+        match await ctx.wait(Approved.arrival(match_key=order_id), until=APPROVAL_WINDOW):
+            case horsies.SignalReceived(payload=Approved(approver=approver)):
                 pass
             case horsies.TimeReached():
                 return horsies.Err(ApprovalExpired(order_id=order_id))

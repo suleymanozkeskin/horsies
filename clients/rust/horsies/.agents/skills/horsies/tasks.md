@@ -198,7 +198,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too.
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
-  A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
+  A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
   `TIMEOUT_CODES` are `TaskTimeout` and `TaskStuck`: a body that does not stop after its timeout ends with the second one, so write `on_built_in(TIMEOUT_CODES)` to retry after every timeout.
@@ -219,10 +219,6 @@ pub const BULK: Queue = Queue::new("bulk", 80).cap(Cap::AtMost(20));
 
 pub const PER_ACCOUNT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Wait);
 
-pub fn account_of(input: &ChargeInput) -> String {
-    input.account.clone()
-}
-
 pub struct SyncAccount;
 
 #[horsies::task]
@@ -235,7 +231,7 @@ impl Task for SyncAccount {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(120))
             .queue(BULK)
-            .run_limit(PER_ACCOUNT.per_key("account", account_of))
+            .run_limit(PER_ACCOUNT.per_key("account"))
     }
 
     async fn run(_attempt: Attempt, _input: ChargeInput) -> Result<(), AttemptStop<NoError>> {
@@ -248,7 +244,7 @@ impl Task for SyncAccount {
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
   `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
-  `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
 
@@ -334,7 +330,7 @@ pub async fn send_charge(app: &Client) -> String {
 - `SendOutcome::Sent(sent)`: the run is committed. `sent.run` is a typed `TaskRunRef`. `sent.already_sent` is for keyed sends.
 - `SendOutcome::NotSent(reason)`: nothing was written, and nothing will be. `reason.code()` names the cause. `reason.retry()` says what must change before a second try works.
 - `SendOutcome::MaybeSent(maybe)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options are builder calls on the call: `.delay(duration_or_instant)`, `.deadline(Deadline::first_attempt_start_by(..))` or `Deadline::every_attempt_start_by(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`.
+- Options are builder calls on the call: `.delay(duration_or_instant)`, `.start_by(StartBy::FirstAttempt(..))` or `StartBy::EveryAttempt(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`.
 - The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
   Only after that does a call give `NotSent` or `MaybeSent`.
 - `?` does not compile on a write outcome. This is on purpose: `?` would turn a lost reply into a failure.
@@ -362,7 +358,7 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent` with `already_sent: false`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
@@ -495,6 +491,12 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 `app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database.
 A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.after_commit()` | horsies applies the call after your commit. The apply can refuse it: read its answer. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+
 - `tx.now()` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
 - `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
 
@@ -535,11 +537,11 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
+  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `horsies::sets`, with the other exact sets of a caller transaction.
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
-  `held.call.to_string()` is the text to store, and `text.parse::<DeferredCall>()` reads it back.
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
+  `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.

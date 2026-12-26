@@ -526,15 +526,15 @@ fn repeated_calls(calls: &mut Vec<Call>, given: &GivenTexts) {
     }
 }
 
-/// `app.call_answer` of a held call of each verb.
+/// `app.held_answer` of a held call of each verb.
 macro_rules! held_calls {
     ($calls:ident, $given:ident; $($name:literal, $verb:literal, |$text:ident| $held:expr);+ $(;)?) => {
         $(
             let $text = $given.held_calls[$verb].clone();
             let held = $held;
-            $calls.push(call("call_answer", concat!("app.call_answer ", $name), move |app| {
+            $calls.push(call("call_answer", concat!("app.held_answer ", $name), move |app| {
                 let held = held.clone();
-                async move { app.call_answer(&held).await }
+                async move { app.held_answer(&held).await }
             }));
         )+
     };
@@ -542,27 +542,27 @@ macro_rules! held_calls {
 
 fn held_calls_of_tasks(calls: &mut Vec<Call>, given: &GivenTexts) {
     held_calls! { calls, given;
-        "send", "task_send", |text| DeferredSend::of_text(text, Some(task_run()));
-        "send_keyed", "task_send_keyed", |text| DeferredSendKeyed::of_text(text, Some(task_run()));
-        "send_batch", "task_send_batch", |text| DeferredSendBatch::of_text(text, Some(task_run()));
-        "send_batch_keyed", "task_send_batch_keyed", |text| DeferredSendBatchKeyed::of_text(text, Some(task_run()));
-        "rerun (task)", "task_rerun", |text| DeferredRerun::of_text(text, Some(task_run()));
-        "rerun_keyed (task)", "task_rerun_keyed", |text| DeferredRerunKeyed::of_text(text, Some(task_run()));
+        "send", "task_send", |text| HeldSend::of_text(text, Some(task_run()));
+        "send_keyed", "task_send_keyed", |text| HeldKeyedSend::of_text(text, Some(task_run()));
+        "send_batch", "task_send_batch", |text| HeldBatchSend::of_text(text, Some(task_run()));
+        "send_batch_keyed", "task_send_batch_keyed", |text| HeldKeyedBatchSend::of_text(text, Some(task_run()));
+        "rerun (task)", "task_rerun", |text| HeldRerun::of_text(text, Some(task_run()));
+        "rerun_keyed (task)", "task_rerun_keyed", |text| HeldKeyedRerun::of_text(text, Some(task_run()));
     }
 }
 
 fn held_calls_of_workflows(calls: &mut Vec<Call>, given: &GivenTexts) {
     held_calls! { calls, given;
-        "start", "workflow_start", |text| DeferredStart::of_text(text, Some(flow_run()));
-        "start_keyed", "workflow_start_keyed", |text| DeferredStartKeyed::of_text(text, Some(flow_run()));
-        "start_batch", "workflow_start_batch", |text| DeferredStartBatch::of_text(text, Some(flow_run()));
+        "start", "workflow_start", |text| HeldStart::of_text(text, Some(flow_run()));
+        "start_keyed", "workflow_start_keyed", |text| HeldKeyedStart::of_text(text, Some(flow_run()));
+        "start_batch", "workflow_start_batch", |text| HeldBatchStart::of_text(text, Some(flow_run()));
         "start_batch_keyed", "workflow_start_batch_keyed",
-            |text| DeferredStartBatchKeyed::of_text(text, Some(flow_run()));
-        "rerun (workflow)", "workflow_rerun", |text| DeferredRerun::of_text(text, Some(flow_run()));
-        "rerun_keyed (workflow)", "workflow_rerun_keyed", |text| DeferredRerunKeyed::of_text(text, Some(flow_run()));
-        "signal", "signal", |text| DeferredSignal::<i64>::of_text(text);
+            |text| HeldKeyedBatchStart::of_text(text, Some(flow_run()));
+        "rerun (workflow)", "workflow_rerun", |text| HeldRerun::of_text(text, Some(flow_run()));
+        "rerun_keyed (workflow)", "workflow_rerun_keyed", |text| HeldKeyedRerun::of_text(text, Some(flow_run()));
+        "signal", "signal", |text| HeldSignal::<i64>::of_text(text);
         "signal_or_start", "signal_or_start",
-            |text| DeferredSignalOrStart::<FlowRun, i64>::of_text(text, Some(flow_run()));
+            |text| HeldSignalOrStart::<FlowRun, i64>::of_text(text, Some(flow_run()));
     }
 }
 

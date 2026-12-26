@@ -6,8 +6,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution, FirstOf1,
-    NoError, RunStop, Signal, Worker, WorkflowContext,
+    BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    Execution, NoError, RunStop, Signal, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,11 +46,11 @@ impl DurableFunction for FaultOnSignal {
     }
 
     async fn run(ctx: WorkflowContext, input: Label) -> Result<Label, RunStop<NoError>> {
-        match ctx.wait_first((FAIL.arrival(),), SIGNAL_WINDOW).await {
-            FirstOf1::First(_received) => {
+        match ctx.wait(FAIL.arrival(), SIGNAL_WINDOW).await {
+            BoundedWaitAnswer::Member(_received) => {
                 panic!("fault_on_signal {}: deliberate fault", input.label)
             }
-            FirstOf1::TimeReached(_reached) => Ok(input),
+            BoundedWaitAnswer::TimeReached(_reached) => Ok(input),
         }
     }
 }

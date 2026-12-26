@@ -6,14 +6,16 @@ mod blocks;
 mod text;
 
 use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
 /// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
-/// nesting above `MAX_VALUE_JSON_DEPTH`, and sizes above `STORED_VALUE_MAXIMUM`.
+/// nesting above `MAX_VALUE_JSON_DEPTH`, and sizes above `STORED_VALUE_MAXIMUM`:
+/// a size gives an `OverflowError`, every other refusal a `ValueError` or a
+/// `TypeError`.
 #[pyfunction]
 fn encode_user_value<'py>(
     py: Python<'py>,
@@ -22,6 +24,13 @@ fn encode_user_value<'py>(
     let mut out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
     write_json_value(&mut out, value, 0)?;
     Ok(PyBytes::new(py, &out.into_bytes()))
+}
+
+/// The refusal of a value whose JSON is above the bound of `out`.
+fn over(_: blocks::OverBound) -> PyErr {
+    PyOverflowError::new_err(format!(
+        "the JSON of the value is above {STORED_VALUE_MAXIMUM} bytes"
+    ))
 }
 
 fn write_json_value(
@@ -35,13 +44,10 @@ fn write_json_value(
         )));
     }
     if value.is_none() {
-        return out
-            .push(b"null")
-            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
+        return out.push(b"null").map_err(over);
     }
     if let Ok(b) = value.cast::<PyBool>() {
-        return text::push_bool(out, b.is_true())
-            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
+        return text::push_bool(out, b.is_true()).map_err(over);
     }
     if let Ok(i) = value.cast::<PyInt>() {
         return write_py_int(out, i);
@@ -52,9 +58,7 @@ fn write_json_value(
             Err(text::FloatStop::NotFinite(_)) => Err(PyValueError::new_err(
                 "non-finite float (NaN or Infinity) is not allowed",
             )),
-            Err(text::FloatStop::OverBound(_)) => Err(PyValueError::new_err(
-                "encoded value exceeds STORED_VALUE_MAXIMUM",
-            )),
+            Err(text::FloatStop::OverBound(stop)) => Err(over(stop)),
         };
     }
     if let Ok(s) = value.cast::<PyString>() {
@@ -76,7 +80,6 @@ fn write_json_value(
 }
 
 fn write_py_int(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyInt>) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
     if let Ok(v) = value.extract::<i64>() {
         return text::push_i64(out, v).map_err(over);
     }
@@ -91,7 +94,6 @@ fn write_py_int(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyInt>) -> PyR
 }
 
 fn write_py_string(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyString>) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
     let text_str = value
         .to_str()
         .map_err(|_| PyValueError::new_err("string contains a lone UTF-16 surrogate"))?;
@@ -105,7 +107,6 @@ fn write_sequence<'py>(
     items: impl Iterator<Item = Bound<'py, PyAny>>,
     depth: usize,
 ) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
     out.push(b"[").map_err(over)?;
     for (idx, item) in items.enumerate() {
         if idx > 0 {
@@ -121,7 +122,6 @@ fn write_py_dict(
     dict: &Bound<'_, PyDict>,
     depth: usize,
 ) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
     out.push(b"{").map_err(over)?;
     for (idx, (key, val)) in dict.iter().enumerate() {
         if idx > 0 {

@@ -290,6 +290,7 @@ class BuiltInCode(StrEnum):
     RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
     STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
     TASK_RUN_RECORD_UNREADABLE = "TASK_RUN_RECORD_UNREADABLE"
+    TASK_RUN_BEGIN_REFUSED = "TASK_RUN_BEGIN_REFUSED"
     RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
@@ -388,7 +389,7 @@ class CallName(Enum):
     RERUN = "RERUN"
     REPEAT = "REPEAT"
     RUN_FOR_KEY = "RUN_FOR_KEY"
-    CALL_ANSWER = "CALL_ANSWER"
+    HELD_ANSWER = "HELD_ANSWER"
     WAIT = "WAIT"
     WAIT_CHANGE = "WAIT_CHANGE"
     WAIT_PUBLISHED = "WAIT_PUBLISHED"
@@ -604,7 +605,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
     @property
     def code(self) -> Literal[ReasonCode.OUTCOME_UNKNOWABLE]: ...

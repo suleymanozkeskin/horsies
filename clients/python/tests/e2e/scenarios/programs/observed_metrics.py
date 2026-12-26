@@ -77,8 +77,8 @@ def receiver_program() -> ReceiverProgram:
         end_hooks=(horsies.EndHook.task(receiver_ended),),
     )
     async def receiver(ctx: horsies.AsyncWorkflowContext, value: ReceiverIn) -> horsies.WorkflowResult[ReceiverOut]:
-        match await ctx.wait_first(Letter.arrival(match_key=value.awaited), until=LETTER_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Letter(text=text))):
+        match await ctx.wait(Letter.arrival(match_key=value.awaited), until=LETTER_WINDOW):
+            case horsies.SignalReceived(payload=Letter(text=text)):
                 return horsies.Ok(ReceiverOut(text=text))
             case other:
                 raise RuntimeError(f'obs01_receiver: the wait for {value.awaited} gave {other}')

@@ -58,13 +58,13 @@ def _payout_rows(app_url: str) -> int:
 
 
 async def _answer_of[T](
-    app: horsies.AsyncHorsies, call: horsies.DeferredCall, *, wanted: type[T], what: str
+    app: horsies.AsyncHorsies, call: horsies.HeldCall, *, wanted: type[T], what: str
 ) -> T:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
     async def read() -> T | None:
-        # SAFETY: the callers pass a deferred call of the verb whose answer class `wanted` names.
-        raw: object = await app.call_answer(cast('horsies.AnyDeferredCall', call))
+        # SAFETY: the callers pass a held call of the verb whose answer class `wanted` names.
+        raw: object = await app.held_answer(cast('horsies.AnyHeldCall', call))
         # SAFETY: `wanted` is the answer class that the caller named for the held call's verb.
         asked = cast('type[object]', wanted)
         if isinstance(raw, asked):
@@ -77,7 +77,7 @@ async def _answer_of[T](
 
 async def _commit_send(
     app: horsies.AsyncHorsies, prog: rerun_desk.Program, app_url: str
-) -> horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredCall]:
+) -> horsies.SendHeld[horsies.AnyTaskRunRef, horsies.HeldCall]:
     """One application transaction on the app database: the payout row and a held keyed send of `pay_out`."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
@@ -91,7 +91,7 @@ async def _commit_send(
 
 async def _commit_rerun(
     app: horsies.AsyncHorsies, source: horsies.AnyTaskRunRef, app_url: str
-) -> horsies.RerunHeld[horsies.AnyTaskRunRef, horsies.DeferredCall]:
+) -> horsies.RerunHeld[horsies.AnyTaskRunRef, horsies.HeldCall]:
     """One application transaction on the app database: a held keyed rerun of `source` with the one rerun key."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
@@ -99,7 +99,7 @@ async def _commit_rerun(
             held = await tx.after_commit.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
     # guarantee: S4
     assert isinstance(held, horsies.RerunHeld), held
-    assert isinstance(held.call, horsies.DeferredRerunKeyed), held
+    assert isinstance(held.call, horsies.HeldKeyedRerun), held
     return held
 
 

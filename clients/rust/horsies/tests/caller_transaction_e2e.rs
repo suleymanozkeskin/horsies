@@ -7,12 +7,13 @@
 
 use std::time::Duration;
 
+use horsies::sets::{TxBatchSendReason, TxSendReason};
 use horsies::{
     AppDatabase, BatchItemRefused, BatchSendOutcome, BatchSendReason, CallerStatementCause,
     CallerTransactionFailed, Client, Config, Database, Definitions, Execution, InvalidCallCode,
     NoError, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallOutcome, OutboxInstallReason,
     Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, TransactionBatchSendReason, TransactionSendReason, WaitAnswer,
+    TestSettings, WaitAnswer,
 };
 
 #[path = "support/psql.rs"]
@@ -115,7 +116,7 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
                 caller.now().send(EchoTask::call("late".to_owned())).await
             };
             match refused {
-                Err(TransactionSendReason::CallerTransactionFailed(CallerTransactionFailed {
+                Err(TxSendReason::CallerTransactionFailed(CallerTransactionFailed {
                     cause,
                     ..
                 })) => {
@@ -260,14 +261,14 @@ async fn a_call_that_the_client_refuses_leaves_the_caller_transaction_able_only_
                     let mut caller = runtime.app().transaction(&mut pg_tx);
                     match refused {
                         RefusedByTheClient::Send => match caller.now().send(bad).await {
-                            Err(TransactionSendReason::InvalidCall(reason)) => {
+                            Err(TxSendReason::InvalidCall(reason)) => {
                                 assert_eq!(reason.field, "priority");
                             }
                             other => panic!("the client refuses the priority, got {other:?}"),
                         },
                         RefusedByTheClient::SendBatch => {
                             match caller.now().send_batch(vec![good, bad]).await {
-                                Err(TransactionBatchSendReason::BatchItemRefused(reason)) => {
+                                Err(TxBatchSendReason::BatchItemRefused(reason)) => {
                                     assert_second_item_refused(&reason);
                                 }
                                 other => {

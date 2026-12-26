@@ -1,6 +1,6 @@
-//! The deadline of a queued task step (`ctx.run_step(..., deadline=)`): the
+//! The deadline of a queued task step (`ctx.run_step(..., start_by=)`): the
 //! latest time at which an attempt of the step's task run may begin, as the
-//! send of a task takes it (`Deadline.first_attempt` / `every_attempt`, a
+//! send of a task takes it (`FirstAttempt` / `EveryAttempt`, a
 //! duration after the due time or an instant). The frontier resolves it at
 //! the step's due time and writes it on the task run and its entry; the
 //! deadline is a call option, not part of the call's identity, so a replay
@@ -83,7 +83,7 @@ pub(crate) fn resolve_step_deadline(
 /// the call replaces the child version's run deadline (earlier or later); with
 /// `OfVersion`, the child takes the version's run deadline; with `NoDeadline`,
 /// it has none. Errors: a length of zero, or one past the time range
-/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
+/// ([`InvalidDurableCall::ChildDeadlineNotAfterDueTime`]). Pure.
 pub(crate) fn resolve_child_deadline(
     deadline: ChildRunDeadline,
     version_deadline: WorkflowRunDeadline,
@@ -97,7 +97,7 @@ pub(crate) fn resolve_child_deadline(
             .and_then(|length| due_at.checked_add_signed(length))
             .filter(|instant| *instant > due_at)
             .map(Some)
-            .ok_or(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
+            .ok_or(InvalidDurableCall::ChildDeadlineNotAfterDueTime { due_at }),
     }
 }
 
@@ -262,7 +262,7 @@ mod tests {
         );
         assert_eq!(
             resolve_child_deadline(ChildRunDeadline::AfterDue(Duration::ZERO), version, due),
-            Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due })
+            Err(InvalidDurableCall::ChildDeadlineNotAfterDueTime { due_at: due })
         );
     }
 

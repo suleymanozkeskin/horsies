@@ -2792,6 +2792,9 @@ CREATE TABLE horsies_caller_commands (
 CREATE INDEX horsies_caller_commands_queued ON horsies_caller_commands (queued_at) WHERE applied_at IS NULL;
 -- The sweep deletes applied commands past the answer window, oldest first, in bounded batches.
 CREATE INDEX horsies_caller_commands_applied ON horsies_caller_commands (applied_at) WHERE applied_at IS NOT NULL;
+-- The refused calls of a recent window, newest first, for the health report and the live check. Only a refusal
+-- (answer 3) has an entry, so an applied call writes none here, and the read passes no applied call.
+CREATE INDEX horsies_caller_commands_refused ON horsies_caller_commands (applied_at) WHERE answer = 3;
 
 -- One operator command that changed a state or created a rerun. The command's transaction inserts it after its
 -- compare-and-swap, under the locks that the command already holds, so the row commits exactly when the command did.

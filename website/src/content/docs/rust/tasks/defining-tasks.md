@@ -214,7 +214,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are the two codes of an attempt over its timeout, `TaskTimeout` and `TaskStuck`: a body that does not stop ends with the second one, so write `.on_built_in(TIMEOUT_CODES)` to retry after every timeout.
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
-- `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
+- `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
 - A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
@@ -230,10 +230,6 @@ pub const BULK: Queue = Queue::new("bulk", 80).cap(Cap::AtMost(20));
 
 pub const PER_ACCOUNT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Wait);
 
-pub fn account_of(input: &ChargeInput) -> String {
-    input.account.clone()
-}
-
 pub struct SyncAccount;
 
 #[horsies::task]
@@ -246,7 +242,7 @@ impl Task for SyncAccount {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(120))
             .queue(BULK)
-            .run_limit(PER_ACCOUNT.per_key("account", account_of))
+            .run_limit(PER_ACCOUNT.per_key("account"))
     }
 
     async fn run(_attempt: Attempt, _input: ChargeInput) -> Result<(), AttemptStop<NoError>> {
@@ -257,7 +253,7 @@ impl Task for SyncAccount {
 
 - `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
-- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its deadline. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field, key)` limits per text key of the input (`per_key_int` for an integer key); `field` names the input field that the function reads. `per_creating_run()` limits per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run. `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
+- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its start bound. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run. `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`.
 
 ## The attempt

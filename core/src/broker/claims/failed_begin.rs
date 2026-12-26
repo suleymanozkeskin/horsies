@@ -39,6 +39,7 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
+use crate::telemetry::labels::ClaimReleaseReason;
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";
@@ -209,6 +210,14 @@ impl FailedBeginCause {
         match self {
             Self::RecordUnreadable(_) => AttemptEndedBy::TaskRunRecordUnreadable,
             Self::Refused(_) => AttemptEndedBy::TaskRunBeginRefused,
+        }
+    }
+
+    /// Why the claim goes back when the count did not end the run. Pure.
+    pub(crate) fn release_reason(&self) -> ClaimReleaseReason {
+        match self {
+            Self::RecordUnreadable(_) => ClaimReleaseReason::RecordUnreadable,
+            Self::Refused(_) => ClaimReleaseReason::DatabaseRefused,
         }
     }
 

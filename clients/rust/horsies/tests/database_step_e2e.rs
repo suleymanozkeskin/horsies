@@ -6,12 +6,13 @@
 
 use std::time::Duration;
 
+use horsies::sets::TxSendReason;
 use horsies::{
     BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerStatementCause, CallerTransaction,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepEndReason,
-    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason,
-    WaitAnswer, WorkflowContext, blocking,
+    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,7 +241,7 @@ impl DatabaseStepTask for GoesOn {
     ) -> Result<String, DatabaseStepStop<GoesOnErr>> {
         let refused = tx.now().send(Echo::call(input).priority(0)).await;
         assert!(
-            matches!(refused, Err(TransactionSendReason::InvalidCall(_))),
+            matches!(refused, Err(TxSendReason::InvalidCall(_))),
             "{refused:?}"
         );
         let statement = match tx.connection().execute("SELECT 1", &[]).await {
@@ -248,7 +249,7 @@ impl DatabaseStepTask for GoesOn {
             Err(error) => format!("{:?}", error.cause),
         };
         let call = match tx.now().send(Echo::call("later".to_owned())).await {
-            Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
+            Err(TxSendReason::CallerTransactionFailed(failed)) => {
                 match CallerStatementCause::from(failed.cause) {
                     CallerStatementCause::TransactionAlreadyAborted => "already aborted".to_owned(),
                     other => format!("{other:?}"),

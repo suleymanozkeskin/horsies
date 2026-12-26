@@ -127,7 +127,7 @@ def _what_to_watch() -> None:
 def run() -> int:
     """Place orders until interrupted. Returns a process exit code."""
     heading('Acme Clothing: steady')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match load_catalog_or_explain():
         case Err(_):

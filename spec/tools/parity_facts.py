@@ -14,7 +14,7 @@ their model `kind`):
 - `members`: `{<surface type>: [<every public member>]}`.
 - `catalogs`, `enums`: `{<name>: [<members>]}`. `reason_types`: `{<reason>: {"retry": <value or "BY_CALL">, "code":
   <code or null>}}`. `outcome_types`: `[<outcome>]`. `records`: `{<record>: [<fields>]}`. `unions`: `{<union>:
-  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <deferred type>, "fields": [<fields>],
+  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <held type>, "fields": [<fields>],
   "outcomes": <as a form's outcomes>}}`. `repeat`:
   `[{"maybe": <Maybe outcome>, "retry": <LostReply retry>, "repeatable": <bool>}]`.
 - `found_values`: `{<model found_value key>: {<reason>: <code list for a coded reason, "untyped" when its type does not
@@ -292,7 +292,7 @@ def check_members(model: model_module.Model, language: str, facts: dict[str, Any
         for owner in entry["owners"]:
             named.setdefault(owner, set()).update(entry["names"])
     for union_name, union in model.unions.items():
-        named.setdefault(union_name, set()).update(member_name(language, name) for name in union.get("fields", []))
+        named.setdefault(union.get(language, union_name), set()).update(member_name(language, name) for name in union.get("fields", []))
     for surface, parent in inherits.items():
         if parent is None:
             continue
@@ -419,11 +419,11 @@ def check_held(model: model_module.Model, facts: dict[str, Any], report: Reporte
     for verb, uses in sorted(model.held_answers.items()):
         have = facts["held_answers"].get(verb)
         if have is None:
-            report.add("held answer", verb, "no deferred call type")
+            report.add("held answer", verb, "no held call type")
             continue
-        if have["type"] != model.deferred_calls[verb]:
-            report.add("held answer", verb, f"type {have['type']}, model {model.deferred_calls[verb]}")
-        _compare_set(report, "held call", have["type"], model_module.shared_fields(model, "DeferredCall"), have["fields"])
+        if have["type"] != model.held_calls[verb]:
+            report.add("held answer", verb, f"type {have['type']}, model {model.held_calls[verb]}")
+        _compare_set(report, "held call", have["type"], model_module.shared_fields(model, "HeldCall"), have["fields"])
         expected = {use.name: set(use.reasons) for use in uses}
         for name in sorted(set(expected) ^ set(have["outcomes"])):
             report.add("held answer", verb, f"outcome {name}: {'missing' if name in expected else 'extra'}")

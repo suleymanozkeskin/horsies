@@ -2,7 +2,7 @@
 
 import { AllOf, defineGraph, Duration, implement, outcomesOf, QuorumOf, Retention } from "horsies";
 
-import { PER_TENANT_RECONCILE, ReconcileInput, ReconcileSummary, tenantOf, WORKFLOWS } from "../shared";
+import { PER_TENANT_RECONCILE, ReconcileInput, ReconcileSummary, WORKFLOWS } from "../shared";
 import { finalizeReconciliation, verifyLedgerRow } from "../tasks/reconcile";
 
 const QUORUM_PERCENT = 80;
@@ -17,7 +17,7 @@ export const nightlyReconcile = defineGraph({
   deadline: Duration.hours(4),
   queue: WORKFLOWS,
   retention: Retention.days(30),
-  runLimit: PER_TENANT_RECONCILE.perKey(tenantOf, { field: "tenantId" }),
+  runLimit: PER_TENANT_RECONCILE.perKey({ field: "tenantId" }),
 });
 
 export const nightlyReconcileBody = implement(nightlyReconcile, {

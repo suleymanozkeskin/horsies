@@ -94,11 +94,11 @@ Options are builder calls on the call:
 ```rust
 use std::time::Duration;
 
-use horsies::{Deadline, Retention};
+use horsies::{Retention, StartBy};
 
 let call = ValidateOrder::call(order)
     .delay(Duration::from_secs(60))
-    .deadline(Deadline::every_attempt_start_by(Duration::from_secs(3_600)))
+    .start_by(StartBy::EveryAttempt(Duration::from_secs(3_600)))
     .priority(10)
     .retention(Retention::days(30));
 ```

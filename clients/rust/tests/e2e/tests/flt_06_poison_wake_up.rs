@@ -44,7 +44,7 @@ type Suspected = (WorkerId, ExecutionKind, Option<i32>, Vec<String>);
 fn suspected_of(event: FeedEvent) -> Option<Suspected> {
     let FeedEvent::ChildProcessIncident {
         worker,
-        execution_mode,
+        execution,
         exit_value,
         suspects: IncidentSuspects::Groups(groups),
         ..
@@ -57,7 +57,7 @@ fn suspected_of(event: FeedEvent) -> Option<Suspected> {
         .flat_map(|group| group.runs.iter().map(ToString::to_string))
         .collect();
     runs.sort();
-    Some((worker, execution_mode, exit_value, runs))
+    Some((worker, execution, exit_value, runs))
 }
 
 async fn quarantine_of(app: &Client, run: &RunRef) -> Option<Quarantine> {

@@ -83,7 +83,7 @@ export async function waitChildModes(
           continue;
         }
 
-        const modes = new Map(facts.childProcesses.map((child) => [child.pid, child.mode]));
+        const modes = new Map(facts.childProcesses.map((child) => [child.pid, child.execution]));
 
         return [...pids].every((pid) => modes.get(pid) === mode) ? true : undefined;
       }
@@ -108,7 +108,7 @@ export async function childrenModes(app: H.Horsies, pid: number): Promise<Readon
 
       for (const facts of health.value.workers) {
         if (facts.kind === "WORKER_FACTS" && facts.pid === pid && facts.childProcesses.length > 0) {
-          return new Set(facts.childProcesses.map((child) => child.mode));
+          return new Set(facts.childProcesses.map((child) => child.execution));
         }
       }
 

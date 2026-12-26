@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptStop, ChangeOf, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec,
-    Execution, FirstOf1, NoError, RecordedSignalReason, Retention, RunDeadline, RunStop, Signal,
-    StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, Value, WaitAnswer,
-    WorkflowContext,
+    AttemptStop, BoundedWaitAnswer, ChangeOf, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, NoError, RecordedSignalReason, Retention, RunDeadline, RunStop,
+    Signal, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, Value,
+    WaitAnswer, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -72,13 +72,13 @@ impl DurableFunction for Target {
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<String, RunStop<NoError>> {
-        match ctx.wait_first((GO.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(GO.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, format!("ack {}", received.payload))
                     .await;
                 Ok(received.payload)
             }
-            FirstOf1::TimeReached(_) => Ok("no signal".to_owned()),
+            BoundedWaitAnswer::TimeReached(_) => Ok("no signal".to_owned()),
         }
     }
 }
@@ -113,8 +113,8 @@ impl DurableFunction for StartsWithAnotherRetention {
             Ok(_) => "signaled",
             Err(reason) => return Ok(format!("signal: {reason:?}")),
         };
-        let ended = match ctx.wait_first((ChangeOf::end(&run),), DAY).await {
-            FirstOf1::First(Ok(_)) => "ended",
+        let ended = match ctx.wait(ChangeOf::end(&run), DAY).await {
+            BoundedWaitAnswer::Member(Ok(_)) => "ended",
             other => return Ok(format!("end: {other:?}")),
         };
         Ok(format!("{state} {signaled} {ended}"))
@@ -147,8 +147,8 @@ impl DurableFunction for SendsWithAnotherRetention {
             Ok(_) => "state",
             Err(reason) => return Ok(format!("state: {reason:?}")),
         };
-        let ended = match ctx.wait_first((ChangeOf::end(&run),), DAY).await {
-            FirstOf1::First(Ok(_)) => "ended",
+        let ended = match ctx.wait(ChangeOf::end(&run), DAY).await {
+            BoundedWaitAnswer::Member(Ok(_)) => "ended",
             other => return Ok(format!("end: {other:?}")),
         };
         Ok(format!("{state} {ended}"))

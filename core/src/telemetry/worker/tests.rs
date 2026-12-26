@@ -377,6 +377,7 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::PoolStopping);
+    WorkerTelemetry::Off.released(ClaimReleaseReason::NoBody);
     watched.telemetry.claim_pass(ClaimPassResult::Empty);
     WorkerTelemetry::Off.claim_pass(ClaimPassResult::Empty);
 
@@ -1105,12 +1106,30 @@ fn a_wake_up_lost_with_its_child_counts_under_its_settled_seat_end_and_not_as_un
 
 #[test]
 fn a_relay_pass_counts_each_result_that_handled_a_command() {
-    use crate::worker::relay::RelayPassReport;
+    use crate::catalog::InvalidCallCode;
+    use crate::events::HeldCallReasonNotice;
+    use crate::worker::relay::{RefusedCall, RelayPassReport};
     let watched = WatchedTelemetry::new();
+    let refused = |verb, refusal| RefusedCall { verb, refusal };
+    let limit_full = HeldCallRefusalNotice::Reason {
+        code: HeldCallReasonNotice::RunLimitFull,
+    };
+    let too_large = HeldCallRefusalNotice::InvalidCall {
+        code: InvalidCallCode::ValueTooLarge,
+    };
+    // A code that no apply stores: its series is the one of every such code.
+    let unlisted = HeldCallRefusalNotice::InvalidCall {
+        code: InvalidCallCode::BatchEmpty,
+    };
     let report = RelayPassReport {
         applied: 4,
         replayed: 1,
-        refused: 2,
+        refused: vec![
+            refused(HeldCallVerbNotice::Send, limit_full),
+            refused(HeldCallVerbNotice::Send, limit_full),
+            refused(HeldCallVerbNotice::Signal, too_large),
+            refused(HeldCallVerbNotice::Rerun, unlisted),
+        ],
         ..RelayPassReport::default()
     };
 
@@ -1125,8 +1144,15 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
         counter_of(&watched, MetricId::RelayCommands),
         vec![
             (texts(&["horsies_database", "applied"]), 4),
-            (texts(&["horsies_database", "refused"]), 2),
             (texts(&["horsies_database", "replayed"]), 1),
+        ]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::HeldCallsRefused),
+        vec![
+            (texts(&["RERUN", "(unlisted)"]), 1),
+            (texts(&["SEND", "RUN_LIMIT_FULL"]), 2),
+            (texts(&["SIGNAL", "VALUE_TOO_LARGE"]), 1),
         ]
     );
 }

@@ -81,13 +81,13 @@ async def place_order(
     return Placed(order_id=order_id, sent=sent, started=started, signalled=signalled, invoiced=invoiced, keyed=keyed)
 
 
-async def answer_of[A](app: horsies.AsyncHorsies, call: horsies.DeferredCall, *, wanted: type[A], what: str) -> A:
+async def answer_of[A](app: horsies.AsyncHorsies, call: horsies.HeldCall, *, wanted: type[A], what: str) -> A:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
     async def read() -> A | None:
-        # SAFETY: the callers pass the deferred call of a held verb; `AnyDeferredCall` is its stored and decoded form
-        answer: object = await app.call_answer(cast('horsies.AnyDeferredCall', call))
-        if not isinstance(answer, wanted):  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: call_answer returns the held answer or a not-applied outcome; `wanted` names which held answer the caller waits for
+        # SAFETY: the callers pass the held call of a held verb; `AnyHeldCall` is its stored and decoded form
+        answer: object = await app.held_answer(cast('horsies.AnyHeldCall', call))
+        if not isinstance(answer, wanted):  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: held_answer returns the held answer or a not-applied outcome; `wanted` names which held answer the caller waits for
             return None
         # SAFETY: isinstance narrows the answer to the type that `wanted` names
         return cast('A', answer)
@@ -180,7 +180,7 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         assert isinstance(rolled_back.invoiced, horsies.StartedOnCommit), rolled_back.invoiced
         assert isinstance(rolled_back.keyed, horsies.SendHeld), rolled_back.keyed
         for call in (rolled_back.started.call, rolled_back.signalled.call, rolled_back.keyed.call):
-            answer = await app.call_answer(call)
+            answer = await app.held_answer(call)
             assert isinstance(answer, horsies.CallNotCommitted), f'o2: a held call of the rolled back transaction: {answer}'
         for run in (rolled_back.sent.run, rolled_back.started.run, rolled_back.invoiced.run, rolled_back.keyed.run):
             state = await app.state(run)
@@ -247,7 +247,7 @@ async def test_txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_w
                 assert isinstance(unseen.reason, horsies.RunNotFoundMayStillCommit), unseen
             await connection.commit()
         visible = await app.state(sent.run)
-        pending = await app.call_answer(held.call)
+        pending = await app.held_answer(held.call)
         # guarantee: O22p
         assert isinstance(visible, horsies.Found), f'the sent run is not readable at the commit: {visible}'
         assert visible.value.state == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), visible
@@ -327,7 +327,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
         key = horsies.Once('receipt-o1', keep=timedelta(hours=1))
         async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
             await _keep_the_transaction_open(connection)
-            signals: dict[str, horsies.DeferredCall] = {}
+            signals: dict[str, horsies.HeldCall] = {}
             async with app.transaction(connection) as tx:
                 sent = await tx.now.send(prog.confirm_email, order)
                 for order_id, run in waiting.items():
@@ -365,7 +365,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
             stopped = await app.wait(waiting['to-cancel'], max_wait=STEP_BOUND)
             assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
             assert connection.info.transaction_status is psycopg.pq.TransactionStatus.INTRANS
-            assert isinstance(await app.call_answer(keyed.call), horsies.CallNotCommittedYet)
+            assert isinstance(await app.held_answer(keyed.call), horsies.CallNotCommittedYet)
             await connection.commit()
 
         # After the commit: both signals meet an ended run, the keyed send names the run of the other caller.
@@ -525,7 +525,7 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             # guarantee: O19p
             assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
             for held in first[1:]:
-                pending = await app.call_answer(held.started.call)
+                pending = await app.held_answer(held.started.call)
                 # guarantee: O21p
                 assert isinstance(pending, horsies.CallNotYetApplied), pending
 
@@ -687,7 +687,7 @@ async def _apply_times(
     committed_at = time.monotonic()
     while True:
         asked_at = time.monotonic()
-        answer = await app.call_answer(cart.started.call)
+        answer = await app.held_answer(cart.started.call)
         read_at = time.monotonic()
         if isinstance(answer, horsies.Started):
             return ApplyTimes(committed_at=committed_at, not_applied_at=not_applied_at, applied_by=read_at)
@@ -855,7 +855,7 @@ async def test_txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_r
             assert any(line.startswith(refusal.line) for line in lines), lines
             assert deaf.leaked_children() == []
             for call in (cart.started.call, cart.sent.call, cart.session.call):
-                assert isinstance(await app.call_answer(call), horsies.CallNotYetApplied)
+                assert isinstance(await app.held_answer(call), horsies.CallNotYetApplied)
             assert _outbox_count(app_db_url) == 3
 
             hearing = scenario.workers.start(

@@ -60,8 +60,8 @@ use crate::definitions::{
 };
 use crate::durable_calls::DurableInner;
 use crate::outcomes::{
-    CommandApplied, EndRequestAnswer, KeyConflict, KeyedSent, KeyedStarted, PublishedAnswer, Sent,
-    SignalDelivery, Signaled, SignaledOpenRun, SignaledOrStarted, Started, StartedWithSignal,
+    CommandApplied, EndRequestAnswer, KeyConflict, KeyedSent, KeyedStarted, PublishedReadAnswer,
+    Sent, SignalDelivery, Signaled, SignaledOpenRun, SignaledOrStarted, Started, StartedWithSignal,
     VersionMoveRecorded,
 };
 use crate::reasons::*;
@@ -133,11 +133,11 @@ fn send_call_of<In: Value, T, E>(
         Some(named) => i16::from(named.priority()),
         None => i16::from(definition.queue_priority),
     };
-    let deadline = match call.options().deadline.as_ref() {
+    let deadline = match call.options().start_by.as_ref() {
         None => None,
-        Some(deadline) => Some(match wire::task_send_deadline_of(name, deadline)? {
+        Some(start_by) => Some(match wire::task_send_deadline_of(name, start_by)? {
             TaskSendDeadline::AfterDue { duration, scope } => ContextDeadlineWire::AfterDue {
-                duration: wire::wire_span(name, "deadline", duration)?,
+                duration: wire::wire_span(name, "start_by", duration)?,
                 scope: scope_of(scope),
             },
             TaskSendDeadline::At { instant, scope } => ContextDeadlineWire::At {
@@ -997,16 +997,16 @@ pub(crate) async fn published<R: RunRef, V: Value>(
     inner: &DurableInner,
     run: &R,
     value: PublishedValue<V>,
-) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
     let call = CallName::Published;
     let target = OtherRun::of(run);
     let what = ReadWhatWire::PublishedValue {
         value_name: wire::text(call, "value", value.name())
-            .map_err(reason_of_invalid::<RecordedValueReadReason>)?,
+            .map_err(reason_of_invalid::<RecordedPublishedReadReason>)?,
     };
     let (stored, role, root) =
-        match read_other_run::<RecordedValueReadReason>(inner, call, &target, what).await? {
-            RecordedRead::NotPublished => return Ok(PublishedAnswer::NotPublishedYet),
+        match read_other_run::<RecordedPublishedReadReason>(inner, call, &target, what).await? {
+            RecordedRead::NotPublished => return Ok(PublishedReadAnswer::NotPublishedYet),
             RecordedRead::TaskPublished {
                 stored_value,
                 codec_root,
@@ -1038,7 +1038,7 @@ pub(crate) async fn published<R: RunRef, V: Value>(
             UnreadableRecord::RecordedCall,
         ) {
             DecodedValue::Decoded(plain) => match crate::json_values::value_of_json::<V>(&plain) {
-                Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
+                Ok(decoded) => Ok(PublishedReadAnswer::Published(decoded)),
                 Err(cause) => crate::link::unreadable_record(
                     UnreadableRecord::RecordedCall,
                     std::any::type_name::<V>(),
@@ -1871,7 +1871,7 @@ mod tests {
         ));
         match reason {
             RecordedVersionMoveReason::InvalidCall(invalid) => {
-                assert_eq!(invalid.code, RecordedMoveVersionInvalid::CountOutOfRange);
+                assert_eq!(invalid.code, RecordedVersionMoveInvalid::CountOutOfRange);
                 assert_eq!(invalid.field, "version");
                 assert!(invalid.detail.contains('3'), "{}", invalid.detail);
             }

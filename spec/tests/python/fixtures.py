@@ -102,10 +102,6 @@ class Ping(Signal):
     note: str
 
 
-def customer_of(input: In) -> str:
-    return input.customer
-
-
 @horsies.task(
     "pay",
     execution=Execution.SHARED,
@@ -117,7 +113,7 @@ def customer_of(input: In) -> str:
     ),
     retention=DAYS_7,
     published=(PROGRESS,),
-    run_limit=LIMIT_WAIT.per_key(customer_of, field="customer"),
+    run_limit=LIMIT_WAIT.per_key(field="customer"),
 )
 async def pay(attempt: AsyncAttempt, input: In) -> TaskResult[Out, PayError]:
     if input.amount < 0:
@@ -177,7 +173,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepR
     deadline=timedelta(days=7),
     signals=(Approval, Ping),
     published=(PROGRESS,),
-    end_hooks=(EndHook.task(on_order_end, deadline=timedelta(hours=1)),),
+    end_hooks=(EndHook.task(on_order_end, start_within=timedelta(hours=1)),),
     patches=(PATCH,),
     max_steps_per_segment=500,
 )
@@ -221,7 +217,7 @@ SCHEDULE = Schedule(
 )
 TASK_SCHEDULE = Schedule(
     "hourly_pay", pay, In(customer="all", amount=0), pattern=SchedulePattern.hourly(minute=0), timezone=UTC,
-    catch_up=1, priority=1, deadline_after=timedelta(minutes=30),
+    catch_up=1, priority=1, start_within=timedelta(minutes=30),
 )
 
 DEFINITIONS = Definitions(

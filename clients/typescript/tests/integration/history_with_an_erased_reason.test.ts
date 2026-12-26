@@ -35,7 +35,7 @@ const DEFINITIONS = Definitions({
   tasks: [],
   workflows: [
     implement(waits, async (ctx) => {
-      ignore(await ctx.waitFirst([EndRequest.arrival()], { until: Duration.days(1) }));
+      ignore(await ctx.wait(EndRequest.arrival(),{ until: Duration.days(1) }));
 
       return ok(null);
     }),

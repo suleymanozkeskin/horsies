@@ -215,16 +215,25 @@ pub(crate) mod sealed {
 /// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
 pub mod blocking {
     pub use crate::blocking_forms::*;
+    pub use horsies_derive::blocking_wait_first as wait_first;
 }
 
 pub mod cli;
 
+/// The exact sets of the calls of a caller transaction: the reasons of each call ([`TxSendReason`](sets::TxSendReason)),
+/// the reasons of the answers of held calls, and the codes of each reason ([`TxSendDeploy`](sets::TxSendDeploy)). A
+/// program names one of them to type a value that it passes on, or to match its reasons. The outcomes themselves are in
+/// the root.
+pub mod sets {
+    pub use crate::code_sets::in_sets::*;
+}
+
 pub use client::*;
-pub use code_sets::*;
+pub use code_sets::in_root::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;
-pub use horsies_derive::{HorsiesError, task, workflow};
+pub use horsies_derive::{HorsiesError, task, wait_first, workflow};
 pub use outcomes::*;
 pub use reasons::*;
 pub use runs::*;

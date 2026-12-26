@@ -159,6 +159,7 @@ async fn the_task_options_are_refused_on_their_own_arguments_inside_the_target()
         args["target"][member] = value;
         let field = match member {
             "name" => "target",
+            "deadline_after" => "start_within",
             other => other,
         };
         let record = refused(fixture.call("create_schedule", args, INPUT).await);

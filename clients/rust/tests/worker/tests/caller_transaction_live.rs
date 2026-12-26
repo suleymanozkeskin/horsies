@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use horsies::{
-    CallAnswer, DurableFunction, Graph, Once, Reason, ReasonCode, RunRef, SignalOrStartOutcome,
+    HeldAnswer, DurableFunction, Graph, Once, Reason, ReasonCode, RunRef, SignalOrStartOutcome,
     WaitAnswer,
 };
 use horsies_test_worker::harness::Suite;
@@ -71,14 +71,14 @@ async fn a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_s
         let applied = loop {
             match suite
                 .app
-                .call_answer(&held.call)
+                .held_answer(&held.call)
                 .await
                 .expect("read the answer of the held call")
             {
-                CallAnswer::Resolved(outcome) => break outcome,
-                pending @ (CallAnswer::CallNotCommittedYet
-                | CallAnswer::CallNotYetApplied
-                | CallAnswer::CallNotCommitted) => {
+                HeldAnswer::Resolved(outcome) => break outcome,
+                pending @ (HeldAnswer::CallNotCommittedYet
+                | HeldAnswer::CallNotYetApplied
+                | HeldAnswer::CallNotCommitted) => {
                     assert!(
                         committed_at.elapsed() < ANSWER_WAIT,
                         "round {round}: still {pending:?} {:?} after the commit",

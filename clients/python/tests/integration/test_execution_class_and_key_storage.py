@@ -130,7 +130,7 @@ async def test_a_delayed_send_and_a_send_with_a_deadline_leave_the_class_of_the_
     async with await _open(db_url) as rt:
         delayed = await rt.app.send(_shared_thread, Num(1), delay=timedelta(minutes=10))
         with_deadline = await rt.app.send(
-            _shared_async, Num(2), deadline=horsies.Deadline.first_attempt(timedelta(minutes=5))
+            _shared_async, Num(2), start_by=horsies.FirstAttempt(timedelta(minutes=5))
         )
         assert isinstance(delayed, horsies.Sent) and isinstance(with_deadline, horsies.Sent)
         advanced = await rt.clock.advance(timedelta(minutes=11))

@@ -995,6 +995,9 @@ impl WorkerCoordinator {
                 .telemetry()
                 .begins_refused(sqlstate, *attempts);
         }
+        for reason in &pass.released {
+            self.held_ends.telemetry().released(*reason);
+        }
         if !pass.missing_body_task_name_ids.is_empty() || !pass.tasks_without_seat.is_empty() {
             let now = TokioInstant::now();
             let mut skips = self

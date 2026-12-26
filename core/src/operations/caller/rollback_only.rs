@@ -5,7 +5,7 @@
 //! `SELECT 1 / 0 AS result` (SQLSTATE `22012`). PostgreSQL puts the transaction in the aborted state.
 //! Every later statement of the caller fails (`25P02`), and a `COMMIT` of the
 //! aborted transaction performs a rollback. The rows that the caller wrote
-//! and the deferred call of the core are stored together or not at all, also
+//! and the held call of the core are stored together or not at all, also
 //! when the caller forgets the failure.
 //!
 //! A savepoint that the caller set before the call still works: `ROLLBACK TO

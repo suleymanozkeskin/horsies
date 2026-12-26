@@ -7,6 +7,7 @@
 //! - an attempt whose read or begin is refused does not hold back the attempts
 //!   that were claimed with it, also when it waits for the lock of its workflow
 //!   run, and a pass sends no more release after a failure that may clear;
+//! - the release of a claim that did not begin counts once, with its reason;
 //! - a claim turn writes no end: it gives the end of an attempt that no child
 //!   runs back to its caller, so a lock that holds the write does not hold back
 //!   the attempts that were claimed with it;
@@ -43,21 +44,25 @@ use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_u
 use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::EndBatchOptions;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::core::config::payload::PayloadPolicy;
+use crate::core::config::ByteSize;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::AttemptLineage;
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CheckoutClass, CorePool};
 use crate::telemetry::catalog::MetricId;
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::telemetry::WatchedTelemetry;
+use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
     ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt, ReadAttempt, RegisteredTaskBodies,
     RegisteredWorkflowVersions, UnbegunClaim,
 };
+use crate::worker::executor::slots::{OutcomeWriter, Settlement, WrittenEnd};
 use crate::worker::held_claims::HeldClaims;
 use crate::worker::held_ends::{
     test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
@@ -260,6 +265,7 @@ async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again(
 fn assert_only_the_refused_is_given_back(turn: &WorkerClaimTurn, good: Uuid, refused: Uuid) {
     assert_eq!(dispatched(turn), vec![good]);
     assert_eq!(given_back(&turn.unbegun), vec![refused]);
+    assert_eq!(turn.unbegun[0].reason, ClaimReleaseReason::DatabaseRefused);
     assert!(
         matches!(&turn.end, ClaimPassEnd::Failed(failure) if !failure.retryable),
         "{:?}",
@@ -387,11 +393,55 @@ async fn a_claim_pass_sends_no_more_release_after_a_failure_that_may_clear() {
     .expect("the claim commits");
 
     assert_eq!(proxy.fired().0, 1, "the first release lost its reply");
+    assert!(pass
+        .unbegun
+        .iter()
+        .all(|claim| claim.reason == ClaimReleaseReason::ClaimPassEndedEarly));
     let given_back = given_back(&pass.unbegun);
     assert_eq!(given_back.len(), 2, "{given_back:?}");
     assert_eq!(entry_state(&client, given_back[0]).await, WAITING);
     assert_eq!(entry_state(&client, given_back[1]).await, CLAIMED);
     pool.close();
+}
+
+/// The writer counts a release under the reason of its claim when the database
+/// confirmed it. A second release of the same claim finds no claim and counts
+/// nothing.
+#[tokio::test]
+async fn a_release_of_a_claim_that_did_not_begin_counts_once_with_its_reason() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let coordinator = direct_coordinator(&fx);
+    refuse_the_begin_of(&client, run, "42501").await;
+    let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
+    let [unbegun] = turn.unbegun.as_slice() else {
+        panic!("the turn gives back one claim: {:?}", turn.unbegun);
+    };
+    let watched = WatchedTelemetry::new();
+    let writer = OutcomeWriter::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        open_pools_for_test_url(fx.pool.url()),
+        test_held_ends_watched(
+            NonZeroUsize::MIN,
+            ByteSize::from_bytes(4_096),
+            watched.telemetry.clone(),
+        ),
+    );
+    let release = || writer.release_unreached(&unbegun.claimed, unbegun.due, unbegun.reason);
+
+    let (first, second) = (release().await, release().await);
+
+    assert_eq!(first, Settlement::Written(WrittenEnd::ClaimReleased));
+    assert_eq!(second, Settlement::NotHeld);
+    assert_eq!(entry_state(&client, run).await, WAITING);
+    assert_eq!(
+        counted_series_of(&watched.registry, MetricId::TaskClaimsReleased),
+        vec![(vec!["database_refused".to_owned()], SampleValue::Counter(1))]
+    );
 }
 
 /// The claimed attempts of the graph test harness's worker, as a claim pass
