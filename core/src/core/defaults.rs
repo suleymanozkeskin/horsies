@@ -420,6 +420,9 @@ pub const TEXT_FORM_MAX_QUARANTINE_ID: usize = 128;
 /// Maximum UTF-8 bytes accepted when parsing a `WorkerId` text form.
 pub const TEXT_FORM_MAX_WORKER_ID: usize = 64;
 
+/// Maximum UTF-8 bytes accepted when parsing a `ChildProcessIncidentId` text form.
+pub const TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID: usize = 64;
+
 /// Maximum UTF-8 bytes accepted when parsing a `FeedPosition` text form.
 pub const TEXT_FORM_MAX_FEED_POSITION: usize = 64;
 

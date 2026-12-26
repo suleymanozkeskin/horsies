@@ -56,6 +56,8 @@ opaque_id! {
     QuarantineId;
     /// The id of a worker.
     WorkerId;
+    /// The id of one incident of a shared child process that died without a known culprit.
+    ChildProcessIncidentId;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
     ChangeToken;
     /// The cursor of the next page of a list.
@@ -94,8 +96,8 @@ pub enum AttemptWorker {
 }
 
 /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it back.
-/// Positions order the events of the feed, one position per event.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// It marks the place to resume from, one position per event.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedPosition {
     text: String,
 }
@@ -2049,7 +2051,7 @@ pub enum FeedEvent {
     /// `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
     /// policy lists that code.
     ChildProcessIncident {
-        incident_id: i64,
+        incident_id: ChildProcessIncidentId,
         worker: WorkerId,
         execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,
