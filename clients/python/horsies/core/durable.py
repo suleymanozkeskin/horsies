@@ -124,7 +124,7 @@ from horsies._runs import (
 from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, TextAboveLimit
 from horsies.core.codec_plan import decode_plan_bytes_in_pieces, encode_plan_bytes_in_pieces, plan_of
 from horsies.core.start_by import bounds_first_attempt_only
-from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
+from horsies.core.declared_members import encode_as_declared
 from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
@@ -135,7 +135,6 @@ from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
     WalkWork,
     decode_bytes,
-    decode_in_pieces,
     decode_error_outcome,
     deadline_passed_end,
     declared_error_payload_in_pieces,

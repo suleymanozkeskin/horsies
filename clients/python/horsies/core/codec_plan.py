@@ -264,6 +264,22 @@ def _is_slots_only(cls: type[object]) -> bool:
     return True
 
 
+def _has_any_slots(cls: type[object]) -> bool:
+    """True iff `cls` or any non-`object` base defines `__slots__`."""
+    return any('__slots__' in base.__dict__ for base in cls.__mro__ if base is not object)
+
+
+def _as_runtime_class(origin: object, tp: object) -> type[object] | None:
+    """Return `origin` if it is a runtime class, else `tp` if it is one, else `None`."""
+    if isinstance(origin, type):
+        # SAFETY: `isinstance(origin, type)` checks that `origin` is a runtime class object.
+        return cast('type[object]', origin)
+    if isinstance(tp, type):
+        # SAFETY: `isinstance(tp, type)` checks that `tp` is a runtime class object.
+        return cast('type[object]', tp)
+    return None
+
+
 def _dataclass_has_custom_validation(cls: type[object]) -> bool:
     """True iff constructing `cls(**args)` can validate beyond field types."""
     if hasattr(cls, '__post_init__') or hasattr(cls, '__pydantic_validator__'):
@@ -392,11 +408,11 @@ class _PlanBuilder:
             or origin is RunEndHookInput
             or origin is StepEndHookInput
         ):
-            cls_obj = origin if isinstance(origin, type) else tp
-            if isinstance(cls_obj, type):
-                reader = support.hook_input_reader(cls_obj, args)
+            hook_cls = _as_runtime_class(origin, tp)
+            if hook_cls is not None:
+                reader = support.hook_input_reader(hook_cls, args)
                 if reader is not None:
-                    return self._add({'kind': 'py_delegate', 'reader': reader, 'name': cls_obj.__name__})
+                    return self._add({'kind': 'py_delegate', 'reader': reader, 'name': hook_cls.__name__})
 
         # Run refs
         if tp is TaskRunRef or origin is TaskRunRef:
@@ -434,7 +450,7 @@ class _PlanBuilder:
             return self._add({'kind': 'dict', 'key': k_node, 'val': v_node, 'key_is_plain_str': key_is_plain_str})
 
         # Classes: opaque IDs, Enums, Dataclasses, TypedDicts, Pydantic models
-        cls_obj = origin if isinstance(origin, type) else (tp if isinstance(tp, type) else None)
+        cls_obj = _as_runtime_class(origin, tp)
         if cls_obj is not None:
             if cls_obj in _OPAQUE_IDS:
                 return self._add({'kind': 'opaque_id', 'name': _OPAQUE_IDS[cls_obj]})
@@ -453,7 +469,7 @@ class _PlanBuilder:
     def _precompile_items(self, items: Sequence[object]) -> list[tuple[bytes, object, int, object]]:
         out: list[tuple[bytes, object, int, object]] = []
         for item in items:
-            encoded = encode_value_native(item)
+            encoded = encode_any_bytes(item)
             if not isinstance(encoded, Ok):
                 continue
             raw = encoded.value
@@ -502,11 +518,15 @@ class _PlanBuilder:
 
         # SAFETY: caller proved `dataclasses.is_dataclass(cls)` and `isinstance(cls, type)`.
         declared = dataclasses.fields(cast('Any', cls))
-        hints = support.types_of_fields(cls, args).types
+        hints = support.types_of_fields(cls, args).by_name
         slots_only = _is_slots_only(cls)
+        has_any_slots = _has_any_slots(cls)
         has_custom = _dataclass_has_custom_validation(cls)
         field_names = [f.name for f in declared]
         plain_dict = _dataclass_plain_dict_access(cls, field_names, slots_only)
+        sole_field_has_cls_default = len(field_names) == 1 and any(
+            field_names[0] in base.__dict__ for base in cls.__mro__ if base is not object
+        )
         all_init_positional = (not has_custom) and all(not f.kw_only for f in declared if f.init)
 
         field_descs: list[dict[str, object]] = []
@@ -538,7 +558,9 @@ class _PlanBuilder:
             'cls': cls,
             'name': cls.__name__,
             'slots_only': slots_only,
+            'has_any_slots': has_any_slots,
             'plain_dict_access': plain_dict,
+            'sole_field_has_cls_default': sole_field_has_cls_default,
             'has_custom_validation': has_custom,
             'all_init_positional': all_init_positional,
             'fields': field_descs,
@@ -555,7 +577,7 @@ class _PlanBuilder:
         node_id = self._add({'kind': 'any'})
         self._seen[key] = node_id
 
-        hints = support.types_of_fields(cls, args).types
+        hints = support.types_of_fields(cls, args).by_name
         req = _codec.required_members(cls)
         field_descs: list[dict[str, object]] = []
         for fname, ft in hints.items():
@@ -656,7 +678,7 @@ class _PlanBuilder:
         for m in named:
             u = _codec.unwrap_type(m)
             origin = get_origin(u)
-            cls_obj = origin if isinstance(origin, type) else (u if isinstance(u, type) else None)
+            cls_obj = _as_runtime_class(origin, u)
             is_rec = cls_obj is not None and _codec.is_record_class(cls_obj)
             if is_rec:
                 record_count += 1
@@ -778,7 +800,7 @@ def encode_plan_bytes_in_pieces(
         if stepped is None:
             yield
             continue
-        ok, payload = cast('tuple[bool, object]', stepped)
+        ok, payload = stepped
         if ok:
             return Ok(cast('bytes', payload))
         phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
@@ -804,7 +826,7 @@ def encode_plan_output_in_pieces(
         if stepped is None:
             yield
             continue
-        ok, payload = cast('tuple[bool, object]', stepped)
+        ok, payload = stepped
         if ok:
             return Ok(cast('_core.EncodedOutput', payload))
         phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
@@ -829,7 +851,7 @@ def encode_any_bytes_in_pieces(
         if stepped is None:
             yield
             continue
-        ok, payload = cast('tuple[bool, object]', stepped)
+        ok, payload = stepped
         if ok:
             return Ok(cast('bytes', payload))
         phase, failure = cast('tuple[str, EncodeFailure]', payload)
@@ -854,7 +876,7 @@ def decode_plan_bytes_in_pieces(
         if stepped is None:
             yield
             continue
-        ok, payload = cast('tuple[bool, object]', stepped)
+        ok, payload = stepped
         if ok:
             return Ok(payload)
         return Err(cast('DecodeFailure', payload))

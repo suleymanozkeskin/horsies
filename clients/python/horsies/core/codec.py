@@ -3667,11 +3667,12 @@ class CodecPlanSupport:
     """Package-internal hooks from `codec` consumed once by `codec_plan` to build native `_core.TypePlan`s."""
 
     decode_graph_outcome_union: Callable[[dict[str, object], tuple[object, ...], Mapping[str, type] | None], Ok[object] | Err[DecodeFailure] | None]
-    refusal_of_class: Callable[[type[object], BaseException], DecodeFailure]
+    refusal_of_class: Callable[[ValueError, type[object], object], str]
     encode_not_completed: Callable[..., Ok[object] | Err[EncodeFailure]]
     hook_input_reader: Callable[[type[object], tuple[object, ...]], _Reader | None]
     unsupported_reader: Callable[[object], _Reader]
-    types_of_fields: Callable[[type[object], tuple[object, ...]], _FieldTypes]
+    reader_of: Callable[[object], _Reader]
+    types_of_fields: Callable[[type[object], tuple[object, ...]], _TypesOfFields]
     is_literal: Callable[[object], bool]
     model_reader_cls: type[_ModelReader]
     is_outcome_union: Callable[[tuple[object, ...]], bool]
@@ -3697,6 +3698,7 @@ def codec_plan_support() -> CodecPlanSupport:
         encode_not_completed=_not_completed_to_json,
         hook_input_reader=_hook_input_reader,
         unsupported_reader=_unsupported_reader,
+        reader_of=_reader_of,
         types_of_fields=_types_of_fields,
         is_literal=_is_literal,
         model_reader_cls=_ModelReader,

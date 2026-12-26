@@ -37,7 +37,9 @@ from horsies.core.codec_failures import (
     CoreRefusedValue,
     DecodeFailure,
     EncodeFailure,
+    MemberNotInType,
     NestingTooDeep,
+    NumberNotFinite,
     TextNotUtf8,
     ValueRefused,
 )
@@ -136,7 +138,7 @@ class SlottedPoint:
 class DictPoint:
     x: int
     y: int
-    tags: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -411,14 +413,15 @@ def test_differential_all_valid_types_and_roundtrips() -> None:
     # Verify opaque IDs round-trip identically
     task_id = TaskRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
     wf_id = WorkflowRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    q_id = QuarantineId._from_parts(sample_uuid, sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    w_id = WorkerId._from_text('worker-01')  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    for name, val, tp in (
+    q_id = QuarantineId._from_parts(42, sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    w_id = WorkerId._from_int(7)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    opaque_cases: tuple[tuple[str, object, object], ...] = (
         ('TaskRunId', task_id, TaskRunId),
         ('WorkflowRunId', wf_id, WorkflowRunId),
         ('QuarantineId', q_id, QuarantineId),
         ('WorkerId', w_id, WorkerId),
-    ):
+    )
+    for name, val, tp in opaque_cases:
         got_enc = encode_as_declared(val, tp)
         ref_enc = _ref_encode_as_declared(val, tp)
         _assert_same_encode_result(got_enc, ref_enc, name)
@@ -696,3 +699,180 @@ def test_encode_two_fault_values_refuse_first_fault_in_text_order() -> None:
     # NaN before reserved engine key -> NaN wins
     r7 = encode_value([float('nan'), {'__h_secret': 1}])
     assert isinstance(r7, Err) and isinstance(r7.error, NumberNotFinite), r7
+
+
+@dataclass
+class _UnslottedFive:
+    a: int
+    b: int
+    c: int
+    d: int
+    e: int
+
+
+@dataclass
+class _UnslottedCompound:
+    label: str
+    inner: _UnslottedFive
+    items: list[_UnslottedFive]
+
+
+@dataclass
+class _UnslottedDictBox:
+    d: dict[str, int]
+
+
+@dataclass
+class _UnslottedEmpty:
+    pass
+
+
+@dataclass
+class _UnslottedWithDefaults:
+    a: int = 42
+    b: str = 'hello'
+
+
+@dataclass(slots=True)
+class _SlottedBase:
+    x: int
+
+
+@dataclass
+class _HybridSubclass(_SlottedBase):
+    y: int
+
+
+def test_unslotted_dataclass_encode_does_not_materialize_dict() -> None:
+    """Encoding unslotted dataclasses (typed flat, typed compound, and untyped) must not force `__dict__` creation."""
+    import gc
+    import tracemalloc
+
+    count = 5_000
+    tracemalloc.start()
+    try:
+        flat_items = [_UnslottedFive(i, i + 1, i + 2, i + 3, i + 4) for i in range(count)]
+        compound_items = [
+            _UnslottedCompound('row', _UnslottedFive(i, 1, 2, 3, 4), [])
+            for i in range(count)
+        ]
+        gc.collect()
+        before, _ = tracemalloc.get_traced_memory()
+
+        enc_flat_typed = encode_as_declared(flat_items, list[_UnslottedFive])
+        assert isinstance(enc_flat_typed, Ok), enc_flat_typed
+        del enc_flat_typed
+
+        enc_flat_untyped = encode_value(flat_items)
+        assert isinstance(enc_flat_untyped, Ok), enc_flat_untyped
+        del enc_flat_untyped
+
+        enc_compound_typed = encode_as_declared(compound_items, list[_UnslottedCompound])
+        assert isinstance(enc_compound_typed, Ok), enc_compound_typed
+        del enc_compound_typed
+
+        enc_compound_untyped = encode_value(compound_items)
+        assert isinstance(enc_compound_untyped, Ok), enc_compound_untyped
+        del enc_compound_untyped
+
+        gc.collect()
+        after_encode, _ = tracemalloc.get_traced_memory()
+        delta_per_obj = (after_encode - before) / (3 * count)
+        assert delta_per_obj < 8.0, (
+            f'encoding materialized __dict__ ({delta_per_obj:.1f} B/obj across {3 * count} unslotted dataclasses)'
+        )
+
+        # Touching __dict__ afterwards must allocate the deferred dicts (~64 B/obj on CPython 3.13),
+        # proving the objects genuinely remained inline-values throughout encoding.
+        for item in flat_items:
+            _ = item.__dict__
+        gc.collect()
+        after_dict, _ = tracemalloc.get_traced_memory()
+        dict_delta = (after_dict - after_encode) / count
+        assert dict_delta >= 48.0, f'expected deferred __dict__ creation (~64 B/obj), got {dict_delta:.1f} B/obj'
+    finally:
+        tracemalloc.stop()
+
+
+def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
+    """Zero-__dict__ undeclared detection must refuse every undeclared-member form with exact paths."""
+    # Flat typed & untyped: extra int, extra None, extra aliased field, extra class object
+    for extra_val in (99, None, 1, _UnslottedFive):
+        obj = _UnslottedFive(1, 2, 3, 4, 5)
+        setattr(obj, 'extra', extra_val)
+        r_typed = encode_as_declared(obj, _UnslottedFive)
+        assert r_typed == Err(MemberNotInType('[entry 5]')), (extra_val, r_typed)
+        r_untyped = encode_value(obj)
+        assert r_untyped == Err(MemberNotInType('[entry 5]')), (extra_val, r_untyped)
+
+    # Compound typed & untyped
+    comp = _UnslottedCompound('ok', _UnslottedFive(1, 2, 3, 4, 5), [])
+    setattr(comp, 'extra', 1)
+    assert encode_as_declared(comp, _UnslottedCompound) == Err(MemberNotInType('[entry 3]'))
+    assert encode_value(comp) == Err(MemberNotInType('[entry 3]'))
+
+    # 1-field dict box: clean, pre-materialized, dirty, and cyclic self-dict
+    box_clean = _UnslottedDictBox(d={'k': 1})
+    assert encode_as_declared(box_clean, _UnslottedDictBox) == Ok(b'{"d":{"k":1}}')
+    assert encode_value(box_clean) == Ok(b'{"d":{"k":1}}')
+
+    box_mat = _UnslottedDictBox(d={'k': 2})
+    _ = box_mat.__dict__
+    assert encode_as_declared(box_mat, _UnslottedDictBox) == Ok(b'{"d":{"k":2}}')
+    assert encode_value(box_mat) == Ok(b'{"d":{"k":2}}')
+
+    box_dirty = _UnslottedDictBox(d={'k': 3})
+    setattr(box_dirty, 'extra', 1)
+    assert encode_as_declared(box_dirty, _UnslottedDictBox) == Err(MemberNotInType('[entry 1]'))
+    assert encode_value(box_dirty) == Err(MemberNotInType('[entry 1]'))
+
+    box_self = _UnslottedDictBox(d={})
+    box_self.d = box_self.__dict__  # type: ignore[assignment]  # SAFETY: deliberate cyclic self-dict edge case
+    setattr(box_self, 'extra', 1)
+    assert encode_as_declared(box_self, _UnslottedDictBox) == Err(MemberNotInType('[entry 1]'))
+    assert encode_value(box_self) == Err(MemberNotInType('[entry 1]'))
+
+    # 0-field dataclass: clean vs dirty
+    empty_clean = _UnslottedEmpty()
+    assert encode_as_declared(empty_clean, _UnslottedEmpty) == Ok(b'{}')
+    assert encode_value(empty_clean) == Ok(b'{}')
+    empty_dirty = _UnslottedEmpty()
+    setattr(empty_dirty, 'extra', 1)
+    assert encode_as_declared(empty_dirty, _UnslottedEmpty) == Err(MemberNotInType('[entry 0]'))
+    assert encode_value(empty_dirty) == Err(MemberNotInType('[entry 0]'))
+
+    # Hybrid slotted base + dict subclass: clean vs dirty
+    hybrid_clean = _HybridSubclass(x=1, y=2)
+    assert encode_as_declared(hybrid_clean, _HybridSubclass) == Ok(b'{"x":1,"y":2}')
+    assert encode_value(hybrid_clean) == Ok(b'{"x":1,"y":2}')
+    hybrid_dirty = _HybridSubclass(x=1, y=2)
+    setattr(hybrid_dirty, 'extra', 3)
+    assert encode_as_declared(hybrid_dirty, _HybridSubclass) == Err(MemberNotInType('[entry 1]'))
+    assert encode_value(hybrid_dirty) == Err(MemberNotInType('[entry 1]'))
+
+    # Deleted required field + extra member -> MemberNotInType must precede AttributeError
+    del_req = _UnslottedFive(1, 2, 3, 4, 5)
+    del del_req.a
+    setattr(del_req, 'extra', 99)
+    assert encode_as_declared(del_req, _UnslottedFive) == Err(MemberNotInType('[entry 4]'))
+    assert encode_value(del_req) == Err(MemberNotInType('[entry 4]'))
+
+    # Deleted non-trailing defaulted field + extra with identical value -> caught by exact-order check
+    del_def = _UnslottedWithDefaults()
+    del del_def.a
+    setattr(del_def, 'extra', 42)
+    assert encode_as_declared(del_def, _UnslottedWithDefaults) == Err(MemberNotInType('[entry 1]'))
+    assert encode_value(del_def) == Err(MemberNotInType('[entry 1]'))
+
+    # Out-of-order construction via object.__new__ -> clean falls back safely, dirty still refused
+    ooo_clean = object.__new__(_UnslottedFive)
+    ooo_clean.e = 5
+    ooo_clean.d = 4
+    ooo_clean.c = 3
+    ooo_clean.b = 2
+    ooo_clean.a = 1
+    assert encode_as_declared(ooo_clean, _UnslottedFive) == Ok(b'{"a":1,"b":2,"c":3,"d":4,"e":5}')
+    assert encode_value(ooo_clean) == Ok(b'{"a":1,"b":2,"c":3,"d":4,"e":5}')
+    setattr(ooo_clean, 'extra', 6)
+    assert encode_as_declared(ooo_clean, _UnslottedFive) == Err(MemberNotInType('[entry 5]'))
+    assert encode_value(ooo_clean) == Err(MemberNotInType('[entry 5]'))

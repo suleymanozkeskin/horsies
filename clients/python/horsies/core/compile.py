@@ -35,7 +35,7 @@ from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, 
 from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
-from horsies.core.codec_failures import DecodeFailure, EncodeFailure, TextAboveLimit
+from horsies.core.codec_failures import DecodeFailure, TextAboveLimit
 from horsies.core.codec_plan import decode_plan_bytes_in_pieces, encode_plan_output_in_pieces, plan_of
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.body_log import AppCode, log_raised, task_body

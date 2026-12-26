@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
@@ -54,8 +55,15 @@ pub struct CodecHelpers {
     pub(super) py_step_end_hook_input: Py<PyAny>,
     // Interned common attribute names (zero per-object PyString allocations)
     pub(super) attr_dict: Py<PyString>,
+    pub(super) attr_mro: Py<PyString>,
+    pub(super) attr_slots: Py<PyString>,
+    pub(super) attr_get: Py<PyString>,
+    pub(super) attr_name: Py<PyString>,
     pub(super) attr_model_fields: Py<PyString>,
     pub(super) attr_model_extra: Py<PyString>,
+    /// Cached `PyType_GetSlot(object, Py_tp_getattro)` pointer value for O(1)
+    /// detection of custom `__getattribute__` / `__getattr__` on untyped classes.
+    pub(super) obj_tp_getattro: usize,
     pub(super) attr_int: Py<PyString>,
     pub(super) attr_value: Py<PyString>,
     pub(super) attr_text: Py<PyString>,
@@ -142,8 +150,16 @@ impl CodecHelpers {
             py_run_end_hook_input: req("RunEndHookInput")?,
             py_step_end_hook_input: req("StepEndHookInput")?,
             attr_dict: intern("__dict__"),
+            attr_mro: intern("__mro__"),
+            attr_slots: intern("__slots__"),
+            attr_get: intern("__get__"),
+            attr_name: intern("name"),
             attr_model_fields: intern("model_fields"),
             attr_model_extra: intern("model_extra"),
+            obj_tp_getattro: unsafe {
+                ffi::PyType_GetSlot(py.get_type::<PyAny>().as_type_ptr(), ffi::Py_tp_getattro)
+                    as usize
+            },
             attr_int: intern("int"),
             attr_value: intern("value"),
             attr_text: intern("text"),
@@ -260,9 +276,15 @@ pub(super) struct DataclassSpec {
     /// `true` if instances have no `__dict__` (`slots=True` with no dict base).
     pub(super) slots_only: bool,
     /// `true` if instances can safely read all declared fields directly from
-    /// `__dict__` when `len(__dict__) == fields.len()` (no properties / custom
+    /// `__dict__` or inline attribute storage (no properties / custom
     /// `__getattribute__`).
     pub(super) plain_dict_access: bool,
+    /// Cached CPython `tp_traverse` slot for plain unslotted heap-type
+    /// dataclasses (`!slots_only && plain_dict_access && !has_any_slots`).
+    /// Used to verify zero undeclared attributes without materializing `__dict__`.
+    pub(super) tp_traverse: Option<ffi::traverseproc>,
+    /// `true` iff `fields.len() == 1` and `fields[0].name` exists on `cls.__mro__`.
+    pub(super) sole_field_has_cls_default: bool,
     /// `true` if `cls` defines `__post_init__` or custom `__init__` or custom
     /// `__setattr__` (including `@pydantic.dataclasses.dataclass`).
     pub(super) has_custom_validation: bool,
@@ -802,13 +824,36 @@ fn parse_enum(d: &Bound<'_, PyDict>) -> PyResult<EnumSpec> {
     })
 }
 
+/// Resolve CPython's `tp_traverse` function pointer for a heap-allocated GC
+/// Python class via the `abi3`-safe `PyType_GetSlot` API.
+pub(super) fn resolve_tp_traverse(cls_ptr: *mut ffi::PyTypeObject) -> Option<ffi::traverseproc> {
+    let flags = unsafe { ffi::PyType_GetFlags(cls_ptr) };
+    let required = ffi::Py_TPFLAGS_HEAPTYPE | ffi::Py_TPFLAGS_HAVE_GC;
+    if (flags & required) != required {
+        return None;
+    }
+    let slot = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_traverse) };
+    if slot.is_null() {
+        return None;
+    }
+    // SAFETY: `Py_tp_traverse` holds CPython's `traverseproc` function pointer.
+    Some(unsafe { std::mem::transmute::<*mut std::os::raw::c_void, ffi::traverseproc>(slot) })
+}
+
 fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassSpec> {
     let cls = req_any(d, "cls")?.unbind();
     let name = req_str(d, "name")?;
     let slots_only = req_bool(d, "slots_only")?;
+    let has_any_slots = req_bool(d, "has_any_slots")?;
     let plain_dict_access = req_bool(d, "plain_dict_access")?;
+    let sole_field_has_cls_default = req_bool(d, "sole_field_has_cls_default")?;
     let has_custom_validation = req_bool(d, "has_custom_validation")?;
     let all_init_positional = req_bool(d, "all_init_positional")?;
+    let tp_traverse = if !slots_only && plain_dict_access && !has_any_slots {
+        resolve_tp_traverse(cls.as_ptr().cast::<ffi::PyTypeObject>())
+    } else {
+        None
+    };
     let fields_any = req_any(d, "fields")?;
     let fields_list = fields_any.cast::<PyList>()?;
     let mut fields = Vec::with_capacity(fields_list.len());
@@ -868,6 +913,8 @@ fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassS
         field_index,
         slots_only,
         plain_dict_access,
+        tp_traverse,
+        sole_field_has_cls_default,
         has_custom_validation,
         literal_fields,
     })

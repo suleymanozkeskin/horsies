@@ -6,8 +6,9 @@
 //! - Explicit heap stack `Vec<EncodeFrame>` enforcing `MAX_VALUE_JSON_DEPTH = 200`
 //!   with zero risk of stack overflow and time-sliced stepping.
 //! - Zero-allocation inline fast path for flat/nested dataclasses (`Py_TYPE`
-//!   pointer check + borrowed `PyDict_GetItemWithError` on `__dict__` or C
-//!   slot lookup + pre-escaped JSON key slices + stack `ryu`/`itoa` scalars).
+//!   pointer check + `getattr` on inline values / slots + cached `tp_traverse`
+//!   undeclared-member check without materializing `__dict__` + pre-escaped
+//!   JSON key slices + stack `zmij`/`itoa` scalars).
 //! - Exact cross-representation compatibility (e.g. `dict` for
 //!   `Dataclass`/`BaseModel`, `int` for `float`, `tuple` for `list`, `str` for
 //!   `UUID`/`datetime`, custom `__post_init__` / pydantic validators).
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike, Utc};
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_core::values::MAX_VALUE_JSON_DEPTH;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -32,8 +33,8 @@ use super::error::{FailureKind, FailurePhase, PathSeg, WalkError, WalkFailure};
 use super::json_scan::{canonicalize_json_into, CanonicalizeError};
 use super::output::EncodedOutput;
 use super::plan::{
-    CodecHelpers, DataclassSpec, EnumSpec, LiteralSpec, NodeId, OpaqueIdKind, PlanNode,
-    PydanticSpec, TypePlan, TypedDictSpec, UnionSpec,
+    resolve_tp_traverse, CodecHelpers, DataclassSpec, EnumSpec, LiteralSpec, NodeId, OpaqueIdKind,
+    PlanNode, PydanticSpec, TypePlan, TypedDictSpec, UnionSpec,
 };
 use super::text::{self, FloatStop};
 use super::walk_decode::{decode_slice_node, py_int_max_str_digits};
@@ -1729,32 +1730,8 @@ impl EncodeState {
                     },
                 )));
             }
-            let dc_fields = helpers.py_dataclasses_fields.bind(py).call1((val,))?;
-            let mut names: Vec<String> = Vec::new();
-            for f in dc_fields.try_iter()? {
-                let f = f?;
-                names.push(f.getattr("name")?.extract()?);
-            }
-            // Check undeclared attributes in `__dict__`.
-            if let Ok(dict_any) = val.getattr(helpers.attr_dict.bind(py)) {
-                if let Ok(dict) = dict_any.cast::<PyDict>() {
-                    for (pos, (k, _)) in dict.iter().enumerate() {
-                        let k_str: String = k.extract()?;
-                        if !names.iter().any(|n| n == &k_str) {
-                            let mut path = self.current_path();
-                            path.push(PathSeg::Entry(pos));
-                            return Err(WalkError::Failure(
-                                WalkFailure::encode(FailureKind::MemberNotInType).with_path(&path),
-                            ));
-                        }
-                    }
-                }
-            }
-            let mut fields = Vec::with_capacity(names.len());
-            for name in names {
-                let v = val.getattr(name.as_str())?;
-                fields.push((name, v.unbind()));
-            }
+            let fields = extract_untyped_dataclass_fields(py, helpers, val)
+                .map_err(|e| attach_encode_path(self, e))?;
             self.out.push_byte(b'{').map_err(|_| self.over_bound())?;
             if fields.is_empty() {
                 return self.out.push_byte(b'}').map_err(|_| self.over_bound());
@@ -1951,10 +1928,76 @@ fn try_encode_flat_dataclass(
 
     let n = spec.fields.len();
 
-    // Fast path A: plain `__dict__`-backed dataclass with `len(__dict__) == n`!
-    // One attribute lookup for `__dict__`, then borrowed `PyDict_GetItemWithError`
-    // for every field — proves ZERO undeclared attributes AND reads all fields in
-    // one single pass with ZERO refcount churn!
+    // Fast path A1: plain unslotted dataclass with cached `tp_traverse` (`n <= 16`).
+    // Reads declared fields via `getattr` (hitting CPython's inline values directly
+    // without creating `__dict__`) and proves zero undeclared attributes via
+    // `tp_traverse` pointer match in exact declaration order.
+    if let Some(tp_traverse) = spec.tp_traverse.filter(|_| n <= 16) {
+        let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
+        let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
+        let mut all_got = true;
+        for (i, f) in spec.fields.iter().enumerate() {
+            match val.getattr(f.py_name.bind(py)) {
+                Ok(fv) => {
+                    ptrs[i] = fv.as_ptr();
+                    vals[i] = Some(fv);
+                }
+                Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
+                    all_got = false;
+                    break;
+                }
+                Err(err) => return Err(WalkError::Py(err)),
+            }
+        }
+        if all_got {
+            let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
+            if verify_inline_dataclass_no_extra(
+                py,
+                val,
+                spec.cls.as_ptr(),
+                tp_traverse,
+                &ptrs[..n],
+                sole_name,
+                spec.sole_field_has_cls_default,
+            )? {
+                if !can_fast_encode_fields(py, helpers, nodes, spec, &ptrs[..n]) {
+                    return Ok(false);
+                }
+                let over = || {
+                    WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
+                        limit: out.bound(),
+                    }))
+                };
+                out.push_byte(b'{').map_err(|_| over())?;
+                for (i, f) in spec.fields.iter().enumerate() {
+                    check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
+                    let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
+                    out.push(key_bytes).map_err(|_| over())?;
+                    let fv = vals[i].as_ref().expect("filled above");
+                    match try_encode_inline_scalar(py, helpers, nodes, f.node, fv, out, child_depth)
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            unreachable!("prechecked by can_fast_encode_fields");
+                        }
+                        Err(WalkError::Failure(fail)) => {
+                            return Err(WalkError::Failure(fail.under(&f.name)));
+                        }
+                        Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
+                    }
+                }
+                out.push_byte(b'}').map_err(|_| over())?;
+                return Ok(true);
+            }
+        } else {
+            return Ok(false);
+        }
+    }
+
+    // Fast path A2: cold fallback for already-materialized `__dict__` (or hybrid
+    // slots+dict subclasses). Only reached when `tp_traverse` proved `__dict__`
+    // already exists or was unavailable, so it never materializes a fresh dict
+    // on clean inline-values instances.
     if !spec.slots_only && spec.plain_dict_access && n <= 16 {
         let dict_any = val.getattr(helpers.attr_dict.bind(py))?;
         if let Ok(dict) = dict_any.cast::<PyDict>() {
@@ -2676,7 +2719,253 @@ fn encode_workflow_run_ref(
     out.push_byte(b'}').map_err(|_| over())
 }
 
-// --- Undeclared member checks ---
+// --- Undeclared member checks (zero-`__dict__`-materialization via `tp_traverse`) ---
+
+struct InlineFieldVisitor {
+    cls_ptr: *mut ffi::PyObject,
+    expected: *const *mut ffi::PyObject,
+    len: usize,
+    matched: usize,
+    saw_type: bool,
+    failed: bool,
+}
+
+unsafe extern "C" fn visit_inline_fields(
+    obj: *mut ffi::PyObject,
+    arg: *mut std::os::raw::c_void,
+) -> std::os::raw::c_int {
+    let st = unsafe { &mut *arg.cast::<InlineFieldVisitor>() };
+    if st.matched < st.len && obj == unsafe { *st.expected.add(st.matched) } {
+        st.matched += 1;
+        return 0;
+    }
+    if !st.saw_type && obj == st.cls_ptr {
+        st.saw_type = true;
+        return 0;
+    }
+    st.failed = true;
+    1
+}
+
+/// Verify without materializing `__dict__` that a plain unslotted dataclass
+/// instance's inline attribute storage holds `field_ptrs` in exact declaration
+/// order and nothing else.
+///
+/// Returns `Ok(true)` when proven clean (no undeclared members and no
+/// materialized `__dict__`), or `Ok(false)` when the caller must fall back to
+/// inspecting `val.__dict__` (undeclared member, already-materialized `__dict__`,
+/// non-declaration insertion order, deleted field, or cyclic self-dict guard).
+#[inline]
+fn verify_inline_dataclass_no_extra(
+    py: Python<'_>,
+    val: &Bound<'_, PyAny>,
+    cls_ptr: *mut ffi::PyObject,
+    tp_traverse: ffi::traverseproc,
+    field_ptrs: &[*mut ffi::PyObject],
+    sole_field_py_name: Option<*mut ffi::PyObject>,
+    sole_field_has_cls_default: bool,
+) -> Result<bool, WalkError> {
+    // Guard for 1-field dataclasses whose sole field value is an exact `dict`:
+    // prevent a materialized self-referential `val.__dict__` (`obj.d = obj.__dict__`)
+    // from matching `field_ptrs[0]`.
+    if field_ptrs.len() == 1 && unsafe { ffi::PyDict_CheckExact(field_ptrs[0]) != 0 } {
+        if sole_field_has_cls_default {
+            return Ok(false);
+        }
+        let Some(f0_name) = sole_field_py_name else {
+            return Ok(false);
+        };
+        let self_val = unsafe { ffi::PyDict_GetItemWithError(field_ptrs[0], f0_name) };
+        if !self_val.is_null() {
+            if self_val == field_ptrs[0] {
+                return Ok(false);
+            }
+        } else if unsafe { !ffi::PyErr_Occurred().is_null() } {
+            return Err(WalkError::Py(PyErr::fetch(py)));
+        }
+    }
+    let mut visitor = InlineFieldVisitor {
+        cls_ptr,
+        expected: field_ptrs.as_ptr(),
+        len: field_ptrs.len(),
+        matched: 0,
+        saw_type: false,
+        failed: false,
+    };
+    let rc = unsafe {
+        tp_traverse(
+            val.as_ptr(),
+            visit_inline_fields,
+            (&mut visitor as *mut InlineFieldVisitor).cast::<std::os::raw::c_void>(),
+        )
+    };
+    Ok(rc == 0 && !visitor.failed && visitor.matched == field_ptrs.len() && visitor.saw_type)
+}
+
+/// Extract `(field_name, value)` pairs for an untyped dataclass instance while
+/// checking for undeclared members without materializing `__dict__` on clean
+/// CPython 3.13+ inline-values instances or raising `AttributeError` on
+/// `slots=True` instances.
+fn extract_untyped_dataclass_fields(
+    py: Python<'_>,
+    helpers: &CodecHelpers,
+    val: &Bound<'_, PyAny>,
+) -> Result<Vec<(String, Py<PyAny>)>, WalkError> {
+    let dc_fields = helpers.py_dataclasses_fields.bind(py).call1((val,))?;
+    let mut names: Vec<(String, Py<PyString>)> = Vec::new();
+    for f in dc_fields.try_iter()? {
+        let f = f?;
+        let py_name_any = f.getattr(helpers.attr_name.bind(py))?;
+        let py_name = py_name_any.cast::<PyString>()?;
+        let name = py_name.to_str()?.to_owned();
+        names.push((name, py_name.clone().unbind()));
+    }
+
+    let cls = val.get_type();
+    let cls_ptr = cls.as_type_ptr();
+    let obj_type_ptr = py.get_type::<PyAny>().as_ptr();
+
+    let mut slots_only = true;
+    let mut has_any_slots = false;
+    let mut has_field_descriptor = false;
+    let mut sole_field_has_cls_default = false;
+    let attr_dict = helpers.attr_dict.bind(py);
+    let attr_slots = helpers.attr_slots.bind(py);
+    let attr_get = helpers.attr_get.bind(py);
+
+    let mro_any = cls.getattr(helpers.attr_mro.bind(py))?;
+    let mro = mro_any.cast::<PyTuple>()?;
+    for base in mro.iter() {
+        if base.as_ptr() == obj_type_ptr {
+            continue;
+        }
+        let base_dict = base.getattr(attr_dict)?;
+        if base_dict.contains(attr_slots)? {
+            has_any_slots = true;
+            let slots_obj = base_dict.get_item(attr_slots)?;
+            if let Ok(s) = slots_obj.cast::<PyString>() {
+                if s.to_str().ok() == Some("__dict__") {
+                    slots_only = false;
+                }
+            } else if slots_obj.contains(attr_dict)? {
+                slots_only = false;
+            }
+        } else {
+            slots_only = false;
+        }
+        if !has_field_descriptor {
+            for (_, py_name) in &names {
+                let key = py_name.bind(py);
+                if base_dict.contains(key)? {
+                    if names.len() == 1 {
+                        sole_field_has_cls_default = true;
+                    }
+                    let attr = base_dict.get_item(key)?;
+                    if attr.hasattr(attr_get)? {
+                        has_field_descriptor = true;
+                        break;
+                    }
+                }
+            }
+        } else if names.len() == 1
+            && !sole_field_has_cls_default
+            && base_dict.contains(names[0].1.bind(py))?
+        {
+            sole_field_has_cls_default = true;
+        }
+    }
+
+    if slots_only {
+        let mut fields = Vec::with_capacity(names.len());
+        for (name, py_name) in names {
+            let v = val.getattr(py_name.bind(py))?;
+            fields.push((name, v.unbind()));
+        }
+        return Ok(fields);
+    }
+
+    let mut prefetched: Option<Vec<(String, Py<PyAny>)>> = None;
+    let plain_getattro = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_getattro) as usize }
+        == helpers.obj_tp_getattro;
+    let inline_tp_traverse = if !has_any_slots && !has_field_descriptor && plain_getattro {
+        resolve_tp_traverse(cls_ptr)
+    } else {
+        None
+    };
+    if let Some(tp_traverse) = inline_tp_traverse {
+        let n = names.len();
+        let mut vals: Vec<(String, Py<PyAny>)> = Vec::with_capacity(n);
+        let mut ptrs_stack = [std::ptr::null_mut::<ffi::PyObject>(); 16];
+        let mut ptrs_heap: Vec<*mut ffi::PyObject> = if n > 16 {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
+        let mut all_got = true;
+        for (i, (name, py_name)) in names.iter().enumerate() {
+            match val.getattr(py_name.bind(py)) {
+                Ok(fv) => {
+                    let ptr = fv.as_ptr();
+                    if n <= 16 {
+                        ptrs_stack[i] = ptr;
+                    } else {
+                        ptrs_heap.push(ptr);
+                    }
+                    vals.push((name.clone(), fv.unbind()));
+                }
+                Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
+                    all_got = false;
+                    break;
+                }
+                Err(err) => return Err(WalkError::Py(err)),
+            }
+        }
+        if all_got {
+            let ptrs_slice = if n <= 16 {
+                &ptrs_stack[..n]
+            } else {
+                &ptrs_heap[..]
+            };
+            let sole_name = (n == 1).then(|| names[0].1.as_ptr());
+            if verify_inline_dataclass_no_extra(
+                py,
+                val,
+                cls.as_ptr(),
+                tp_traverse,
+                ptrs_slice,
+                sole_name,
+                sole_field_has_cls_default,
+            )? {
+                return Ok(vals);
+            }
+            prefetched = Some(vals);
+        }
+    }
+
+    // Cold fallback: inspect `__dict__` (already materialized, dirty, hybrid, or descriptor-backed).
+    if let Ok(dict_any) = val.getattr(attr_dict) {
+        if let Ok(dict) = dict_any.cast::<PyDict>() {
+            for (pos, (k, _)) in dict.iter().enumerate() {
+                let k_str: String = k.extract()?;
+                if !names.iter().any(|(n, _)| n == &k_str) {
+                    return Err(WalkError::Failure(
+                        WalkFailure::encode(FailureKind::MemberNotInType)
+                            .with_path(&[PathSeg::Entry(pos)]),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(fields) = prefetched {
+        return Ok(fields);
+    }
+    let mut fields = Vec::with_capacity(names.len());
+    for (name, py_name) in names {
+        let v = val.getattr(py_name.bind(py))?;
+        fields.push((name, v.unbind()));
+    }
+    Ok(fields)
+}
 
 fn check_dataclass_undeclared(
     py: Python<'_>,
@@ -2686,6 +2975,75 @@ fn check_dataclass_undeclared(
 ) -> Result<Option<Py<PyDict>>, WalkError> {
     if spec.slots_only {
         return Ok(None);
+    }
+    if let Some(tp_traverse) = spec.tp_traverse {
+        let n = spec.fields.len();
+        let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
+        if n <= 16 {
+            let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
+            let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
+            let mut all_got = true;
+            for (i, f) in spec.fields.iter().enumerate() {
+                match val.getattr(f.py_name.bind(py)) {
+                    Ok(fv) => {
+                        ptrs[i] = fv.as_ptr();
+                        vals[i] = Some(fv);
+                    }
+                    Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
+                        all_got = false;
+                        break;
+                    }
+                    Err(err) => return Err(WalkError::Py(err)),
+                }
+            }
+            if all_got {
+                let is_clean = verify_inline_dataclass_no_extra(
+                    py,
+                    val,
+                    spec.cls.as_ptr(),
+                    tp_traverse,
+                    &ptrs[..n],
+                    sole_name,
+                    spec.sole_field_has_cls_default,
+                )?;
+                drop(vals);
+                if is_clean {
+                    return Ok(None);
+                }
+            }
+        } else {
+            let mut vals: Vec<Bound<'_, PyAny>> = Vec::with_capacity(n);
+            let mut ptrs: Vec<*mut ffi::PyObject> = Vec::with_capacity(n);
+            let mut all_got = true;
+            for f in &spec.fields {
+                match val.getattr(f.py_name.bind(py)) {
+                    Ok(fv) => {
+                        ptrs.push(fv.as_ptr());
+                        vals.push(fv);
+                    }
+                    Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
+                        all_got = false;
+                        break;
+                    }
+                    Err(err) => return Err(WalkError::Py(err)),
+                }
+            }
+            if all_got {
+                let is_clean = verify_inline_dataclass_no_extra(
+                    py,
+                    val,
+                    spec.cls.as_ptr(),
+                    tp_traverse,
+                    &ptrs,
+                    sole_name,
+                    spec.sole_field_has_cls_default,
+                )?;
+                drop(vals);
+                if is_clean {
+                    return Ok(None);
+                }
+            }
+        }
     }
     let Ok(dict_any) = val.getattr(helpers.attr_dict.bind(py)) else {
         return Ok(None);
@@ -3157,30 +3515,7 @@ fn encode_any_into_at_depth(
         }
         let is_dc: bool = helpers.py_is_dataclass.bind(py).call1((val,))?.extract()?;
         if is_dc && !val.is_instance_of::<pyo3::types::PyType>() {
-            let dc_fields = helpers.py_dataclasses_fields.bind(py).call1((val,))?;
-            let mut names: Vec<String> = Vec::new();
-            for f in dc_fields.try_iter()? {
-                let f = f?;
-                names.push(f.getattr("name")?.extract()?);
-            }
-            if let Ok(dict_any) = val.getattr(helpers.attr_dict.bind(py)) {
-                if let Ok(dict) = dict_any.cast::<PyDict>() {
-                    for (pos, (k, _)) in dict.iter().enumerate() {
-                        let k_str: String = k.extract()?;
-                        if !names.iter().any(|n| n == &k_str) {
-                            return Err(WalkError::Failure(
-                                WalkFailure::encode(FailureKind::MemberNotInType)
-                                    .with_path(&[PathSeg::Entry(pos)]),
-                            ));
-                        }
-                    }
-                }
-            }
-            let mut fields = Vec::with_capacity(names.len());
-            for name in names {
-                let v = val.getattr(name.as_str())?;
-                fields.push((name, v.unbind()));
-            }
+            let fields = extract_untyped_dataclass_fields(py, helpers, val)?;
             out.push_byte(b'{').map_err(|_| over())?;
             if fields.is_empty() {
                 return out.push_byte(b'}').map_err(|_| over());
