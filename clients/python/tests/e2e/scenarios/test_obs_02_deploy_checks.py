@@ -32,6 +32,7 @@ from tests.e2e.scenarios.programs.deploy_check import (
     Stamped,
     Verdict,
     program,
+    other_service_definitions,
 )
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.deploy_check:app'
@@ -128,6 +129,19 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
             (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', file_permit.name, other_targets),
             (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', lookup.name, other_targets),
         ], removed
+
+        # Another service declares the signal of the running build with no match key. Its live check names the difference.
+        async with open_app(other_service_definitions(), url) as app_other:
+            other_service = await app_other.ops.check_live()
+        rules = [
+            (p.severity, p.subject.text, p.detail)
+            for p in program_problems(other_service)
+            if p.code is horsies.CheckProblemCode.SIGNAL_MATCH_KEY_RULE_CHANGED
+        ]
+        assert rules == [
+            ('FINDING', f'workflow {PERMIT_WORKFLOW} signal {VERDICT_SIGNAL}',
+             'the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN'),
+        ], program_problems(other_service)
 
         # The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name
         # each problem. The build that drops the version exits 8 and prints the four problems of the program.
