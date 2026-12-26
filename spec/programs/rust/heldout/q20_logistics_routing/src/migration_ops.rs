@@ -43,7 +43,7 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
         QuarantineReason::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
         QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
-        QuarantineReason::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
+        QuarantineReason::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
     }
 }
 

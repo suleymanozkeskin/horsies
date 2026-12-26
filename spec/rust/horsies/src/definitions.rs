@@ -247,8 +247,10 @@ pub enum BuiltInCode {
     /// The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks
     /// a rule of a stored value, such as a float that is not finite.
     ReturnValueNotStorable,
+    /// The client's writer gave text for the returned value that is not valid JSON.
+    ReturnTextNotJson,
     StoredInputUnreadable,
-    /// The stored record of the task run could not be read at its last claim, so no attempt began.
+    /// The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read or used.
     TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
@@ -287,7 +289,10 @@ pub enum BuiltInCode {
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    /// The body ran, and the app's value codec refused, raised, or panicked on its result.
+    ResultRefusedByValueCodec,
+    /// The body ran, and PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23).
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,

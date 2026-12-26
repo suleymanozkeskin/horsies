@@ -662,16 +662,28 @@ async fn the_text_of_a_lost_send_with_a_key_is_refused_by_every_parse_call() {
         defs(),
         TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
         async |rt| {
-            rt.lose_reply_until_give_up(CallName::Send);
-            let key = Once::keep("keyed-lost-text", Duration::from_secs(3600));
-            let lost = match rt.app().send_keyed(DoubleTask::call(3), key).await {
-                horsies::KeyedSendOutcome::MaybeSent(lost) => lost,
-                other => panic!("expected a lost keyed send, got {other:?}"),
+            let (task, _workflow) = cancelled_runs(rt).await;
+            rt.lose_reply_until_give_up(CallName::Rerun);
+            let unkeyed = match rt.app().rerun(&task, "again").await {
+                RerunOutcome::MaybeRerun(lost) => lost.to_text(),
+                other => panic!("expected a lost rerun, got {other:?}"),
             };
-            let text = lost.to_text();
-            let typed = DoubleTask::parse_lost_send(&text).expect_err("the send had a key");
+            assert!(unkeyed.parse::<horsies::LostCall>().is_ok());
+            let mut keyed =
+                horsies_core::text_forms::task_rerun::OutcomeUnknownTaskRerun::parse(&unkeyed)
+                    .expect("the unkeyed rerun text parses");
+            keyed.request.once = Some(
+                horsies_core::operations::wire::families::sends::values::SendOnce {
+                    key: "keyed-lost-text".to_owned(),
+                    keep_micros: Some(3_600_000_000),
+                },
+            );
+            let text = keyed.to_text().expect("the keyed text encodes");
+            let typed = DoubleTask::parse_lost_send(&text).expect_err("the call had a key");
             assert_eq!(typed.code, horsies::ParseLostInvalid::TextOfAnotherKind);
-            let encoded = horsies::parse_lost_call(&text).expect_err("the send had a key");
+            let encoded = text
+                .parse::<horsies::LostCall>()
+                .expect_err("the call had a key");
             assert_eq!(encoded.code, horsies::ParseInvalid::TextOfAnotherKind);
             Ok(())
         },

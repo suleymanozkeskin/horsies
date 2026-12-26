@@ -986,7 +986,7 @@ mod tests {
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskSent { task_run_id: id(9) });
         match decode.send_keyed(applied).await {
             KeyedSendOutcome::Sent(sent) => {
-                assert_eq!(sent.run.id().to_string(), run_id(9).to_string())
+                assert_eq!(sent.run.id().to_string(), run_id(9).to_string());
             }
             other => panic!("expected Sent, got {other:?}"),
         }

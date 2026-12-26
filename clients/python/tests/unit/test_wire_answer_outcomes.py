@@ -47,6 +47,9 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'wait_workflow_run .*<ended>.detail.run.ended_at = absent': 'an ended run has its end time',
     r'read_steps? .*<signal_consumed>.payload = absent': 'a stored signal has its payload',
     r'check_live .*problems = empty': 'an answer of problems lists one or more',
+    r'repeat answer\.repaired<(send_task\w*|start_workflow\w*|rerun_\w+)>\.answer.*(replayed|key_replayed).*': (
+        'repeat takes only calls without a key, so the core never answers a key replay'
+    ),
     rf'set \d+ ({"|".join(_NOT_FOR_PYTHON)})': 'the check of another client gives this code, or no client can meet it',
 }
 """The choices of a shape that the core never makes, with the cause. Each pattern names whole choices."""
