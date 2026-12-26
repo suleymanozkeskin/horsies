@@ -206,7 +206,7 @@ async fn turn_of<F>(
     body: F,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     run_durable_wake_up(
         Arc::clone(&h.pool),

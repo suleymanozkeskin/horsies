@@ -490,7 +490,7 @@ pub(super) async fn begin_durable(
 /// Gives a body closure the signature that a durable wake-up takes.
 pub(super) fn durable_body<F>(body: F) -> F
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     body
 }

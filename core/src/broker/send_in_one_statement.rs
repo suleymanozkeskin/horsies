@@ -375,6 +375,10 @@ fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
 
 /// The facts of the call. Pure.
 ///
+/// Only a [`SendMode::Fresh`] call has the times of its ids, so only that one is refused when it is
+/// too old to start. The answer that no first copy can start any more ([`super::repeat::first_copy`])
+/// rests on it: a repeat takes the transaction, never this statement.
+///
 /// Errors: the first reason of [`NotAsked`] that an item gives.
 fn call_facts(request: &OneStatementRequest<'_>) -> Result<CallFacts, NotAsked> {
     if request.lineage.is_some() {

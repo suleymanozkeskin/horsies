@@ -364,7 +364,7 @@ async fn turn_under_the_lock<F>(
     body: F,
 ) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     // Boxed: as in `step_through_the_lock_of`.
     let turn = Box::pin(h.durable_turn_of(HELD, body));
@@ -383,7 +383,7 @@ async fn turn_with_a_body_before_the_lock<F>(
     body: F,
 ) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let turn = Box::pin(h.durable_turn_of(HELD, body));
     let (report, writes) = step_through_the_run_lock(h, run, turn).await;
