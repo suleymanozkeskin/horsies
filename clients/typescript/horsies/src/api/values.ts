@@ -49,11 +49,11 @@ export type DurableRunRef<I, O, E> = T.DurableRunRef<I, O, E>;
 /** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
 export type GraphRunRef<I, O> = T.GraphRunRef<I, O>;
 
-/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
- * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
+/** A stored held call read back by `HeldCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.heldAnswer` takes one verb, so narrow first. A rerun is one variant per
  * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
  * the form of the source run. */
-export type DeferredCall = T.DeferredCall;
+export type HeldCall = T.HeldCall;
 
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
@@ -76,9 +76,16 @@ export type Retention = T.Retention;
  * `on` takes a `RetryableBuiltInCode`). */
 export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
 
-/** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` or an `Instant` is that time. */
-export type Deadline = T.Deadline;
+/** Only the first attempt of a task run must begin by `time`: a `Duration` from the due time of the run, or that `Date` or
+ * `Instant`. */
+export type FirstAttempt = T.FirstAttempt;
+
+/** Every attempt of a task run, retries too, must begin by `time`: a `Duration` from the due time of the run, or that
+ * `Date` or `Instant`. */
+export type EveryAttempt = T.EveryAttempt;
+
+/** The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end. */
+export type StartBy = T.StartBy;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
@@ -159,7 +166,7 @@ import { ChangeToken as engine_ChangeToken } from "../engine/ids.ts";
 import { PageCursor as engine_PageCursor } from "../engine/ids.ts";
 import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
-import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
+import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
 import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
@@ -168,7 +175,8 @@ import { Retention as engine_Retention } from "../engine/definitions.ts";
 import { SUPPORTED_EXECUTION_KINDS as engine_SUPPORTED_EXECUTION_KINDS } from "../engine/definitions.ts";
 import { defineError as engine_defineError } from "../engine/definitions.ts";
 import { Retry as engine_Retry } from "../engine/definitions.ts";
-import { Deadline as engine_Deadline } from "../engine/definitions.ts";
+import { EveryAttempt as engine_EveryAttempt } from "../engine/definitions.ts";
+import { FirstAttempt as engine_FirstAttempt } from "../engine/definitions.ts";
 import { Once as engine_Once } from "../engine/definitions.ts";
 import { definePublishedValue as engine_definePublishedValue } from "../engine/definitions.ts";
 import { RunLimit as engine_RunLimit } from "../engine/definitions.ts";
@@ -227,7 +235,7 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
  * definition check; values are left encoded. A call by it refuses a run of the other form
  * (`RUN_OF_ANOTHER_DEFINITION`). */
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
-export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
+export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
 export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
@@ -243,7 +251,8 @@ export const SUPPORTED_EXECUTION_KINDS: T.SUPPORTED_EXECUTION_KINDSApi = engine_
  * Declares an error with typed data: its code and its data schema (no field named `kind`). */
 export const defineError: T.defineErrorApi = engine_defineError;
 export const Retry: T.RetryApi = engine_Retry;
-export const Deadline: T.DeadlineApi = engine_Deadline;
+export const FirstAttempt: T.FirstAttemptApi = engine_FirstAttempt;
+export const EveryAttempt: T.EveryAttemptApi = engine_EveryAttempt;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;

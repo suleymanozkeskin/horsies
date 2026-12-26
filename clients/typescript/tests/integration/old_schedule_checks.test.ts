@@ -86,8 +86,8 @@ describe("a schedule declaration that the checks refuse", () => {
   });
 
   test("a deadline that is not above zero is refused", () => {
-    assert.deepEqual(problemCodes(definitionsOf(scheduleOf({ deadlineAfter: Duration.seconds(1) }))), []);
-    assert.deepEqual(problemCodes(definitionsOf(scheduleOf({ deadlineAfter: Duration.seconds(0) }))), [
+    assert.deepEqual(problemCodes(definitionsOf(scheduleOf({ startWithin: Duration.seconds(1) }))), []);
+    assert.deepEqual(problemCodes(definitionsOf(scheduleOf({ startWithin: Duration.seconds(0) }))), [
       "DURATION_NOT_ABOVE_ZERO schedule nightly",
     ]);
   });

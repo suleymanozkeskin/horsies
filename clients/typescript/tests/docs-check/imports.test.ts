@@ -33,7 +33,7 @@ describe("mergeImports", () => {
   });
 
   test("default, namespace and type-only imports are dropped when a block above makes the same binding", () => {
-    const earlier = 'import pg from "pg";\nimport * as z from "zod";\nimport type { Pool } from "pg";';
+    const earlier = 'import pg from "pg";\nimport * as otel from "@opentelemetry/api";\nimport type { Pool } from "pg";';
 
     expect(after(earlier, earlier)).toEqual(["", "", ""]);
   });

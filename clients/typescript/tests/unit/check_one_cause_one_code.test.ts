@@ -41,7 +41,7 @@ import {
   SchedulePattern,
   AllOf,
 } from "../../horsies/src/index.ts";
-import type { SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
+import type { KeyedRunLimit, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
 import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
@@ -89,7 +89,7 @@ function durables(...defs: ReturnType<typeof defineDurableFunction>[]): Program 
   return Definitions({ workflows: defs.map((def) => implement(def, async (_ctx, input) => ok(input))) });
 }
 
-function scheduled(options: { readonly pattern?: SchedulePatternType; readonly timezone?: string; readonly name?: string; readonly target?: ReturnType<typeof defineTask>; readonly deadlineAfter?: Duration }): Program {
+function scheduled(options: { readonly pattern?: SchedulePatternType; readonly timezone?: string; readonly name?: string; readonly target?: ReturnType<typeof defineTask>; readonly startWithin?: Duration }): Program {
   const target = options.target ?? taskNamed("occ_scheduled");
 
   return Definitions({
@@ -102,7 +102,7 @@ function scheduled(options: { readonly pattern?: SchedulePatternType; readonly t
         pattern: options.pattern ?? SchedulePattern.hourly({ minute: 0 }),
         timezone: options.timezone ?? "UTC",
         catchUp: 1,
-        ...(options.deadlineAfter === undefined ? {} : { deadlineAfter: options.deadlineAfter }),
+        ...(options.startWithin === undefined ? {} : { startWithin: options.startWithin }),
       }),
     ] }),
   });
@@ -378,7 +378,8 @@ describe("a text with a lone surrogate is one TEXT_NOT_UTF8 whose subject names 
   });
 
   it("the key field of a run limit", () => {
-    const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey((input: number) => input, { field: lone });
+    // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+    const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey({ field: lone }) as unknown as KeyedRunLimit<unknown>;
 
     assertBoth(tasks(taskNamed("occ_lone_key", { runLimit: limit })), [["TEXT_NOT_UTF8", "run limit occ_keyed key field"]]);
   });
@@ -423,7 +424,7 @@ describe("a declared length reaches the check as given", () => {
       ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
     ]);
     assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);
-    const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { deadline: NEGATIVE })] });
+    const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { startWithin: NEGATIVE })] });
 
     assertBoth(
       Definitions({
@@ -432,7 +433,7 @@ describe("a declared length reaches the check as given", () => {
       }),
       [["DURATION_NOT_ABOVE_ZERO", "workflow occ_hook version 1"]],
     );
-    assertBoth(scheduled({ deadlineAfter: NEGATIVE }), [["DURATION_NOT_ABOVE_ZERO", "schedule occ_schedule"]]);
+    assertBoth(scheduled({ startWithin: NEGATIVE }), [["DURATION_NOT_ABOVE_ZERO", "schedule occ_schedule"]]);
   });
 
   it("a timeout with a part below one microsecond is DURATION_NOT_WHOLE_MICROSECONDS of its task", () => {

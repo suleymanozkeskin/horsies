@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from horsies import Deadline, Err, Ok
+from horsies import FirstAttempt, Err, Ok
 
 from .. import simulate, store, tuning
 from ..settings import DATABASE
@@ -54,7 +54,7 @@ def _start_sale(campaign_id: str, sku: str, label: str) -> bool:
 def run() -> int:
     """Run both sales and the price burst. Returns a process exit code."""
     heading('Acme Clothing: flash sale')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match store.list_catalog():
         case Err(error):
@@ -76,7 +76,7 @@ def run() -> int:
     landing_started = _start_sale(landing, skus[0], 'completes: one target is enough')
     missing_started = _start_sale(missing, skus[1], 'both targets reject: the end is not met')
 
-    deadline = Deadline.first_attempt(
+    start_by = FirstAttempt(
         timedelta(seconds=tuning.PRICE_GOOD_UNTIL_SECONDS),
     )
     heading(
@@ -86,7 +86,7 @@ def run() -> int:
     accepted = 0
     for index in range(tuning.EXPIRING_PRICE_SENDS):
         update = UpdatePriceInput(sku=skus[index % len(skus)], campaign_id=landing)
-        if send(update_price, update, deadline=deadline) is not None:
+        if send(update_price, update, start_by=start_by) is not None:
             accepted += 1
     say(f'{accepted} sends accepted')
 

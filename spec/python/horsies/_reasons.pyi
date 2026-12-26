@@ -106,6 +106,9 @@ class DeployCode(StrEnum):
     RETENTION_CLASS_NOT_REGISTERED = "RETENTION_CLASS_NOT_REGISTERED"
     RUN_LIMIT_NOT_REGISTERED = "RUN_LIMIT_NOT_REGISTERED"
     RUN_LIMIT_OF_DEFINITION_DIFFERS = "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+    OPTIONS_OF_DEFINITION_DIFFER = "OPTIONS_OF_DEFINITION_DIFFER"
+    """The call left an option out, and the definition has another value for it now than when the call was made. The
+    repeat wrote nothing."""
     SCHEDULE_NOT_REGISTERED = "SCHEDULE_NOT_REGISTERED"
     SCHEDULE_TARGET_NOT_REGISTERED = "SCHEDULE_TARGET_NOT_REGISTERED"
     CLUSTER_SETTINGS_NOT_REGISTERED = "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -356,6 +359,7 @@ class QuarantineReason(StrEnum):
     JOURNAL_MISMATCH = "JOURNAL_MISMATCH"
     STEP_INPUT_CHANGED = "STEP_INPUT_CHANGED"
     WAKE_UP_CRASH_LIMIT_REACHED = "WAKE_UP_CRASH_LIMIT_REACHED"
+    """The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a lower limit began a wake-up of the run, and the count was at that limit already."""
     STEP_NOT_IN_DEFINITIONS = "STEP_NOT_IN_DEFINITIONS"
     SENT_RUN_NOT_IN_DEFINITIONS = "SENT_RUN_NOT_IN_DEFINITIONS"
     OBSERVED_RUN_NOT_IN_DEFINITIONS = "OBSERVED_RUN_NOT_IN_DEFINITIONS"
@@ -369,7 +373,7 @@ class QuarantineReason(StrEnum):
     DURABLE_SUSPEND_SWALLOWED = "DURABLE_SUSPEND_SWALLOWED"
     STEP_START_DEPLOYMENT_PROBLEM = "STEP_START_DEPLOYMENT_PROBLEM"
     DATABASE_STATEMENT_REFUSED = "DATABASE_STATEMENT_REFUSED"
-    """The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server."""
+    """The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server."""
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
     NEW_SEGMENT_CHANGES_RUN_LIMIT = "NEW_SEGMENT_CHANGES_RUN_LIMIT"
 class CallName(Enum):
@@ -384,7 +388,7 @@ class CallName(Enum):
     RERUN = "RERUN"
     REPEAT = "REPEAT"
     RUN_FOR_KEY = "RUN_FOR_KEY"
-    CALL_ANSWER = "CALL_ANSWER"
+    HELD_ANSWER = "HELD_ANSWER"
     WAIT = "WAIT"
     WAIT_CHANGE = "WAIT_CHANGE"
     WAIT_PUBLISHED = "WAIT_PUBLISHED"
@@ -600,7 +604,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
     @property
     def code(self) -> Literal[ReasonCode.OUTCOME_UNKNOWABLE]: ...

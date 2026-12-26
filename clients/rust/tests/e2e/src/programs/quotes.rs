@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, ChangeOf, Cluster, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, ReplyAnswer, RunStop, Signal,
-    StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, Cluster, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, NoError, ReplyAnswer,
+    RunStop, Signal, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -186,20 +186,20 @@ macro_rules! async_program {
                     if value.plan == Plan::EndsUnasked {
                         return Ok(Sold { item: value.item });
                     }
-                    match ctx.wait_first((QUOTE.arrival(),), QUOTE_WINDOW).await {
-                        FirstOf1::First(received) => {
+                    match ctx.wait(QUOTE.arrival(), QUOTE_WINDOW).await {
+                        BoundedWaitAnswer::Member(received) => {
                             match ctx.run_step(Price::step_call(item)).await {
                                 Ok(_) => {}
                                 Err(failure) => return Err(failure.into()),
                             }
                             ctx.reply(&received, offer_for(&value.item)).await;
                         }
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::TimeReached(_) => {
                             return Ok(Sold { item: value.item });
                         }
                     }
-                    match ctx.wait_first((QUOTE.arrival(),), QUOTE_WINDOW).await {
-                        FirstOf1::First(_) | FirstOf1::TimeReached(_) => {
+                    match ctx.wait(QUOTE.arrival(), QUOTE_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) | BoundedWaitAnswer::TimeReached(_) => {
                             Ok(Sold { item: value.item })
                         }
                     }
@@ -247,11 +247,8 @@ macro_rules! async_program {
                         Ok(signaled) => signaled,
                         Err(reason) => panic!("buyer signal seller: {reason:?}"),
                     };
-                    match ctx
-                        .wait_first((ChangeOf::reply(&sent),), QUOTE_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(Ok(ReplyAnswer::Replied(offer))) => Ok(offer),
+                    match ctx.wait(ChangeOf::reply(&sent), QUOTE_WINDOW).await {
+                        BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(offer))) => Ok(offer),
                         _ => Err(NoOffer::NoOffer { item: value.label }.into()),
                     }
                 }

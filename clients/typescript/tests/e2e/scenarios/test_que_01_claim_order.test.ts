@@ -171,7 +171,7 @@ describe("QUE-01 the claim order of one queue", () => {
       const value: NamedLikeOptions = {
         key: "named",
         priority: 99,
-        deadline: "the deadline field",
+        startBy: "the startBy field",
         endHooks: "the endHooks field",
       };
 
@@ -200,9 +200,9 @@ describe("QUE-01 the claim order of one queue", () => {
         );
         // guarantee: D12p
         assert.equal(
-          state.value.deadline?.toDate().getTime(),
+          state.value.startBy?.toDate().getTime(),
           state.value.dueAt.toDate().getTime() + harness.durationMs(OPTION_START_BY),
-          `the step has another deadline: ${JSON.stringify(state)}`,
+          `the step has another start bound: ${JSON.stringify(state)}`,
         );
         await ledger.openGate(url, holdGate(SEAT));
         const end = await app.wait(run, { maxWait: STEP_BOUND });

@@ -24,7 +24,7 @@ import {
   ok,
 } from "../../horsies/src/index.ts";
 import type { DurableRunRef, Quarantine, WaitMember } from "../../horsies/src/index.ts";
-import { assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
+import { assertCame, assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 /** The bound of a test that creates a test runtime on a fresh database (the default of bun is 5 s). */
@@ -104,7 +104,7 @@ const DEFINITIONS = Definitions({
         build === "READS" ? ChangeOf.published(run, STAGE) : ChangeOf.published(run, STAGE_OF_THE_OTHER_BUILD);
 
       const seenText = async (): Promise<string> => {
-        const { value: seen } = assertKind(await ctx.waitFirst([member], BOUND), "FIRST");
+        const seen = assertCame(await ctx.wait(member, BOUND));
 
         return `${seen.kind} ${String(seen.value)}`;
       };
@@ -128,7 +128,7 @@ const DEFINITIONS = Definitions({
           const flow = build === "READS" ? flowDeclines : flowDeclinesOfTheOtherBuild;
           const member: WaitMember<{ readonly kind: string }, "ChangeOf"> = ChangeOf.end(flow.ref(run.id));
 
-          return ok(assertKind(await ctx.waitFirst([member], BOUND), "FIRST").value.kind);
+          return ok(assertCame(await ctx.wait(member, BOUND)).kind);
         }
       }
     }),

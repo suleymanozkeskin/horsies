@@ -20,6 +20,7 @@ use crate::workflow_engine::durable::context_database::{
     ContextDatabase, LeafRead, PoolUse, RunWrite,
 };
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
+use crate::workflow_engine::leaf_answer::{end_of_failed_unit, FailedUnit, LeafAnswer};
 pub(super) use pending_end::PendingStepEnd;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -62,7 +63,7 @@ use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, RECORDED_VALUE_MAXIMUM,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -919,6 +920,9 @@ pub enum RecordBegun {
 pub enum RecordComputed {
     /// The plain bytes of the computed value.
     Value(Vec<u8>),
+    /// The JSON of the computed value is above `STORED_VALUE_MAXIMUM`: the host stopped to write it, so its size is
+    /// not known.
+    AboveStoredMaximum,
     /// The compute function raised.
     Raised {
         error_type: BoundedText,
@@ -3168,7 +3172,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -3651,8 +3657,10 @@ impl DurableContext {
     }
 
     /// Ends a recorded value with what the host computed. A value is stored
-    /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a raised compute quarantines the
-    /// run with the code raised in the compute function.
+    /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a value above that bound, or above
+    /// the bound of the host's encoder, ends the step failed
+    /// `VALUE_TOO_LARGE_TO_RECORD`; a raised compute quarantines the run with
+    /// the code raised in the compute function.
     ///
     /// Errors: the quarantine of a raised compute; the errors of storing the
     /// value as in any recorded call.
@@ -3662,8 +3670,22 @@ impl DurableContext {
         computed: RecordComputed,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         self.pending_record = None;
+        let max_recorded = RECORDED_VALUE_MAXIMUM.min(self.stored_value_limit);
+        let meta =
+            DurableStepMetadata::for_record(USER_RECORD_NAME, DurableRecordSubtype::UserRecord);
         let plain_bytes = match computed {
             RecordComputed::Value(bytes) => bytes,
+            RecordComputed::AboveStoredMaximum => {
+                let refused = RecordFailure::TooLarge {
+                    message: format!(
+                        "recorded value {:?} is above {STORED_VALUE_MAXIMUM} bytes and exceeds limit {max_recorded}",
+                        meta.target_name
+                    ),
+                };
+                return self
+                    .persist_record(slot.step_seq, meta, &[], Err(refused))
+                    .await;
+            }
             RecordComputed::Raised {
                 error_type,
                 message,
@@ -3674,9 +3696,6 @@ impl DurableContext {
                 )))
             }
         };
-        let max_recorded = RECORDED_VALUE_MAXIMUM.min(self.stored_value_limit);
-        let meta =
-            DurableStepMetadata::for_record(USER_RECORD_NAME, DurableRecordSubtype::UserRecord);
         self.persist_recorded_value(slot.step_seq, meta, &plain_bytes, max_recorded)
             .await
     }
@@ -5054,7 +5073,7 @@ impl DurableContext {
         call: FenceCall,
         deadline: WorkDeadline,
     ) -> Result<DurableRunRow, DurableBodyError> {
-        let Some(run) = load_durable_run_row_in(
+        let load = load_durable_run_row_in(
             tx,
             self.log,
             &self.leaves.run_leaf,
@@ -5062,10 +5081,12 @@ impl DurableContext {
             self.wake_up.retention_class_id(),
             true,
             deadline,
-        )
-        .await?
-        else {
-            return Err(DurableBodyError::RunAbsent);
+        );
+        let run = match load.await? {
+            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+                return Err(DurableBodyError::RunAbsent)
+            }
         };
         let _ = query_in(
             tx,
@@ -5387,8 +5408,7 @@ impl DurableContext {
         plain_bytes: &[u8],
         max_bytes: usize,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        let meta_bytes = meta.encode();
-        let encoded_res = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
@@ -5396,7 +5416,24 @@ impl DurableContext {
                 role: CodecRole::RecordedValue,
             },
             Some(max_bytes),
-        );
+        )
+        .map_err(|cause| RecordFailure::of_codec(cause, &meta));
+        self.persist_record(step_seq, meta, plain_bytes, encoded)
+            .await
+    }
+
+    /// Writes the step of a recorded value: succeeded with its stored bytes, or failed `VALUE_TOO_LARGE_TO_RECORD`.
+    /// `plain_bytes` are the answer of a value that was stored.
+    ///
+    /// Errors: the codec refused the value for another cause than its size, and the errors of the transaction.
+    async fn persist_record(
+        &mut self,
+        step_seq: i32,
+        meta: DurableStepMetadata,
+        plain_bytes: &[u8],
+        encoded: Result<Vec<u8>, RecordFailure>,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        let meta_bytes = meta.encode();
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.database.work_deadline();
@@ -5418,7 +5455,7 @@ impl DurableContext {
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
 
-            match encoded_res {
+            match encoded {
                 Ok(stored_bytes) => {
                     let ins_step_sql = format!(
                         "INSERT INTO horsies.{} ( \
@@ -5549,24 +5586,10 @@ impl DurableContext {
                         false,
                     ))
                 }
-                Err(
-                    ValueCodecError::RecordedValueTooLarge {
-                        actual: stored_bytes,
-                        limit: limit_bytes,
-                    }
-                    | ValueCodecError::StoredSizeExceeded {
-                        actual: stored_bytes,
-                        limit: limit_bytes,
-                        ..
-                    },
-                ) => {
+                Err(RecordFailure::TooLarge { message: msg }) => {
                     let code = ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
                     let err_id =
                         lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
-                    let msg = format!(
-                        "recorded value {:?} size {} exceeds limit {}",
-                        meta.target_name, stored_bytes, limit_bytes
-                    );
                     let env = encode_step_error_envelope(code, Some(&msg), None);
                     self.insert_failed_step_in_tx(
                         &mut tx,
@@ -5622,7 +5645,7 @@ impl DurableContext {
                         true,
                     ))
                 }
-                Err(cause) => Err(end_of_codec_refusal(
+                Err(RecordFailure::Codec(cause)) => Err(end_of_codec_refusal(
                     step_seq,
                     UnreadableRecord::ValueToStore,
                     "the recorded value",
@@ -5646,6 +5669,36 @@ impl DurableContext {
                 let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
+        }
+    }
+}
+
+/// Why a recorded value is not stored.
+#[derive(Debug)]
+enum RecordFailure {
+    /// The value is above a size limit. The step ends failed `VALUE_TOO_LARGE_TO_RECORD` with this message.
+    TooLarge { message: String },
+    /// The value codec refused the value for another cause.
+    Codec(ValueCodecError),
+}
+
+impl RecordFailure {
+    /// The failure for the refusal `cause` of the value of the record `meta`. Pure.
+    fn of_codec(cause: ValueCodecError, meta: &DurableStepMetadata) -> Self {
+        match cause {
+            ValueCodecError::RecordedValueTooLarge { actual, limit }
+            | ValueCodecError::StoredSizeExceeded { actual, limit, .. } => Self::TooLarge {
+                message: format!(
+                    "recorded value {:?} size {actual} exceeds limit {limit}",
+                    meta.target_name
+                ),
+            },
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }
+            | ValueCodecError::Erased(_)) => Self::Codec(other),
         }
     }
 }
@@ -5824,6 +5877,11 @@ pub(crate) async fn drive_hosted_wake_up(
 /// It gives its report when nothing of the code of the body runs any more, nor
 /// the work that this code left: the caller gives the seat to another run then.
 ///
+/// A run whose leaf is gone answers [`DurableTurnOutcome::RunAbsent`], whichever statement
+/// met the missing leaf: after a failure, one read looks for the leaves of the run
+/// ([`end_of_failed_unit`]). The connection of the failed statement is back in the pool or
+/// closed then.
+///
 /// Errors: [`StoppedEngine`], when the cancel rounds of that work are over. The
 /// caller writes the end of the wake-up and waits for the rest of the work.
 async fn run_driven_wake_up(
@@ -5843,7 +5901,13 @@ async fn run_driven_wake_up(
         options.cancel.clone(),
     ));
     let written = Box::pin(run_and_write_end(
-        pool, log, begun, options, code, start, &work,
+        Arc::clone(&pool),
+        log,
+        begun,
+        options,
+        code,
+        start,
+        &work,
     ));
     let written = written.await;
     // A time limit that passes in this wait passed in the code of the run.
@@ -5852,10 +5916,21 @@ async fn run_driven_wake_up(
         Ok(report) => report,
         Err(error) => {
             work.rounds_over().await;
-            return Err(StoppedEngine {
-                error,
-                left_work: work,
-            });
+            let ended = {
+                let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+                // Boxed: this read runs only after a failure, so its state is no part of
+                // the future of each wake-up.
+                Box::pin(end_of_failed_unit(&pool, log, error, begun)).await
+            };
+            match ended {
+                FailedUnit::RunAbsent => report_of_absent_run(SegmentLoad::NotLoaded),
+                FailedUnit::Failed(error) => {
+                    return Err(StoppedEngine {
+                        error,
+                        left_work: work,
+                    })
+                }
+            }
         }
     };
     if report.outcome.is_the_end_of_the_run() {
@@ -5874,16 +5949,25 @@ fn end_can_wait(options: &DurableRunOptions) -> EndCanWait {
     }
 }
 
-/// Writes the pending end of a turn that ends before its body runs.
+/// Writes the pending end of a turn that ends before its body runs. It answers as
+/// [`PendingStepEnd::write`] does; a turn with no pending end writes nothing.
 ///
 /// Errors: as [`PendingStepEnd::write`].
 async fn write_end_before_the_body(
     pending: Option<Arc<PendingStepEnd>>,
     pool: &CorePool,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     match pending {
         Some(pending) => pending.write(pool).await,
-        None => Ok(()),
+        None => Ok(LeafAnswer::Answered(())),
+    }
+}
+
+/// The report of a turn that found its run absent after it loaded `segment`. Pure.
+const fn report_of_absent_run(segment: SegmentLoad) -> DurableWakeUpReport {
+    DurableWakeUpReport {
+        outcome: DurableTurnOutcome::RunAbsent,
+        segment,
     }
 }
 
@@ -6082,7 +6166,7 @@ async fn run_and_write_end(
     let (wake_up_claimed_at, phase1, pending_end) = loop {
         let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
         let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
         tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
@@ -6112,7 +6196,10 @@ async fn run_and_write_end(
             };
             let look =
                 look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
-            early_look = Some(Box::pin(look).await?);
+            match Box::pin(look).await? {
+                LeafAnswer::Answered(look) => early_look = Some(look),
+                LeafAnswer::LeafGone => return Ok(report_of_absent_run(SegmentLoad::NotLoaded)),
+            }
             continue;
         }
         let look = early_look.take().unwrap_or_default();
@@ -6136,7 +6223,14 @@ async fn run_and_write_end(
                 }
                 let unwritten = match &p1 {
                     Phase1Result::Ready(out) => out.unwritten_end,
-                    Phase1Result::LostClaim | Phase1Result::RunAbsent => None,
+                    Phase1Result::LostClaim => None,
+                    // A leaf of the run that is gone aborted the transaction,
+                    // and phase 1 of a run that is absent leaves nothing: no
+                    // commit is sent.
+                    Phase1Result::RunAbsent => {
+                        let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                        break (claimed_at, p1, None);
+                    }
                 };
                 let Some(unwritten) = unwritten else {
                     tx.commit(deadline).await.map_err(BrokerError::from)?;
@@ -6232,7 +6326,10 @@ async fn run_and_write_end(
     } = match after {
         AfterPhase1::RunsTheBody(journal) => journal,
         AfterPhase1::Ends(end) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             let turn = TurnAfterPhase1 {
                 pool: &pool,
                 log,
@@ -6254,7 +6351,10 @@ async fn run_and_write_end(
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
         DurableRunInput::Decoded(bytes) => bytes,
         DurableRunInput::CodecFailed(cause) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
                 wake_up_generation = begun.claim_generation,
@@ -6274,7 +6374,10 @@ async fn run_and_write_end(
             });
         }
         DurableRunInput::Unreadable(err) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             let detail = QuarantineDetail::record_unreadable(
                 UnreadableRecord::RunInput,
                 &format!("failed to decode durable run input: {err}"),
@@ -6397,7 +6500,15 @@ async fn run_and_write_end(
     let (body_res, segment_input) = match ctx.check_segment_input(body_res).await {
         CheckedEnd::ToWrite(ended, segment_input) => (ended, segment_input),
         CheckedEnd::BodyRunsAgain => {
-            ctx.database.write_pending_end().await?;
+            // The pending end of the awaited step comes before the yield, as before the end
+            // of a turn below. An end that finds a leaf of the run gone ends the turn: a run
+            // that is absent gets no other end.
+            if let Err(not_written) = ctx.database.write_pending_end().await {
+                return Ok(DurableWakeUpReport {
+                    outcome: not_written.into_turn_end()?,
+                    segment: loaded_segment,
+                });
+            }
             let steps = phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
             return Ok(DurableWakeUpReport {
                 outcome: yield_at_once(&pool, log, begun, steps).await?,
@@ -6411,9 +6522,15 @@ async fn run_and_write_end(
 
     // What follows writes the end of the turn, or tests the inbox: the pending end of
     // the awaited step comes before it. A database failure ends the engine without it,
-    // and the next wake-up finds the item in the inbox.
+    // and the next wake-up finds the item in the inbox. An end that finds a leaf of the
+    // run gone ends the turn: a run that is absent gets no other end.
     if !matches!(&body_res, Err(DurableBodyError::Broker(_))) {
-        ctx.database.write_pending_end().await?;
+        if let Err(not_written) = ctx.database.write_pending_end().await {
+            return Ok(DurableWakeUpReport {
+                outcome: not_written.into_turn_end()?,
+                segment: loaded_segment,
+            });
+        }
     }
 
     // Phase 3: settle the wake-up turn based on body result.
@@ -6983,7 +7100,7 @@ async fn settle_durable_terminal_return(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
@@ -7125,18 +7242,11 @@ async fn return_meets_in(
     begun: &BegunWakeUp,
     deadline: WorkDeadline,
 ) -> Result<ReturnMeets, BrokerError> {
-    let Some(run) = load_durable_run_row_in(
-        tx,
-        log,
-        &leaves.run_leaf,
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        true,
-        deadline,
-    )
-    .await?
-    else {
-        return Ok(ReturnMeets::RunAbsent);
+    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
+    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
+    let run = match load.await? {
+        LeafAnswer::Answered(Some(run)) => run,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(ReturnMeets::RunAbsent),
     };
     if !run.is_claimed_by(begun) {
         return Ok(ReturnMeets::LostClaim);
@@ -7222,8 +7332,12 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
     let begun = ctx.wake_up.begun();
     match state {
         HeldRunNotActive::Paused => {
+            let pool = match ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await {
+                Ok(pool) => pool,
+                Err(not_begun) => return not_begun.into_turn_end(),
+            };
             let released = yield_wake_up(
-                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
+                pool,
                 ctx.log,
                 &YieldWakeUpRequest {
                     workflow_run_id: begun.workflow_run_id,
@@ -7248,8 +7362,12 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
                 ctx.body_work().all_ended().await;
             }
             let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
+            let pool = match ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await {
+                Ok(pool) => pool,
+                Err(not_begun) => return not_begun.into_turn_end(),
+            };
             drive_ending_drain(
-                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
+                pool,
                 ctx.log,
                 &ctx.leaves,
                 begun,
@@ -7307,7 +7425,7 @@ async fn finish_end_durable_run(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
     let tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     commit_durable_run_end(tx, log, &end, notice_pump, deadline).await
@@ -7474,7 +7592,9 @@ async fn quarantine_durable_run(
 ) -> Result<QuarantineWrite, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
-    let tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let quarantine = LastWriteQuarantine {
         begun,
         detail,
@@ -7517,6 +7637,11 @@ pub(super) fn started_step_without_work(
     .into()
 }
 
+/// Reads the durable run `workflow_run_id` from `run_leaf` in `tx`; `None` when
+/// the leaf has no row of it. A leaf that is gone is [`LeafAnswer::LeafGone`].
+/// With `for_update` it locks the row.
+///
+/// Errors: the statement failed, or the row does not decode.
 pub(super) async fn load_durable_run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7525,7 +7650,7 @@ pub(super) async fn load_durable_run_row_in(
     retention_class_id: i16,
     for_update: bool,
     deadline: WorkDeadline,
-) -> Result<Option<DurableRunRow>, BrokerError> {
+) -> Result<LeafAnswer<Option<DurableRunRow>>, BrokerError> {
     let suffix = if for_update { " FOR UPDATE" } else { "" };
     let sql = format!(
         "SELECT \
@@ -7555,12 +7680,23 @@ pub(super) async fn load_durable_run_row_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
     let Some(row) = rows.first() else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
+    durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+}
+
+/// The run of a row of [`LOAD_DURABLE_RUN_ROW`]. Pure.
+///
+/// Errors: a column does not decode, a code is outside its CHECK, or the row has
+/// no segment.
+fn durable_run_row_of(
+    row: &tokio_postgres::Row,
+    workflow_run_id: Uuid,
+) -> Result<DurableRunRow, BrokerError> {
     let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
     // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
@@ -7578,7 +7714,7 @@ pub(super) async fn load_durable_run_row_in(
         }
         .into());
     };
-    Ok(Some(DurableRunRow {
+    Ok(DurableRunRow {
         id: get_col(row, LOAD_DURABLE_RUN_ROW, "id")?,
         origin,
         root_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "root_workflow_run_id")?,
@@ -7609,7 +7745,7 @@ pub(super) async fn load_durable_run_row_in(
         trace_carrier: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_carrier")?,
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
-    }))
+    })
 }
 
 /// The step limit of a segment that the build declares, in the range of its
@@ -7756,6 +7892,10 @@ async fn durable_run_input(
     }
 }
 
+/// Loads the steps of the active segment after `after_seq`, in their order. A
+/// leaf that is gone is [`LeafAnswer::LeafGone`], never an empty list.
+///
+/// Errors: the statement failed, or a step row does not decode.
 async fn load_active_segment_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7764,7 +7904,7 @@ async fn load_active_segment_steps_in(
     retention_class_id: i16,
     after_seq: i32,
     deadline: WorkDeadline,
-) -> Result<Vec<RecordedStepRow>, BrokerError> {
+) -> Result<LeafAnswer<Vec<RecordedStepRow>>, BrokerError> {
     let sql = format!(
         "SELECT \
              step_seq, kind, state, segment, \
@@ -7795,7 +7935,8 @@ async fn load_active_segment_steps_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(Vec::new()),
+        // The leaf of the steps is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
 
@@ -7892,7 +8033,7 @@ async fn load_active_segment_steps_in(
             metadata,
         });
     }
-    Ok(out)
+    Ok(LeafAnswer::Answered(out))
 }
 
 /// The signal of one loaded outcome row, with the values of its signal row
@@ -7919,7 +8060,10 @@ fn outcome_signal_of(
 }
 
 /// Loads the outcomes of the active segment, each with the signal that it
-/// names, in one statement.
+/// names, in one statement. When the leaf of the outcomes or of the signals is
+/// gone, the answer is [`LeafAnswer::LeafGone`], never an empty list.
+///
+/// Errors: the statement failed, or an outcome row does not decode.
 async fn load_active_segment_outcomes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7928,7 +8072,7 @@ async fn load_active_segment_outcomes_in(
     retention_class_id: i16,
     after_seq: i32,
     deadline: WorkDeadline,
-) -> Result<Vec<RecordedStepOutcomeRow>, BrokerError> {
+) -> Result<LeafAnswer<Vec<RecordedStepOutcomeRow>>, BrokerError> {
     let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
     let sql = format!(
         "SELECT \
@@ -7962,7 +8106,8 @@ async fn load_active_segment_outcomes_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(Vec::new()),
+        // The leaf of the outcomes or of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
     let mut out = Vec::with_capacity(rows.len());
@@ -7976,13 +8121,13 @@ async fn load_active_segment_outcomes_in(
             signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
         });
     }
-    Ok(out)
+    Ok(LeafAnswer::Answered(out))
 }
 
 /// The key of a run that the durable run `creating_run` starts as a step under
 /// the limit `limit`: the key that a send of the same input takes. For a
 /// limit keyed by an input field, `key_json` is the plain canonical JSON of
-/// the key value that the client's key function gave. Pure.
+/// the key value that the client read from the key field of the input. Pure.
 ///
 /// Errors: [`InvalidDurableCall::RunLimitKeyMissingAtRun`] when the limit is
 /// keyed by an input field and the call carries no key value.

@@ -17,9 +17,14 @@
 //!   (`NESTING_BOUND` groups) is no compile error: the attribute writes the facts read until then and marks the body as
 //!   cut short, and `horsies check` lists `BODY_SCAN_BOUND_REACHED` for it.
 //!
+//! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. These are compile
+//!   errors: a repeated name, the name `_`, a name that is no ASCII identifier, fewer than 2 members, more than 8
+//!   members, and no `timeout` arm.
+//!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 
 mod task;
+mod wait_first;
 mod workflow;
 
 use proc_macro::{Delimiter, TokenStream, TokenTree};
@@ -241,6 +246,30 @@ fn render(parsed: &ParsedEnum) -> TokenStream {
     )
     .parse()
     .expect("generated code parses")
+}
+
+/// Waits for the first of 2 to 8 named members of an async durable body, or for the time bound:
+///
+/// ```text
+/// wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::LetRun, {
+///     primary = primary_step => { .. },
+///     stop = EndRequest::arrival() => { .. },
+///     timeout(reached) => { .. },
+/// })
+/// ```
+///
+/// The name of a member is its answer in its arm. Each arm is code of the body around it: `return`, `?` and `.await` work
+/// in it. `unfinished` says what happens to the members that have not finished when the answer comes; left out, they go
+/// on. `timeout` is the last arm, with or without a name for the passed bound.
+#[proc_macro]
+pub fn wait_first(arguments: TokenStream) -> TokenStream {
+    wait_first::expand(arguments.into(), wait_first::WaitForm::Awaited).into()
+}
+
+/// `wait_first!` of a blocking durable body: the same call, with no `.await`.
+#[proc_macro]
+pub fn blocking_wait_first(arguments: TokenStream) -> TokenStream {
+    wait_first::expand(arguments.into(), wait_first::WaitForm::Blocking).into()
 }
 
 /// `#[horsies::task]`: required on `impl Task` and `impl BlockingTask`. It writes `TASK_ATTRIBUTE` and puts

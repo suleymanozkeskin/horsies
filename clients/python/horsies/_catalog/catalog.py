@@ -70,8 +70,8 @@ class CallName(Enum):
     RUN_FOR_KEY = 'RUN_FOR_KEY'
     """The call `RUN_FOR_KEY`."""
 
-    CALL_ANSWER = 'CALL_ANSWER'
-    """The call `CALL_ANSWER`."""
+    HELD_ANSWER = 'HELD_ANSWER'
+    """The call `HELD_ANSWER`."""
 
     WAIT = 'WAIT'
     """The call `WAIT`."""
@@ -386,6 +386,9 @@ class RefusalCode(Enum):
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
@@ -1060,6 +1063,9 @@ class CheckProblemCode(Enum):
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     """The check problem `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`."""
 
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
+    """The key field of a run limit has a type that gives no key: no text and no integer, or a field that an input can leave out."""
+
     RUN_LIMIT_WAIT_CYCLE = 'RUN_LIMIT_WAIT_CYCLE'
     """The check problem `RUN_LIMIT_WAIT_CYCLE`."""
 
@@ -1483,7 +1489,7 @@ class CheckProblemCode(Enum):
     """A duration in days is not a whole number of days (a window of the cluster settings)."""
 
     SCHEDULE_OPTION_NOT_FOR_TARGET = 'SCHEDULE_OPTION_NOT_FOR_TARGET'
-    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target."""
+    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `start_within`) on a workflow target."""
 
     TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
     """A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text."""
@@ -1520,6 +1526,27 @@ class CheckProblemCode(Enum):
 
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel."""
+
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    """The check problem `WAIT_MEMBER_NAME_REPEATED`."""
+
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    """The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`."""
+
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    """The check problem `WAIT_MEMBER_NAME_EMPTY`."""
+
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    """The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`."""
+
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    """The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`."""
+
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    """The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`."""
+
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    """The check problem `HELD_CALLS_REFUSED`."""
 
 
 class ClientFamily(Enum):
@@ -1703,6 +1730,8 @@ class DeployCode(Enum):
     RUN_LIMIT_NOT_REGISTERED = 'RUN_LIMIT_NOT_REGISTERED'
 
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
 
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
 
@@ -2138,9 +2167,13 @@ class SeatEndCode(Enum):
 
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
 
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+
+    RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (22 codes)."""
+    """How a workflow wake-up ended."""
 
     SUSPENDED = 'SUSPENDED'
     """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
@@ -2207,6 +2240,12 @@ class WakeUpEndCode(Enum):
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
     """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
+
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+    """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+    """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 
 class StateChangeCause(Enum):
@@ -2377,6 +2416,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'input',
     'delay',
     'deadline',
+    'start_by',
     'priority',
     'retention',
     'payload',
@@ -2391,7 +2431,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'pattern',
     'timezone',
     'catch_up',
-    'deadline_after',
+    'start_within',
     'fire_time',
     'page_size',
     'after',

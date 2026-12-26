@@ -8,7 +8,7 @@ import { Client } from "pg";
 import postgres from "postgres";
 
 import {
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Once,
@@ -64,9 +64,9 @@ const DEFINITIONS = Definitions({
         return ok({ note: "none" });
       }
 
-      const first = await ctx.waitFirst([nudge.arrival()], { until: Duration.minutes(5) });
+      const first = await ctx.wait(nudge.arrival(), { until: Duration.minutes(5) });
 
-      return ok({ note: first.kind === "FIRST" ? first.value.payload.note : "no signal" });
+      return ok({ note: first.kind === "SIGNAL_RECEIVED" ? first.payload.note : "no signal" });
     }),
   ],
 });
@@ -118,7 +118,7 @@ describe("every call of a caller transaction", () => {
           assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
           const ended = await rt.app.inTransaction(driver.connection, async (tx) => ({
-            sent: await tx.now.send(work, input("sent"), { deadline: Deadline.firstAttempt({ startBy: Duration.minutes(10) }) }),
+            sent: await tx.now.send(work, input("sent"), { startBy: FirstAttempt(Duration.minutes(10)) }),
             delayed: await tx.now.send(work, input("delayed"), { delay: Duration.seconds(1) }),
             sentKeyed: await tx.afterCommit.sendKeyed(work, input("keyed"), { key: Once.forever("send") }),
             batch: await tx.now.sendBatch(work, [{ input: input("b1") }, { input: input("b2") }]),
@@ -163,13 +163,13 @@ describe("every call of a caller transaction", () => {
           assert.equal((await rt.app.wait(assertKind(calls.rerun, "RERUN_ON_COMMIT").run, soon)).kind, "TX_DRIVERS_REFUSED");
 
           const answers = {
-            sentKeyed: await rt.app.callAnswer(assertKind(calls.sentKeyed, "SEND_HELD").call),
-            batchKeyed: await rt.app.callAnswer(assertKind(calls.batchKeyed, "SEND_BATCH_HELD").call),
-            startedKeyed: await rt.app.callAnswer(assertKind(calls.startedKeyed, "START_HELD").call),
-            startBatchKeyed: await rt.app.callAnswer(assertKind(calls.startBatchKeyed, "START_BATCH_HELD").call),
-            signaled: await rt.app.callAnswer(assertKind(calls.signaled, "SIGNAL_HELD").call),
-            signaledOrStarted: await rt.app.callAnswer(assertKind(calls.signaledOrStarted, "SIGNAL_OR_START_HELD").call),
-            rerunKeyed: await rt.app.callAnswer(assertKind(calls.rerunKeyed, "RERUN_HELD").call),
+            sentKeyed: await rt.app.heldAnswer(assertKind(calls.sentKeyed, "SEND_HELD").call),
+            batchKeyed: await rt.app.heldAnswer(assertKind(calls.batchKeyed, "SEND_BATCH_HELD").call),
+            startedKeyed: await rt.app.heldAnswer(assertKind(calls.startedKeyed, "START_HELD").call),
+            startBatchKeyed: await rt.app.heldAnswer(assertKind(calls.startBatchKeyed, "START_BATCH_HELD").call),
+            signaled: await rt.app.heldAnswer(assertKind(calls.signaled, "SIGNAL_HELD").call),
+            signaledOrStarted: await rt.app.heldAnswer(assertKind(calls.signaledOrStarted, "SIGNAL_OR_START_HELD").call),
+            rerunKeyed: await rt.app.heldAnswer(assertKind(calls.rerunKeyed, "RERUN_HELD").call),
           };
 
           assert.deepEqual(

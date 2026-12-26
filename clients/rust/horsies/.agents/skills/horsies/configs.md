@@ -110,7 +110,7 @@ pub fn full_worker() -> Worker {
 - The function of `ChildProcessStart` returns `Ok(())`, or `Err(ChildStartFailure { message })` when the child is not ready. A failure, a panic or a timeout keeps the child from taking work (`CHILD_START_HOOK_FAILED`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
@@ -205,7 +205,7 @@ pub fn schedule_definitions() -> Definitions {
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
   A workflow target starts the version of its type.
-  Set the options on the schedule: `Schedule::new(..).priority(n).deadline_after(duration)` (task targets only) and `.retention(..)`.
+  Set the options on the schedule: `Schedule::new(..).priority(n).start_within(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.

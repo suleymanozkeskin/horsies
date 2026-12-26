@@ -47,7 +47,7 @@ pub(super) async fn end_attempt_stopped_by_its_run_tx(
 ) -> Result<InlineStepOutcome, DurableBodyError> {
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     match end_attempt_in(&mut tx, log, begun, deadline).await {

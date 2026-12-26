@@ -342,9 +342,9 @@ export function program(mode: Mode): Program {
   });
 
   const holdDurableBody = implement(holdDurable, async (ctx, value) => {
-    const first = await ctx.waitFirst([Hold.arrival()], { until: HOLD_WINDOW });
+    const first = await ctx.wait(Hold.arrival(), { until: HOLD_WINDOW });
 
-    if (first.kind === "FIRST") {
+    if (first.kind === "SIGNAL_RECEIVED") {
       return ok({ name: value.name });
     }
 

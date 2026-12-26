@@ -486,17 +486,18 @@ impl Stepper<'_> {
             crash_limit,
             notice_pump: &worker.pools,
         };
-        match end_failed_wake_up(&failed, error).await {
+        let cause = match end_failed_wake_up(&failed, error).await {
             FailedWakeUpEnd::Settled => return,
-            FailedWakeUpEnd::DueAgain => {}
-        }
+            FailedWakeUpEnd::DueAgain(cause) => cause,
+        };
         let release = WakeUpCrashRecordRequest {
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
             crash_limit,
-            failure: WakeUpFailureKind::TransientDatabaseError {
+            failure: WakeUpFailureKind::EngineStopped {
+                cause,
                 steps_recorded: StepsRecorded::CountFromJournal,
             },
         };
@@ -610,7 +611,7 @@ impl Stepper<'_> {
         let settlement = self
             .worker
             .writer
-            .release_unreached(&unbegun.claimed, unbegun.due)
+            .release_unreached(&unbegun.claimed, unbegun.due, unbegun.reason)
             .await;
         unbegun.hold.settled_as(settlement);
     }

@@ -71,13 +71,13 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 - `WaitError::Failed(error)` holds the declared error of the task.
 - `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`: `BuiltInFailure(failed)`, `FailedOutcomeReturned(returned)`, `Cancelled(cancelled)` or `DeadlinePassed(passed)`.
 - `WaitError::NotRead(reason)` holds the read failure.
-- Other reads return their reason type, such as `ReadReason` or `ValueReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
+- Other reads return their reason type, such as `ReadReason` or `InputReadReason`. A reason set is a closed enum; a `match` on it has no wildcard, so a new variant fails the build.
 
 `TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 
 ## When a Repeat Is Refused
 
-`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why()` says which case it is:
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, and so does a start of one workflow run, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why()` says which case it is:
 
 | `reason.why()` | What it means | What to do |
 |---|---|---|
@@ -86,6 +86,8 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 | `WhyUnknown::RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
 
 `final_from` is five minutes after the first call made its id.
+
+The `refusal` of a repeat can be `ReasonCode::OptionsOfDefinitionDiffer` (`OPTIONS_OF_DEFINITION_DIFFER`): the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
 
 A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(&maybe.run)`. It answers `RunNotFoundMayStillCommit` while the first call can still commit.
 

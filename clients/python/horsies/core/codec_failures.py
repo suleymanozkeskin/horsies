@@ -156,6 +156,18 @@ class KeyKindNotCanonical(_FailureOfTheWhole):
 
 @final
 @dataclass(frozen=True, slots=True)
+class LimitKeyFieldMissing(_FailureOfTheWhole):
+    """The input of a run does not have the field that keys the run limit of its definition."""
+
+    field: str
+
+    @property
+    def problem(self) -> str:
+        return f'the input has no field `{self.field}`, which keys the run limit'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class CoreRefusedValue(_FailureOfAPart):
     """The core encoder refused a JSON-native value (for example a lone surrogate in a string)."""
 
@@ -164,6 +176,19 @@ class CoreRefusedValue(_FailureOfAPart):
     @property
     def problem(self) -> str:
         return self.detail
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AboveStoredMaximum(_FailureOfTheWhole):
+    """The JSON of the value is above the size that the core stores. The encoder stops at the bound, so the size of the
+    value is not known."""
+
+    limit_bytes: int
+
+    @property
+    def problem(self) -> str:
+        return f'the JSON of the value is above {self.limit_bytes} bytes, the most that horsies stores'
 
 
 @final
@@ -196,7 +221,9 @@ type EncodeFailure = (
     | NestingTooDeep
     | ObjectKeyNotText
     | KeyKindNotCanonical
+    | LimitKeyFieldMissing
     | CoreRefusedValue
+    | AboveStoredMaximum
     | MemberNotInType
 )
 

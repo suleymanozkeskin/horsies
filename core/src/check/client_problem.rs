@@ -32,6 +32,7 @@ pub enum ClientCheckCode {
     NodeInputTypeMismatch,
     TypeCannotCrossWire,
     RunLimitKeyOfAnotherInput,
+    RunLimitKeyFieldNotTextOrInteger,
     ScheduleInputDoesNotFit,
     EndHookInputTypeMismatch,
     ChildNestingCannotEnd,
@@ -63,6 +64,12 @@ pub enum ClientCheckCode {
     ErrorDataMemberReserved,
     WaitTargetNotNamed,
     StopRequestNotRead,
+    WaitMemberNameRepeated,
+    WaitMemberNameNotLiteral,
+    WaitMemberNameEmpty,
+    WaitMemberNameNotIdentifier,
+    WaitMemberCountAboveMaximum,
+    WaitMemberListNotLiteral,
 }
 
 /// Why a code is not a client check code.
@@ -78,7 +85,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 39] = [
+    pub const ALL: [ClientCheckCode; 46] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -87,6 +94,7 @@ impl ClientCheckCode {
         ClientCheckCode::NodeInputTypeMismatch,
         ClientCheckCode::TypeCannotCrossWire,
         ClientCheckCode::RunLimitKeyOfAnotherInput,
+        ClientCheckCode::RunLimitKeyFieldNotTextOrInteger,
         ClientCheckCode::ScheduleInputDoesNotFit,
         ClientCheckCode::EndHookInputTypeMismatch,
         ClientCheckCode::ChildNestingCannotEnd,
@@ -118,6 +126,12 @@ impl ClientCheckCode {
         ClientCheckCode::ErrorDataMemberReserved,
         ClientCheckCode::WaitTargetNotNamed,
         ClientCheckCode::StopRequestNotRead,
+        ClientCheckCode::WaitMemberNameRepeated,
+        ClientCheckCode::WaitMemberNameNotLiteral,
+        ClientCheckCode::WaitMemberNameEmpty,
+        ClientCheckCode::WaitMemberNameNotIdentifier,
+        ClientCheckCode::WaitMemberCountAboveMaximum,
+        ClientCheckCode::WaitMemberListNotLiteral,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -133,6 +147,9 @@ impl ClientCheckCode {
             Self::NodeInputTypeMismatch => CheckProblemCode::NodeInputTypeMismatch,
             Self::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
             Self::RunLimitKeyOfAnotherInput => CheckProblemCode::RunLimitKeyOfAnotherInput,
+            Self::RunLimitKeyFieldNotTextOrInteger => {
+                CheckProblemCode::RunLimitKeyFieldNotTextOrInteger
+            }
             Self::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
             Self::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
             Self::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
@@ -168,6 +185,12 @@ impl ClientCheckCode {
             Self::ErrorDataMemberReserved => CheckProblemCode::ErrorDataMemberReserved,
             Self::WaitTargetNotNamed => CheckProblemCode::WaitTargetNotNamed,
             Self::StopRequestNotRead => CheckProblemCode::StopRequestNotRead,
+            Self::WaitMemberNameRepeated => CheckProblemCode::WaitMemberNameRepeated,
+            Self::WaitMemberNameNotLiteral => CheckProblemCode::WaitMemberNameNotLiteral,
+            Self::WaitMemberNameEmpty => CheckProblemCode::WaitMemberNameEmpty,
+            Self::WaitMemberNameNotIdentifier => CheckProblemCode::WaitMemberNameNotIdentifier,
+            Self::WaitMemberCountAboveMaximum => CheckProblemCode::WaitMemberCountAboveMaximum,
+            Self::WaitMemberListNotLiteral => CheckProblemCode::WaitMemberListNotLiteral,
         }
     }
 
@@ -193,6 +216,7 @@ impl ClientCheckCode {
             | ClientCheckCode::NodeInputTypeMismatch
             | ClientCheckCode::TypeCannotCrossWire
             | ClientCheckCode::RunLimitKeyOfAnotherInput
+            | ClientCheckCode::RunLimitKeyFieldNotTextOrInteger
             | ClientCheckCode::ScheduleInputDoesNotFit
             | ClientCheckCode::EndHookInputTypeMismatch
             | ClientCheckCode::ChildNestingCannotEnd
@@ -203,6 +227,12 @@ impl ClientCheckCode {
             | ClientCheckCode::DurableBodyReadsEnvironment
             | ClientCheckCode::DurableBodyReadsFile
             | ClientCheckCode::DurableBodyUnorderedIteration
+            | ClientCheckCode::WaitMemberNameRepeated
+            | ClientCheckCode::WaitMemberNameNotLiteral
+            | ClientCheckCode::WaitMemberNameEmpty
+            | ClientCheckCode::WaitMemberNameNotIdentifier
+            | ClientCheckCode::WaitMemberCountAboveMaximum
+            | ClientCheckCode::WaitMemberListNotLiteral
             | ClientCheckCode::DurableBodyConcurrencyPrimitive
             | ClientCheckCode::DurableBodySwallowsSuspend
             | ClientCheckCode::RecordFunctionCallsHorsies

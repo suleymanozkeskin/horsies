@@ -379,7 +379,7 @@ export function program(): Program {
       throw new Error(`fulfil ${value.orderId}: pack ended ${JSON.stringify(packed)}`);
     }
 
-    const approval = await ctx.waitFirst([Approved.arrival({ matchKey: value.orderId })], {
+    const approval = await ctx.wait(Approved.arrival({ matchKey: value.orderId }), {
       until: APPROVAL_WINDOW,
     });
 
@@ -387,11 +387,11 @@ export function program(): Program {
       return err(ApprovalExpired({ orderId: value.orderId }));
     }
 
-    if (approval.kind !== "FIRST") {
+    if (approval.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`fulfil ${value.orderId}: unexpected approval wait ${JSON.stringify(approval)}`);
     }
 
-    const approver = approval.value.payload.approver;
+    const approver = approval.payload.approver;
     const shipped = await ctx.runStep(shipOrder, { orderId: value.orderId, approver });
 
     if (shipped.kind === "COMPLETED") {

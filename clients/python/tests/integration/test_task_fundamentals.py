@@ -270,9 +270,9 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 
 
 async def _send_and_run[In, T, E](
-    rt: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In, *, deadline: horsies.Deadline | None = None
+    rt: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In, *, start_by: horsies.StartBy | None = None
 ) -> horsies.TaskWaitOutcome[T, E]:
-    sent = await rt.app.send(task, value, deadline=deadline)
+    sent = await rt.app.send(task, value, start_by=start_by)
     assert isinstance(sent, horsies.Sent), sent
     await _idle(rt)
     return await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
@@ -560,7 +560,7 @@ async def test_a_completed_task_stores_the_name_of_its_queue(db_url: str) -> Non
 @pytest.mark.asyncio
 async def test_a_task_whose_deadline_is_still_ahead_runs_and_completes(db_url: str) -> None:
     async with await _open(db_url) as rt:
-        out = await _send_and_run(rt, _echo, 'in time', deadline=horsies.Deadline.first_attempt(timedelta(minutes=5)))
+        out = await _send_and_run(rt, _echo, 'in time', start_by=horsies.FirstAttempt(timedelta(minutes=5)))
     assert out == horsies.Completed('in time')
 
 
@@ -571,7 +571,7 @@ async def test_a_task_sent_with_a_deadline_that_is_already_past_is_never_claimed
         now = await rt.clock.now()
         assert isinstance(now, horsies.Ok)
         past = now.value - timedelta(minutes=5)
-        sent = await rt.app.send(_echo, 'late', deadline=horsies.Deadline.first_attempt(past))
+        sent = await rt.app.send(_echo, 'late', start_by=horsies.FirstAttempt(past))
         if isinstance(sent, horsies.Sent):
             await _idle(rt)
             out = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
@@ -587,7 +587,7 @@ async def test_a_task_sent_with_a_deadline_that_is_already_past_is_never_claimed
 async def test_a_retry_that_would_begin_after_the_deadline_is_not_run(db_url: str) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(
-            _retry_deadline, 3, deadline=horsies.Deadline.every_attempt(timedelta(seconds=45))
+            _retry_deadline, 3, start_by=horsies.EveryAttempt(timedelta(seconds=45))
         )
         assert isinstance(sent, horsies.Sent), sent
         await _idle(rt)  # attempt 1 fails at t0; attempt 2 is due at t0 + 30 s, inside the deadline
@@ -606,7 +606,7 @@ async def test_a_retry_that_would_begin_after_the_deadline_is_not_run(db_url: st
 async def test_retries_that_all_fit_inside_the_deadline_run_and_complete(db_url: str) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(
-            _retry_deadline, 3, deadline=horsies.Deadline.every_attempt(timedelta(minutes=10))
+            _retry_deadline, 3, start_by=horsies.EveryAttempt(timedelta(minutes=10))
         )
         assert isinstance(sent, horsies.Sent), sent
         for _ in range(2):

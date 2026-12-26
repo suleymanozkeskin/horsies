@@ -155,7 +155,7 @@ async def step_run_id(
     """The run that a step or a node made, or None while it has made none."""
     # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
     read = cast(
-        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
     )
     if not isinstance(read, horsies.Found):
@@ -885,6 +885,8 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
             | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
+            | horsies.WakeUpEndCode.DATABASE_STATEMENT_REFUSED
+            | horsies.WakeUpEndCode.RECORD_UNREADABLE
         ):
             return None
 
@@ -1057,7 +1059,7 @@ async def step_was_completed(
     """True when the step or node ended with a `Completed` outcome; False when it has another outcome or none."""
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
     read = cast(
-        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
     )
     assert isinstance(read, horsies.Found), f'{run.id} step {step}: {read}'

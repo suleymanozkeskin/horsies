@@ -466,6 +466,10 @@ jobs:
       - name: Validate showcase app
         if: steps.changed.outputs.run == 'true'
         working-directory: clients/python
+        env:
+          # The app needs the variable at its import. The check opens no
+          # connection, so no server is behind this URL.
+          ACME_DATABASE_URL: postgresql://check@localhost:5432/acme_demo
         run: uv run --no-sync horsies check examples.acme.app:app
 
       - name: Typecheck showcase

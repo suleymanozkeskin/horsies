@@ -314,7 +314,8 @@ pub enum QuarantineDetail {
         cause: DetailText,
         code_now: CodeAtStep,
     },
-    /// 4: the wake-ups crashed up to the crash limit.
+    /// 4: a blamed wake-up brought the crash count to the crash limit, or a
+    /// worker with a lower limit began a wake-up of the run.
     WakeUpCrashLimitReached { crash_count: i16, crash_limit: i16 },
     /// 5: a step whose definition is outside the version's `step_definitions`.
     StepNotInDefinitions {
@@ -365,7 +366,7 @@ pub enum QuarantineDetail {
         target: DetailTarget,
     },
     /// 17: the server refused a statement of the engine for this run, for a
-    /// cause that stays, in as many wake-ups in a row as the crash limit.
+    /// cause that stays, in the wake-up that reached the crash limit.
     DatabaseStatementRefused {
         /// The name of the statement in the log of the statements.
         statement: DetailText,
@@ -769,7 +770,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
     }
 }
 
-/// The text of a run whose wake-ups crashed up to the limit. Pure.
+/// The text of a run whose crash count reached the limit. Pure.
 fn render_crash_limit(crash_count: i16, crash_limit: i16) -> String {
     format!("the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}")
 }
@@ -1026,6 +1027,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::RunLimitWaitCycleWithAnotherBuild => 73,
         DeployCode::AppPreloadRefused => 74,
         DeployCode::ScheduleNameOwnedByOtherSet => 75,
+        DeployCode::OptionsOfDefinitionDiffer => 76,
     }
 }
 

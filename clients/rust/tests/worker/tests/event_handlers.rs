@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, CallName, Client, DeferredCall, DurableFunction, DurableRunRef,
-    HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun, KeyedSendOutcome, Once,
-    OutboxInstallOutcome, RelayWake, SignalOutcome, StartOutcome, Task, WaitAnswer,
+    AnyHeldCall, AppDatabase, CallName, Client, DurableFunction, DurableRunRef, HeldCallDefinition,
+    HeldCallReason, HeldCallRefusalCode, HeldCallRun, KeyedSendOutcome, Once, OutboxInstallOutcome,
+    RelayWake, SignalOutcome, StartOutcome, Task, WaitAnswer,
 };
 use horsies_test_support::database::TestDatabase;
 use horsies_test_support::poll;
@@ -95,7 +95,7 @@ macro_rules! hold_refused_calls {
             (signal.call.id(), signal.call.to_string()),
         ] {
             let parsed = text
-                .parse::<DeferredCall>()
+                .parse::<AnyHeldCall>()
                 .expect("the text of a held call reads back");
             assert_eq!(parsed.id(), id);
         }

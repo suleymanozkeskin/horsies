@@ -1,7 +1,7 @@
 //! Scenario GRF-01 publish_as: a graph node publishes its output value with its node completion.
 
 use horsies::{
-    Client, GraphRunRef, PublishedAnswer, RunEndKind, StartOutcome, StepFacts, StepState,
+    Client, GraphRunRef, PublishedReadAnswer, RunEndKind, StartOutcome, StepFacts, StepState,
     WorkflowRef,
 };
 use horsies_e2e::flt_helpers::check_fresh_read;
@@ -69,7 +69,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             app.published(&run, NODE_VALUE).await,
-            Ok(PublishedAnswer::NotPublishedYet)
+            Ok(PublishedReadAnswer::NotPublishedYet)
         ),
         "the node value was already published at its gate"
     );
@@ -88,7 +88,7 @@ async fn scenario(mode: Mode) {
     let published_after_node = app.published(&run, NODE_VALUE).await;
     // guarantee: G12p
     assert!(
-        matches!(published_after_node, Ok(PublishedAnswer::Published(value)) if value == PUBLISHED_VALUE),
+        matches!(published_after_node, Ok(PublishedReadAnswer::Published(value)) if value == PUBLISHED_VALUE),
         "published after node end: {published_after_node:?}"
     );
     wait_body(
@@ -111,7 +111,7 @@ async fn scenario(mode: Mode) {
     let published_after_restart = app.published(&run, NODE_VALUE).await;
     // guarantee: G12p
     assert!(
-        matches!(published_after_restart, Ok(PublishedAnswer::Published(value)) if value == PUBLISHED_VALUE),
+        matches!(published_after_restart, Ok(PublishedReadAnswer::Published(value)) if value == PUBLISHED_VALUE),
         "published after worker replacement: {published_after_restart:?}"
     );
     ledger::open_gate(&url, AFTER_GATE)
@@ -128,7 +128,7 @@ async fn scenario(mode: Mode) {
     let published_at_end = app.published(&run, NODE_VALUE).await;
     // guarantee: G12p
     assert!(
-        matches!(published_at_end, Ok(PublishedAnswer::Published(value)) if value == PUBLISHED_VALUE),
+        matches!(published_at_end, Ok(PublishedReadAnswer::Published(value)) if value == PUBLISHED_VALUE),
         "published after run end: {published_at_end:?}"
     );
     check_fresh_read(program::definitions(mode), &url, &run, &end_text).await;

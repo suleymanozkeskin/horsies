@@ -109,6 +109,8 @@ class DeployCode(StrEnum):
     RETENTION_CLASS_NOT_REGISTERED = 'RETENTION_CLASS_NOT_REGISTERED'
     RUN_LIMIT_NOT_REGISTERED = 'RUN_LIMIT_NOT_REGISTERED'
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
+    'The call left an option out, and the definition has another value for it now than when the call was made. The\n    repeat wrote nothing.'
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
     SCHEDULE_TARGET_NOT_REGISTERED = 'SCHEDULE_TARGET_NOT_REGISTERED'
     CLUSTER_SETTINGS_NOT_REGISTERED = 'CLUSTER_SETTINGS_NOT_REGISTERED'
@@ -359,6 +361,7 @@ class QuarantineReason(StrEnum):
     JOURNAL_MISMATCH = 'JOURNAL_MISMATCH'
     STEP_INPUT_CHANGED = 'STEP_INPUT_CHANGED'
     WAKE_UP_CRASH_LIMIT_REACHED = 'WAKE_UP_CRASH_LIMIT_REACHED'
+    'The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a lower limit began a wake-up of the run, and the count was at that limit already.'
     STEP_NOT_IN_DEFINITIONS = 'STEP_NOT_IN_DEFINITIONS'
     SENT_RUN_NOT_IN_DEFINITIONS = 'SENT_RUN_NOT_IN_DEFINITIONS'
     OBSERVED_RUN_NOT_IN_DEFINITIONS = 'OBSERVED_RUN_NOT_IN_DEFINITIONS'
@@ -372,7 +375,7 @@ class QuarantineReason(StrEnum):
     DURABLE_SUSPEND_SWALLOWED = 'DURABLE_SUSPEND_SWALLOWED'
     STEP_START_DEPLOYMENT_PROBLEM = 'STEP_START_DEPLOYMENT_PROBLEM'
     DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
-    'The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.'
+    'The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.'
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
 
@@ -388,7 +391,7 @@ class CallName(Enum):
     RERUN = 'RERUN'
     REPEAT = 'REPEAT'
     RUN_FOR_KEY = 'RUN_FOR_KEY'
-    CALL_ANSWER = 'CALL_ANSWER'
+    HELD_ANSWER = 'HELD_ANSWER'
     WAIT = 'WAIT'
     WAIT_CHANGE = 'WAIT_CHANGE'
     WAIT_PUBLISHED = 'WAIT_PUBLISHED'
@@ -726,7 +729,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
 
     __slots__ = ('_run_ids',)
@@ -1659,6 +1662,7 @@ class CheckProblemCode(StrEnum):
     SINK_NODE_NOT_IN_END_JOIN = 'SINK_NODE_NOT_IN_END_JOIN'
     OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN'
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
     RUN_LIMIT_WAIT_CYCLE = 'RUN_LIMIT_WAIT_CYCLE'
     LIMITED_WORKFLOW_WITHOUT_DEADLINE = 'LIMITED_WORKFLOW_WITHOUT_DEADLINE'
     SIGNAL_NAME_RESERVED = 'SIGNAL_NAME_RESERVED'
@@ -1806,3 +1810,17 @@ class CheckProblemCode(StrEnum):
     'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    'Two members of one `wait_first` have the same name, so the answer cannot say which of them came first.'
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    'The name of a member of a `wait_first` is a computed value; write it as a text in the call.'
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    'The name of a member of a `wait_first` is an empty text.'
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`, and not `_` alone.'
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    'A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000.'
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    'A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list.'
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    'Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code.'

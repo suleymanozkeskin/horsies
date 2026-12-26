@@ -9,7 +9,7 @@ import { describe, test } from "node:test";
 
 import {
   AllOf,
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Retention,
@@ -112,15 +112,15 @@ async function handledSecondCall(ctx: WorkflowContext): Promise<string> {
 
 /** Replies twice to one signal and handles the refusal of the second reply. */
 async function handledSecondReply(ctx: WorkflowContext): Promise<string> {
-  const asked = await ctx.waitFirst([ASK.arrival()], { until: Duration.days(1) });
+  const asked = await ctx.wait(ASK.arrival(), { until: Duration.days(1) });
 
   if (asked.kind === "TIME_REACHED") {
     return asked.kind;
   }
 
-  await ctx.reply(asked.value, "first");
+  await ctx.reply(asked, "first");
 
-  return ctx.reply(asked.value, "second").then(
+  return ctx.reply(asked, "second").then(
     () => "ANSWERED",
     () => "REFUSED",
   );
@@ -131,7 +131,7 @@ const lateEnds: string[] = [];
 
 /** Runs a step whose deadline is a time in the past, and sleeps, so that a second wake-up replays the step. */
 async function endOfALateStep(ctx: WorkflowContext): Promise<string> {
-  const ended = await ctx.runStep(slowTask, null, { deadline: Deadline.firstAttempt({ startBy: new Date("2020-01-01T00:00:00Z") }) });
+  const ended = await ctx.runStep(slowTask, null, { startBy: FirstAttempt(new Date("2020-01-01T00:00:00Z")) });
 
   const text =
     ended.kind === "NOT_COMPLETED" && ended.reason.kind === "DEADLINE_PASSED"
@@ -198,7 +198,7 @@ const DEFINITIONS = Definitions({
           );
         case "HANDLES_THE_REFUSAL_OF_A_STEP_DEADLINE_OF_ZERO":
           return ok(
-            await ctx.startStep(slowTask, null, { deadline: Deadline.firstAttempt({ startBy: Duration.seconds(0) }) }).then(
+            await ctx.startStep(slowTask, null, { startBy: FirstAttempt(Duration.seconds(0)) }).then(
               () => "ANSWERED",
               () => "REFUSED",
             ),

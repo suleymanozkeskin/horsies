@@ -34,6 +34,23 @@
 //
 // Forms the model does not fix are recorded in the report.
 
+import type { AnyDurableRunRef, AnyGraphRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalOrStartTargetReason, SignalTargetReason } from "./shared.js";
+import type {
+  HeldAnswerPending, HeldBatchSendAnswer, HeldBatchStartAnswer, HeldKeyedBatchSendAnswer, HeldKeyedBatchSendReason,
+  HeldKeyedBatchStartAnswer, HeldKeyedBatchStartReason, HeldKeyedRerunAnswer, HeldKeyedRerunReason,
+  HeldKeyedSendAnswer, HeldKeyedStartAnswer, HeldRerunAnswer, HeldSendAnswer, HeldSendReason, HeldSignalAnswer,
+  HeldSignalOrStartAnswer, HeldSignalReason, HeldStartAnswer, HeldStartReason, OutboxBatchSendOutcome,
+  OutboxBatchSendReason, OutboxBatchStartOutcome, OutboxBatchStartReason, OutboxKeyedBatchSendOutcome,
+  OutboxKeyedBatchStartOutcome, OutboxKeyedRerunOutcome, OutboxKeyedSendOutcome, OutboxKeyedStartOutcome,
+  OutboxRerunOutcome, OutboxRerunReason, OutboxSendOutcome, OutboxSendReason, OutboxSignalOrStartOutcome,
+  OutboxSignalOutcome, OutboxSignalReason, OutboxStartOutcome, OutboxStartReason, TxBatchSendOutcome,
+  TxBatchSendReason, TxBatchStartOutcome, TxBatchStartReason, TxBeginCommitTransient, TxKeyedBatchSendOutcome,
+  TxKeyedBatchSendReason, TxKeyedBatchStartOutcome, TxKeyedRerunOutcome, TxKeyedRerunReason, TxKeyedSendOutcome,
+  TxKeyedSendReason, TxKeyedStartOutcome, TxKeyedStartReason, TxSendOutcome, TxSendReason, TxSignalOrStartOutcome,
+  TxSignalOutcome, TxSignalReason, TxStartOutcome, TxStartReason, TxTaskRerunOutcome, TxWorkflowRerunOutcome,
+  TxWorkflowRerunReason,
+} from "./sets.js";
+
 declare const brand: unique symbol;
 declare const phantom: unique symbol;
 /** The key of the outcome mark. `horsies/no-dropped-result` finds an outcome by a property whose key is a
@@ -193,6 +210,9 @@ export type DeployCode =
   | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  /** The call left an option out, and the definition has another value for it now than when the call was made. The
+   * repeat wrote nothing. */
+  | "OPTIONS_OF_DEFINITION_DIFFER"
   | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -401,7 +421,7 @@ export type CallName =
   | "RERUN"
   | "REPEAT"
   | "RUN_FOR_KEY"
-  | "CALL_ANSWER"
+  | "HELD_ANSWER"
   | "WAIT"
   | "WAIT_CHANGE"
   | "WAIT_PUBLISHED"
@@ -575,11 +595,6 @@ export declare const GraphRunRef: {
   ofId(id: WorkflowRunId): GraphRunRef<EncodedValue, EncodedValue>;
 };
 
-type AnyTaskRunRef = TaskRunRef<unknown, unknown, unknown>;
-type AnyDurableRunRef = DurableRunRef<unknown, unknown, unknown>;
-type AnyGraphRunRef = GraphRunRef<unknown, unknown>;
-type AnyWorkflowRunRef = AnyDurableRunRef | AnyGraphRunRef;
-type AnyRunRef = AnyTaskRunRef | AnyWorkflowRunRef;
 
 /** One page of a list (1 to 1,000 items). `nextPage`: absent when the list has no more items. */
 export interface Page<T> {
@@ -714,7 +729,7 @@ export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefused
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
-/** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
+/** Only from `app.repeat` and `app.heldAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
 export interface OutcomeUnknowable extends FlatReason<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
@@ -1197,7 +1212,7 @@ export interface DatabaseStepRun {
 export type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun;
 
 /** Where a task run is in its life, with its facts. `traceId` comes from the caller's active OpenTelemetry span when
- * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`: none. */
+ * the run was sent (absent: none). Absent `startBy`, `idempotencyKey`, `traceId`: none. */
 export interface TaskRunFacts {
   readonly state: TaskRunState;
   readonly taskName: string;
@@ -1205,7 +1220,8 @@ export interface TaskRunFacts {
   readonly origin: Origin;
   readonly sentAt: Instant;
   readonly dueAt: Instant;
-  readonly deadline?: Instant | undefined;
+  /** The latest time at which the first attempt, or every attempt, may begin. */
+  readonly startBy?: Instant | undefined;
   readonly idempotencyKey?: string | ValueErased | undefined;
   readonly operationKey: string;
   readonly priority: number;
@@ -1222,7 +1238,9 @@ export type QuarantineReason =
   | "JOURNAL_MISMATCH"
   /** Replay supplied a different input to a previously recorded step. */
   | "STEP_INPUT_CHANGED"
-  /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
+  /** The count of failed wake-ups of the run reached `WorkflowPolicy.wakeUpCrashLimit` at a crash of the child process
+   * alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker
+   * with a lower limit began a wake-up of the run, and the count was at that limit already. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow that is not registered, or that the version does not list as a step
    * target (`otherTargets` adds a target that the body scan cannot see). */
@@ -1250,8 +1268,8 @@ export type QuarantineReason =
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
   | "STEP_START_DEPLOYMENT_PROBLEM"
-  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
-   * The detail names the statement, the SQLSTATE and the text of the server. */
+  /** The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+   * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
   | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
@@ -1644,7 +1662,7 @@ export type DrainClock = NoDrainClock | DrainClockRunning;
 /** Runtime snapshot of one worker child process. */
 export interface ChildProcessFacts {
   readonly pid: number;
-  readonly mode: ExecutionKind;
+  readonly execution: ExecutionKind;
   readonly state: "SERVING" | "CLOSING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
   readonly occupants: number;
   /** The number of occupants that are stuck. */
@@ -1717,9 +1735,23 @@ export interface HealthCheck {
   readonly status: HealthCheckStatus;
   readonly detail: string;
 }
+/** The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it. */
+export interface RefusedHeldCallCount {
+  readonly code: HeldCallRefusalCode | DeployCode | InvalidCallCode;
+  readonly calls: number;
+}
+/** Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+ * `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has
+ * each code that refused a call, the most frequent first. */
+export interface RefusedHeldCalls {
+  readonly window: Duration;
+  readonly byCode: readonly RefusedHeldCallCount[];
+}
+/** `refusedHeldCalls` is a fact for an operator, and no check fails for it. */
 export interface HealthReport {
   readonly workers: readonly (WorkerFacts | WorkerWithoutSnapshot)[];
   readonly checks: readonly HealthCheck[];
+  readonly refusedHeldCalls: RefusedHeldCalls;
 }
 export interface RegisteredVersion {
   readonly version: number;
@@ -1805,7 +1837,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (22 codes). */
+/** How a workflow wake-up ended. */
 export type WakeUpEndCode =
   /** The run waits, and only an event starts its next wake-up. Its deadline can still end it. */
   | "SUSPENDED"
@@ -1851,7 +1883,15 @@ export type WakeUpEndCode =
   | "SEAT_DEFECT"
   /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that
    * grows with each failure in a row, and nobody is blamed. */
-  | "DATABASE_CALL_FAILED";
+  | "DATABASE_CALL_FAILED"
+  /** The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+   * The run is due again after a delay that grows with each failure in a row. This end counts toward
+   * `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "DATABASE_STATEMENT_REFUSED"
+  /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+   * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+   * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -1982,7 +2022,7 @@ export interface ChildProcessIncidentEvent {
   readonly kind: "CHILD_PROCESS_INCIDENT_EVENT";
   readonly incidentId: number;
   readonly worker: WorkerId;
-  readonly executionMode: ExecutionKind;
+  readonly execution: ExecutionKind;
   readonly exitKind: ChildProcessExitKind;
   readonly exitValue?: number | undefined;
   readonly suspectCount: number;
@@ -2034,7 +2074,7 @@ export type HeldCallRefusalCode =
   | "CALL_NOT_READABLE";
 /** A call held by `tx.afterCommit` was refused at its apply. The transaction of the caller committed, and nothing of the
  * call was written. `item`: the refused item of a batch, from 0 (absent: the whole call). `code`: the code of the reason
- * that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+ * that `app.heldAnswer` gives, and for `APPLY_REFUSED` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
  * defects of the stored call. */
 export interface HeldCallRefusedEvent {
   readonly kind: "HELD_CALL_REFUSED_EVENT";
@@ -2121,7 +2161,7 @@ type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => strin
 
 /** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
  * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
-export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendOutcome<R>>
+export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
   readonly run: R;
   readonly reason: Why;
@@ -2149,7 +2189,7 @@ export interface NotStarted<Why extends Reason = NotStartedReason> extends Outco
   readonly reason: Why;
 }
 /** The start may have committed. `run`: the run that it has if it exists. */
-export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedStartOutcome<R>>
+export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatStartOutcome<R>>
   extends Outcome<"MAYBE_STARTED"> {
   readonly run: R;
   readonly reason: Why;
@@ -2189,7 +2229,7 @@ export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Out
   readonly reason: Why;
 }
 /** The signal may have committed. With a dedup key the same call again is safe; with none only `app.repeat`. */
-export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatedSignalOutcome<S>>
+export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
@@ -2235,7 +2275,7 @@ export interface NotRerun<Why extends Reason = NotRerunReason> extends Outcome<"
   readonly reason: Why;
 }
 /** The rerun may have committed. `run`: the new run if it exists. */
-export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedRerunOutcome<R>>
+export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatRerunOutcome<R>>
   extends Outcome<"MAYBE_RERUN"> {
   readonly run: R;
   readonly reason: Why;
@@ -2267,10 +2307,10 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
 }
 
 /** A call held in a caller transaction (or written to the outbox of an app database): one type per held verb, told
- * apart by `kind`. horsies applies it after the commit; `app.callAnswer(it)` reads the answer of the apply, and only
- * the answers of its own verb. `toText()` stores it; `DeferredCall.parse(text)` reads it back as the closed union
- * `DeferredCall`, with its values left encoded. Only horsies makes one. */
-interface DeferredCallOf<K extends string, R> {
+ * apart by `kind`. horsies applies it after the commit; `app.heldAnswer(it)` reads the answer of the apply, and only
+ * the answers of its own verb. `toText()` stores it; `HeldCall.parse(text)` reads it back as the closed union
+ * `HeldCall`, with its values left encoded. Only horsies makes one. */
+interface HeldCallOf<K extends string, R> {
   readonly kind: K;
   /** The id of the held call. A `HeldCallRefusedEvent` of the call has the same id. */
   readonly id: string;
@@ -2278,58 +2318,58 @@ interface DeferredCallOf<K extends string, R> {
   readonly [phantom]?: (run: R) => R;
 }
 /** A held send with no key (a send on an app database). */
-export interface DeferredSend<R = AnyTaskRunRef> extends DeferredCallOf<"SEND", R> {}
+export interface HeldSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND", R> {}
 /** A held keyed send. */
-export interface DeferredSendKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_KEYED", R> {}
+export interface HeldKeyedSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_KEYED", R> {}
 /** A held send batch with no keys (a batch on an app database). */
-export interface DeferredSendBatch<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH", R> {}
+export interface HeldBatchSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH", R> {}
 /** A held keyed send batch. */
-export interface DeferredSendBatchKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH_KEYED", R> {}
+export interface HeldKeyedBatchSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH_KEYED", R> {}
 /** A held start with no key. */
-export interface DeferredStart<R = AnyWorkflowRunRef> extends DeferredCallOf<"START", R> {}
+export interface HeldStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START", R> {}
 /** A held keyed start. */
-export interface DeferredStartKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_KEYED", R> {}
+export interface HeldKeyedStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_KEYED", R> {}
 /** A held start batch with no keys. */
-export interface DeferredStartBatch<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH", R> {}
+export interface HeldBatchStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH", R> {}
 /** A held keyed start batch. */
-export interface DeferredStartBatchKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH_KEYED", R> {}
+export interface HeldKeyedBatchStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH_KEYED", R> {}
 /** A held signal. `S`: what the signal answers when it is applied (`SignalSent`, or `SignalAwaitingReply<R>`). */
-export interface DeferredSignal<S = SignalSent> extends DeferredCallOf<"SIGNAL", S> {}
+export interface HeldSignal<S = SignalSent> extends HeldCallOf<"SIGNAL", S> {}
 /** A held signal-or-start. `R`: the run ref of the workflow; `S`: what the signal answers. */
-export interface DeferredSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
-  extends DeferredCallOf<"SIGNAL_OR_START", readonly [R, S]> {}
+export interface HeldSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
+  extends HeldCallOf<"SIGNAL_OR_START", readonly [R, S]> {}
 /** A held rerun with no key (a rerun on an app database). */
-export interface DeferredRerun<R = AnyRunRef> extends DeferredCallOf<"RERUN", R> {}
+export interface HeldRerun<R = AnyRunRef> extends HeldCallOf<"RERUN", R> {}
 /** A held keyed rerun. */
-export interface DeferredRerunKeyed<R = AnyRunRef> extends DeferredCallOf<"RERUN_KEYED", R> {}
+export interface HeldKeyedRerun<R = AnyRunRef> extends HeldCallOf<"RERUN_KEYED", R> {}
 
 type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
-/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
- * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
+/** A stored held call read back by `HeldCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.heldAnswer` takes one verb, so narrow first. A rerun is one variant per
  * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
  * the form of the source run. */
-export type DeferredCall =
-  | DeferredSend<EncodedTaskRunRef>
-  | DeferredSendKeyed<EncodedTaskRunRef>
-  | DeferredSendBatch<EncodedTaskRunRef>
-  | DeferredSendBatchKeyed<EncodedTaskRunRef>
-  | DeferredStart<EncodedWorkflowRunRef>
-  | DeferredStartKeyed<EncodedWorkflowRunRef>
-  | DeferredStartBatch<EncodedWorkflowRunRef>
-  | DeferredStartBatchKeyed<EncodedWorkflowRunRef>
-  | DeferredSignal<SignalSent>
-  | DeferredSignalOrStart<EncodedWorkflowRunRef, SignalSent>
-  | DeferredRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
-  | DeferredRerunKeyed<EncodedTaskRunRef | EncodedWorkflowRunRef>;
-export declare const DeferredCall: {
-  parse(text: string): Ok<DeferredCall> | Err<InvalidCall<ParseDeferredInvalid>>;
+export type HeldCall =
+  | HeldSend<EncodedTaskRunRef>
+  | HeldKeyedSend<EncodedTaskRunRef>
+  | HeldBatchSend<EncodedTaskRunRef>
+  | HeldKeyedBatchSend<EncodedTaskRunRef>
+  | HeldStart<EncodedWorkflowRunRef>
+  | HeldKeyedStart<EncodedWorkflowRunRef>
+  | HeldBatchStart<EncodedWorkflowRunRef>
+  | HeldKeyedBatchStart<EncodedWorkflowRunRef>
+  | HeldSignal<SignalSent>
+  | HeldSignalOrStart<EncodedWorkflowRunRef, SignalSent>
+  | HeldRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
+  | HeldKeyedRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>;
+export declare const HeldCall: {
+  parse(text: string): Ok<HeldCall> | Err<InvalidCall<ParseHeldCallInvalid>>;
 };
 
 /** (caller transaction) The send is held; after the commit horsies applies it. `run`: its pre-assigned run. `C`: the
- * deferred call of the form (`DeferredSend`, or `DeferredSendKeyed` for a keyed send). */
+ * held call of the form (`HeldSend`, or `HeldKeyedSend` for a keyed send). */
 export interface SendHeld<
   R = AnyTaskRunRef,
-  C extends DeferredSend<R> | DeferredSendKeyed<R> = DeferredSend<R> | DeferredSendKeyed<R>,
+  C extends HeldSend<R> | HeldKeyedSend<R> = HeldSend<R> | HeldKeyedSend<R>,
 > extends Outcome<"SEND_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2337,7 +2377,7 @@ export interface SendHeld<
 /** (caller transaction) The start is held; after the commit horsies applies it. `run`: its pre-assigned run. */
 export interface StartHeld<
   R = AnyWorkflowRunRef,
-  C extends DeferredStart<R> | DeferredStartKeyed<R> = DeferredStart<R> | DeferredStartKeyed<R>,
+  C extends HeldStart<R> | HeldKeyedStart<R> = HeldStart<R> | HeldKeyedStart<R>,
 > extends Outcome<"START_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2345,7 +2385,7 @@ export interface StartHeld<
 /** (caller transaction) The batch is held; after the commit horsies applies it. `runs`: the pre-assigned runs. */
 export interface SendBatchHeld<
   R = AnyTaskRunRef,
-  C extends DeferredSendBatch<R> | DeferredSendBatchKeyed<R> = DeferredSendBatch<R> | DeferredSendBatchKeyed<R>,
+  C extends HeldBatchSend<R> | HeldKeyedBatchSend<R> = HeldBatchSend<R> | HeldKeyedBatchSend<R>,
 > extends Outcome<"SEND_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
@@ -2353,35 +2393,35 @@ export interface SendBatchHeld<
 /** (caller transaction) The start batch is held; after the commit horsies applies it. */
 export interface StartBatchHeld<
   R = AnyWorkflowRunRef,
-  C extends DeferredStartBatch<R> | DeferredStartBatchKeyed<R> = DeferredStartBatch<R> | DeferredStartBatchKeyed<R>,
+  C extends HeldBatchStart<R> | HeldKeyedBatchStart<R> = HeldBatchStart<R> | HeldKeyedBatchStart<R>,
 > extends Outcome<"START_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
 }
 /** (caller transaction) The signal is held; after the commit horsies applies it and finds its run then. */
 export interface SignalHeld<S = SignalSent> extends Outcome<"SIGNAL_HELD"> {
-  readonly call: DeferredSignal<S>;
+  readonly call: HeldSignal<S>;
 }
 /** (caller transaction) The signal-or-start is held. `run`: the pre-assigned run of a start. */
 export interface SignalOrStartHeld<R = AnyWorkflowRunRef, S = SignalSent> extends Outcome<"SIGNAL_OR_START_HELD"> {
   readonly run: R;
-  readonly call: DeferredSignalOrStart<R, S>;
+  readonly call: HeldSignalOrStart<R, S>;
 }
-/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `DeferredRerun`, or `DeferredRerunKeyed`
+/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `HeldRerun`, or `HeldKeyedRerun`
  * for a keyed rerun. */
 export interface RerunHeld<
   R = AnyRunRef,
-  C extends DeferredRerun<R> | DeferredRerunKeyed<R> = DeferredRerun<R> | DeferredRerunKeyed<R>,
+  C extends HeldRerun<R> | HeldKeyedRerun<R> = HeldRerun<R> | HeldKeyedRerun<R>,
 > extends Outcome<"RERUN_HELD"> {
   readonly run: R;
   readonly call: C;
 }
 
-/** (`callAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */
+/** (`heldAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */
 export interface CallNotCommittedYet extends Outcome<"CALL_NOT_COMMITTED_YET"> {}
-/** (`callAnswer`) The caller transaction committed; horsies has not applied the held call yet. */
+/** (`heldAnswer`) The caller transaction committed; horsies has not applied the held call yet. */
 export interface CallNotYetApplied extends Outcome<"CALL_NOT_YET_APPLIED"> {}
-/** (`callAnswer`) The caller transaction rolled back, or a failover lost it before it reached the new primary; the held
+/** (`heldAnswer`) The caller transaction rolled back, or a failover lost it before it reached the new primary; the held
  * call never applies. */
 export interface CallNotCommitted extends Outcome<"CALL_NOT_COMMITTED"> {}
 
@@ -2746,7 +2786,7 @@ export interface ShortSample {
   readonly rowsRead: number;
 }
 /** The live check did not run. */
-export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {
+export interface NotChecked<Why extends Reason = LiveCheckReason> extends Outcome<"NOT_CHECKED"> {
   readonly reason: Why;
 }
 /** The call created the outbox table and its queue index in the separate app database. */
@@ -2780,55 +2820,40 @@ export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoun
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type SendReason = RunLimitFull | SendFaults;
-export type SendKeyedReason = RunLimitFull | SendKeyedFaults;
-export type SendBatchReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
-export type SendBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
+export type KeyedSendReason = RunLimitFull | KeyedSendFaults;
+export type BatchSendReason = BatchItemRefused | BatchItemRunLimitFull | BatchSendFaults;
+export type KeyedBatchSendReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchSendFaults;
 export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
-export type RepeatSendBatchReason =
+export type RepeatBatchSendReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
-  | RepeatSendBatchFaults;
+  | RepeatBatchSendFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
-export type RecordedSendKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
-export type TransactionSendReason = TxSendTransactionFailure | TxSendFaults;
-export type TransactionSendKeyedReason = TxSendKeyedTransactionFailure | TxSendKeyedFaults;
-export type TransactionSendBatchReason = BatchItemRefused | TxSendBatchTransactionFailure | TxSendBatchFaults;
-export type TransactionSendBatchKeyedReason = BatchItemRefused | TxSendBatchKeyedTransactionFailure | TxSendBatchKeyedFaults;
-export type OutboxSendReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type OutboxSendBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
-/** The reasons of a held call that horsies applied after the commit. */
-export type HeldSendReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldSendBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldSendBatchKeyedReason =
-  | BatchItemKeyConflict
-  | BatchItemRunLimitFull
-  | IdRangeClosed
-  | ValueErased
-  | ApplyRefused<ApplyRefusedFaults>;
+export type RecordedKeyedSendReason = RunLimitFull | RecordedKeyedSendFaults;
 /** Every reason of `NOT_SENT`. */
 export type NotSentReason =
   | AttemptLostClaim
   | SendReason
-  | SendKeyedReason
-  | SendBatchReason
-  | SendBatchKeyedReason
+  | KeyedSendReason
+  | BatchSendReason
+  | KeyedBatchSendReason
   | RepeatSendReason
-  | RepeatSendBatchReason
+  | RepeatBatchSendReason
   | RecordedSendReason
-  | RecordedSendKeyedReason
-  | TransactionSendReason
-  | TransactionSendKeyedReason
-  | TransactionSendBatchReason
-  | TransactionSendBatchKeyedReason
+  | RecordedKeyedSendReason
+  | TxSendReason
+  | TxKeyedSendReason
+  | TxBatchSendReason
+  | TxKeyedBatchSendReason
   | OutboxSendReason
-  | OutboxSendBatchReason
+  | OutboxBatchSendReason
   | HeldSendReason
-  | HeldSendBatchKeyedReason;
+  | HeldKeyedBatchSendReason;
 
 /** The runs of a batch whose send may have committed. */
-export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendBatchOutcome<R>>
+export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatBatchSendOutcome<R>>
   extends Outcome<"MAYBE_BATCH_SENT"> {
   readonly runs: readonly R[];
   readonly reason: Why;
@@ -2839,119 +2864,73 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
 export type SendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | NotSent<SendReason>
-  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendOutcome<R>>;
+  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>;
 export type KeyedSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | KeyConflict<R>
-  | NotSent<SendKeyedReason>
+  | NotSent<KeyedSendReason>
   | MaybeSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type SendBatchOutcome<R = AnyTaskRunRef> =
+export type BatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<SendBatchReason>
-  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendBatchOutcome<R>>;
-export type KeyedSendBatchOutcome<R = AnyTaskRunRef> =
+  | NotSent<BatchSendReason>
+  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>;
+export type KeyedBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<SendBatchKeyedReason>
+  | NotSent<KeyedBatchSendReason>
   | MaybeBatchSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
 /** What `app.repeat` gives for a lost send: the first call if it committed, else the same request applied now. */
-export type RepeatedSendOutcome<R = AnyTaskRunRef> =
+export type RepeatSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | NotSent<RepeatSendReason>
-  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendOutcome<R>>
+  | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>
   | MaybeSent<R, OutcomeUnknowable, never>;
-export type RepeatedSendBatchOutcome<R = AnyTaskRunRef> =
+export type RepeatBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
-  | NotSent<RepeatSendBatchReason>
-  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatedSendBatchOutcome<R>>
+  | NotSent<RepeatBatchSendReason>
+  | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedSendReason>;
-export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedSendKeyedReason>;
-export type TransactionSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TransactionSendReason>;
-export type TransactionKeyedSendOutcome<R = AnyTaskRunRef> =
-  | SendHeld<R, DeferredSendKeyed<R>>
-  | NotSent<TransactionSendKeyedReason>;
-export type TransactionSendBatchOutcome<R = AnyTaskRunRef> =
-  | BatchSentOnCommit<R>
-  | NotSent<TransactionSendBatchReason>;
-export type TransactionKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
-  | NotSent<TransactionSendBatchKeyedReason>;
-export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSend<R>> | NotSent<OutboxSendReason>;
-export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSendKeyed<R>> | NotSent<OutboxSendReason>;
-export type OutboxSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatch<R>>
-  | NotSent<OutboxSendBatchReason>;
-export type OutboxKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
-  | NotSent<OutboxSendBatchReason>;
-/** What `app.callAnswer` gives for a held send, after the apply. */
-export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
-export type HeldSendKeyedAnswer<R = AnyTaskRunRef> =
-  | Sent<R>
-  | KeyConflict<R>
-  | NotSent<HeldSendReason>
-  | MaybeSent<R, OutcomeUnknowable, never>;
-export type HeldSendBatchAnswer<R = AnyTaskRunRef> =
-  | BatchSent<R>
-  | NotSent<HeldSendBatchReason>
-  | MaybeBatchSent<R, OutcomeUnknowable, never>;
-export type HeldSendBatchKeyedAnswer<R = AnyTaskRunRef> =
-  | BatchSent<R>
-  | NotSent<HeldSendBatchKeyedReason>
-  | MaybeBatchSent<R, OutcomeUnknowable, never>;
+export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedKeyedSendReason>;
 
 // ── start ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type StartReason = RunLimitFull | StartFaults;
-export type StartKeyedReason = RunLimitFull | StartKeyedFaults;
-export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
-export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
+export type KeyedStartReason = RunLimitFull | KeyedStartFaults;
+export type BatchStartReason = BatchItemRefused | BatchItemRunLimitFull | BatchStartFaults;
+export type KeyedBatchStartReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchStartFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
-export type RepeatStartBatchReason =
+export type RepeatBatchStartReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
-  | RepeatStartBatchFaults;
+  | RepeatBatchStartFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
-export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
-export type TransactionStartReason = TxStartTransactionFailure | TxStartFaults;
-export type TransactionStartKeyedReason = TxStartKeyedTransactionFailure | TxStartKeyedFaults;
-export type TransactionStartBatchReason = BatchItemRefused | TxStartBatchTransactionFailure | TxStartBatchFaults;
-export type OutboxStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type OutboxStartBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
-export type HeldStartReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldStartBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
-export type HeldStartBatchKeyedReason =
-  | BatchItemKeyConflict
-  | BatchItemRunLimitFull
-  | IdRangeClosed
-  | ValueErased
-  | ApplyRefused<ApplyRefusedFaults>;
+export type RecordedKeyedStartReason = RunLimitFull | RecordedKeyedSendFaults;
 /** Every reason of `NOT_STARTED`. */
 export type NotStartedReason =
   | AttemptLostClaim
   | StartReason
-  | StartKeyedReason
-  | StartBatchReason
-  | StartBatchKeyedReason
+  | KeyedStartReason
+  | BatchStartReason
+  | KeyedBatchStartReason
   | RepeatStartReason
-  | RepeatStartBatchReason
+  | RepeatBatchStartReason
   | RecordedStartReason
-  | RecordedStartKeyedReason
-  | TransactionStartReason
-  | TransactionStartKeyedReason
-  | TransactionStartBatchReason
+  | RecordedKeyedStartReason
+  | TxStartReason
+  | TxKeyedStartReason
+  | TxBatchStartReason
   | OutboxStartReason
-  | OutboxStartBatchReason
+  | OutboxBatchStartReason
   | HeldStartReason
-  | HeldStartBatchKeyedReason;
+  | HeldKeyedBatchStartReason;
 
 /** The runs of a batch whose start may have committed. */
 export interface MaybeBatchStarted<
   R = AnyWorkflowRunRef,
   Why extends MaybeReason = MaybeReason,
-  Rep = RepeatedStartBatchOutcome<R>,
+  Rep = RepeatBatchStartOutcome<R>,
 > extends Outcome<"MAYBE_BATCH_STARTED"> {
   readonly runs: readonly R[];
   readonly reason: Why;
@@ -2962,96 +2941,48 @@ export interface MaybeBatchStarted<
 export type StartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<StartReason>
-  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartOutcome<R>>;
+  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>;
 export type KeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | KeyConflict<R>
-  | NotStarted<StartKeyedReason>
+  | NotStarted<KeyedStartReason>
   | MaybeStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type StartBatchOutcome<R = AnyWorkflowRunRef> =
+export type BatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<StartBatchReason>
-  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartBatchOutcome<R>>;
-export type KeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
+  | NotStarted<BatchStartReason>
+  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>;
+export type KeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<StartBatchKeyedReason>
+  | NotStarted<KeyedBatchStartReason>
   | MaybeBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RepeatedStartOutcome<R = AnyWorkflowRunRef> =
+export type RepeatStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<RepeatStartReason>
-  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartOutcome<R>>
+  | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>
   | MaybeStarted<R, OutcomeUnknowable, never>;
-export type RepeatedStartBatchOutcome<R = AnyWorkflowRunRef> =
+export type RepeatBatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
-  | NotStarted<RepeatStartBatchReason>
-  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatedStartBatchOutcome<R>>
+  | NotStarted<RepeatBatchStartReason>
+  | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type RecordedStartOutcome<R = AnyWorkflowRunRef> = Started<R> | NotStarted<RecordedStartReason>;
 export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | KeyConflict<R>
-  | NotStarted<RecordedStartKeyedReason>;
-export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
-  | StartedOnCommit<R>
-  | NotStarted<TransactionStartReason>;
-export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStartKeyed<R>>
-  | NotStarted<TransactionStartKeyedReason>;
-export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | BatchStartedOnCommit<R>
-  | NotStarted<TransactionStartBatchReason>;
-export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
-  | NotStarted<TransactionStartBatchReason>;
-export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, DeferredStart<R>> | NotStarted<OutboxStartReason>;
-export type OutboxKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStartKeyed<R>>
-  | NotStarted<OutboxStartReason>;
-export type OutboxStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatch<R>>
-  | NotStarted<OutboxStartBatchReason>;
-export type OutboxKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
-  | NotStarted<OutboxStartBatchReason>;
-export type HeldStartAnswer<R = AnyWorkflowRunRef> =
-  | Started<R>
-  | NotStarted<HeldStartReason>
-  | MaybeStarted<R, OutcomeUnknowable, never>;
-export type HeldStartKeyedAnswer<R = AnyWorkflowRunRef> =
-  | Started<R>
-  | KeyConflict<R>
-  | NotStarted<HeldStartReason>
-  | MaybeStarted<R, OutcomeUnknowable, never>;
-export type HeldStartBatchAnswer<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
-  | NotStarted<HeldStartBatchReason>
-  | MaybeBatchStarted<R, OutcomeUnknowable, never>;
-export type HeldStartBatchKeyedAnswer<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
-  | NotStarted<HeldStartBatchKeyedReason>
-  | MaybeBatchStarted<R, OutcomeUnknowable, never>;
+  | NotStarted<RecordedKeyedStartReason>;
 
 // ── signal ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type SignalTargetReason =
-  | TargetNotReadable
-  | RunAlreadyEnded
-  | SignalRefusedWorkflowRunEnding
-  | SignalBufferFull
-  | SignalDedupKeyConflict;
 export type SignalReason = SignalTargetReason | SignalFaults;
 export type RepeatSignalReason = RepeatRefusedFirstCallNotCommitted | SignalTargetReason | RepeatSignalFaults;
 export type RecordedSignalReason = SignalTargetReason | RecordedSignalFaults;
-export type TransactionSignalReason = TxSignalTransactionFailure | TxSignalFaults;
-export type OutboxSignalReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type HeldSignalReason = SignalTargetReason | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_SIGNALED`. */
 export type NotSignaledReason =
   | AttemptLostClaim
   | SignalReason
   | RepeatSignalReason
   | RecordedSignalReason
-  | TransactionSignalReason
+  | TxSignalReason
   | OutboxSignalReason
   | HeldSignalReason;
 
@@ -3064,45 +2995,23 @@ type SignalLostReply<Opt> = Opt extends { readonly dedupKey: string }
     ? LostReply
     : LostReply<"ONLY_AS_REPEAT">;
 /** The repeat outcome of a lost signal: only a signal with no dedup key is repaired by `app.repeat`. */
-type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatedSignalOutcome<S> : never;
+type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatSignalOutcome<S> : never;
 
 export type SignalOutcome<S = SignalSent, L extends LostReply = LostReply> =
   | Signaled<S>
   | NotSignaled<SignalReason>
   | MaybeSignaled<S, L, SignalRepeat<S, L>>;
-export type RepeatedSignalOutcome<S = SignalSent> =
+export type RepeatSignalOutcome<S = SignalSent> =
   | Signaled<S>
   | NotSignaled<RepeatSignalReason>
-  | MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatedSignalOutcome<S>>
+  | MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOutcome<S>>
   | MaybeSignaled<S, OutcomeUnknowable, never>;
 export type RecordedSignalOutcome<S = SignalSent> = Signaled<S> | NotSignaled<RecordedSignalReason>;
-export type TransactionSignalOutcome<S = SignalSent> =
-  | SignalHeld<S>
-  | NotSignaled<TransactionSignalReason>;
-export type OutboxSignalOutcome<S = SignalSent> = SignalHeld<S> | NotSignaled<OutboxSignalReason>;
-export type HeldSignalAnswer<S = SignalSent> =
-  | Signaled<S>
-  | NotSignaled<HeldSignalReason>
-  | MaybeSignaled<S, OutcomeUnknowable, never>;
 
 // ── signalOrStart ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type SignalOrStartTargetReason =
-  | KeyRunEnding
-  | KeyRunEndedInsideWindow
-  | KeyRunEndedKeyKeptForever
-  | RunLimitFull
-  | SignalBufferFull
-  | SignalDedupKeyConflict;
 export type SignalOrStartReason = SignalOrStartTargetReason | SignalOrStartFaults;
 export type RecordedSignalOrStartReason = SignalOrStartTargetReason | RecordedSignalOrStartFaults;
-export type TransactionSignalOrStartReason = TxSignalOrStartTransactionFailure | TxSignalOrStartFaults;
-export type OutboxSignalOrStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type HeldSignalOrStartReason =
-  | SignalOrStartTargetReason
-  | IdRangeClosed
-  | ValueErased
-  | ApplyRefused<ApplyRefusedFaults>;
 
 export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
@@ -3115,122 +3024,66 @@ export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> 
   | StartedWithSignal<R, S>
   | KeyConflict<R>
   | NotSignaledOrStarted<RecordedSignalOrStartReason>;
-export type TransactionSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
-  | SignalOrStartHeld<R, S>
-  | NotSignaledOrStarted<TransactionSignalOrStartReason>;
-export type OutboxSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
-  | SignalOrStartHeld<R, S>
-  | NotSignaledOrStarted<OutboxSignalOrStartReason>;
-export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
-  | SignaledOpenRun<R, S>
-  | StartedWithSignal<R, S>
-  | KeyConflict<R>
-  | NotSignaledOrStarted<HeldSignalOrStartReason>
-  | MaybeSignaledOrStarted<R, S, OutcomeUnknowable>;
 
 // ── rerun ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 type RerunTaskTargetReason = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RunLimitFull | TargetNotReadable;
 type RerunWorkflowTargetReason = RerunTaskTargetReason | RerunSourceIsChild;
-export type RerunTaskReason = RerunTaskTargetReason | RerunTaskFaults;
-export type RerunTaskKeyedReason = RerunTaskTargetReason | RerunTaskKeyedFaults;
-export type RerunWorkflowReason = RerunWorkflowTargetReason | RerunWorkflowFaults;
-export type RerunWorkflowKeyedReason = RerunWorkflowTargetReason | RerunWorkflowKeyedFaults;
-export type RepeatRerunTaskReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatRerunTaskFaults;
-export type RepeatRerunWorkflowReason =
+export type TaskRerunReason = RerunTaskTargetReason | TaskRerunFaults;
+export type KeyedTaskRerunReason = RerunTaskTargetReason | KeyedTaskRerunFaults;
+export type WorkflowRerunReason = RerunWorkflowTargetReason | WorkflowRerunFaults;
+export type KeyedWorkflowRerunReason = RerunWorkflowTargetReason | KeyedWorkflowRerunFaults;
+export type RepeatTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatTaskRerunFaults;
+export type RepeatWorkflowRerunReason =
   | RepeatRefusedFirstCallNotCommitted
   | RerunWorkflowTargetReason
-  | RepeatRerunWorkflowFaults;
-export type TransactionRerunTaskReason =
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | TargetNotReadable
-  | TxRerunTransactionFailure
-  | TxRerunFaults;
-export type TransactionRerunWorkflowReason = TransactionRerunTaskReason | RerunSourceIsChild;
-export type TransactionRerunKeyedReason =
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | RerunSourceIsChild
-  | TargetNotReadable
-  | TxRerunKeyedTransactionFailure
-  | TxRerunKeyedFaults;
-export type OutboxRerunReason = OutboxCallTransactionFailure | OutboxCallFaults;
-export type HeldRerunReason =
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | RerunSourceIsChild
-  | RunLimitFull
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunOfAnotherDefinition
-  | IdRangeClosed
-  | ApplyRefused<ApplyRefusedFaults>;
-export type HeldRerunKeyedReason = HeldRerunReason | ValueErased;
+  | RepeatWorkflowRerunFaults;
 /** Every reason of `NOT_RERUN`. */
 export type NotRerunReason =
-  | RerunTaskReason
-  | RerunTaskKeyedReason
-  | RerunWorkflowReason
-  | RerunWorkflowKeyedReason
-  | RepeatRerunTaskReason
-  | RepeatRerunWorkflowReason
-  | TransactionRerunWorkflowReason
-  | TransactionRerunKeyedReason
+  | TaskRerunReason
+  | KeyedTaskRerunReason
+  | WorkflowRerunReason
+  | KeyedWorkflowRerunReason
+  | RepeatTaskRerunReason
+  | RepeatWorkflowRerunReason
+  | TxWorkflowRerunReason
+  | TxKeyedRerunReason
   | OutboxRerunReason
-  | HeldRerunKeyedReason;
+  | HeldKeyedRerunReason;
 
-export type RerunTaskOutcome<R = AnyTaskRunRef> =
+export type TaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
-  | NotRerun<RerunTaskReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunTaskOutcome<R>>;
-export type RerunTaskKeyedOutcome<R = AnyTaskRunRef> =
-  | Rerun<R>
-  | KeyConflict<R>
-  | NotRerun<RerunTaskKeyedReason>
-  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RerunWorkflowOutcome<R = AnyWorkflowRunRef> =
-  | Rerun<R>
-  | NotRerun<RerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunWorkflowOutcome<R>>;
-export type RerunWorkflowKeyedOutcome<R = AnyWorkflowRunRef> =
+  | NotRerun<TaskRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>;
+export type KeyedTaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
   | KeyConflict<R>
-  | NotRerun<RerunWorkflowKeyedReason>
+  | NotRerun<KeyedTaskRerunReason>
   | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
-export type RepeatedRerunTaskOutcome<R = AnyTaskRunRef> =
+export type WorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunTaskReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunTaskOutcome<R>>
+  | NotRerun<WorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>;
+export type KeyedWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
+  | Rerun<R>
+  | KeyConflict<R>
+  | NotRerun<KeyedWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
+export type RepeatTaskRerunOutcome<R = AnyTaskRunRef> =
+  | Rerun<R>
+  | NotRerun<RepeatTaskRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
-export type RepeatedRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
+export type RepeatWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunWorkflowOutcome<R>>
+  | NotRerun<RepeatWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 /** The repeat outcome of a lost rerun of a task run or of a workflow run. */
-export type RepeatedRerunOutcome<R = AnyRunRef> =
+export type RepeatRerunOutcome<R = AnyRunRef> =
   | Rerun<R>
-  | NotRerun<RepeatRerunTaskReason | RepeatRerunWorkflowReason>
-  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatedRerunOutcome<R>>
-  | MaybeRerun<R, OutcomeUnknowable, never>;
-export type TransactionRerunTaskOutcome<R = AnyTaskRunRef> = RerunOnCommit<R> | NotRerun<TransactionRerunTaskReason>;
-export type TransactionRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
-  | RerunOnCommit<R>
-  | NotRerun<TransactionRerunWorkflowReason>;
-export type TransactionRerunKeyedOutcome<R = AnyRunRef> =
-  | RerunHeld<R, DeferredRerunKeyed<R>>
-  | NotRerun<TransactionRerunKeyedReason>;
-export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerun<R>> | NotRerun<OutboxRerunReason>;
-export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
-export type HeldRerunAnswer<R = AnyRunRef> =
-  | Rerun<R>
-  | NotRerun<HeldRerunReason>
-  | MaybeRerun<R, OutcomeUnknowable, never>;
-export type HeldRerunKeyedAnswer<R = AnyRunRef> =
-  | Rerun<R>
-  | KeyConflict<R>
-  | NotRerun<HeldRerunKeyedReason>
+  | NotRerun<RepeatTaskRerunReason | RepeatWorkflowRerunReason>
+  | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 
 /** A workflow run ref of either form, with its values left encoded: the answer of `app.workflowRun(id)`, and the run
@@ -3239,41 +3092,39 @@ export type EncodedWorkflowRunRef =
   | DurableRunRef<EncodedValue, EncodedValue, EncodedError>
   | GraphRunRef<EncodedValue, EncodedValue>;
 
-/** What `app.callAnswer` gives besides the answer of the apply. */
-export type CallAnswerPending = CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead<CallAnswerFaults>;
 
 // ── reads and waits ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StateReason = TargetNotReadable | ReadStateFaults;
-export type InputReason = TargetNotReadable | ValueErased | ReadValueFaults;
-export type PublishedReason = TargetNotReadable | ValueErased | ReadPublishedFaults;
-export type AttemptsReason = TargetNotReadable | ReadStateFaults;
-export type DurableStepsReason = TargetNotReadable | ReadPagesFaults;
-export type GraphStepsReason = GraphNotBuiltYet | TargetNotReadable | ReadPagesFaults;
-export type DurableStepReason = StepNotRecordedYet | ValueErased | TargetNotReadable | ReadStepFaults;
-export type GraphStepReason = StepNotInGraph | GraphNotBuiltYet | ValueErased | TargetNotReadable | ReadStepFaults;
-export type EndHooksReason = TargetNotReadable | ReadStateFaults;
-export type DurableStepEndHooksReason = StepNotRecordedYet | TargetNotReadable | ReadEndHooksFaults;
-export type GraphStepEndHooksReason = StepNotInGraph | GraphNotBuiltYet | TargetNotReadable | ReadEndHooksFaults;
-export type HistoryReason = TargetNotReadable | ReadPagesFaults;
-export type WaitReason = TargetNotReadable | ValueErased | WaitRunFaults;
-export type WaitChangeReason = TargetNotReadable | WaitChangeFaults;
-export type WaitChangeAfterTokenReason = TokenOfAnotherRun | TargetNotReadable | WaitChangeAfterFaults;
-export type WaitPublishedReason = TargetNotReadable | ValueErased | WaitPublishedFaults;
-export type WaitPublishedAfterTokenReason =
+export type StateReadReason = TargetNotReadable | StateReadFaults;
+export type InputReadReason = TargetNotReadable | ValueErased | InputReadFaults;
+export type PublishedReadReason = TargetNotReadable | ValueErased | PublishedReadFaults;
+export type AttemptsReadReason = TargetNotReadable | StateReadFaults;
+export type DurableStepsReadReason = TargetNotReadable | ReadPagesFaults;
+export type GraphStepsReadReason = GraphNotBuiltYet | TargetNotReadable | ReadPagesFaults;
+export type DurableStepReadReason = StepNotRecordedYet | ValueErased | TargetNotReadable | DurableStepReadFaults;
+export type GraphStepReadReason = StepNotInGraph | GraphNotBuiltYet | ValueErased | TargetNotReadable | GraphStepReadFaults;
+export type EndHooksReadReason = TargetNotReadable | StateReadFaults;
+export type DurableStepEndHooksReadReason = StepNotRecordedYet | TargetNotReadable | EndHooksReadFaults;
+export type GraphStepEndHooksReadReason = StepNotInGraph | GraphNotBuiltYet | TargetNotReadable | EndHooksReadFaults;
+export type HistoryReadReason = TargetNotReadable | ReadPagesFaults;
+export type WaitReason = TargetNotReadable | ValueErased | RunWaitFaults;
+export type ChangeWaitReason = TargetNotReadable | ChangeWaitFaults;
+export type TokenChangeWaitReason = TokenOfAnotherRun | TargetNotReadable | TokenChangeWaitFaults;
+export type PublishedWaitReason = TargetNotReadable | ValueErased | PublishedWaitFaults;
+export type TokenPublishedWaitReason =
   | TokenOfAnotherRun
   | TargetNotReadable
   | ValueErased
-  | WaitPublishedAfterFaults;
-export type WaitOutputReason = TargetNotReadable | ValueErased | WaitOutputFaults;
-export type WaitReplyReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
+  | TokenPublishedWaitFaults;
+export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
+export type ReplyWaitReason = RunDroppedByRetention | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
-export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
+export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
-export type RecordedStateReason = TargetNotReadable | RecordedReadFaults;
-export type RecordedPublishedReason = TargetNotReadable | ValueErased | RecordedPublishedFaults;
+export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
+export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedReadFaults;
 
 export type TaskWaitOutcome<O, E> =
   | Completed<O>
@@ -3292,15 +3143,15 @@ export type GraphWaitOutcome<O> =
   | NotCompleted<WorkflowRunEndReason | EndJoinNotMet>
   | StillOpen<WorkflowRunStateCode>
   | NotRead<WaitReason>;
-export type WaitReplyOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<WaitReplyReason>;
-export type StateOutcome<S> = Found<S> | NotRead<StateReason>;
-export type PublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReason>;
-export type RecordedPublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReason>;
+export type ReplyWaitOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<ReplyWaitReason>;
+export type StateReadOutcome<S> = Found<S> | NotRead<StateReadReason>;
+export type PublishedReadOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReadReason>;
+export type RecordedPublishedReadOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReadReason>;
 
 // ── commands ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 type RunCommandTargetReason = TargetNotReadable | RunAlreadyEnded;
-export type CancelTaskRunReason =
+export type TaskCancelReason =
   | RunCommandTargetReason
   | CancelRefusedTaskRunning
   | TaskRunIsStepOfWorkflowRun
@@ -3313,12 +3164,12 @@ export type UnblockReason =
   | QuarantineNotCurrent
   | CommandFaults;
 export type RequestEndReason = RunCommandTargetReason | CommandNotAllowedInState | CommandRequestEndFaults;
-export type MoveToVersionReason =
+export type VersionMoveReason =
   | RunCommandTargetReason
   | CommandNotAllowedInState
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
-  | CommandMoveVersionFaults;
+  | VersionMoveFaults;
 /** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself, and the
  * attempt must hold its claim), or of a durable body (`"RECORDED"`: a recorded call answers no passing fault). */
 type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
@@ -3336,28 +3187,28 @@ type CommandOutcomeOf<Self extends CommandCaller, A, Why extends Reason> =
   | (Self extends "RECORDED" ? never : MaybeApplied);
 /** Every reason of `NOT_APPLIED`. */
 export type NotAppliedReason =
-  | CancelTaskRunReason
+  | TaskCancelReason
   | WorkflowCommandReason
   | UnblockReason
   | RequestEndReason
-  | MoveToVersionReason
+  | VersionMoveReason
   | CommandOnOwnRun
   | AttemptLostClaim
   | RecordedCommandFaults
   | RecordedRequestEndFaults
-  | RecordedMoveVersionFaults
+  | RecordedVersionMoveFaults
   | ScheduleChangeReason
-  | ScheduleCommandReason
+  | SchedulePauseReason
   | QueueCommandReason
-  | LimitCommandReason
-  | DrainWorkerReason;
+  | LimitSetMaxOpenReason
+  | WorkerDrainReason;
 
 // ── schedules, queues, limits, the feed, operations ──────────────────────────────────────────────────────────────────
 
 export type ScheduleCreateReason = ScheduleCreateFaults;
 export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
-export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type ScheduleCommandReason = ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | SchedulePauseFaults;
+export type SchedulePauseReason = ScheduleWasRemoved | SchedulePauseFaults;
 export type ScheduleFireReason =
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
@@ -3365,15 +3216,15 @@ export type ScheduleFireReason =
   | ScheduleWasRemoved
   | ScheduleFireFaults;
 export type ScheduleReadReason = ScheduleWasRemoved | ScheduleReadFaults;
-export type ScheduleFiresReason = ScheduleWasRemoved | ScheduleFiresFaults;
+export type ScheduleFiresReadReason = ScheduleWasRemoved | ScheduleFiresFaults;
 export type FeedRegisterReason = FeedRegisterFaults;
 export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
-export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type WorkerDrainReason = WorkerNotFound | WorkerAlreadyDeclaredDead | WorkerDrainFaults;
 export type QueueCommandReason = QueueCommandFaults;
-export type LimitCommandReason = LimitCommandFaults;
+export type LimitSetMaxOpenReason = LimitSetMaxOpenFaults;
 export type ReplayTestReason = ReplayTestFaults;
-export type CheckLiveReason = OpsReadFaults;
+export type LiveCheckReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
 export type ScheduleCreateOutcome = ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
@@ -3386,7 +3237,7 @@ export type FeedRegisterOutcome =
 export type FeedUnregisterOutcome = ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved<FeedUnregisterReason> | MaybeReaderRemoved;
 export type FeedReadOutcome = FeedWindow | FeedEmpty | NotRead<FeedReadReason> | MaybeAcknowledged;
 export type ReplayTestOutcome = ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested<ReplayTestReason>;
-export type CheckLiveOutcome = LiveCheckPassed | LiveCheckReport | NotChecked<CheckLiveReason>;
+export type LiveCheckOutcome = LiveCheckPassed | LiveCheckReport | NotChecked<LiveCheckReason>;
 export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled<OutboxInstallReason>;
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -3745,17 +3596,20 @@ export declare const Retry: {
   none(): Retry<never>;
 };
 
-/** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` or an `Instant` is that time. */
-export interface Deadline {
-  readonly [brand]: "Deadline";
+/** Only the first attempt of a task run must begin by `time`: a `Duration` from the due time of the run, or that `Date` or
+ * `Instant`. */
+export interface FirstAttempt {
+  readonly [brand]: "FirstAttempt";
 }
-export declare const Deadline: {
-  /** Only the first attempt must begin by then. */
-  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-  /** Every attempt, retries too, must begin by then. */
-  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-};
+export declare const FirstAttempt: (time: Duration | Date | Instant) => FirstAttempt;
+/** Every attempt of a task run, retries too, must begin by `time`: a `Duration` from the due time of the run, or that
+ * `Date` or `Instant`. */
+export interface EveryAttempt {
+  readonly [brand]: "EveryAttempt";
+}
+export declare const EveryAttempt: (time: Duration | Date | Instant) => EveryAttempt;
+/** The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end. */
+export type StartBy = FirstAttempt | EveryAttempt;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
@@ -3805,9 +3659,10 @@ export declare const PlaceReuseDelay: {
 export interface RunLimit {
   readonly [brand]: "RunLimit";
   readonly name: string;
-  /** The limit applies per key; `key` computes the key of a run from its input, in the client. `field` names the
-   * top-level input field that `key` reads (1 to 255 bytes). */
-  perKey<I>(key: (input: I) => string | number, options: { readonly field: string }): KeyedRunLimit<I>;
+  /** The limit applies per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in
+   * the signed 64-bit range. The input of the definition has the field: another field does not compile, and `horsies
+   * check` refuses it (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`). */
+  perKey<const F extends string>(options: { readonly field: F }): KeyedRunLimit<{ readonly [K in F]: string | number | bigint }>;
   /** The limit applies per creating run. Runs made outside every run share one key. */
   perCreatingRun(): KeyedRunLimit<unknown>;
 }
@@ -3949,8 +3804,9 @@ export interface EndHook<H> {
   readonly [phantom]?: (input: H) => void;
 }
 export declare const EndHook: {
-  /** Starts a task run when the subject ends. `deadline`: > 0, or absent for none. */
-  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadline?: Duration | undefined }): EndHook<H>;
+  /** Starts a task run when the subject ends. `startWithin`: a length above 0 from that end in which
+   * every attempt, retries too, must begin, or absent for no bound. */
+  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly startWithin?: Duration | undefined }): EndHook<H>;
   /** Starts a run of the workflow version that `workflow` names. Its own deadline bounds it. */
   workflow<H>(workflow: DurableFunctionDefinition<H, unknown, unknown> | GraphDefinition<H, unknown>): EndHook<H>;
 };
@@ -4113,7 +3969,7 @@ type TargetInput<T> =
         : never;
 /** A schedule. `timezone`: an IANA name, checked at the boundary. `catchUp` (1 to 2,147,483,647): after a downtime, how
  * many of the newest missed fire times fire. `retention`: of the fired runs (absent: the target's). A task target also
- * takes `priority` (1 to 100) and `deadlineAfter` (> 0 from each fire time); a workflow target takes neither. */
+ * takes `priority` (1 to 100) and `startWithin` (> 0 from each fire time); a workflow target takes neither. */
 export type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinition> = {
   readonly name: string;
   readonly target: T;
@@ -4123,8 +3979,8 @@ export type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinit
   readonly catchUp: number;
   readonly retention?: Retention | undefined;
 } & (T extends AnyTaskDefinition
-  ? { readonly deadlineAfter?: Duration | undefined; readonly priority?: number | undefined }
-  : { readonly deadlineAfter?: never; readonly priority?: never });
+  ? { readonly startWithin?: Duration | undefined; readonly priority?: number | undefined }
+  : { readonly startWithin?: never; readonly priority?: never });
 /** A schedule owned by code (in the `ScheduleSet` of `Definitions.schedules`): each registration writes it. */
 export interface Schedule {
   readonly [brand]: "Schedule";
@@ -4209,42 +4065,44 @@ export interface EndRequested extends Outcome<"END_REQUESTED"> {
 export interface TimeReached extends Outcome<"TIME_REACHED"> {
   readonly reachedAt: Instant;
 }
-/** The answers of `ctx.waitFirst`: each names the member that came first by its position, and `value` is the answer
- * of that member. */
-export interface First<A> extends Outcome<"FIRST"> {
-  readonly value: A;
+/** The answer of `ctx.waitFirst` for the member that came first: `member` is its name in the object of the call, and
+ * `answer` is the answer of that member. */
+export interface First<K extends string, A> extends Outcome<"FIRST"> {
+  readonly member: K;
+  readonly answer: A;
 }
-export interface Second<A> extends Outcome<"SECOND"> {
-  readonly value: A;
+/** The answer of `ctx.waitFirstList`: `index` is the position in the list of the member that came first, and `answer` is
+ * its answer. */
+export interface FirstOfList<A> extends Outcome<"FIRST_OF_LIST"> {
+  readonly index: number;
+  readonly answer: A;
 }
-export interface Third<A> extends Outcome<"THIRD"> {
-  readonly value: A;
-}
-export interface Fourth<A> extends Outcome<"FOURTH"> {
-  readonly value: A;
-}
-export interface Fifth<A> extends Outcome<"FIFTH"> {
-  readonly value: A;
-}
-export interface Sixth<A> extends Outcome<"SIXTH"> {
-  readonly value: A;
-}
-export interface Seventh<A> extends Outcome<"SEVENTH"> {
-  readonly value: A;
-}
-export interface Eighth<A> extends Outcome<"EIGHTH"> {
-  readonly value: A;
-}
+/** The members of `ctx.waitFirst`, each under its name. */
+export type NamedWaitMembers = Readonly<Record<string, WaitMember<unknown>>>;
+/** The answer for each member name of `M`: a `switch` over `member` types `answer`. */
+export type FirstOf<M extends NamedWaitMembers> = {
+  [K in keyof M & string]: First<K, AnswerOf<M[K]>>;
+}[keyof M & string];
+/** `M` when it names two members or more, with no numeric name, no `_` and no `__proto__`. A `waitFirst` of one member is
+ * `wait`. The maximum of 8 is checked at run time. */
+export type TwoOrMoreMembers<M> = [keyof M] extends [never]
+  ? never
+  : IsUnion<keyof M> extends true
+    ? Extract<keyof M, number | `${number}` | "_" | "__proto__"> extends never
+      ? M
+      : never
+    : never;
+type IsUnion<T, All = T> = T extends unknown ? ([All] extends [T] ? false : true) : never;
 /** The return value that goes on with the run in a fresh segment with the same run id. Only `ctx.newSegment` makes
  * it. */
 export interface NewSegment {
   readonly kind: "NEW_SEGMENT";
   readonly [brand]: "NewSegment";
 }
-/** What `ctx.waitFirst` does with the members that did not come first (each member, when `until` passed). `LET_RUN`: they
- * go on; a step or a child that the body does not stop runs to its end. `STOP`: the open steps and children among them
- * are stopped, as `ctx.stopSteps` does. The answer comes when they have ended, so the body never goes on beside one. */
-export type OtherMembers = "LET_RUN" | "STOP";
+/** What `ctx.wait` and `ctx.waitFirst` do with a member that has not finished when the answer comes. `LET_RUN`: it goes
+ * on; a step or a child that the body does not stop runs to its end. `STOP`: an open step or child is stopped, as
+ * `ctx.stopSteps` does. The answer comes when it has ended, so the body never goes on beside one. */
+export type Unfinished = "LET_RUN" | "STOP";
 /** A started step that the code has not waited for: a member of `waitFirst`, `waitAll`, `stopSteps`. */
 export interface Pending<A> extends WaitMember<A, "Pending"> {
   readonly [brand]: "Pending";
@@ -4303,7 +4161,7 @@ export declare const ChangeOf: {
     after?: ChangeToken | undefined,
   ): WaitMember<
     | Seen<V>
-    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedFaults>,
+    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedReadFaults>,
     "ChangeOf"
   >;
   /** Waits for the reply to a signal sent with a reply type. */
@@ -4434,8 +4292,8 @@ interface RunCommands<Self extends CommandCaller> {
       CommandReasonOf<
         Self,
         RunCommandTargetReason | CommandNotAllowedInState | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal,
-        CommandMoveVersionFaults,
-        RecordedMoveVersionFaults
+        VersionMoveFaults,
+        RecordedVersionMoveFaults
       >
     >
   >;
@@ -4443,7 +4301,7 @@ interface RunCommands<Self extends CommandCaller> {
 
 /** The options of a send. A key makes a keyed call: use `sendKeyed`. */
 export interface SendOptions {
-  readonly deadline?: Deadline | undefined;
+  readonly startBy?: StartBy | undefined;
   /** A duration or a time before the run may start. */
   readonly delay?: Duration | Date | Instant | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
@@ -4541,12 +4399,12 @@ interface WriteCalls<Self extends WriteCaller> {
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<SendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
+  ): Promise<BatchSendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Sends every keyed item in one transaction, or none (1 to 1,000 items). */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<KeyedSendBatchOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchSendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
   /** Starts a workflow run with no key. A graph run is built by its first wake-up. */
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
@@ -4572,19 +4430,19 @@ interface WriteCalls<Self extends WriteCaller> {
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<BatchStartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<StartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<BatchStartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchStartOutcome<DurableRunRef<I, O, E>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<KeyedStartBatchOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
+  ): Promise<KeyedBatchStartOutcome<GraphRunRef<I, O>> | LostClaimOf<Self, NotStarted<AttemptLostClaim>>>;
   /** Sends a signal with no reply type to a workflow run. The lost reply follows the dedup key. */
   signal<N extends string, P, M extends MatchKey, const Opt extends SignalOptions = {}>(
     run: AnyWorkflowRunRef,
@@ -4617,14 +4475,14 @@ interface WriteCalls<Self extends WriteCaller> {
     options: DedupedSignalOrStartOptions<M>,
   ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
-  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunFacts>>;
-  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunFacts>>;
+  state(run: AnyTaskRunRef): Promise<StateReadOutcome<TaskRunFacts>>;
+  state(run: AnyWorkflowRunRef): Promise<StateReadOutcome<WorkflowRunFacts>>;
   /** The ref of a workflow run from its id alone, of the form that the run has (`form`: `"DURABLE_FUNCTION"` or
    * `"GRAPH"`), with its values left encoded. To make a ref of a form that the caller knows, use `DurableRunRef.ofId`
    * or `GraphRunRef.ofId`. */
-  workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReason>>;
+  workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReadReason>>;
   /** One read of the latest value that another run published under this name. */
-  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedOutcome<V>>;
+  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedReadOutcome<V>>;
   /** Repairs a lost send, start, signal or rerun that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first
    * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
    * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
@@ -4668,7 +4526,7 @@ export interface Attempt {
   /** The latest value that this task run published under this name (an earlier attempt, or earlier in this one). */
   readPublished<V>(
     published: PublishedValue<V>,
-  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | ReadPublishedFaults>>;
+  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | PublishedReadFaults>>;
 }
 
 // =====================================================================================================================
@@ -4677,7 +4535,7 @@ export interface Attempt {
 
 /** The options of a task step. `endHooks`: 1 to 8 hooks that start when this step ends. */
 interface StepOptions<I, O, E> {
-  readonly deadline?: Deadline | undefined;
+  readonly startBy?: StartBy | undefined;
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
@@ -4736,7 +4594,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
-   * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
+   * pass them to `waitAllList`. An item that a full run limit or a passed start bound refuses is a step that failed; the
    * other items start. */
   startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -4838,59 +4696,37 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** A recorded read of the state of another run. */
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReadReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReadReason>>;
   /** A recorded read of the latest value that another run published under this name. */
-  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>>;
+  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedReadOutcome<V>>;
   /** Publishes the latest value of a declared name. No outcome. A value over the registered limit quarantines the run. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
-  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself. It stops
-   * no work. For more than one member: `waitFirst` or `waitAll`. */
-  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached>;
-  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
-   * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
-   * with the same answer type stay apart. `others` (absent: `"LET_RUN"`): what happens to the members that did not come
-   * first. */
-  waitFirst<A>(
-    members: readonly [WaitMember<A>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | TimeReached>;
-  waitFirst<A, B>(
-    members: readonly [WaitMember<A>, WaitMember<B>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | TimeReached>;
-  waitFirst<A, B, C>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | TimeReached>;
-  waitFirst<A, B, C, D>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | TimeReached>;
-  waitFirst<A, B, C, D, E>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | TimeReached>;
-  waitFirst<A, B, C, D, E, F>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>, WaitMember<F>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | TimeReached>;
-  waitFirst<A, B, C, D, E, F, G>(
-    members: readonly [
-      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
-      WaitMember<E>, WaitMember<F>, WaitMember<G>,
-    ],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | TimeReached>;
-  waitFirst<A, B, C, D, E, F, G, H>(
-    members: readonly [
-      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
-      WaitMember<E>, WaitMember<F>, WaitMember<G>, WaitMember<H>,
-    ],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | Eighth<H> | TimeReached>;
+  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself.
+   * `unfinished` (absent: `"LET_RUN"`): what happens to the member when `until` passed; `"STOP"` stops an open step or
+   * child. For more than one member: `waitFirst` or `waitAll`. */
+  wait<A>(
+    member: WaitMember<A>,
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<A | TimeReached>;
+  /** Waits for the first member, or for `until` (> 0 or a future time). 2 to 8 members, each under its name in one
+   * object; the answer carries the name (`member`) and the answer of that member (`answer`), so two members with the
+   * same answer type stay apart. Give each name as a key of an object literal. `unfinished` (absent: `"LET_RUN"`): what
+   * happens to the members that have not finished when the answer comes. The engine records the members by position:
+   * a new order of the members of a wait that is still open, across a deploy, is a change that the version rule handles. */
+  waitFirst<const M extends NamedWaitMembers>(
+    members: M & TwoOrMoreMembers<M>,
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<FirstOf<M> | TimeReached>;
+  /** Waits for the first member of a list that the program builds at run time (1 to 10,000 members of one answer type),
+   * or for `until` (> 0 or a future time). `unfinished` as in `waitFirst`; `"STOP"` stops at most 1,000 open steps. For
+   * members that the code names, `waitFirst`. */
+  waitFirstList<A>(
+    members: readonly WaitMember<A>[],
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<FirstOfList<A> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
     members: M & { readonly length: WaitMemberCount },
@@ -5034,7 +4870,7 @@ export interface GraphBuilder {
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: NodeOptions & CandidateOptions<TaskDefinition<I, O, E>> & {
-      readonly deadline?: Deadline | undefined;
+      readonly startBy?: StartBy | undefined;
       readonly publishAs?: PublishedValue<NoInfer<O>> | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
@@ -5157,8 +4993,11 @@ export interface Cluster {
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
- * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
- *   It also limits the wake-ups in a row of a run whose statement the database refuses.
+ * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
+ *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
+ *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
+ *   count. A wake-up that ran well starts the count again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up keeps its seat for a task step, a child run or a signal (0 to 60 s; default 2 s).
@@ -5396,6 +5235,7 @@ export type CheckProblemCode =
   | "SINK_NODE_NOT_IN_END_JOIN"
   | "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"
   | "RUN_LIMIT_KEY_OF_ANOTHER_INPUT"
+  | "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER"
   | "RUN_LIMIT_WAIT_CYCLE"
   | "LIMITED_WORKFLOW_WITHOUT_DEADLINE"
   | "SIGNAL_NAME_RESERVED"
@@ -5530,8 +5370,9 @@ export type CheckProblemCode =
   | "NAME_TEXT_INVALID"
   | "ERROR_DATA_MEMBER_RESERVED"
   | "ENDED_NODE_REQUIRED_BY_END_JOIN"
-  | "WAIT_TARGET_NOT_NAMED"
-  | "STOP_REQUEST_NOT_READ";
+  | "WAIT_TARGET_NOT_NAMED" | "WAIT_MEMBER_NAME_NOT_LITERAL" | "WAIT_MEMBER_NAME_EMPTY" | "WAIT_MEMBER_NAME_NOT_IDENTIFIER" | "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM" | "WAIT_MEMBER_LIST_NOT_LITERAL"
+  | "STOP_REQUEST_NOT_READ"
+  | "HELD_CALLS_REFUSED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -5671,102 +5512,102 @@ export interface CallsNow {
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: SendOptions,
-  ): Promise<TransactionSendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxSendOutcome<TaskRunRef<I, O, E>>>;
   /** 1 to 1,000 items. */
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxBatchSendOutcome<TaskRunRef<I, O, E>>>;
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxStartOutcome<DurableRunRef<I, O, E>>>;
   start<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options?: StartOptions,
-  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxStartOutcome<GraphRunRef<I, O>>>;
   /** 1 to 1,000 items. */
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
-  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxBatchStartOutcome<GraphRunRef<I, O>>>;
+  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TxTaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions,
-  ): Promise<TransactionRerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
-  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TransactionRerunWorkflowOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxWorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
+  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TxWorkflowRerunOutcome<GraphRunRef<I, O>>>;
 }
 
 /** `tx.afterCommit`: the held calls (`…_HELD`). The transaction stores the call in one row, and horsies applies it after
  * the commit, so no horsies writer waits for the transaction of the caller. The apply can refuse the call when the
- * transaction has already committed: `app.callAnswer(held.call)` reads its answer. A rollback leaves no call. */
+ * transaction has already committed: `app.heldAnswer(held.call)` reads its answer. A rollback leaves no call. */
 export interface CallsAfterCommit {
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedSendOptions,
-  ): Promise<TransactionKeyedSendOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxKeyedSendOutcome<TaskRunRef<I, O, E>>>;
   /** 1 to 1,000 keyed items. */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<TxKeyedBatchSendOutcome<TaskRunRef<I, O, E>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<TransactionKeyedStartOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxKeyedStartOutcome<DurableRunRef<I, O, E>>>;
   startKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: KeyedStartOptions,
-  ): Promise<TransactionKeyedStartOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxKeyedStartOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<TxKeyedBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<TransactionKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<TxKeyedBatchStartOutcome<GraphRunRef<I, O>>>;
   /** The apply finds its run after the commit, so a signal to a run that the same transaction starts arrives. */
   signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
     ...options: SignalArguments<M>
-  ): Promise<TransactionSignalOutcome<SignalSent>>;
+  ): Promise<TxSignalOutcome<SignalSent>>;
   signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
     signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
     ...options: SignalArguments<M>
-  ): Promise<TransactionSignalOutcome<SentAnswer<R>>>;
+  ): Promise<TxSignalOutcome<SentAnswer<R>>>;
   signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
     options: SignalOrStartOptions<M>,
-  ): Promise<TransactionSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
+  ): Promise<TxSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
   signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
     options: SignalOrStartOptions<M>,
-  ): Promise<TransactionSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
+  ): Promise<TxSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   rerunKeyed<R extends AnyRunRef>(
     source: R,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<TransactionRerunKeyedOutcome<R>>;
+  ): Promise<TxKeyedRerunOutcome<R>>;
 }
 
 /** The open transaction of the caller on the horsies database (or the step transaction of a database step task). Its two
@@ -5783,7 +5624,7 @@ export interface CallerTransaction<Conn extends CallerConnection = StepConnectio
 }
 
 /** `tx.afterCommit` of a transaction on an app database. Every call writes one outbox row and is held (`…_HELD`); horsies
- * relays and applies it after the commit. The apply can refuse the call: `app.callAnswer(held.call)` reads its answer. */
+ * relays and applies it after the commit. The apply can refuse the call: `app.heldAnswer(held.call)` reads its answer. */
 export interface OutboxCallsAfterCommit {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5798,11 +5639,11 @@ export interface OutboxCallsAfterCommit {
   sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<OutboxSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<OutboxBatchSendOutcome<TaskRunRef<I, O, E>>>;
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<OutboxKeyedBatchSendOutcome<TaskRunRef<I, O, E>>>;
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5826,19 +5667,19 @@ export interface OutboxCallsAfterCommit {
   startBatch<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<OutboxStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<OutboxBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatch<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<OutboxStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<OutboxBatchStartOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<OutboxKeyedBatchStartOutcome<DurableRunRef<I, O, E>>>;
   startBatchKeyed<I, O>(
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
-  ): Promise<OutboxKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
+  ): Promise<OutboxKeyedBatchStartOutcome<GraphRunRef<I, O>>>;
   signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never, M>,
@@ -5869,7 +5710,7 @@ export interface OutboxCallsAfterCommit {
   rerunKeyed<R extends AnyRunRef>(
     source: R,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<OutboxRerunKeyedOutcome<R>>;
+  ): Promise<OutboxKeyedRerunOutcome<R>>;
 }
 
 /** The open transaction of the caller on a separate `AppDatabase`. It has only `afterCommit`: no call can be a part of the
@@ -5963,14 +5804,14 @@ export interface Schedules {
   pause(
     name: string,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<SchedulePauseReason> | MaybeApplied>;
   /** Fires the schedule again. The fire times that passed during the pause follow the `catchUp` of the schedule: at
    * the resume, the newest `catchUp` of them fire (once each, oldest first); the older ones are skipped and counted.
    * Later fire times follow the pattern. */
   resume(
     name: string,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<SchedulePauseReason> | MaybeApplied>;
   /** Fires one fire time by hand. The fire by hand and the scheduled fire of that time are one run. */
   fire(name: string, options: CommandOptions & { readonly fireTime: Date | Instant }): Promise<ScheduleFireOutcome>;
   state(name: string): Promise<Found<ScheduleState> | NotRead<ScheduleReadReason>>;
@@ -5978,7 +5819,7 @@ export interface Schedules {
   fires(
     name: string,
     options: PageOptions & { readonly from?: Date | Instant | undefined; readonly to?: Date | Instant | undefined },
-  ): Promise<Found<Page<Fire>> | NotRead<ScheduleFiresReason>>;
+  ): Promise<Found<Page<Fire>> | NotRead<ScheduleFiresReadReason>>;
 }
 
 export interface Queues {
@@ -5993,7 +5834,7 @@ export interface Limits {
   setMaxOpen(
     name: string,
     options: CommandOptions & { readonly maxOpen: number },
-  ): Promise<MaxOpenChanged | NotApplied<LimitCommandReason> | MaybeApplied>;
+  ): Promise<MaxOpenChanged | NotApplied<LimitSetMaxOpenReason> | MaybeApplied>;
   state(name: string): Promise<Found<RunLimitState> | NotRead<LimitReadFaults>>;
   /** The runs that hold or wait for a place under a run limit. `role` absent: both. `key`: a value of the key field of
    * the limit (`perKey`), or a creating run id or `{ kind: "CREATED_BY_NO_RUN" }` (`perCreatingRun`); absent: every
@@ -6004,7 +5845,7 @@ export interface Limits {
       readonly role?: "HOLDS_PLACE" | "WAITS_FOR_PLACE" | undefined;
       readonly key?: string | number | TaskRunId | WorkflowRunId | CreatedByNoRun | undefined;
     },
-  ): Promise<Found<RunPage> | NotRead<LimitListFaults>>;
+  ): Promise<Found<RunPage> | NotRead<LimitRunsReadFaults>>;
 }
 
 /** The event feed: every event in transaction order. A registered reader keeps its unread events for up to `maxLag`. */
@@ -6045,7 +5886,7 @@ export interface Ops {
   drainWorker(
     worker: WorkerId,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<DrainWorkerReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<WorkerDrainReason> | MaybeApplied>;
   /** The registered versions of a workflow (or one `version`). */
   registeredWorkflow(
     name: string,
@@ -6054,7 +5895,7 @@ export interface Ops {
   /** The time of the PostgreSQL database. */
   databaseTime(): Promise<Found<Instant> | NotRead<OpsReadFaults>>;
   /** The live checks of this build against the database. */
-  checkLive(): Promise<CheckLiveOutcome>;
+  checkLive(): Promise<LiveCheckOutcome>;
   /** Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
    * transaction). The schema must exist. */
   installOutbox(database: string): Promise<OutboxInstallOutcome>;
@@ -6091,25 +5932,25 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now.
    * A rerun of a workflow run keeps the version and the run limit of its source. A lost reply is repaired by
    * `app.repeat`. */
-  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<RerunTaskOutcome<TaskRunRef<I, O, E>>>;
+  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions,
-  ): Promise<RerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
-  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<RerunWorkflowOutcome<GraphRunRef<I, O>>>;
+  ): Promise<WorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
+  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<WorkflowRerunOutcome<GraphRunRef<I, O>>>;
   /** A rerun with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
   rerunKeyed<I, O, E>(
     source: TaskRunRef<I, O, E>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunTaskKeyedOutcome<TaskRunRef<I, O, E>>>;
+  ): Promise<KeyedTaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerunKeyed<I, O, E>(
     source: DurableRunRef<I, O, E>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunWorkflowKeyedOutcome<DurableRunRef<I, O, E>>>;
+  ): Promise<KeyedWorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
   rerunKeyed<I, O>(
     source: GraphRunRef<I, O>,
     options: CommandOptions & { readonly key: Once },
-  ): Promise<RerunWorkflowKeyedOutcome<GraphRunRef<I, O>>>;
+  ): Promise<KeyedWorkflowRerunOutcome<GraphRunRef<I, O>>>;
   /** The run that a key names (key text: 1 to 255 bytes). */
   runForKey<I, O, E>(
     definition: TaskDefinition<I, O, E>,
@@ -6139,19 +5980,19 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   ): Promise<TransactionOutcome<T>>;
   /** Reads the answer of a held call after the commit of the caller: the outcome of its apply, or that it is not
    * committed yet, not applied yet, or never committed. One form per held verb: it gives the answers of that verb
-   * only. The parsed union `DeferredCall` is refused: switch on its `kind` first. */
-  callAnswer<R>(call: DeferredSend<R>): Promise<HeldSendAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendKeyed<R>): Promise<HeldSendKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendBatch<R>): Promise<HeldSendBatchAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendBatchKeyed<R>): Promise<HeldSendBatchKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStart<R>): Promise<HeldStartAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartKeyed<R>): Promise<HeldStartKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartBatch<R>): Promise<HeldStartBatchAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartBatchKeyed<R>): Promise<HeldStartBatchKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<S>(call: DeferredSignal<S>): Promise<HeldSignalAnswer<S> | CallAnswerPending>;
-  callAnswer<R, S>(call: DeferredSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredRerun<R>): Promise<HeldRerunAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | CallAnswerPending>;
+   * only. The parsed union `HeldCall` is refused: switch on its `kind` first. */
+  heldAnswer<R>(call: HeldSend<R>): Promise<HeldSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedSend<R>): Promise<HeldKeyedSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldBatchSend<R>): Promise<HeldBatchSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedBatchSend<R>): Promise<HeldKeyedBatchSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStart<R>): Promise<HeldStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedStart<R>): Promise<HeldKeyedStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldBatchStart<R>): Promise<HeldBatchStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedBatchStart<R>): Promise<HeldKeyedBatchStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<S>(call: HeldSignal<S>): Promise<HeldSignalAnswer<S> | HeldAnswerPending>;
+  heldAnswer<R, S>(call: HeldSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldRerun<R>): Promise<HeldRerunAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedRerun<R>): Promise<HeldKeyedRerunAnswer<R> | HeldAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
    * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. A part of `maxWait`
@@ -6165,97 +6006,97 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<ChangeWaitReason>>;
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<TokenChangeWaitReason>>;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
    * (>= 0; zero reads once). A run that ended with no newer value answers `NO_MORE_VALUES` at once. */
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<PublishedWaitReason>>;
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<TokenPublishedWaitReason>>;
   /** Waits up to `maxWait` (>= 0; zero reads once and gives `STILL_OPEN` when no reply came yet) for the reply to a
    * signal sent with a reply type. */
-  waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<WaitReplyOutcome<R>>;
+  waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<ReplyWaitOutcome<R>>;
   /** Live output after `after` (default: chunk 1 of the newest attempt), up to 1,000 chunks or 4 MiB per read, waiting
    * up to `maxWait` (>= 0; zero reads once and gives `NO_OUTPUT_YET` when no chunk is there). It follows the newest
    * attempt until the task run ends (`OUTPUT_DONE`). */
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<OutputWaitReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
-  ): Promise<Found<I> | NotRead<InputReason>>;
+  ): Promise<Found<I> | NotRead<InputReadReason>>;
   /** Every recorded attempt of a task run (1 to 32,767), in order. */
-  attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>>;
-  steps(run: AnyDurableRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<DurableStepsReason>>;
-  steps(run: AnyGraphRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<GraphStepsReason>>;
+  attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReadReason>>;
+  steps(run: AnyDurableRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<DurableStepsReadReason>>;
+  steps(run: AnyGraphRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<GraphStepsReadReason>>;
   /** One step of a durable-function run by its 1-based number, typed by its definition. One overload set per form (a
    * number for a durable-function run, a node id for a graph run). */
   step<I, O, E>(
     run: AnyDurableRunRef,
     step: number,
     definition: TaskDefinition<I, O, E> | DatabaseStepTaskDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E>> | NotRead<DurableStepReadReason>>;
   step<I, O, E>(
     run: AnyDurableRunRef,
     step: number,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReadReason>>;
   step<I, O>(
     run: AnyDurableRunRef,
     step: number,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReadReason>>;
   /** One node of a graph run by its node id, typed by its definition. */
   step<I, O, E>(
     run: AnyGraphRunRef,
     node: string,
     definition: TaskDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E>> | NotRead<GraphStepReadReason>>;
   step<I, O, E>(
     run: AnyGraphRunRef,
     node: string,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReadReason>>;
   step<I, O>(
     run: AnyGraphRunRef,
     node: string,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReadReason>>;
   /** One signal wait node of a graph run, by the signal that it waits for: `COMPLETED` holds the payload. */
   step<N extends string, P>(
     run: AnyGraphRunRef,
     node: string,
     signal: SignalDefinition<N, P, never>,
-  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReadReason>>;
   /** The runs that the end hooks of the run started. */
-  endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
+  endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReadReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The option names the
    * form (`step` for a durable-function run, `node` for a graph run), so a node id on a durable-function run is a type
    * error. */
   endHooks(
     run: AnyDurableRunRef,
     options: { readonly step: number },
-  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<DurableStepEndHooksReason>>;
+  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<DurableStepEndHooksReadReason>>;
   endHooks(
     run: AnyGraphRunRef,
     options: { readonly node: string },
-  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<GraphStepEndHooksReason>>;
+  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<GraphStepEndHooksReadReason>>;
   /** The events of a workflow run with their times, in order. */
   history(
     run: AnyWorkflowRunRef,
     options: PageOptions,
-  ): Promise<Found<Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReason>>;
+  ): Promise<Found<Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReadReason>>;
   /** Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a drain
    * request. A process with no `worker` gives `WORKER_CONFIG_MISSING`. A worker that runs when a migration commits whose
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
@@ -6393,8 +6234,8 @@ export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
-  | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
+  | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
+  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
@@ -6406,10 +6247,10 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
-  | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
-  | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
-  | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "SENT_ON_COMMIT" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
+  | "SIGNAL_RECEIVED" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
+  | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
 
 // =====================================================================================================================
 // The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).
@@ -6440,9 +6281,9 @@ export type SendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type SendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6450,8 +6291,8 @@ export type SendInvalid =
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
 export type SendFaults = TransientError<SendTransient> | DeployError<SendDeploy> | InvalidCall<SendInvalid>;
 
-// profile send_keyed
-export type SendKeyedTransient =
+// profile keyed_send
+export type KeyedSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6462,7 +6303,7 @@ export type SendKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendKeyedDeploy =
+export type KeyedSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6472,19 +6313,19 @@ export type SendKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type SendKeyedInvalid =
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type KeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
-export type SendKeyedFaults =
-  | TransientError<SendKeyedTransient> | DeployError<SendKeyedDeploy> | InvalidCall<SendKeyedInvalid>;
+export type KeyedSendFaults =
+  | TransientError<KeyedSendTransient> | DeployError<KeyedSendDeploy> | InvalidCall<KeyedSendInvalid>;
 
-// profile send_batch
-export type SendBatchTransient =
+// profile batch_send
+export type BatchSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6495,7 +6336,7 @@ export type SendBatchTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendBatchDeploy =
+export type BatchSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6505,20 +6346,20 @@ export type SendBatchDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type SendBatchInvalid =
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+export type BatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION"
   | "BATCH_EMPTY";
-export type SendBatchFaults =
-  | TransientError<SendBatchTransient> | DeployError<SendBatchDeploy> | InvalidCall<SendBatchInvalid>;
+export type BatchSendFaults =
+  | TransientError<BatchSendTransient> | DeployError<BatchSendDeploy> | InvalidCall<BatchSendInvalid>;
 
-// profile send_batch_keyed
-export type SendBatchKeyedTransient =
+// profile keyed_batch_send
+export type KeyedBatchSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6529,7 +6370,7 @@ export type SendBatchKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendBatchKeyedDeploy =
+export type KeyedBatchSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6539,17 +6380,17 @@ export type SendBatchKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
-export type SendBatchKeyedInvalid =
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
+export type KeyedBatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type SendBatchKeyedFaults =
-  | TransientError<SendBatchKeyedTransient> | DeployError<SendBatchKeyedDeploy> | InvalidCall<SendBatchKeyedInvalid>;
+export type KeyedBatchSendFaults =
+  | TransientError<KeyedBatchSendTransient> | DeployError<KeyedBatchSendDeploy> | InvalidCall<KeyedBatchSendInvalid>;
 
 // profile start
 export type StartTransient =
@@ -6573,8 +6414,9 @@ export type StartDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF";
 export type StartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6582,8 +6424,8 @@ export type StartInvalid =
   | "ID_GENERATION_FAILED";
 export type StartFaults = TransientError<StartTransient> | DeployError<StartDeploy> | InvalidCall<StartInvalid>;
 
-// profile start_keyed
-export type StartKeyedTransient =
+// profile keyed_start
+export type KeyedStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6594,7 +6436,7 @@ export type StartKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartKeyedDeploy =
+export type KeyedStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6604,18 +6446,19 @@ export type StartKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type StartKeyedInvalid =
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type KeyedStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type StartKeyedFaults =
-  | TransientError<StartKeyedTransient> | DeployError<StartKeyedDeploy> | InvalidCall<StartKeyedInvalid>;
+export type KeyedStartFaults =
+  | TransientError<KeyedStartTransient> | DeployError<KeyedStartDeploy> | InvalidCall<KeyedStartInvalid>;
 
-// profile start_batch
-export type StartBatchTransient =
+// profile batch_start
+export type BatchStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6626,7 +6469,7 @@ export type StartBatchTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartBatchDeploy =
+export type BatchStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6638,16 +6481,16 @@ export type StartBatchDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type StartBatchInvalid =
+export type BatchStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type StartBatchFaults =
-  | TransientError<StartBatchTransient> | DeployError<StartBatchDeploy> | InvalidCall<StartBatchInvalid>;
+export type BatchStartFaults =
+  | TransientError<BatchStartTransient> | DeployError<BatchStartDeploy> | InvalidCall<BatchStartInvalid>;
 
-// profile start_batch_keyed
-export type StartBatchKeyedTransient =
+// profile keyed_batch_start
+export type KeyedBatchStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6658,7 +6501,7 @@ export type StartBatchKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartBatchKeyedDeploy =
+export type KeyedBatchStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6671,14 +6514,14 @@ export type StartBatchKeyedDeploy =
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE"
   | "BATCH_TOO_LARGE";
-export type StartBatchKeyedInvalid =
+export type KeyedBatchStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type StartBatchKeyedFaults =
-  | TransientError<StartBatchKeyedTransient> | DeployError<StartBatchKeyedDeploy> | InvalidCall<StartBatchKeyedInvalid>;
+export type KeyedBatchStartFaults =
+  | TransientError<KeyedBatchStartTransient> | DeployError<KeyedBatchStartDeploy> | InvalidCall<KeyedBatchStartInvalid>;
 
 // profile signal
 export type SignalTransient =
@@ -6740,8 +6583,8 @@ export type SignalOrStartInvalid =
 export type SignalOrStartFaults =
   | TransientError<SignalOrStartTransient> | DeployError<SignalOrStartDeploy> | InvalidCall<SignalOrStartInvalid>;
 
-// profile rerun_task
-export type RerunTaskTransient =
+// profile task_rerun
+export type TaskRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6752,7 +6595,7 @@ export type RerunTaskTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunTaskDeploy =
+export type TaskRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6765,13 +6608,13 @@ export type RerunTaskDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunTaskInvalid =
+export type TaskRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
-export type RerunTaskFaults =
-  | TransientError<RerunTaskTransient> | DeployError<RerunTaskDeploy> | InvalidCall<RerunTaskInvalid>;
+export type TaskRerunFaults =
+  | TransientError<TaskRerunTransient> | DeployError<TaskRerunDeploy> | InvalidCall<TaskRerunInvalid>;
 
-// profile rerun_task_keyed
-export type RerunTaskKeyedTransient =
+// profile keyed_task_rerun
+export type KeyedTaskRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6782,7 +6625,7 @@ export type RerunTaskKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunTaskKeyedDeploy =
+export type KeyedTaskRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6795,14 +6638,14 @@ export type RerunTaskKeyedDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunTaskKeyedInvalid =
+export type KeyedTaskRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type RerunTaskKeyedFaults =
-  | TransientError<RerunTaskKeyedTransient> | DeployError<RerunTaskKeyedDeploy> | InvalidCall<RerunTaskKeyedInvalid>;
+export type KeyedTaskRerunFaults =
+  | TransientError<KeyedTaskRerunTransient> | DeployError<KeyedTaskRerunDeploy> | InvalidCall<KeyedTaskRerunInvalid>;
 
-// profile rerun_workflow
-export type RerunWorkflowTransient =
+// profile workflow_rerun
+export type WorkflowRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6813,7 +6656,7 @@ export type RerunWorkflowTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunWorkflowDeploy =
+export type WorkflowRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6825,12 +6668,12 @@ export type RerunWorkflowDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RerunWorkflowFaults =
-  | TransientError<RerunWorkflowTransient> | DeployError<RerunWorkflowDeploy> | InvalidCall<RerunWorkflowInvalid>;
+export type WorkflowRerunInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type WorkflowRerunFaults =
+  | TransientError<WorkflowRerunTransient> | DeployError<WorkflowRerunDeploy> | InvalidCall<WorkflowRerunInvalid>;
 
-// profile rerun_workflow_keyed
-export type RerunWorkflowKeyedTransient =
+// profile keyed_workflow_rerun
+export type KeyedWorkflowRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6841,7 +6684,7 @@ export type RerunWorkflowKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunWorkflowKeyedDeploy =
+export type KeyedWorkflowRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6853,48 +6696,48 @@ export type RerunWorkflowKeyedDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunWorkflowKeyedInvalid =
+export type KeyedWorkflowRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type RerunWorkflowKeyedFaults =
-  | TransientError<RerunWorkflowKeyedTransient> | DeployError<RerunWorkflowKeyedDeploy>
-  | InvalidCall<RerunWorkflowKeyedInvalid>;
+export type KeyedWorkflowRerunFaults =
+  | TransientError<KeyedWorkflowRerunTransient> | DeployError<KeyedWorkflowRerunDeploy>
+  | InvalidCall<KeyedWorkflowRerunInvalid>;
 
 // profile repeat_send
 export type RepeatSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
-// profile repeat_send_batch
-export type RepeatSendBatchDeploy =
+// profile repeat_batch_send
+export type RepeatBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatSendBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
-export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy> | InvalidCall<RepeatSendBatchInvalid>;
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+export type RepeatBatchSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatBatchSendFaults = DeployError<RepeatBatchSendDeploy> | InvalidCall<RepeatBatchSendInvalid>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
-// profile repeat_start_batch
-export type RepeatStartBatchDeploy =
+// profile repeat_batch_start
+export type RepeatBatchStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatStartBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
-export type RepeatStartBatchFaults = DeployError<RepeatStartBatchDeploy> | InvalidCall<RepeatStartBatchInvalid>;
+export type RepeatBatchStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatBatchStartFaults = DeployError<RepeatBatchStartDeploy> | InvalidCall<RepeatBatchStartInvalid>;
 
 // profile repeat_signal
 export type RepeatSignalDeploy =
@@ -6903,21 +6746,21 @@ export type RepeatSignalDeploy =
 export type RepeatSignalInvalid = "SIGNAL_NOT_DECLARED";
 export type RepeatSignalFaults = DeployError<RepeatSignalDeploy> | InvalidCall<RepeatSignalInvalid>;
 
-// profile repeat_rerun_task
-export type RepeatRerunTaskDeploy =
+// profile repeat_task_rerun
+export type RepeatTaskRerunDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatRerunTaskFaults = DeployError<RepeatRerunTaskDeploy>;
+export type RepeatTaskRerunFaults = DeployError<RepeatTaskRerunDeploy>;
 
-// profile repeat_rerun_workflow
-export type RepeatRerunWorkflowDeploy =
+// profile repeat_workflow_rerun
+export type RepeatWorkflowRerunDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatRerunWorkflowFaults = DeployError<RepeatRerunWorkflowDeploy>;
+export type RepeatWorkflowRerunFaults = DeployError<RepeatWorkflowRerunDeploy>;
 
 // profile command
 export type CommandTransient =
@@ -6973,8 +6816,8 @@ export type CommandRequestEndFaults =
   | TransientError<CommandRequestEndTransient> | DeployError<CommandRequestEndDeploy>
   | InvalidCall<CommandRequestEndInvalid>;
 
-// profile command_move_version
-export type CommandMoveVersionTransient =
+// profile version_move
+export type VersionMoveTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6985,7 +6828,7 @@ export type CommandMoveVersionTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type CommandMoveVersionDeploy =
+export type VersionMoveDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6995,11 +6838,10 @@ export type CommandMoveVersionDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
-export type CommandMoveVersionInvalid =
+export type VersionMoveInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE";
-export type CommandMoveVersionFaults =
-  | TransientError<CommandMoveVersionTransient> | DeployError<CommandMoveVersionDeploy>
-  | InvalidCall<CommandMoveVersionInvalid>;
+export type VersionMoveFaults =
+  | TransientError<VersionMoveTransient> | DeployError<VersionMoveDeploy> | InvalidCall<VersionMoveInvalid>;
 
 // profile recorded_command
 export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
@@ -7011,13 +6853,13 @@ export type RecordedRequestEndInvalid =
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedRequestEndFaults = InvalidCall<RecordedRequestEndInvalid>;
 
-// profile recorded_move_version
-export type RecordedMoveVersionInvalid =
+// profile recorded_version_move
+export type RecordedVersionMoveInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedMoveVersionFaults = InvalidCall<RecordedMoveVersionInvalid>;
+export type RecordedVersionMoveFaults = InvalidCall<RecordedVersionMoveInvalid>;
 
-// profile read_state
-export type ReadStateTransient =
+// profile state_read
+export type StateReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7028,7 +6870,7 @@ export type ReadStateTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadStateDeploy =
+export type StateReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7038,9 +6880,9 @@ export type ReadStateDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStateInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type ReadStateFaults =
-  | TransientError<ReadStateTransient> | DeployError<ReadStateDeploy> | InvalidCall<ReadStateInvalid>;
+export type StateReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type StateReadFaults =
+  | TransientError<StateReadTransient> | DeployError<StateReadDeploy> | InvalidCall<StateReadInvalid>;
 
 // profile read_by_id
 export type ReadByIdTransient =
@@ -7065,8 +6907,8 @@ export type ReadByIdDeploy =
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type ReadByIdFaults = TransientError<ReadByIdTransient> | DeployError<ReadByIdDeploy>;
 
-// profile read_value
-export type ReadValueTransient =
+// profile input_read
+export type InputReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7077,7 +6919,7 @@ export type ReadValueTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadValueDeploy =
+export type InputReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7087,12 +6929,12 @@ export type ReadValueDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadValueInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type ReadValueFaults =
-  | TransientError<ReadValueTransient> | DeployError<ReadValueDeploy> | InvalidCall<ReadValueInvalid>;
+export type InputReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type InputReadFaults =
+  | TransientError<InputReadTransient> | DeployError<InputReadDeploy> | InvalidCall<InputReadInvalid>;
 
-// profile read_published
-export type ReadPublishedTransient =
+// profile published_read
+export type PublishedReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7103,7 +6945,7 @@ export type ReadPublishedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadPublishedDeploy =
+export type PublishedReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7113,9 +6955,9 @@ export type ReadPublishedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPublishedInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED";
-export type ReadPublishedFaults =
-  | TransientError<ReadPublishedTransient> | DeployError<ReadPublishedDeploy> | InvalidCall<ReadPublishedInvalid>;
+export type PublishedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED";
+export type PublishedReadFaults =
+  | TransientError<PublishedReadTransient> | DeployError<PublishedReadDeploy> | InvalidCall<PublishedReadInvalid>;
 
 // profile read_pages
 export type ReadPagesTransient =
@@ -7145,8 +6987,8 @@ export type ReadPagesInvalid =
 export type ReadPagesFaults =
   | TransientError<ReadPagesTransient> | DeployError<ReadPagesDeploy> | InvalidCall<ReadPagesInvalid>;
 
-// profile read_step
-export type ReadStepTransient =
+// profile durable_step_read
+export type DurableStepReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7157,7 +6999,7 @@ export type ReadStepTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadStepDeploy =
+export type DurableStepReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7167,14 +7009,14 @@ export type ReadStepDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStepInvalid =
+export type DurableStepReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
   | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
-export type ReadStepFaults =
-  | TransientError<ReadStepTransient> | DeployError<ReadStepDeploy> | InvalidCall<ReadStepInvalid>;
+export type DurableStepReadFaults =
+  | TransientError<DurableStepReadTransient> | DeployError<DurableStepReadDeploy> | InvalidCall<DurableStepReadInvalid>;
 
-// profile read_end_hooks
-export type ReadEndHooksTransient =
+// profile graph_step_read
+export type GraphStepReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7185,7 +7027,7 @@ export type ReadEndHooksTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadEndHooksDeploy =
+export type GraphStepReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7195,14 +7037,14 @@ export type ReadEndHooksDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadEndHooksInvalid =
+export type GraphStepReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
   | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
-export type ReadEndHooksFaults =
-  | TransientError<ReadEndHooksTransient> | DeployError<ReadEndHooksDeploy> | InvalidCall<ReadEndHooksInvalid>;
+export type GraphStepReadFaults =
+  | TransientError<GraphStepReadTransient> | DeployError<GraphStepReadDeploy> | InvalidCall<GraphStepReadInvalid>;
 
-// profile wait_run
-export type WaitRunTransient =
+// profile end_hooks_read
+export type EndHooksReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7213,7 +7055,7 @@ export type WaitRunTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitRunDeploy =
+export type EndHooksReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7223,13 +7065,41 @@ export type WaitRunDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitRunInvalid =
+export type EndHooksReadInvalid =
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
+  | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
+export type EndHooksReadFaults =
+  | TransientError<EndHooksReadTransient> | DeployError<EndHooksReadDeploy> | InvalidCall<EndHooksReadInvalid>;
+
+// profile run_wait
+export type RunWaitTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
+  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
+  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
+  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
+  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
+  | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
+export type RunWaitDeploy =
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
+  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
+  | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
+export type RunWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitRunFaults = TransientError<WaitRunTransient> | DeployError<WaitRunDeploy> | InvalidCall<WaitRunInvalid>;
+export type RunWaitFaults = TransientError<RunWaitTransient> | DeployError<RunWaitDeploy> | InvalidCall<RunWaitInvalid>;
 
-// profile wait_change
-export type WaitChangeTransient =
+// profile change_wait
+export type ChangeWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7240,7 +7110,7 @@ export type WaitChangeTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitChangeDeploy =
+export type ChangeWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7250,14 +7120,14 @@ export type WaitChangeDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitChangeInvalid =
+export type ChangeWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitChangeFaults =
-  | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
+export type ChangeWaitFaults =
+  | TransientError<ChangeWaitTransient> | DeployError<ChangeWaitDeploy> | InvalidCall<ChangeWaitInvalid>;
 
-// profile wait_published
-export type WaitPublishedTransient =
+// profile published_wait
+export type PublishedWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7268,7 +7138,7 @@ export type WaitPublishedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitPublishedDeploy =
+export type PublishedWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7278,14 +7148,14 @@ export type WaitPublishedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitPublishedInvalid =
+export type PublishedWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitPublishedFaults =
-  | TransientError<WaitPublishedTransient> | DeployError<WaitPublishedDeploy> | InvalidCall<WaitPublishedInvalid>;
+export type PublishedWaitFaults =
+  | TransientError<PublishedWaitTransient> | DeployError<PublishedWaitDeploy> | InvalidCall<PublishedWaitInvalid>;
 
-// profile wait_change_after
-export type WaitChangeAfterTransient =
+// profile token_change_wait
+export type TokenChangeWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7296,7 +7166,7 @@ export type WaitChangeAfterTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitChangeAfterDeploy =
+export type TokenChangeWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7306,14 +7176,14 @@ export type WaitChangeAfterDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitChangeAfterInvalid =
+export type TokenChangeWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND";
-export type WaitChangeAfterFaults =
-  | TransientError<WaitChangeAfterTransient> | DeployError<WaitChangeAfterDeploy> | InvalidCall<WaitChangeAfterInvalid>;
+export type TokenChangeWaitFaults =
+  | TransientError<TokenChangeWaitTransient> | DeployError<TokenChangeWaitDeploy> | InvalidCall<TokenChangeWaitInvalid>;
 
-// profile wait_published_after
-export type WaitPublishedAfterTransient =
+// profile token_published_wait
+export type TokenPublishedWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7324,7 +7194,7 @@ export type WaitPublishedAfterTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitPublishedAfterDeploy =
+export type TokenPublishedWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7334,15 +7204,15 @@ export type WaitPublishedAfterDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitPublishedAfterInvalid =
+export type TokenPublishedWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND" | "TEXT_OF_ANOTHER_DEFINITION";
-export type WaitPublishedAfterFaults =
-  | TransientError<WaitPublishedAfterTransient> | DeployError<WaitPublishedAfterDeploy>
-  | InvalidCall<WaitPublishedAfterInvalid>;
+export type TokenPublishedWaitFaults =
+  | TransientError<TokenPublishedWaitTransient> | DeployError<TokenPublishedWaitDeploy>
+  | InvalidCall<TokenPublishedWaitInvalid>;
 
-// profile wait_output
-export type WaitOutputTransient =
+// profile output_wait
+export type OutputWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7353,7 +7223,7 @@ export type WaitOutputTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitOutputDeploy =
+export type OutputWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7363,14 +7233,14 @@ export type WaitOutputDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitOutputInvalid =
+export type OutputWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE";
-export type WaitOutputFaults =
-  | TransientError<WaitOutputTransient> | DeployError<WaitOutputDeploy> | InvalidCall<WaitOutputInvalid>;
+export type OutputWaitFaults =
+  | TransientError<OutputWaitTransient> | DeployError<OutputWaitDeploy> | InvalidCall<OutputWaitInvalid>;
 
-// profile wait_reply
-export type WaitReplyTransient =
+// profile reply_wait
+export type ReplyWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7381,7 +7251,7 @@ export type WaitReplyTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitReplyDeploy =
+export type ReplyWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7391,9 +7261,9 @@ export type WaitReplyDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitReplyInvalid = "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitReplyFaults =
-  | TransientError<WaitReplyTransient> | DeployError<WaitReplyDeploy> | InvalidCall<WaitReplyInvalid>;
+export type ReplyWaitInvalid = "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+export type ReplyWaitFaults =
+  | TransientError<ReplyWaitTransient> | DeployError<ReplyWaitDeploy> | InvalidCall<ReplyWaitInvalid>;
 
 // profile run_for_key
 export type RunForKeyTransient =
@@ -7420,32 +7290,6 @@ export type RunForKeyDeploy =
 export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RunForKeyFaults =
   | TransientError<RunForKeyTransient> | DeployError<RunForKeyDeploy> | InvalidCall<RunForKeyInvalid>;
-
-// profile call_answer
-export type CallAnswerTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_STATEMENT_COMPLETION_UNKNOWN" | "APP_DATABASE_UNREACHABLE";
-export type CallAnswerDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
-  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
-  | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED" | "APP_DATABASE_READ_REFUSED";
-export type CallAnswerInvalid = "CALL_OF_ANOTHER_DATABASE" | "CALL_STORAGE_MISMATCH" | "APP_DATABASE_NOT_IN_CONFIG";
-export type CallAnswerFaults =
-  | TransientError<CallAnswerTransient> | DeployError<CallAnswerDeploy> | InvalidCall<CallAnswerInvalid>;
 
 // profile list_runs
 export type ListRunsTransient =
@@ -7474,395 +7318,6 @@ export type ListRunsInvalid =
   | "DUE_TIME_OVER_MAXIMUM";
 export type ListRunsFaults =
   | TransientError<ListRunsTransient> | DeployError<ListRunsDeploy> | InvalidCall<ListRunsInvalid>;
-
-// profile tx_send
-export type TxSendDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
-export type TxSendInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
-export type TxSendCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendFaults = DeployError<TxSendDeploy> | InvalidCall<TxSendInvalid>;
-export type TxSendTransactionFailure = CallerTransactionFailed<TxSendCallerCause>;
-
-// profile tx_begin_commit
-export type TxBeginCommitTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
-export type TxBeginCommitFaults = TransientError<TxBeginCommitTransient>;
-
-// profile tx_send_keyed
-export type TxSendKeyedDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxSendKeyedInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
-export type TxSendKeyedCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendKeyedFaults = DeployError<TxSendKeyedDeploy> | InvalidCall<TxSendKeyedInvalid>;
-export type TxSendKeyedTransactionFailure = CallerTransactionFailed<TxSendKeyedCallerCause>;
-
-// profile tx_send_batch
-export type TxSendBatchDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
-export type TxSendBatchInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type TxSendBatchCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendBatchFaults = DeployError<TxSendBatchDeploy> | InvalidCall<TxSendBatchInvalid>;
-export type TxSendBatchTransactionFailure = CallerTransactionFailed<TxSendBatchCallerCause>;
-
-// profile tx_send_batch_keyed
-export type TxSendBatchKeyedDeploy =
-  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE"
-  | "BATCH_TOO_LARGE";
-export type TxSendBatchKeyedInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8"
-  | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type TxSendBatchKeyedCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendBatchKeyedFaults = DeployError<TxSendBatchKeyedDeploy> | InvalidCall<TxSendBatchKeyedInvalid>;
-export type TxSendBatchKeyedTransactionFailure = CallerTransactionFailed<TxSendBatchKeyedCallerCause>;
-
-// profile tx_start
-export type TxStartDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
-export type TxStartInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED";
-export type TxStartCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxStartFaults = DeployError<TxStartDeploy> | InvalidCall<TxStartInvalid>;
-export type TxStartTransactionFailure = CallerTransactionFailed<TxStartCallerCause>;
-
-// profile tx_start_keyed
-export type TxStartKeyedDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxStartKeyedInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type TxStartKeyedCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxStartKeyedFaults = DeployError<TxStartKeyedDeploy> | InvalidCall<TxStartKeyedInvalid>;
-export type TxStartKeyedTransactionFailure = CallerTransactionFailed<TxStartKeyedCallerCause>;
-
-// profile tx_start_batch
-export type TxStartBatchDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
-export type TxStartBatchInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type TxStartBatchCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxStartBatchFaults = DeployError<TxStartBatchDeploy> | InvalidCall<TxStartBatchInvalid>;
-export type TxStartBatchTransactionFailure = CallerTransactionFailed<TxStartBatchCallerCause>;
-
-// profile tx_signal
-export type TxSignalDeploy =
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "CALLER_CONNECTION_OTHER_DATABASE" | "RETENTION_CLASS_NOT_REGISTERED";
-export type TxSignalInvalid =
-  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "SIGNAL_MATCH_KEY_MISSING"
-  | "SIGNAL_MATCH_KEY_NOT_TAKEN" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN"
-  | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type TxSignalCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSignalFaults = DeployError<TxSignalDeploy> | InvalidCall<TxSignalInvalid>;
-export type TxSignalTransactionFailure = CallerTransactionFailed<TxSignalCallerCause>;
-
-// profile tx_signal_or_start
-export type TxSignalOrStartDeploy =
-  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
-export type TxSignalOrStartInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
-  | "SIGNAL_NAME_RESERVED" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8"
-  | "ID_GENERATION_FAILED" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
-  | "TEXT_HAS_NUL";
-export type TxSignalOrStartCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSignalOrStartFaults = DeployError<TxSignalOrStartDeploy> | InvalidCall<TxSignalOrStartInvalid>;
-export type TxSignalOrStartTransactionFailure = CallerTransactionFailed<TxSignalOrStartCallerCause>;
-
-// profile tx_rerun
-export type TxRerunDeploy =
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxRerunInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
-  | "TEXT_HAS_NUL";
-export type TxRerunCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxRerunFaults = DeployError<TxRerunDeploy> | InvalidCall<TxRerunInvalid>;
-export type TxRerunTransactionFailure = CallerTransactionFailed<TxRerunCallerCause>;
-
-// profile tx_rerun_keyed
-export type TxRerunKeyedDeploy =
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxRerunKeyedInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
-  | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type TxRerunKeyedCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
-  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxRerunKeyedFaults = DeployError<TxRerunKeyedDeploy> | InvalidCall<TxRerunKeyedInvalid>;
-export type TxRerunKeyedTransactionFailure = CallerTransactionFailed<TxRerunKeyedCallerCause>;
-
-// profile outbox_call
-export type OutboxCallDeploy =
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type OutboxCallInvalid =
-  | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
-  | "SIGNAL_NAME_RESERVED" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN" | "TIME_ZONE_MISSING"
-  | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION"
-  | "BATCH_EMPTY" | "APP_DATABASE_NOT_IN_CONFIG" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8"
-  | "ID_GENERATION_FAILED" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
-export type OutboxCallCallerCause =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
-  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
-  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
-  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
-  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
-  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
-  | "APP_DATABASE_UNREACHABLE" | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED"
-  | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED"
-  | "DATABASE_DATA_CORRUPTED" | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING"
-  | "DATABASE_COLUMN_MISSING" | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY"
-  | "APP_DATABASE_READ_REFUSED" | "TRANSACTION_ALREADY_ABORTED";
-export type OutboxCallFaults = DeployError<OutboxCallDeploy> | InvalidCall<OutboxCallInvalid>;
-export type OutboxCallTransactionFailure = CallerTransactionFailed<OutboxCallCallerCause>;
 
 // profile apply_refused
 export type ApplyRefusedDeploy =
@@ -7939,8 +7394,8 @@ export type ScheduleChangeInvalid =
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 
-// profile schedule_command
-export type ScheduleCommandTransient =
+// profile schedule_pause
+export type SchedulePauseTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7950,7 +7405,7 @@ export type ScheduleCommandTransient =
   | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
-export type ScheduleCommandDeploy =
+export type SchedulePauseDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7960,9 +7415,9 @@ export type ScheduleCommandDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
-export type ScheduleCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type ScheduleCommandFaults =
-  | TransientError<ScheduleCommandTransient> | DeployError<ScheduleCommandDeploy> | InvalidCall<ScheduleCommandInvalid>;
+export type SchedulePauseInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type SchedulePauseFaults =
+  | TransientError<SchedulePauseTransient> | DeployError<SchedulePauseDeploy> | InvalidCall<SchedulePauseInvalid>;
 
 // profile schedule_fire
 export type ScheduleFireTransient =
@@ -8124,8 +7579,8 @@ export type LimitReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
 export type LimitReadFaults =
   | TransientError<LimitReadTransient> | DeployError<LimitReadDeploy> | InvalidCall<LimitReadInvalid>;
 
-// profile limit_list
-export type LimitListTransient =
+// profile limit_runs_read
+export type LimitRunsReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -8136,7 +7591,7 @@ export type LimitListTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type LimitListDeploy =
+export type LimitRunsReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -8145,15 +7600,15 @@ export type LimitListDeploy =
   | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED";
-export type LimitListInvalid =
+export type LimitRunsReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
   | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "RUN_LIMIT_HAS_NO_KEY_FIELD"
   | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE" | "INPUT_REFUSED";
-export type LimitListFaults =
-  | TransientError<LimitListTransient> | DeployError<LimitListDeploy> | InvalidCall<LimitListInvalid>;
+export type LimitRunsReadFaults =
+  | TransientError<LimitRunsReadTransient> | DeployError<LimitRunsReadDeploy> | InvalidCall<LimitRunsReadInvalid>;
 
-// profile limit_command
-export type LimitCommandTransient =
+// profile limit_set_max_open
+export type LimitSetMaxOpenTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -8163,7 +7618,7 @@ export type LimitCommandTransient =
   | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
-export type LimitCommandDeploy =
+export type LimitSetMaxOpenDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -8173,10 +7628,10 @@ export type LimitCommandDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE";
-export type LimitCommandInvalid =
+export type LimitSetMaxOpenInvalid =
   | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type LimitCommandFaults =
-  | TransientError<LimitCommandTransient> | DeployError<LimitCommandDeploy> | InvalidCall<LimitCommandInvalid>;
+export type LimitSetMaxOpenFaults =
+  | TransientError<LimitSetMaxOpenTransient> | DeployError<LimitSetMaxOpenDeploy> | InvalidCall<LimitSetMaxOpenInvalid>;
 
 // profile feed_register
 export type FeedRegisterTransient =
@@ -8304,8 +7759,8 @@ export type OpsRegisteredWorkflowFaults =
   | TransientError<OpsRegisteredWorkflowTransient> | DeployError<OpsRegisteredWorkflowDeploy>
   | InvalidCall<OpsRegisteredWorkflowInvalid>;
 
-// profile ops_drain
-export type OpsDrainTransient =
+// profile worker_drain
+export type WorkerDrainTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -8315,7 +7770,7 @@ export type OpsDrainTransient =
   | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
-export type OpsDrainDeploy =
+export type WorkerDrainDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -8324,9 +7779,9 @@ export type OpsDrainDeploy =
   | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
-export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type OpsDrainFaults =
-  | TransientError<OpsDrainTransient> | DeployError<OpsDrainDeploy> | InvalidCall<OpsDrainInvalid>;
+export type WorkerDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type WorkerDrainFaults =
+  | TransientError<WorkerDrainTransient> | DeployError<WorkerDrainDeploy> | InvalidCall<WorkerDrainInvalid>;
 
 // profile outbox_install
 export type OutboxInstallTransient =
@@ -8550,11 +8005,11 @@ export type ParseLostInvalid =
   | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION";
 export type ParseLostFaults = InvalidCall<ParseLostInvalid>;
 
-// profile parse_deferred
-export type ParseDeferredInvalid =
+// profile parse_held_call
+export type ParseHeldCallInvalid =
   | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "CALL_OF_ANOTHER_DATABASE"
   | "CALL_STORAGE_MISMATCH";
-export type ParseDeferredFaults = InvalidCall<ParseDeferredInvalid>;
+export type ParseHeldCallFaults = InvalidCall<ParseHeldCallInvalid>;
 
 // profile fire_times
 export type FireTimesInvalid =
@@ -8571,13 +8026,13 @@ export type RecordedSendInvalid =
   | "TEXT_HAS_NUL";
 export type RecordedSendFaults = InvalidCall<RecordedSendInvalid>;
 
-// profile recorded_send_keyed
-export type RecordedSendKeyedInvalid =
+// profile recorded_keyed_send
+export type RecordedKeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedSendKeyedFaults = InvalidCall<RecordedSendKeyedInvalid>;
+export type RecordedKeyedSendFaults = InvalidCall<RecordedKeyedSendInvalid>;
 
 // profile recorded_signal
 export type RecordedSignalInvalid =
@@ -8598,10 +8053,10 @@ export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInval
 export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedReadFaults = InvalidCall<RecordedReadInvalid>;
 
-// profile recorded_published
-export type RecordedPublishedInvalid =
+// profile recorded_published_read
+export type RecordedPublishedReadInvalid =
   | "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedPublishedFaults = InvalidCall<RecordedPublishedInvalid>;
+export type RecordedPublishedReadFaults = InvalidCall<RecordedPublishedReadInvalid>;
 
 // profile recorded_value
 export type RecordedValueInvalid = "VALUE_TOO_LARGE";

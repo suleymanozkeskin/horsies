@@ -23,7 +23,7 @@ import {
   implement,
   ok,
 } from "../../horsies/src/index.ts";
-import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
+import { assertCame, assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 /** The bound of a test that creates a test runtime on a fresh database (the default of bun is 5 s). */
@@ -105,9 +105,9 @@ const DEFINITIONS = Definitions({
         case "FLOW_PUBLISHED":
           return ok((await ctx.published(flow(), STAGE)).kind);
         case "TASK_PUBLISHED_CHANGE":
-          return ok(assertKind(await ctx.waitFirst([ChangeOf.published(task(), STAGE)], bound), "FIRST").value.kind);
+          return ok(assertCame(await ctx.wait(ChangeOf.published(task(), STAGE), bound)).kind);
         case "FLOW_PUBLISHED_CHANGE":
-          return ok(assertKind(await ctx.waitFirst([ChangeOf.published(flow(), STAGE)], bound), "FIRST").value.kind);
+          return ok(assertCame(await ctx.wait(ChangeOf.published(flow(), STAGE), bound)).kind);
       }
     }),
   ],
@@ -216,9 +216,9 @@ const MISTAKEN_DEFINITIONS = Definitions({
         case "STATE":
           return ok(reasonText(await ctx.state(run)));
         case "STATE_CHANGE":
-          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.state(run)], bound), "FIRST").value));
+          return ok(reasonText(assertCame(await ctx.wait(ChangeOf.state(run), bound))));
         case "END":
-          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.end(run)], bound), "FIRST").value));
+          return ok(reasonText(assertCame(await ctx.wait(ChangeOf.end(run), bound))));
         case "PAUSE":
           return ok(reasonText(await ctx.pause(run, { reason: "the wrong run" })));
         case "REQUEST_END":
@@ -226,7 +226,7 @@ const MISTAKEN_DEFINITIONS = Definitions({
         case "UNKNOWN_VALUE": {
           const byId = DurableRunRef.ofId(run.id);
 
-          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.published(byId, UNKNOWN)], bound), "FIRST").value));
+          return ok(reasonText(assertCame(await ctx.wait(ChangeOf.published(byId, UNKNOWN), bound))));
         }
       }
     }),

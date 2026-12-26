@@ -182,6 +182,13 @@ before you upgrade a 0.8 deployment.
   moves a delay in both directions; the jitter of 0.8.2 added up to 25%. A
   policy with different intervals has no 0.9.0 form. Migration:
   `max_retries=3` becomes `max_attempts=4`.
+- **`good_until` is `start_by`.** `start_by=EveryAttempt(t)` is the latest
+  start of every attempt, retries too, as `good_until` was.
+  `start_by=FirstAttempt(t)` bounds the first attempt only. `t` is a time, or
+  a length from the due time of the run. TypeScript has `startBy`, Rust
+  `.start_by(StartBy::EveryAttempt(t))`. A schedule and an end hook task take
+  a length, `start_within`. `deadline` is the latest end of a workflow run.
+  Migration: write `start_by=EveryAttempt(t)` for `good_until=t`.
 - **A stop comes as a request first.** At a cancel, at a drain, and at its
   timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
   by default) has passed after a cancel or the timeout, horsies cancels a
@@ -436,6 +443,12 @@ before you upgrade a 0.8 deployment.
   reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`). A body
   passes the failure of a step or a child up to its run with
   `outcome.passed_up()` (TypeScript `passedUp(outcome)`, Rust `outcome?`).
+- **Waits for the first of several members.** A durable body waits with
+  `ctx.wait_first` (TypeScript `ctx.waitFirst`, Rust `wait_first!`) for the
+  first of 2 to 8 members, such as a step, a child and a signal, or for a
+  time. Each member has a name, and the answer gives that name.
+  `wait_first_list` takes a list that the run makes. `unfinished` says
+  whether the other members go on or are stopped.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
@@ -471,7 +484,12 @@ before you upgrade a 0.8 deployment.
   100. It orders the runs of one queue.
 - **Run limits.** `RunLimit(name, initial_max_open=, when_full=WAIT|REFUSE,
   place_reuse_delay=)` bounds the open runs of a name, of a key of the input
-  (`per_key`) or of the creating run. `place_reuse_delay` keeps a place
+  (`per_key(field)`) or of the creating run. The key is the value of that
+  top-level input field: a text, or an integer of 64 bits. An input with
+  another value there is refused with `INPUT_REFUSED`. In Python and Rust,
+  `check` refuses a key field that is optional or of another type
+  (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`); TypeScript refuses it at
+  compile time. `place_reuse_delay` keeps a place
   closed for a time, from the start of its run (`PlaceReuseDelay.from_take(d)`)
   or from its end (`from_end(d)`). `app.limits.set_max_open` changes the live
   bound. A schedule whose input has no valid key for the limit of its
@@ -481,8 +499,11 @@ before you upgrade a 0.8 deployment.
   yours. `tx.now` writes an unkeyed send, send batch or rerun in that
   transaction: the run exists if and only if you commit (`SentOnCommit`).
   `tx.after_commit` (TypeScript `tx.afterCommit`) holds every other call and
-  applies it after the commit (`...Held`), and `app.call_answer` reads its
-  answer. A failed call answers
+  applies it after the commit (`...Held`), and `app.held_answer` reads its
+  answer. A held call that horsies refuses after the commit is counted by
+  call and code: in the metric `horsies.held_calls.refused` with an alert
+  rule, in `app.ops.health()` and in `horsies check --live`. A failed call
+  answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).
 - **An outbox for a separate application database.** `AppDatabase(name, url=,

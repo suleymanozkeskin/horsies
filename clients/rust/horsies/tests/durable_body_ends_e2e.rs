@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Deadline, Definitions,
+    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
-    RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WorkflowContext, WorkflowRunState, blocking,
+    RunStop, StartBy, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, Timestamp, WorkflowContext, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -98,12 +98,12 @@ impl Task for Breaks {
 }
 
 /// A deadline that passed before each start of a step.
-fn long_ago() -> Deadline {
+fn long_ago() -> StartBy<Timestamp> {
     let time = Utc
         .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
         .single()
         .expect("one time");
-    Deadline::first_attempt_start_by(time)
+    StartBy::FirstAttempt(time)
 }
 
 struct Ends;
@@ -129,7 +129,7 @@ impl DurableFunction for Ends {
         }
         if input == End::StepAfterItsDeadline {
             match ctx
-                .run_step(Breaks::step_call(1).deadline(long_ago()))
+                .run_step(Breaks::step_call(1).start_by(long_ago()))
                 .await
             {
                 Err(StepError::NotCompleted(failure)) => {
@@ -166,7 +166,7 @@ impl BlockingDurableFunction for BlockingEnds {
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(Breaks::step_call(1).deadline(long_ago())) {
+            match ctx.run_step(Breaks::step_call(1).start_by(long_ago())) {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");

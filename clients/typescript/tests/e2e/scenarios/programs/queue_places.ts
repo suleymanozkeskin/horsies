@@ -217,7 +217,7 @@ export function program(): Program {
   });
 
   const waitOnEastBody = implement(waitOnEast, async (ctx, value) => {
-    const answer = await ctx.waitFirst([Go.arrival()], { until: GO_WITHIN });
+    const answer = await ctx.wait(Go.arrival(), { until: GO_WITHIN });
 
     if (answer.kind === "TIME_REACHED") {
       throw new Error(`${value.key}: no Go within its bound`);
@@ -239,7 +239,7 @@ export function program(): Program {
   });
 
   const waitOnWestBody = implement(waitOnWest, async (ctx, value) => {
-    const answer = await ctx.waitFirst([Go.arrival()], { until: GO_WITHIN });
+    const answer = await ctx.wait(Go.arrival(), { until: GO_WITHIN });
 
     if (answer.kind === "TIME_REACHED") {
       throw new Error(`${value.key}: no Go within its bound`);

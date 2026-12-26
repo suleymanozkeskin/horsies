@@ -74,7 +74,7 @@ fn a_text_of_another_subtag_or_another_kind_is_refused() {
         OutcomeUnknownSignal::parse(&text),
         Err(TextFormError::Malformed { .. })
     ));
-    let other_kind = encode_text_form(TextFormKind::DeferredCall, &buf).expect("text");
+    let other_kind = encode_text_form(TextFormKind::HeldCall, &buf).expect("text");
     assert!(matches!(
         OutcomeUnknownSignal::parse(&other_kind),
         Err(TextFormError::WrongKind { .. })

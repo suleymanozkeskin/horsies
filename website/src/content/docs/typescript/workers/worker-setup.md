@@ -186,7 +186,7 @@ The seats of a worker are `count * seatsPerProcess` for a shared group, and `cou
 
 | Field | Meaning |
 |-------|---------|
-| `wakeUpCrashLimit` | Required. How many wake-ups of one run may crash in a row (1 to 1,000). At the limit the run is quarantined. |
+| `wakeUpCrashLimit` | Required. The count of failed wake-ups of one run that quarantines it (1 to 1,000). These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stored value that does not decode into its declared type quarantines the run at once, at every limit. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
 | `wakeUpTimeLimit` | The longest wall time of one wake-up (1 second to 1 hour, default 60 seconds). It must be longer than `wakeUpTimeSlice + linger`. |
 | `wakeUpTimeSlice` | The longest slice of work before a wake-up saves its state (1 second to 10 minutes, default 10 seconds). |
 | `linger` | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal (0 to 60 seconds, default 2 seconds). A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |

@@ -47,7 +47,7 @@ family = "read"
 blocking = true
 inputs = [{ name = "published", type = "PublishedValue[V]" }]
 outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_published"]
+codes = ["published_read"]
 
 [[call]]
 id = "attempt.operation_key"
@@ -168,7 +168,7 @@ name = "run_step"
 family = "step"
 targets = ["task"]
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["step_end"]
 
@@ -179,7 +179,7 @@ surfaces = ["workflow_context"]
 name = "start_step"
 family = "value"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "Pending of the run_step outcome"
 
 [[call]]
@@ -258,7 +258,7 @@ surfaces = ["workflow_context"]
 name = "send"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["Sent", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
 codes = ["recorded_send"]
 
@@ -269,9 +269,9 @@ surfaces = ["workflow_context"]
 name = "send_keyed"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
-codes = ["recorded_send_keyed"]
+codes = ["recorded_keyed_send"]
 
 [[call]]
 id = "workflow_context.start"
@@ -295,7 +295,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the version's" }]
 outcomes = ["Started", "KeyConflict", { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull"] }]
-codes = ["recorded_send_keyed"]
+codes = ["recorded_keyed_send"]
 
 [[call]]
 id = "workflow_context.signal"
@@ -356,7 +356,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }]
 outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall"] }]
-codes = ["recorded_published"]
+codes = ["recorded_published_read"]
 
 [[call]]
 id = "workflow_context.publish"
@@ -383,7 +383,7 @@ surfaces = ["workflow_context"]
 name = "wait"
 family = "durable_wait"
 blocking = true
-inputs = [{ name = "member", type = "one wait member" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }]
+inputs = [{ name = "member", type = "one wait member" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "unfinished", type = "Unfinished", default = "Unfinished.LET_RUN", bound = "LET_RUN: the members that have not finished go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
 outcomes = ["@member_answers", "TimeReached"]
 note = "the answer of the member itself, or TimeReached; Rust answers BoundedWaitAnswer<A> (Member, or TimeReached)"
 
@@ -394,9 +394,9 @@ surfaces = ["workflow_context"]
 name = "wait_first"
 family = "durable_wait"
 blocking = true
-inputs = [{ name = "members", type = "1..8 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "others", type = "OtherMembers", default = "OtherMembers.LET_RUN", bound = "LET_RUN: the other members go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
-outcomes = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "TimeReached"]
-note = "each answer names its member by position (one overload per arity)"
+inputs = [{ name = "members", type = "2..8 named wait members", bound = "each name is a fixed text, not empty, and unique in the call" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "unfinished", type = "Unfinished", default = "Unfinished.LET_RUN", bound = "LET_RUN: the members that have not finished go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
+outcomes = ["First", "TimeReached"]
+note = "the caller names each member, and the answer carries that name; Rust writes one arm for each member (the macro wait_first!)"
 
 [[call]]
 id = "workflow_context.wait_first_list"
@@ -405,10 +405,9 @@ surfaces = ["workflow_context"]
 name = "wait_first_list"
 family = "durable_wait"
 blocking = true
-languages = ["rust"]
-inputs = [{ name = "members", type = "1..10,000 wait members" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "others", type = "OtherMembers", default = "OtherMembers.LET_RUN", bound = "LET_RUN: the other members go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
-outcomes = ["First", "TimeReached"]
-note = "the runtime-length list form of wait_first; Rust answers FirstOfList<M::Answer> (First with the member index, or TimeReached)"
+inputs = [{ name = "members", type = "1..10,000 members of one answer type" }, { name = "until", type = "duration or time", bound = "> 0, no maximum" }, { name = "unfinished", type = "Unfinished", default = "Unfinished.LET_RUN", bound = "LET_RUN: the members that have not finished go on; STOP: the open steps and children among them are stopped as stop_steps does, before the wait answers, also when until passes; at most 1,000 steps and children" }]
+outcomes = ["FirstOfList", "TimeReached"]
+note = "the list form of wait_first, for members that the run makes: the answer names the member by its index in the list of the caller"
 
 [[call]]
 id = "workflow_context.wait_all"
@@ -579,7 +578,7 @@ family = "member"
 targets = ["task", "durable", "graph"]
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken", default = "none" }]
 outcomes = ["Seen", { name = "NotRead", reasons = ["TokenOfAnotherRun", "WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
-codes = ["recorded_published"]
+codes = ["recorded_published_read"]
 
 [[call]]
 id = "change_of.reply"
@@ -596,7 +595,7 @@ capability = ["GRA-1", "GRA-2", "DEF-29"]
 surfaces = ["graph_builder"]
 name = "task"
 family = "builder"
-inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "WorkNode[T, E]"
 
 [[call]]

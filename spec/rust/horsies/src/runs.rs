@@ -340,7 +340,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type RerunReason = TaskRerunReason;
     type KeyedRerunReason = KeyedTaskRerunReason;
     type RepeatRerunReason = RepeatTaskRerunReason;
-    type TransactionRerunReason = TransactionTaskRerunReason;
+    type TransactionRerunReason = TxTaskRerunReason;
     type ChangeOfEndReason = ChangeOfTaskEndReason;
     type StepOutcome = Result<T, StepError<E, NodeEndReason>>;
     fn id(&self) -> &TaskRunId {
@@ -365,7 +365,7 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<E, ChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
@@ -390,7 +390,7 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
@@ -601,7 +601,8 @@ pub struct TaskRunFacts {
     pub origin: Origin,
     pub sent_at: Timestamp,
     pub due_at: Timestamp,
-    pub deadline: Option<Timestamp>,
+    /// The latest time at which the first attempt, or every attempt, may begin; `None`: no bound.
+    pub start_by: Option<Timestamp>,
     pub idempotency_key: RunKey,
     pub operation_key: String,
     pub priority: u8,
@@ -753,6 +754,9 @@ pub enum QuarantineReason {
     /// A replay issued a different step sequence or kind than the journal holds.
     JournalMismatch,
     StepInputChanged,
+    /// The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a
+    /// blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a
+    /// lower limit began a wake-up of the run, and the count was at that limit already.
     WakeUpCrashLimitReached,
     StepNotInDefinitions,
     SentRunNotInDefinitions,
@@ -770,8 +774,8 @@ pub enum QuarantineReason {
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
-    /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
-    /// names the statement, the SQLSTATE and the text of the server.
+    /// The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+    /// `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
     NewSegmentDropsBufferedSignal,
     NewSegmentChangesRunLimit,
@@ -1502,7 +1506,7 @@ pub struct DrainClockRunning {
 #[non_exhaustive]
 pub struct ChildProcessFacts {
     pub pid: u32,
-    pub mode: ExecutionKind,
+    pub execution: ExecutionKind,
     pub state: ChildProcessState,
     pub occupants: u32,
     /// The number of occupants that are stuck.
@@ -1589,11 +1593,31 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
+/// The refused held calls of one refusal code, as the event of a refused held call names it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RefusedHeldCallCount {
+    pub code: HeldCallRefusalCode,
+    pub calls: u64,
+}
+
+/// Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RefusedHeldCalls {
+    /// How far back the counts go: 24 hours, or less when that time has more than 10,000 refusals.
+    pub window: std::time::Duration,
+    /// Each code that refused a call, the most frequent first.
+    pub by_code: Vec<RefusedHeldCallCount>,
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct HealthReport {
     pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
+    /// A fact for an operator: no check fails for it.
+    pub refused_held_calls: RefusedHeldCalls,
 }
 
 #[derive(Debug, Clone)]
@@ -1771,7 +1795,7 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (22 codes).
+/// How a workflow wake-up ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
     /// The run waits, and only an event starts its next wake-up. Its deadline can still end it.
@@ -1801,6 +1825,14 @@ pub enum WakeUpEndCode {
     /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay
     /// that grows with each failure in a row, and nobody is blamed.
     DatabaseCallFailed,
+    /// The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+    /// The run is due again after a delay that grows with each failure in a row. This end counts toward
+    /// `wake_up_crash_limit`. At the limit the run is quarantined with this reason.
+    DatabaseStatementRefused,
+    /// A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+    /// met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+    /// toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.
+    RecordUnreadable,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
@@ -1958,7 +1990,7 @@ pub enum HeldCallDefinition {
     CallNotReadable,
 }
 
-/// Why the apply refused a held call: the code of the reason that `call_answer` gives.
+/// Why the apply refused a held call: the code of the reason that `held_answer` gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldCallReason {
     KeyConflict,
@@ -2004,7 +2036,7 @@ pub enum FeedEvent {
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,
-        execution_mode: ExecutionKind,
+        execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,
         exit_value: Option<i32>,
         suspect_count: u16,

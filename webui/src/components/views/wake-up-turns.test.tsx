@@ -47,8 +47,15 @@ describe('the turns of a run', () => {
     expect(turnKey(failedRun.wake_ups).map(item => item.label)).toEqual(['run ended']);
   });
 
-  it('calls a crash exactly what the engine counts against the crash limit', () => {
+  it('calls a crash exactly what the engine blames on the code of the run', () => {
     expect(WAKE_UP_ENDS.filter(end => turnOutcome(end) === 'blamed')).toEqual([...BLAMED_WAKE_UP_ENDS]);
+  });
+
+  it('gives a refused statement and an unreadable record a mark of their own', () => {
+    expect(WAKE_UP_ENDS.filter(end => turnOutcome(end) === 'cannot_go_on')).toEqual([
+      'DATABASE_STATEMENT_REFUSED',
+      'RECORD_UNREADABLE',
+    ]);
   });
 
   it('names the exit of the child process when one was seen', () => {

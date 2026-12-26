@@ -181,7 +181,7 @@ const syncAccount = defineTask({
   execution: "SHARED_ASYNC",
   timeout: Duration.minutes(2),
   queue: BULK,
-  runLimit: PER_ACCOUNT.perKey((input: ChargeInput) => input.account, { field: "account" }),
+  runLimit: PER_ACCOUNT.perKey({ field: "account" }),
 });
 ```
 
@@ -189,7 +189,7 @@ const syncAccount = defineTask({
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions({ defaultRetention })` sets the default.
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
-  `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey({ field })` limits per key: the value of that top-level field of the input, a text or an integer. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `placeReuseDelay` keeps a place closed for a time. `PlaceReuseDelay.fromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
@@ -274,7 +274,7 @@ async function sendCharge(app: Horsies): Promise<string> {
 - `SENT` (`run`, `alreadySent`): the run is committed. `run` is a typed `TaskRunRef`.
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options: `delay: Duration | Date | Instant`, `deadline: Deadline.firstAttempt({ startBy })` or `Deadline.everyAttempt({ startBy })`, `priority`, `retention`, `queue`.
+- Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
 - The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
   Only after that does a call give `NOT_...` or `MAYBE_...`.
 
@@ -304,7 +304,7 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `alreadySent: true`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as a `Date` that the code computes again.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `SENT` with `alreadySent: false`.
 - A lost reply of a keyed send is repaired by the same call again.
@@ -433,6 +433,12 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the horsies database.
 horsies sends `BEGIN` and `COMMIT`. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `sendBatch`, `startBatch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.afterCommit` | horsies applies the call after your commit. The apply can refuse it: read its answer. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+
 - `tx.now` writes the call in that transaction: `send`, `start`, `sendBatch`, `startBatch`, `rerun`. The run exists if and only if the transaction commits.
 - `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `startKeyed`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
 
@@ -494,7 +500,7 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
 - A call of `tx.now` gives `SENT_ON_COMMIT`, `STARTED_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `BATCH_STARTED_ON_COMMIT` or `RERUN_ON_COMMIT`.
   Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
-  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`. Its `callId` equals `held.call.id`.
+  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.heldAnswer(held.call)`. Import a type name of these calls from `horsies/sets` (`TxKeyedSendOutcome`, `HeldKeyedSendAnswer`), not from `horsies`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`. Its `callId` equals `held.call.id`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
   Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 - An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.

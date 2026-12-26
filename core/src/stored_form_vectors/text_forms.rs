@@ -29,7 +29,7 @@ fn all_nine_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversi
         (TextFormKind::FeedPosition, "fp_"),
         (TextFormKind::ChangeToken, "ct_"),
         (TextFormKind::PageCursor, "pc_"),
-        (TextFormKind::DeferredCall, "dc_"),
+        (TextFormKind::HeldCall, "dc_"),
         (TextFormKind::OutcomeUnknown, "ou_"),
     ];
 
@@ -181,11 +181,12 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
     }
 }
 
-/// The lost-call text names the form of a workflow, so its envelope is of
-/// version 3: a text of version 2 does not name one and is refused.
+/// The lost-call text of a send, and the one of the start of one workflow run, say
+/// whether the left-out options were compared with the registry, so the envelope is of
+/// version 4: a text of version 3 does not say it and is refused.
 #[test]
-fn the_lost_call_text_envelope_is_of_version_three() {
+fn the_lost_call_text_envelope_is_of_version_four() {
     use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
-    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 3);
-    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 3);
+    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 4);
+    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 4);
 }

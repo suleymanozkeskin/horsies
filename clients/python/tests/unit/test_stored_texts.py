@@ -47,7 +47,7 @@ _KINDS: Final[tuple[tuple[str, _Parse, str, int, int], ...]] = (
     ('FeedPosition', horsies.FeedPosition.parse, 'fp_', 5_000, 64),
     ('ChangeToken', horsies.ChangeToken.parse, 'ct_', 5_000, 256),
     ('PageCursor', horsies.PageCursor.parse, 'pc_', 5_000, 1_024),
-    ('DeferredCall', horsies.DeferredCall.parse, 'dc_', 32_768, 32_768),
+    ('HeldCall', horsies.HeldCall.parse, 'dc_', 32_768, 32_768),
 )
 _each_kind = pytest.mark.parametrize(
     ('kind', 'parse', 'prefix', 'too_many', 'size_limit'), _KINDS, ids=[row[0] for row in _KINDS]
@@ -127,7 +127,7 @@ def test_each_refusal_of_the_core_gives_a_code_that_every_parse_call_declares() 
     ('core_function', 'parse'),
     [
         ('parse_task_run_id', horsies.TaskRunId.parse),
-        ('parse_deferred_call', horsies.DeferredCall.parse),
+        ('parse_deferred_call', horsies.HeldCall.parse),
         ('lost_call_subtag', horsies.parse_lost_call),
     ],
 )
@@ -292,7 +292,7 @@ def test_a_repeat_that_is_answered_for_another_call_is_a_defect_that_names_both_
 
 
 def _held_call_text(verb: int, storage: int, definition: bytes, call_id: uuid.UUID) -> str:
-    """The text of a held call with one run, as the core writes it (`DeferredCallRecord::to_text`)."""
+    """The text of a held call with one run, as the core writes it (`HeldCallRecord::to_text`)."""
     database = b'sales'
     record = (
         bytes((5, storage, verb))
@@ -321,26 +321,26 @@ _SIGNAL_TARGET: Final = bytes((3,))
 @pytest.mark.parametrize(
     ('verb', 'definition', 'call_class'),
     [
-        (2, _TASK_DEFINITION, horsies.DeferredSendKeyed),
-        (4, _TASK_DEFINITION, horsies.DeferredSendBatchKeyed),
-        (13, _SIGNAL_TARGET, horsies.DeferredSignal),
+        (2, _TASK_DEFINITION, horsies.HeldKeyedSend),
+        (4, _TASK_DEFINITION, horsies.HeldKeyedBatchSend),
+        (13, _SIGNAL_TARGET, horsies.HeldSignal),
     ],
     ids=['send', 'batch', 'signal'],
 )
 def test_a_held_call_gives_the_id_that_its_text_holds(
-    verb: int, definition: bytes, call_class: type[horsies.DeferredCall], storage: int
+    verb: int, definition: bytes, call_class: type[horsies.HeldCall], storage: int
 ) -> None:
-    parsed = horsies.DeferredCall.parse(_held_call_text(verb, storage, definition, _CALL_ID))
+    parsed = horsies.HeldCall.parse(_held_call_text(verb, storage, definition, _CALL_ID))
     assert isinstance(parsed, horsies.Ok), parsed
     call = parsed.value
     assert type(call) is call_class
     assert call.id == _CALL_ID
-    again = horsies.DeferredCall.parse(call.to_text())
+    again = horsies.HeldCall.parse(call.to_text())
     assert isinstance(again, horsies.Ok) and again.value.id == _CALL_ID
 
 
 def test_the_id_of_a_held_call_is_read_only() -> None:
-    parsed = horsies.DeferredCall.parse(_held_call_text(2, 2, _TASK_DEFINITION, _CALL_ID))
+    parsed = horsies.HeldCall.parse(_held_call_text(2, 2, _TASK_DEFINITION, _CALL_ID))
     assert isinstance(parsed, horsies.Ok), parsed
     with pytest.raises(AttributeError):
         setattr(parsed.value, 'id', _RUN)

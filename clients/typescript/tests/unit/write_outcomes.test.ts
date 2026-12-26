@@ -7,7 +7,8 @@ import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
 import { REPLY_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
-import type { HeldSendAnswer, MaybeSent, SendOutcome, TaskRunId } from "../../horsies/src/index.ts";
+import type { MaybeSent, SendOutcome, TaskRunId } from "../../horsies/src/index.ts";
+import type { HeldSendAnswer } from "../../horsies/src/sets.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
 import { appOver } from "../support/wire_answer_calls.ts";
 

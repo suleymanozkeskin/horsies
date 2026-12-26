@@ -114,7 +114,7 @@ class Model:
     enums: dict[str, dict[str, Any]]
     unions: dict[str, dict[str, Any]] = field(default_factory=lambda: {})
     found_values: dict[str, FoundValue] = field(default_factory=lambda: {})
-    deferred_calls: dict[str, str] = field(default_factory=lambda: {})
+    held_calls: dict[str, str] = field(default_factory=lambda: {})
     forms: dict[str, dict[str, Any]] = field(default_factory=lambda: {})
     problems: list[str] = field(default_factory=lambda: [])
 
@@ -247,7 +247,7 @@ def load() -> Model:
     records_file = _read("records.toml")
     calls: list[Call] = []
     held_answers: dict[str, tuple[OutcomeUse, ...]] = {}
-    deferred_calls: dict[str, str] = {}
+    held_calls: dict[str, str] = {}
     found_values: dict[str, FoundValue] = {}
     for file_name in CALL_FILES:
         data = _read(file_name)
@@ -260,8 +260,8 @@ def load() -> Model:
                 profiles=tuple(entry["codes"]),
                 codes=_merged_codes(key, entry["codes"], profiles, problems),
             )
-        for verb, entry in data.get("deferred_call", {}).items():
-            deferred_calls[verb] = entry["type"]
+        for verb, entry in data.get("held_call", {}).items():
+            held_calls[verb] = entry["type"]
         reason_groups: dict[str, list[str]] = data.get("reason_group", {})
         input_groups: dict[str, list[dict[str, Any]]] = {
             name: entry["inputs"] for name, entry in data.get("input_group", {}).items()
@@ -320,7 +320,7 @@ def load() -> Model:
         enums=records_file.get("enum", {}),
         unions=records_file.get("union", {}),
         found_values=found_values,
-        deferred_calls=deferred_calls,
+        held_calls=held_calls,
         forms={language: _read(f"forms-{language}.toml") for language in LANGUAGES},
         problems=problems,
     )
@@ -407,7 +407,7 @@ def _check(model: Model) -> None:
 
 
 def _check_shapes(model: Model) -> None:
-    """Checks the unions, the per-verb deferred calls and the language forms against the rest of the model."""
+    """Checks the unions, the per-verb held calls and the language forms against the rest of the model."""
     problems = model.problems
     for name, union in model.unions.items():
         kinds = [variant["kind"] for variant in union["variants"]]
@@ -421,13 +421,13 @@ def _check_shapes(model: Model) -> None:
         if "fields" in union and any(variant["name"] in model.records for variant in union["variants"]):
             problems.append(f"union {name}: `fields` is for a union whose variants are no records")
         for variant in union["variants"]:
-            if variant["name"] not in model.records and not variant["name"].startswith("Deferred"):
+            if variant["name"] not in model.records and not variant["name"].startswith("Held"):
                 problems.append(f"union {name}: variant {variant['name']} is not a record")
-    if set(model.deferred_calls) != set(model.held_answers):
-        problems.append(f"deferred calls {sorted(model.deferred_calls)} differ from held answers {sorted(model.held_answers)}")
-    union_types = {variant["name"] for variant in model.unions.get("DeferredCall", {}).get("variants", [])}
-    if union_types != set(model.deferred_calls.values()):
-        problems.append("union DeferredCall: its variants differ from the [deferred_call] types")
+    if set(model.held_calls) != set(model.held_answers):
+        problems.append(f"held calls {sorted(model.held_calls)} differ from held answers {sorted(model.held_answers)}")
+    union_types = {variant["name"] for variant in model.unions.get("HeldCall", {}).get("variants", [])}
+    if union_types != set(model.held_calls.values()):
+        problems.append("union HeldCall: its variants differ from the [held_call] types")
     call_ids = {call.id for call in model.calls}
     for language, document in model.forms.items():
         for form in document.get("form", []):

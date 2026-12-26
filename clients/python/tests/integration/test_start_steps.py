@@ -42,7 +42,7 @@ def _text_of(outcome: horsies.StepOutcome[int, FlowError]) -> str:
 async def fan_out(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[list[str]]:
     """Halves the numbers below `count`; the last one gets a deadline that passed long ago."""
     items = [horsies.StepItem(Num(n=n)) for n in range(count - 1)]
-    late = horsies.StepItem(Num(n=count), deadline=horsies.Deadline.first_attempt(LONG_AGO))
+    late = horsies.StepItem(Num(n=count), start_by=horsies.FirstAttempt(LONG_AGO))
     pending = await ctx.start_steps(halve, [*items, late])
     return horsies.Ok([_text_of(outcome) for outcome in await ctx.wait_all_list(pending)])
 

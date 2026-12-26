@@ -16,7 +16,7 @@ from horsies._catalog import wire_ops as wo
 from horsies._definitions import (
     AnyTask,
     AnyWorkflow,
-    Deadline,
+    StartBy,
     Definitions,
     Once,
     Queue,
@@ -186,8 +186,8 @@ class AppDatabase:
 
 @final
 class WorkflowPolicy:
-    """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    """Workflow execution policy for a worker. `wake_up_crash_limit` (required): the count of failed
+    wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well starts the count again. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
     flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
     task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s.
@@ -775,10 +775,10 @@ class AsyncDbConnection(Protocol):
 class SendItem[In]:
     """One item of `send_batch`. It has no key: a keyed item goes to `send_batch_keyed`."""
 
-    __slots__ = ('_input', '_key', '_deadline', '_delay', '_priority', '_retention', '_queue')
+    __slots__ = ('_input', '_key', '_start_by', '_delay', '_priority', '_retention', '_queue')
     _input: In
     _key: Once | None
-    _deadline: Deadline | None
+    _start_by: StartBy | None
     _delay: timedelta | datetime | None
     _priority: int | None
     _retention: Retention | None
@@ -788,7 +788,7 @@ class SendItem[In]:
         self,
         input: In,
         *,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -796,7 +796,7 @@ class SendItem[In]:
     ) -> None:
         self._input = input
         self._key = None
-        self._deadline = deadline
+        self._start_by = start_by
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -807,10 +807,10 @@ class SendItem[In]:
 class KeyedSendItem[In]:
     """One item of `send_batch_keyed`: an input and its key."""
 
-    __slots__ = ('_input', '_key', '_deadline', '_delay', '_priority', '_retention', '_queue')
+    __slots__ = ('_input', '_key', '_start_by', '_delay', '_priority', '_retention', '_queue')
     _input: In
     _key: Once
-    _deadline: Deadline | None
+    _start_by: StartBy | None
     _delay: timedelta | datetime | None
     _priority: int | None
     _retention: Retention | None
@@ -821,7 +821,7 @@ class KeyedSendItem[In]:
         input: In,
         *,
         key: Once,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -829,7 +829,7 @@ class KeyedSendItem[In]:
     ) -> None:
         self._input = input
         self._key = key
-        self._deadline = deadline
+        self._start_by = start_by
         self._delay = delay
         self._priority = priority
         self._retention = retention

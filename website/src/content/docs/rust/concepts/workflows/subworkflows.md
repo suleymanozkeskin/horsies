@@ -54,14 +54,14 @@ impl Graph for ProcessBatch {
 ## Run a Child from a Durable Function
 
 - `ctx.run_child(ProcessBatch::child_call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; the child step at depth 33 fails at once with `CHILD_DEPTH_LIMIT_REACHED`.
-- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `ChildPending`: a `Pending` for `wait_first`, `wait_all` and `stop_steps`, with `run` as the child's typed run ref. Signal the child with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`; a signal sent to the parent is never routed to the child. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent. A full run limit that refuses, or the nesting depth, can refuse a child at its start: the child has no run, and only a wait on the `ChildPending` tells it.
+- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `ChildPending`: a `Pending` for `wait_first!`, `wait_all` and `stop_steps`, with `run` as the child's typed run ref. Signal the child with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`; a signal sent to the parent is never routed to the child. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent. A full run limit that refuses, or the nesting depth, can refuse a child at its start: the child has no run, and only a wait on the `ChildPending` tells it.
 - `ctx.stop_steps((pending,)).await` asks an open child or step to stop.
 - A child can be a graph or a durable function. A graph child adds `EndJoinNotMet` to its `NotCompleted` reasons when its end join did not hold (`GraphChildEndReason`).
 
 ## Run a Child from a Graph Node
 
 - `g.child(id, call)` adds a node that runs a child workflow with the input of the call. `g.child_after(id, call, join)` adds a `waits_for` join to that node. `g.child_with_end_hooks(id, call, hooks)` adds end hooks.
-- A child node has the output type of the child; it takes no deadline of a task call. Its join uses the same `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)` and `.all_ended(&nodes)` calls as a task node.
+- A child node has the output type of the child; it takes no start bound (`start_by`), which a task call has. Its own deadline is `.deadline(..)` of the child call. Its join uses the same `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)` and `.all_ended(&nodes)` calls as a task node.
 - `g.task_after` and `g.child_after` let a later node read the output or outcome of a child with `node.value()` and `node.outcome()`. See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/#take-a-dependencys-result).
 - A child that is a durable function can run a graph of its own; composition goes both ways to depth 32.
 - A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`). A child call that picks its workflow at run time lists the candidates with `.among([..])`: see [the workflow API](/horsies/rust/concepts/workflows/workflow-api/).
