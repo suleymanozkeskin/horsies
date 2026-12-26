@@ -125,18 +125,40 @@ impl BatchState {
 /// One batch for the JavaScript sink, with its phase.
 #[derive(Clone)]
 pub struct SinkBatch {
-    records: Vec<LogRecordOut>,
+    records: Arc<Mutex<Option<Vec<LogRecordOut>>>>,
     state: Arc<BatchState>,
+}
+
+impl SinkBatch {
+    fn from_core(batch: &[CoreLogRecord]) -> Self {
+        Self {
+            records: Arc::new(Mutex::new(Some(
+                batch.iter().map(LogRecordOut::of).collect(),
+            ))),
+            state: Arc::new(BatchState::new()),
+        }
+    }
+
+    /// Take the owned records once for the JavaScript thread, or return an empty
+    /// vector if the batch was abandoned.
+    fn take_records(&self) -> Vec<LogRecordOut> {
+        match self.state.take_for_sink() {
+            SinkTake::Records => self
+                .records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or_default(),
+            SinkTake::Empty => Vec::new(),
+        }
+    }
 }
 
 impl ToNapiValue for SinkBatch {
     /// The array of records, or an empty array when the forwarder abandoned
     /// the batch. Runs on the JavaScript thread, before the sink.
     unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> napi::Result<sys::napi_value> {
-        let records = match batch.state.take_for_sink() {
-            SinkTake::Records => batch.records,
-            SinkTake::Empty => Vec::new(),
-        };
+        let records = batch.take_records();
         // SAFETY: `env` is the live environment of the JavaScript thread that
         // calls `to_napi_value`, as `Vec::to_napi_value` requires.
         unsafe { Vec::<LogRecordOut>::to_napi_value(env, records) }
@@ -359,10 +381,7 @@ pub fn hand_batch(log: &LogSink, batch: &[CoreLogRecord]) -> Handed {
         SinkTarget::Stderr => return Handed::NoJavaScriptSink,
         SinkTarget::JavaScript(sink) => Arc::clone(sink),
     };
-    let batch = SinkBatch {
-        records: batch.iter().map(LogRecordOut::of).collect(),
-        state: Arc::new(BatchState::new()),
-    };
+    let batch = SinkBatch::from_core(batch);
     let (sender, receiver) = std::sync::mpsc::sync_channel::<napi::Result<bool>>(1);
     for _attempt in 0..QUEUE_FULL_ATTEMPTS {
         let answer_sender = sender.clone();
@@ -595,5 +614,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn efficiency_ts_b7_sink_batch_clone_zero_heap_allocations() {
+        let core_records: Vec<CoreLogRecord> = (0..100)
+            .map(|i| {
+                let mut record =
+                    CoreLogRecord::bridge(RecordLevel::Info, format!("log message number {i}"));
+                record.fields = vec![RecordField {
+                    name: "key",
+                    value: FieldValue::Text(format!("val_{i}")),
+                }];
+                record
+            })
+            .collect();
+        let batch = SinkBatch::from_core(&core_records);
+        let (cloned, counts) = crate::efficiency_alloc::measure_allocs(|| batch.clone());
+        assert_eq!(
+            counts.allocs, 0,
+            "TS-B7 (Rust): expected 0 heap allocations cloning a 100-record SinkBatch for TSFN handoff, observed {} ({} bytes)",
+            counts.allocs, counts.bytes
+        );
+        let taken = cloned.take_records();
+        assert_eq!(taken.len(), 100);
+        assert!(batch.take_records().is_empty());
     }
 }
