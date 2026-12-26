@@ -825,22 +825,27 @@ class FeedPosition:
     """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. It marks the place to resume from, one position per event. `to_text()` serializes it.
     """
 
-    __slots__ = ('_kind', '_group', '_index')
-    _kind: str
-    _group: int
-    _index: int
+    __slots__ = ('_text',)
+    _text: str
 
-    def __init__(self, kind: str, group: int, index: int) -> None:
-        self._kind = kind
-        self._group = group
-        self._index = index
+    def __init__(self, kind_or_text: str, group: int | None = None, index: int | None = None) -> None:
+        if group is None and index is None:
+            self._text = kind_or_text
+        else:
+            self._text = _core.format_feed_position(kind_or_text, 0 if group is None else group, 0 if index is None else index)
 
     @classmethod
     def _from_parts(cls, kind: str, group: int, index: int) -> FeedPosition:
-        return cls(kind, group, index)
+        return cls(_core.format_feed_position(kind, group, index))
+
+    @classmethod
+    def _from_trusted_text(cls, text: str) -> FeedPosition:
+        pos = cls.__new__(cls)
+        pos._text = text
+        return pos
 
     def to_text(self) -> str:
-        return _core.format_feed_position(self._kind, self._group, self._index)
+        return self._text
 
     @staticmethod
     def parse(text: str) -> Ok[FeedPosition] | Err[InvalidCall[ParseInvalid]]:
@@ -848,21 +853,16 @@ class FeedPosition:
             kind, group, index = _core.parse_feed_position(text)
         except ValueError as err:
             return Err(stored_text_refusal(err))
-        return Ok(FeedPosition(kind, group, index))
+        return Ok(FeedPosition._from_trusted_text(_core.format_feed_position(kind, group, index)))
 
     def __eq__(self, other: object) -> bool:
-        return (
-            isinstance(other, FeedPosition)
-            and self._kind == other._kind
-            and self._group == other._group
-            and self._index == other._index
-        )
+        return isinstance(other, FeedPosition) and self._text == other._text
 
     def __hash__(self) -> int:
-        return hash(('FeedPosition', self._kind, self._group, self._index))
+        return hash(('FeedPosition', self._text))
 
     def __repr__(self) -> str:
-        return f'FeedPosition({self.to_text()!r})'
+        return f'FeedPosition({self._text!r})'
 
 
 @final

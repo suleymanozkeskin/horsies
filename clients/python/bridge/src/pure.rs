@@ -33,7 +33,7 @@ use horsies_core::text_forms::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use uuid::Uuid;
 
 use crate::bridge::blocking::call_blocking;
@@ -478,6 +478,51 @@ pub fn reset_installation_blocking(
     )
 }
 
+/// Convert a `serde_json::Value` directly into Python objects without a JSON text round-trip.
+pub(crate) fn json_value_to_py<'py>(
+    py: Python<'py>,
+    value: &serde_json::Value,
+) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        serde_json::Value::Null => Ok(py.None().into_bound(py)),
+        serde_json::Value::Bool(b) => Ok(b.into_pyobject(py)?.to_owned().into_any()),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i.into_pyobject(py)?.into_any())
+            } else if let Some(u) = n.as_u64() {
+                Ok(u.into_pyobject(py)?.into_any())
+            } else if let Some(f) = n.as_f64() {
+                Ok(f.into_pyobject(py)?.into_any())
+            } else {
+                Err(PyValueError::new_err("unrepresentable JSON number"))
+            }
+        }
+        serde_json::Value::String(s) => Ok(s.into_pyobject(py)?.into_any()),
+        serde_json::Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(json_value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any())
+        }
+        serde_json::Value::Object(map) => {
+            let dict = PyDict::new(py);
+            for (k, v) in map {
+                dict.set_item(k, json_value_to_py(py, v)?)?;
+            }
+            Ok(dict.into_any())
+        }
+    }
+}
+
+/// Parse a JSON string in Rust directly into Python objects without Python `json.loads`.
+#[pyfunction]
+pub fn parse_json_value<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    json_value_to_py(py, &value)
+}
+
 /// Register all pure helpers on the `_core` module.
 pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(build_text, module)?)?;
@@ -503,6 +548,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_parse, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_json_value, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
     module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;
     module.add_function(wrap_pyfunction!(reset_installation_async, module)?)?;

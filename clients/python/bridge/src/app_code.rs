@@ -203,12 +203,12 @@ pub fn add_py_notice_handler(
     set.add_blocking::<FeedNotice>(name, move |notice: FeedNotice| {
         let wire = encode_event(&AnyEvent::FeedNotice(notice))
             .map_err(|e| HandlerError::new(format!("encode FeedNotice failed: {e}")))?;
-        let json_text = serde_json::to_string(&wire)
-            .map_err(|e| HandlerError::new(format!("serialize FeedNotice failed: {e}")))?;
         let outcome = Python::try_attach(|py| -> Result<(), String> {
+            let py_wire =
+                crate::pure::json_value_to_py(py, &wire).map_err(|e| format_py_err(py, &e))?;
             handler
                 .bind(py)
-                .call1((json_text,))
+                .call1((py_wire,))
                 .map(|_| ())
                 .map_err(|e| format_py_err(py, &e))
         });

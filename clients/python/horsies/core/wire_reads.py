@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from horsies._class_markers import signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog import wire_ops as wo
+from horsies._catalog.wire_common import WireDecodeError, WireDecoder, decode_answer_envelope
 from horsies._catalog.catalog import (
     ChildProcessExitKind,
     ExecutionKind,
@@ -1000,12 +1001,24 @@ def decode_history_reply(answered: bool, meta: bytes, values: bytes) -> HistoryR
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('HistoryReadOutcome', not_read(decode_refusal(meta), CallName.HISTORY, lambda r: r))
-    ans = wo.decode_read_history_answer(meta, values)
-    items: tuple[tuple[datetime, WorkflowRunEvent], ...] = tuple(
-        (it.at, decode_workflow_run_event_raw(it.notice)) for it in ans.items
-    )
-    nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
-    return Found(Page(items, nxt))
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'read_history.answer')
+    obj = dec.expect_dict(raw_answer, 'ReadHistoryAns')
+    if 'items' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadHistoryAns.items'))
+    raw_items = dec.expect_list(obj['items'], 'ReadHistoryAns.items')
+    decoded_items: list[tuple[datetime, WorkflowRunEvent]] = []
+    for raw_item in raw_items:
+        item_obj = dec.expect_dict(raw_item, 'ReadHistoryAnsItemsItem')
+        if 'at' not in item_obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadHistoryAnsItemsItem.at'))
+        if 'notice' not in item_obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadHistoryAnsItemsItem.notice'))
+        at = dec.expect_epoch_micros(item_obj['at'], 'ReadHistoryAnsItemsItem.at')
+        decoded_items.append((at, decode_workflow_run_event_raw(item_obj['notice'])))
+    raw_next = obj.get('next')
+    nxt = None if raw_next is None else PageCursor._from_raw(dec.expect_str(raw_next, 'ReadHistoryAns.next'))
+    return Found(Page(tuple(decoded_items), nxt))
 
 
 def build_wait_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, max_wait: timedelta) -> tuple[bytes, bytes]:
@@ -1699,10 +1712,9 @@ def _decode_run_summary(item: Any) -> RunSummary:
 
 
 def _parse_feed_pos_trusted(text: str) -> FeedPosition:
-    parsed = FeedPosition.parse(text)
-    if isinstance(parsed, Ok):
-        return parsed.value
-    raise HorsiesDefect('wire.feed_position', f'core returned unparseable feed position {text!r}')
+    if not text:
+        raise HorsiesDefect('wire.feed_position', f'core returned unparseable feed position {text!r}')
+    return FeedPosition._from_trusted_text(text)
 
 
 def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> LimitRunsReadOutcome:
@@ -1755,14 +1767,35 @@ def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> FeedRe
             return cast('FeedReadOutcome', failed_write(refusal, WriteVerb.FEED_READ, decoder=lambda r: r))
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('FeedReadOutcome', not_read(refusal, CallName.READ_FEED, lambda r: r))
-    ans = wo.decode_read_feed_answer(meta, values)
-    if isinstance(ans, wo.ReadFeedAnsEmpty):
-        return FeedEmpty(position=_parse_feed_pos_trusted(ans.position))
-    events: tuple[EventAtPosition[FeedEvent], ...] = tuple(
-        EventAtPosition(decode_feed_event_raw(it.notice), _parse_feed_pos_trusted(it.position), it.at)
-        for it in ans.events
-    )
-    return FeedWindow(events=events, last_position=_parse_feed_pos_trusted(ans.last_position))
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'read_feed.answer')
+    obj = dec.expect_dict(raw_answer, 'ReadFeedAns')
+    kind = dec.expect_str(obj.get('kind'), 'ReadFeedAns.kind')
+    if kind == 'empty':
+        if 'position' not in obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsEmpty.position'))
+        return FeedEmpty(position=_parse_feed_pos_trusted(dec.expect_str(obj['position'], 'ReadFeedAnsEmpty.position')))
+    if kind != 'window':
+        raise WireDecodeError(dec.in_answer(f'unknown tag {kind!r} for ReadFeedAns'))
+    if 'events' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindow.events'))
+    if 'last_position' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindow.last_position'))
+    raw_events = dec.expect_list(obj['events'], 'ReadFeedAnsWindow.events')
+    decoded_events: list[EventAtPosition[FeedEvent]] = []
+    for raw_ev in raw_events:
+        ev_obj = dec.expect_dict(raw_ev, 'ReadFeedAnsWindowEventsItem')
+        if 'position' not in ev_obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.position'))
+        if 'at' not in ev_obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.at'))
+        if 'notice' not in ev_obj:
+            raise WireDecodeError(dec.in_answer('missing member ReadFeedAnsWindowEventsItem.notice'))
+        pos = _parse_feed_pos_trusted(dec.expect_str(ev_obj['position'], 'ReadFeedAnsWindowEventsItem.position'))
+        at = dec.expect_epoch_micros(ev_obj['at'], 'ReadFeedAnsWindowEventsItem.at')
+        decoded_events.append(EventAtPosition(decode_feed_event_raw(ev_obj['notice']), pos, at))
+    last_pos = _parse_feed_pos_trusted(dec.expect_str(obj['last_position'], 'ReadFeedAnsWindow.last_position'))
+    return FeedWindow(events=tuple(decoded_events), last_position=last_pos)
 
 
 def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> FeedPositionOutcome:
