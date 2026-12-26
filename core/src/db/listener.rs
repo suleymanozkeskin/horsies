@@ -29,9 +29,10 @@
 //!   whatever its payload filter.
 //! - [`Listener::close`] stops every subscription; each reads `Stopped`.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -120,6 +121,12 @@ impl ChannelName {
     /// The name as a quoted SQL identifier: case is kept, `"` is doubled.
     fn quoted(&self) -> String {
         format!("\"{}\"", self.0.replace('"', "\"\""))
+    }
+}
+
+impl Borrow<str> for ChannelName {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -496,7 +503,42 @@ enum Lifecycle {
 struct Registry {
     lifecycle: Lifecycle,
     next_id: u64,
+    generation: u64,
     subscribers: HashMap<SubscriberId, Subscriber>,
+    by_channel: HashMap<ChannelName, Vec<SubscriberId>>,
+}
+
+impl Registry {
+    fn new() -> Self {
+        Self {
+            lifecycle: Lifecycle::Running,
+            next_id: 0,
+            generation: 1,
+            subscribers: HashMap::new(),
+            by_channel: HashMap::new(),
+        }
+    }
+
+    fn insert_subscriber(&mut self, id: SubscriberId, subscriber: Subscriber) {
+        let channel = subscriber.channel.clone();
+        let _previous = self.subscribers.insert(id, subscriber);
+        self.by_channel.entry(channel).or_default().push(id);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn remove_subscriber(&mut self, id: SubscriberId) -> Option<Subscriber> {
+        let removed = self.subscribers.remove(&id)?;
+        if let Some(ids) = self.by_channel.get_mut(&removed.channel) {
+            if let Some(pos) = ids.iter().position(|existing| *existing == id) {
+                let _ = ids.swap_remove(pos);
+            }
+            if ids.is_empty() {
+                let _ = self.by_channel.remove(&removed.channel);
+            }
+        }
+        self.generation = self.generation.wrapping_add(1);
+        Some(removed)
+    }
 }
 
 /// State shared by the handle, the subscriptions, the listener task and the
@@ -505,36 +547,73 @@ struct Shared {
     registry: Mutex<Registry>,
     task_wake: Notify,
     notifications: AtomicU64,
+    probe_wake_armed: AtomicBool,
 }
 
 struct Snapshot {
     lifecycle: Lifecycle,
+    generation: u64,
     desired: HashSet<ChannelName>,
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            registry: Mutex::new(Registry::new()),
+            task_wake: Notify::new(),
+            notifications: AtomicU64::new(0),
+            probe_wake_armed: AtomicBool::new(false),
+        }
+    }
+
     fn snapshot(&self) -> Snapshot {
         let registry = lock(&self.registry);
         Snapshot {
             lifecycle: registry.lifecycle,
-            desired: registry
-                .subscribers
-                .values()
-                .map(|subscriber| subscriber.channel.clone())
-                .collect(),
+            generation: registry.generation,
+            desired: registry.by_channel.keys().cloned().collect(),
         }
+    }
+
+    /// Reads lifecycle without allocating; builds a desired-channel snapshot
+    /// only when the subscription registry changed since `seen_generation`.
+    fn snapshot_if_changed(&self, seen_generation: u64) -> (Lifecycle, Option<Snapshot>) {
+        let registry = lock(&self.registry);
+        if registry.generation == seen_generation {
+            return (registry.lifecycle, None);
+        }
+        let snapshot = Snapshot {
+            lifecycle: registry.lifecycle,
+            generation: registry.generation,
+            desired: registry.by_channel.keys().cloned().collect(),
+        };
+        (registry.lifecycle, Some(snapshot))
     }
 
     /// Delivers one notification to every subscriber of its channel: a
     /// gap for the gap notice ([`GAP_NOTICE_PAYLOAD`]), else the
     /// notification by each subscriber's filter. Never waits for a consumer.
     fn dispatch(&self, channel: &str, payload: &str) {
+        let _inspected = self.dispatch_counted(channel, payload);
+    }
+
+    fn dispatch_counted(&self, channel: &str, payload: &str) -> usize {
         let _previous = self.notifications.fetch_add(1, Ordering::Relaxed);
+        if self.probe_wake_armed.load(Ordering::Relaxed)
+            && self.probe_wake_armed.swap(false, Ordering::AcqRel)
+        {
+            self.task_wake.notify_one();
+        }
         let registry = lock(&self.registry);
-        for subscriber in registry.subscribers.values() {
-            if subscriber.channel.as_str() != channel {
+        let Some(ids) = registry.by_channel.get(channel) else {
+            return 0;
+        };
+        let mut inspected = 0usize;
+        for id in ids {
+            let Some(subscriber) = registry.subscribers.get(id) else {
                 continue;
-            }
+            };
+            inspected += 1;
             match &subscriber.sink {
                 sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
                 Sink::Wake { filter, slot } if filter.admits(payload) => {
@@ -544,6 +623,7 @@ impl Shared {
                 Sink::Payloads(queue) => queue.push_payload(payload),
             }
         }
+        inspected
     }
 
     fn notification_count(&self) -> u64 {
@@ -590,7 +670,7 @@ impl Shared {
             .map(|(id, _)| *id)
             .collect();
         for id in waiting {
-            if let Some(subscriber) = registry.subscribers.remove(&id) {
+            if let Some(subscriber) = registry.remove_subscriber(id) {
                 match subscriber.confirmation {
                     Confirmation::Waiting(sender) => {
                         let _caller_gone = sender.send(Err(error.clone()));
@@ -612,6 +692,8 @@ impl Shared {
     fn stop_all(&self) {
         let mut registry = lock(&self.registry);
         registry.lifecycle = Lifecycle::Closing;
+        registry.by_channel.clear();
+        registry.generation = registry.generation.wrapping_add(1);
         for (_, subscriber) in registry.subscribers.drain() {
             subscriber.sink.stop();
             match subscriber.confirmation {
@@ -624,12 +706,15 @@ impl Shared {
     }
 
     fn remove(&self, id: SubscriberId) {
-        let _removed = lock(&self.registry).subscribers.remove(&id);
+        let _removed = lock(&self.registry).remove_subscriber(id);
         self.task_wake.notify_one();
     }
 
     fn begin_close(&self) {
-        lock(&self.registry).lifecycle = Lifecycle::Closing;
+        let mut registry = lock(&self.registry);
+        registry.lifecycle = Lifecycle::Closing;
+        registry.generation = registry.generation.wrapping_add(1);
+        drop(registry);
         self.task_wake.notify_one();
     }
 }
@@ -667,15 +752,7 @@ impl Listener {
     /// caller's runtime (which must exist) and fails every subscription with
     /// [`SubscribeError::StartFailed`] and the refusal as its cause.
     pub fn start(plan: Arc<ConnectPlan>) -> Listener {
-        let shared = Arc::new(Shared {
-            registry: Mutex::new(Registry {
-                lifecycle: Lifecycle::Running,
-                next_id: 0,
-                subscribers: HashMap::new(),
-            }),
-            task_wake: Notify::new(),
-            notifications: AtomicU64::new(0),
-        });
+        let shared = Arc::new(Shared::new());
         let subscribe_bound = RECONNECT_BACKOFF_LIMIT
             .saturating_add(plan.attempt_bound())
             .saturating_add(LISTENER_STATEMENT_BOUND.saturating_mul(2));
@@ -800,7 +877,7 @@ impl Listener {
             }
             let id = SubscriberId(registry.next_id);
             registry.next_id = registry.next_id.wrapping_add(1);
-            let _previous = registry.subscribers.insert(
+            registry.insert_subscriber(
                 id,
                 Subscriber {
                     channel,
@@ -920,6 +997,7 @@ struct UpState {
     driver: JoinHandle<()>,
     ended: oneshot::Receiver<LinkEnd>,
     listened: HashSet<ChannelName>,
+    reconciled_generation: u64,
     last_probe: Instant,
     notifications_at_probe: u64,
 }
@@ -959,20 +1037,30 @@ async fn run_listener(shared: Arc<Shared>, plan: Arc<ConnectPlan>) {
         history: History::NeverConnected,
     });
     loop {
-        let snapshot = shared.snapshot();
-        match snapshot.lifecycle {
-            Lifecycle::Closing => {
-                if let Link::Up(up) = link {
-                    up.driver.abort();
-                }
-                shared.stop_all();
-                return;
-            }
-            Lifecycle::Running => {}
-        }
         link = match link {
-            Link::Down(down) => step_down(&shared, &plan, down, &snapshot).await,
-            Link::Up(up) => step_up(&shared, up, &snapshot, plan.purpose()).await,
+            Link::Down(down) => {
+                let snapshot = shared.snapshot();
+                match snapshot.lifecycle {
+                    Lifecycle::Closing => {
+                        shared.stop_all();
+                        return;
+                    }
+                    Lifecycle::Running => step_down(&shared, &plan, down, &snapshot).await,
+                }
+            }
+            Link::Up(up) => {
+                let (lifecycle, changed) = shared.snapshot_if_changed(up.reconciled_generation);
+                match lifecycle {
+                    Lifecycle::Closing => {
+                        up.driver.abort();
+                        shared.stop_all();
+                        return;
+                    }
+                    Lifecycle::Running => {
+                        step_up(&shared, up, changed.as_ref(), plan.purpose()).await
+                    }
+                }
+            }
         };
     }
 }
@@ -1001,7 +1089,16 @@ async fn step_down(
         return Link::Down(down);
     }
     let started = match open_connection(plan).await {
-        Ok((client, connection)) => bring_up(shared, client, connection, &snapshot.desired).await,
+        Ok((client, connection)) => {
+            bring_up(
+                shared,
+                client,
+                connection,
+                snapshot.generation,
+                &snapshot.desired,
+            )
+            .await
+        }
         Err(error) => Err(ListenerStartFailure::Connect(error)),
     };
     match started {
@@ -1033,6 +1130,7 @@ async fn bring_up(
     shared: &Arc<Shared>,
     client: Client,
     connection: DriverConnection,
+    generation: u64,
     desired: &HashSet<ChannelName>,
 ) -> Result<UpState, ListenerStartFailure> {
     let (ended_sender, ended) = oneshot::channel();
@@ -1046,6 +1144,7 @@ async fn bring_up(
         driver,
         ended,
         listened: HashSet::new(),
+        reconciled_generation: generation,
         last_probe: Instant::now(),
         notifications_at_probe: shared.notification_count(),
     };
@@ -1058,20 +1157,51 @@ async fn bring_up(
     }
 }
 
+/// How long to sleep before the next server probe is due.
+fn next_probe_delay(activity: ActivitySinceProbe, since_probe: Duration) -> Duration {
+    let interval = match activity {
+        ActivitySinceProbe::Seen => PROBE_AFTER_ACTIVITY,
+        ActivitySinceProbe::NotSeen => PROBE_AFTER_SILENCE,
+    };
+    interval.saturating_sub(since_probe)
+}
+
 async fn step_up(
     shared: &Arc<Shared>,
     mut up: Box<UpState>,
-    snapshot: &Snapshot,
+    changed: Option<&Snapshot>,
     purpose: ConnectPurpose,
 ) -> Link {
-    if let Err(failure) = reconcile(&mut up, &snapshot.desired).await {
-        tracing::warn!(target: LOG_TARGET, %failure, "the listener lost its connection");
-        up.driver.abort();
-        return Link::Down(DownState::after_loss());
+    if let Some(snapshot) = changed {
+        if let Err(failure) = reconcile(&mut up, &snapshot.desired).await {
+            tracing::warn!(target: LOG_TARGET, %failure, "the listener lost its connection");
+            up.driver.abort();
+            return Link::Down(DownState::after_loss());
+        }
+        up.reconciled_generation = snapshot.generation;
+        shared.confirm_listened(&up.listened);
     }
-    shared.confirm_listened(&up.listened);
+    let mut activity = match shared.notification_count() == up.notifications_at_probe {
+        true => ActivitySinceProbe::NotSeen,
+        false => ActivitySinceProbe::Seen,
+    };
+    if activity == ActivitySinceProbe::NotSeen {
+        shared.probe_wake_armed.store(true, Ordering::Release);
+        if shared.notification_count() != up.notifications_at_probe {
+            shared.probe_wake_armed.store(false, Ordering::Relaxed);
+            activity = ActivitySinceProbe::Seen;
+        }
+    } else {
+        shared.probe_wake_armed.store(false, Ordering::Relaxed);
+    }
+    let sleep_for = next_probe_delay(activity, up.last_probe.elapsed());
+    if sleep_for.is_zero() {
+        shared.probe_wake_armed.store(false, Ordering::Relaxed);
+        return probe_if_due(shared, up, purpose).await;
+    }
     tokio::select! {
         end = &mut up.ended => {
+            shared.probe_wake_armed.store(false, Ordering::Relaxed);
             match end {
                 Ok(LinkEnd::Failed(error)) => {
                     tracing::warn!(
@@ -1087,8 +1217,14 @@ async fn step_up(
             up.driver.abort();
             Link::Down(DownState::after_loss())
         }
-        () = shared.task_wake.notified() => Link::Up(up),
-        () = tokio::time::sleep(PROBE_AFTER_ACTIVITY) => probe_if_due(shared, up, purpose).await,
+        () = shared.task_wake.notified() => {
+            shared.probe_wake_armed.store(false, Ordering::Relaxed);
+            Link::Up(up)
+        }
+        () = tokio::time::sleep(sleep_for) => {
+            shared.probe_wake_armed.store(false, Ordering::Relaxed);
+            probe_if_due(shared, up, purpose).await
+        }
     }
 }
 
@@ -1510,15 +1646,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_follows_channel_and_payload_filter() {
-        let shared = Shared {
-            registry: Mutex::new(Registry {
-                lifecycle: Lifecycle::Running,
-                next_id: 0,
-                subscribers: HashMap::new(),
-            }),
-            task_wake: Notify::new(),
-            notifications: AtomicU64::new(0),
-        };
+        let shared = Shared::new();
         let any = Arc::new(WakeSlot::new());
         let filtered = Arc::new(WakeSlot::new());
         let other_channel = Arc::new(WakeSlot::new());
@@ -1554,7 +1682,7 @@ mod tests {
                 ),
                 (3, channel, Sink::Payloads(Arc::clone(&queue))),
             ] {
-                let _previous = registry.subscribers.insert(
+                registry.insert_subscriber(
                     SubscriberId(id),
                     Subscriber {
                         channel,
@@ -1587,15 +1715,7 @@ mod tests {
     /// for a subscriber of another channel.
     #[tokio::test]
     async fn the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel() {
-        let shared = Shared {
-            registry: Mutex::new(Registry {
-                lifecycle: Lifecycle::Running,
-                next_id: 0,
-                subscribers: HashMap::new(),
-            }),
-            task_wake: Notify::new(),
-            notifications: AtomicU64::new(0),
-        };
+        let shared = Shared::new();
         let any = Arc::new(WakeSlot::new());
         let filtered = Arc::new(WakeSlot::new());
         let other_channel = Arc::new(WakeSlot::new());
@@ -1631,7 +1751,7 @@ mod tests {
                 ),
                 (3, channel, Sink::Payloads(Arc::clone(&queue))),
             ] {
-                let _previous = registry.subscribers.insert(
+                registry.insert_subscriber(
                     SubscriberId(id),
                     Subscriber {
                         channel,
@@ -1653,15 +1773,7 @@ mod tests {
     /// the others stay waiting.
     #[tokio::test]
     async fn confirm_listened_confirms_only_the_listened_channels() {
-        let shared = Shared {
-            registry: Mutex::new(Registry {
-                lifecycle: Lifecycle::Running,
-                next_id: 0,
-                subscribers: HashMap::new(),
-            }),
-            task_wake: Notify::new(),
-            notifications: AtomicU64::new(0),
-        };
+        let shared = Shared::new();
         let listened_channel = ChannelName::parse("task_done").expect("valid name");
         let unlistened_channel = ChannelName::parse("horsies_run_done").expect("valid name");
         let mut receivers = Vec::new();
@@ -1670,7 +1782,7 @@ mod tests {
             for (id, channel) in [(0, listened_channel.clone()), (1, unlistened_channel)] {
                 let (sender, receiver) = oneshot::channel();
                 receivers.push(receiver);
-                let _previous = registry.subscribers.insert(
+                registry.insert_subscriber(
                     SubscriberId(id),
                     Subscriber {
                         channel,
@@ -1749,5 +1861,61 @@ mod tests {
         );
         drop(listener);
         drop(silent_server);
+    }
+
+    #[test]
+    fn db01_dispatch_indexes_by_channel_and_unchanged_generation_avoids_snapshot_allocs() {
+        let shared = Shared::new();
+        let mut next_id = 0u64;
+        {
+            let mut registry = lock(&shared.registry);
+            for ch_idx in 0..100 {
+                let channel =
+                    ChannelName::parse(&format!("ch_{ch_idx}")).expect("valid channel name");
+                for _ in 0..5 {
+                    registry.insert_subscriber(
+                        SubscriberId(next_id),
+                        Subscriber {
+                            channel: channel.clone(),
+                            sink: Sink::Wake {
+                                filter: PayloadFilter::AnyPayload,
+                                slot: Arc::new(WakeSlot::new()),
+                            },
+                            confirmation: Confirmation::Confirmed,
+                        },
+                    );
+                    next_id += 1;
+                }
+            }
+        }
+
+        // Dispatch checks only the 5 subscribers of ch_42 (not all 500) with 0 heap allocs.
+        let before_dispatch = crate::test_support::allocator::alloc_count_of_this_thread();
+        let inspected = shared.dispatch_counted("ch_42", "ping");
+        let after_dispatch = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(inspected, 5);
+        assert_eq!(after_dispatch - before_dispatch, 0);
+
+        // Snapshot once to learn current generation, then verify 10 unchanged checks allocate 0 blocks.
+        let snap = shared.snapshot();
+        assert_eq!(snap.desired.len(), 100);
+        let before_idle = crate::test_support::allocator::alloc_count_of_this_thread();
+        for _ in 0..10 {
+            let (lifecycle, changed) = shared.snapshot_if_changed(snap.generation);
+            assert_eq!(lifecycle, Lifecycle::Running);
+            assert!(changed.is_none());
+        }
+        let after_idle = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(after_idle - before_idle, 0);
+
+        // Idle probe delay sleeps the full PROBE_AFTER_SILENCE instead of waking every 1s.
+        assert_eq!(
+            next_probe_delay(ActivitySinceProbe::NotSeen, Duration::ZERO),
+            PROBE_AFTER_SILENCE
+        );
+        assert_eq!(
+            next_probe_delay(ActivitySinceProbe::Seen, Duration::ZERO),
+            PROBE_AFTER_ACTIVITY
+        );
     }
 }
