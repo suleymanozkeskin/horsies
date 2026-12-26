@@ -60,14 +60,24 @@ from horsies.core.codec_failures import (
 )
 from horsies.core.pieces import Pieces
 
-# Kind bitflags matching `bridge/src/encode/plan.rs`.
-_KIND_NONE: Final[int] = 1 << 0
-_KIND_BOOL: Final[int] = 1 << 1
-_KIND_INT: Final[int] = 1 << 2
-_KIND_FLOAT: Final[int] = 1 << 3
-_KIND_STR: Final[int] = 1 << 4
-_KIND_LIST: Final[int] = 1 << 5
-_KIND_DICT: Final[int] = 1 << 6
+# Kind bitflags matching `bridge/src/encode/plan.rs` (`1 << 0` .. `1 << 6`).
+class _KindBit(enum.IntFlag):
+    NONE = enum.auto()
+    BOOL = enum.auto()
+    INT = enum.auto()
+    FLOAT = enum.auto()
+    STR = enum.auto()
+    LIST = enum.auto()
+    DICT = enum.auto()
+
+
+_KIND_NONE: Final[int] = int(_KindBit.NONE)
+_KIND_BOOL: Final[int] = int(_KindBit.BOOL)
+_KIND_INT: Final[int] = int(_KindBit.INT)
+_KIND_FLOAT: Final[int] = int(_KindBit.FLOAT)
+_KIND_STR: Final[int] = int(_KindBit.STR)
+_KIND_LIST: Final[int] = int(_KindBit.LIST)
+_KIND_DICT: Final[int] = int(_KindBit.DICT)
 
 _OPAQUE_IDS: Final[dict[type[object], str]] = {
     TaskRunId: 'TaskRunId',

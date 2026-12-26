@@ -221,6 +221,7 @@ reason = "The record classes of a Python program whose reader is kept. A program
 reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/codec.py", name = "_RECORD_READERS_KEPT", expr = "1_024" },
+  { language = "python", file = "clients/python/horsies/core/codec_plan.py", name = "_PLANS_KEPT", expr = "1_024" },
 ]
 
 [[bound]]
@@ -1108,6 +1109,7 @@ reason = "The time after which the walk over a value pauses at its next look at 
 reason_source = "clients/python/horsies/core/codec.py and clients/typescript/horsies/src/engine/pieces.ts (the comments of the constants)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/codec.py", name = "WALK_PAUSES_AFTER", expr = "0.005", unit = "seconds" },
+  { language = "python", file = "clients/python/horsies/core/codec_plan.py", name = "_PIECE_BUDGET_US", expr = "5_000", unit = "microseconds" },
   { language = "typescript", file = "clients/typescript/horsies/src/engine/pieces.ts", name = "WALK_PAUSES_AFTER_MS", expr = "5" },
 ]
 
@@ -1770,3 +1772,10 @@ file = "clients/typescript/horsies/src/engine/schema.ts"
 scopes = ["countedPart"]
 values = [2, 3]
 reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec_plan.py"
+scopes = ["_PlanBuilder.compile"]
+values = [2]
+reason = "The arity of a variadic `tuple[T, ...]` and of a `dict[K, V]`/`Mapping[K, V]` generic annotation."
