@@ -635,8 +635,10 @@ jobs:
         run: .github/scripts/contract-check.sh
 
       # The rules, the snapshot types, the NOTIFY listing test and the
-      # fail-closed command tests of the tool.
+      # command tests of the tool: it fails closed, and it finds a difference.
       - name: Test the contract tool
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
       - name: Cancel the run, because this job is red
