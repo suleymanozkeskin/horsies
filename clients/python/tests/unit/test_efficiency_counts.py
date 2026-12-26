@@ -9,6 +9,7 @@ catalog find. On the unfixed program branch, each proven find fails with its mea
 from __future__ import annotations
 
 import ast
+import asyncio
 import datetime
 import enum
 import importlib
@@ -159,6 +160,31 @@ async def _sample_df(ctx: horsies.AsyncWorkflowContext, payload: int) -> horsies
     return Ok(payload)
 
 
+@horsies.durable_function(
+    'eff_limited_df',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=None,
+    retention=horsies.Retention.days(1),
+    run_limit=_SAMPLE_LIMIT.per_key(field='k'),
+)
+async def _limited_df(ctx: horsies.AsyncWorkflowContext, payload: _WidePayload) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return Ok(payload.f01)
+
+
+@horsies.database_step_task(
+    'eff_db_step',
+    timeout=datetime.timedelta(seconds=5),
+    retry=horsies.Retry.none(),
+)
+async def _sample_db_step(
+    tx: horsies.AsyncCallerTransaction[horsies.AsyncStepConnection], payload: _SamplePayload
+) -> horsies.DatabaseStepResult[int]:
+    _ = tx
+    return Ok(payload.a)
+
+
 def _sample_origin_dict() -> BridgeDict:
     return {'kind': 'DIRECT'}
 
@@ -203,6 +229,22 @@ def test_f_v01_nested_encoded_value_does_not_json_loads(monkeypatch: pytest.Monk
     res = declared_members.encode_as_declared(_WithEncoded(raw=raw_val), _WithEncoded)
     assert isinstance(res, Ok)
     assert calls[0] == 0, f'F-V01: encoding nested EncodedValue called json.loads {calls[0]} time(s)'
+
+
+def test_f_v01_mapping_encode_avoids_double_dict_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy, calls = _count_calls(codec._members_in_pieces)
+    monkeypatch.setattr(codec, '_members_in_pieces', spy)
+    mapping = {f'k{i}': i for i in range(100)}
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    res = at_once(codec.native_in_pieces(mapping, codec.WalkWork(limit=1_048_576), depth=0), None)
+    _cur, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert isinstance(res, Ok)
+    # One 100-entry dict is ~4.7 KiB; building `text_keyed` AND `out` builds 2 full dicts + 100 Ok wrappers.
+    assert calls[0] == 0 and peak < 6_000, (
+        f'F-V01: native_in_pieces on 100-entry dict peaked at {peak} bytes ({calls[0]} _members_in_pieces call)'
+    )
 
 
 def test_f_v03_wire_encoder_single_slot_zero_copy() -> None:
@@ -270,6 +312,29 @@ def test_f_v05_value_checker_allocates_no_user_record_objects() -> None:
     assert err is None
     assert constructed == 0, (
         f'F-V05: _make_value_checker constructed {constructed} user record object(s) only to discard them'
+    )
+
+
+def test_f_v05_decode_encoded_value_does_not_reencode_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy, calls = _count_calls(_core.encode_user_value)
+    monkeypatch.setattr(_core, 'encode_user_value', spy)
+    decoded = codec.decode_bytes(b'{"a":1,"b":"ok"}', EncodedValue)
+    assert isinstance(decoded, Ok)
+    assert calls[0] == 0, (
+        f'F-V05: decode_bytes(..., EncodedValue) called _core.encode_user_value {calls[0]} time(s) re-encoding parsed JSON'
+    )
+
+
+def test_f_v05_reader_of_caches_list_of_record_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    enc = declared_members.encode_as_declared([_SamplePayload(1, 'a', [1])], list[_SamplePayload])
+    assert isinstance(enc, Ok)
+    assert isinstance(codec.decode_bytes(enc.value, list[_SamplePayload]), Ok)
+    spy, calls = _count_calls(codec._reader_of)
+    monkeypatch.setattr(codec, '_reader_of', spy)
+    for _ in range(5):
+        assert isinstance(codec.decode_bytes(enc.value, list[_SamplePayload]), Ok)
+    assert calls[0] <= 1, (
+        f'F-V05: 5 decodes of list[_SamplePayload] rebuilt readers via _reader_of {calls[0]} times (expected <= 1)'
     )
 
 
@@ -416,6 +481,42 @@ def test_f_i03_on_notice_decode_avoids_json_loads_and_parse_position_ffi(monkeyp
     )
 
 
+def test_f_i03_history_read_builds_no_catalog_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_id = str(uuid.UUID(int=42))
+    items: list[BridgeDict] = [
+        {
+            'at': 1_700_000_000_000_000 + i,
+            'notice': {
+                'kind': 'FEED_NOTICE',
+                'event': {
+                    'kind': 'WORKFLOW_RUN',
+                    'event': {
+                        'position': _core.format_feed_position('WORKFLOW_RUN', 0, i),
+                        'at': 1_700_000_000_000_000 + i,
+                        'workflow_run_id': run_id,
+                        'workflow_name': 'eff_sample_df',
+                        'version': 1,
+                        'form': 'DURABLE_FUNCTION',
+                        'origin': {'kind': 'DIRECT'},
+                        'root_origin': {'kind': 'DIRECT'},
+                        'kind': {'kind': 'STARTED', 'priority': 50},
+                    },
+                },
+            },
+        }
+        for i in range(20)
+    ]
+    meta = json.dumps({'items': items, 'next': None}).encode('utf-8')
+    spy_ev, decode_event_calls = _count_calls(catalog_events.decode_event)
+    monkeypatch.setattr(catalog_events, 'decode_event', spy_ev)
+    outcome = wire_reads.decode_history_reply(True, meta, b'')
+    assert isinstance(outcome, horsies.Found)
+    assert len(outcome.value.items) == 20
+    assert decode_event_calls[0] == 0, (
+        f'F-I03: 20-event decode_history_reply called catalog decode_event {decode_event_calls[0]} times'
+    )
+
+
 def test_f_i04_send_batch_builds_no_temporary_wire_records(monkeypatch: pytest.MonkeyPatch) -> None:
     spy_init, created = _count_calls(wire_common.WireRecord.__init__)
     monkeypatch.setattr(wire_common.WireRecord, '__init__', spy_init)
@@ -423,6 +524,28 @@ def test_f_i04_send_batch_builds_no_temporary_wire_records(monkeypatch: pytest.M
     built = wire_sends.build_send_batch_call(_simple_task, items)
     assert isinstance(built, tuple)
     assert created[0] == 0, f'F-I04: 20-item build_send_batch_call allocated {created[0]} temporary WireRecord instances'
+
+
+def test_f_i04_single_send_and_reply_build_no_wire_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy_init, created = _count_calls(wire_common.WireRecord.__init__)
+    monkeypatch.setattr(wire_common.WireRecord, '__init__', spy_init)
+    built = wire_sends.build_send_task_call(
+        _simple_task,
+        _SamplePayload(1, 'x', [1]),
+        key=None,
+        start_by=None,
+        delay=None,
+        priority=None,
+        retention=None,
+        queue=None,
+    )
+    assert isinstance(built, tuple)
+    reply_meta = json.dumps({'task_run_id': str(uuid.UUID(int=1))}).encode('utf-8')
+    decoded = wire_sends.decode_send_task_reply(True, reply_meta, b'', _simple_task)
+    assert isinstance(decoded, horsies.Sent)
+    assert created[0] == 0, (
+        f'F-I04: single send request + reply allocated {created[0]} temporary WireRecord instances'
+    )
 
 
 def test_f_i04_wire_decoder_expect_slot_formats_no_paths_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -622,6 +745,15 @@ def test_f_i08_send_batch_encodes_run_limit_once(monkeypatch: pytest.MonkeyPatch
     assert calls[0] <= 1, f'F-I08: 20-item build_send_batch_call called _run_limit_to_send {calls[0]} times (expected <= 1)'
 
 
+def test_f_i08_start_batch_encodes_run_limit_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy, calls = _count_calls(wire_sends._run_limit_to_send)
+    monkeypatch.setattr(wire_sends, '_run_limit_to_send', spy)
+    items = [horsies.StartItem(_WidePayload(k=f'k{i}')) for i in range(20)]
+    built = wire_sends.build_start_batch_call(_limited_df, items)
+    assert isinstance(built, tuple)
+    assert calls[0] <= 1, f'F-I08: 20-item build_start_batch_call called _run_limit_to_send {calls[0]} times (expected <= 1)'
+
+
 def test_f_i08_start_steps_formats_no_item_labels_and_builds_among_once(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeCoreCtx:
         origin: ClassVar[BridgeDict] = _sample_origin_dict()
@@ -746,6 +878,22 @@ def test_f_c04_inline_step_does_not_call_stored_step_options_per_call(monkeypatc
         engine.encode_run_inline_step(_simple_task, _SamplePayload(1, 'a', [1]), (), None)
     assert calls[0] <= 1, (
         f'F-C04: 10 encode_run_inline_step calls invoked _core.stored_step_options {calls[0]} times (expected <= 1)'
+    )
+
+
+def test_f_c04_database_step_does_not_call_stored_step_options_per_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeCoreCtx:
+        origin: ClassVar[BridgeDict] = _sample_origin_dict()
+        root_origin: ClassVar[BridgeDict] = _sample_origin_dict()
+
+    spy, calls = _count_calls(_core.stored_step_options)
+    monkeypatch.setattr(_core, 'stored_step_options', spy)
+    # SAFETY: `_FakeCoreCtx` provides the origin fields read by `DurableContextEngine.__init__`.
+    engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _FakeCoreCtx()), 'eff_df')
+    for _ in range(10):
+        engine.encode_run_database_step(_sample_db_step, _SamplePayload(1, 'a', [1]), (), None)
+    assert calls[0] <= 1, (
+        f'F-C04: 10 encode_run_database_step calls invoked _core.stored_step_options {calls[0]} times (expected <= 1)'
     )
 
 
@@ -927,6 +1075,60 @@ async def test_f_c09_asgi_web_ui_scans_headers_once(monkeypatch: pytest.MonkeyPa
     assert headers.iter_passes == 1, f'F-C09: AsgiWebUi scanned ASGI headers {headers.iter_passes} times (expected 1)'
 
 
+@pytest.mark.asyncio
+async def test_f_c09_asgi_web_ui_reuses_access_grant_across_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeResp:
+        status: ClassVar[int] = 200
+        headers: ClassVar[list[tuple[str, str]]] = [('content-type', 'text/plain')]
+        body: ClassVar[bytes] = b'ok'
+
+    class _FakeHandler:
+        # SAFETY: stub for `_core.WebHandler.handle_async`.
+        async def handle_async(self, req: object) -> _FakeResp:
+            _ = req
+            return _FakeResp()
+
+    grant_allocs = 0
+
+    # SAFETY: stub for `_core.WebHandler`.
+    def _make_handler(*args: object, **kwargs: object) -> _FakeHandler:
+        _ = (args, kwargs)
+        return _FakeHandler()
+
+    # SAFETY: stub for `_core.AccessGrant` counting per-request allocations.
+    def _make_grant(*args: object, **kwargs: object) -> object:
+        nonlocal grant_allocs
+        _ = (args, kwargs)
+        grant_allocs += 1
+        return object()
+
+    # SAFETY: stub for `_core.WebRequest`.
+    def _make_req(*args: object, **kwargs: object) -> object:
+        _ = (args, kwargs)
+        return object()
+
+    monkeypatch.setattr(_core, 'WebHandler', _make_handler)
+    monkeypatch.setattr(_core, 'AccessGrant', _make_grant)
+    monkeypatch.setattr(_core, 'WebRequest', _make_req)
+    # SAFETY: stubbed `WebHandler` does not dereference `CoreClient`.
+    asgi = web_mod.AsgiWebUi(cast('_core.CoreClient', object()), allow_commands=False)
+
+    # SAFETY: ASGI `receive` callable.
+    async def receive() -> MutableMapping[str, object]:
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    # SAFETY: ASGI `send` callable.
+    async def send(msg: MutableMapping[str, object]) -> None:
+        _ = msg
+
+    scope: BridgeDict = {'type': 'http', 'method': 'GET', 'path': '/', 'query_string': b'', 'headers': []}
+    for _ in range(5):
+        await asgi(scope, receive, send)
+    assert grant_allocs <= 1, (
+        f'F-C09: AsgiWebUi allocated {grant_allocs} fresh AccessGrant objects across 5 identical requests'
+    )
+
+
 # ---------------------------------------------------------------------------
 # Bucket S: Per attempt / wake-up / startup / cold path
 # ---------------------------------------------------------------------------
@@ -944,6 +1146,24 @@ def test_f_s01_async_attempt_init_does_not_decode_origins_eagerly(monkeypatch: p
     # SAFETY: `_FakeCoreAttempt` provides the attributes read by `AsyncAttempt.__init__`.
     _attempt = context_calls.AsyncAttempt(cast('_core.CoreAttempt', _FakeCoreAttempt()))
     assert calls[0] == 0, f'F-S01: AsyncAttempt.__init__ eagerly called decode_origin_dict {calls[0]} time(s)'
+
+
+def test_f_s01_async_attempt_init_avoids_eager_writer_lock_and_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeCoreAttempt:
+        task_run_id: ClassVar[str] = str(uuid.UUID(int=1))
+        worker_id: ClassVar[int] = 1
+        origin: ClassVar[BridgeDict] = _sample_origin_dict()
+        root_origin: ClassVar[BridgeDict] = _sample_origin_dict()
+
+    spy_lock, lock_calls = _count_calls(asyncio.Lock)
+    spy_app, app_inits = _count_calls(app_calls.AsyncNoWaitApp.__init__)
+    monkeypatch.setattr(asyncio, 'Lock', spy_lock)
+    monkeypatch.setattr(app_calls.AsyncNoWaitApp, '__init__', spy_app)
+    # SAFETY: `_FakeCoreAttempt` provides the attributes read by `AsyncAttempt.__init__`.
+    _attempt = context_calls.AsyncAttempt(cast('_core.CoreAttempt', _FakeCoreAttempt()))
+    assert lock_calls[0] == 0 and app_inits[0] == 0, (
+        f'F-S01: AsyncAttempt.__init__ eagerly allocated {lock_calls[0]} asyncio.Lock and {app_inits[0]} AsyncNoWaitApp'
+    )
 
 
 def test_f_s01_durable_engine_init_does_not_decode_origins_eagerly(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -966,6 +1186,23 @@ def test_f_s02_judge_body_end_allocates_no_lists_when_ledger_empty(monkeypatch: 
     assert isinstance(end, outcome_support.BodyEndClean)
     assert answers_calls[0] == 0, (
         f'F-S02: judge_body_end called _answers_of_the_body ({answers_calls[0]}x) and built open lists on an empty ledger'
+    )
+
+
+def test_f_s02_track_if_failed_avoids_getattr_on_normal_outcome() -> None:
+    lookups = 0
+
+    class _NormalOutcome:
+        def __getattr__(self, name: str) -> None:
+            nonlocal lookups
+            if name == 'answer':
+                lookups += 1
+            raise AttributeError(name)
+
+    val = _NormalOutcome()
+    assert outcome_support.track_if_failed(val, 'send') is val
+    assert lookups == 0, (
+        f'F-S02: track_if_failed probed getattr(value, "answer") {lookups} time(s) on a normal non-First outcome'
     )
 
 

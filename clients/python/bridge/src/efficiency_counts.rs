@@ -156,3 +156,36 @@ fn f_c10_bridge_log_sites_check_enabled_before_format() {
         "F-C10: {eager_formats} bridge log sites format! eagerly before checking enabled()"
     );
 }
+
+#[test]
+fn f_v04_new_segment_borrows_without_to_vec() {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/durable_context.rs"),
+    )
+    .expect("read durable_context.rs");
+    let fn_body = text
+        .split("fn new_segment(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    #[getter]").next())
+        .expect("new_segment body");
+    let copies = fn_body.matches(".to_vec()").count();
+    assert_eq!(
+        copies, 0,
+        "F-V04: synchronous CoreDurableContext::new_segment calls .to_vec() {copies} time(s) before passing &call"
+    );
+}
+
+#[test]
+fn f_c01_avoid_double_box_pin_in_wire_dispatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut outer_pins = 0_usize;
+    for rel in ["client.rs", "attempt.rs"] {
+        let text = std::fs::read_to_string(root.join(rel)).expect("read bridge source");
+        let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+        outer_pins += prod.matches("Box::pin(").count();
+    }
+    assert_eq!(
+        outer_pins, 0,
+        "F-C01: client.rs + attempt.rs wrap wire futures in {outer_pins} outer Box::pin() call(s) before call_async/call_blocking also pins"
+    );
+}

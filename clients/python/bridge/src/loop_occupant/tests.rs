@@ -184,7 +184,7 @@ fn a_held_coroutine_does_what_the_coroutine_does_alone_and_each_step_holds_the_l
 #[test]
 fn f_i01_held_coroutine_step_allocates_no_tuple_or_send_string() {
     Python::initialize();
-    let count: usize = Python::attach(|py| -> PyResult<usize> {
+    let extra_live: usize = Python::attach(|py| -> PyResult<usize> {
         let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
         let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(2)), watch, None);
         let globals = PyDict::new(py);
@@ -194,82 +194,63 @@ fn f_i01_held_coroutine_step_allocates_no_tuple_or_send_string() {
 import tracemalloc
 import types
 
+live_samples = []
+
 @types.coroutine
-def yield_many(n):
+def sample_live(n):
     for _ in range(n):
+        live_samples.append(tracemalloc.get_traced_memory()[0])
         yield None
 
 async def runner(n):
-    await yield_many(n)
+    await sample_live(n)
 
 # Warm up
-c0 = hold(runner(5))
+c0 = hold(runner(3))
 try:
     while True:
         c0.send(None)
 except StopIteration:
     pass
 
-c = hold(runner(50))
+# Measure steady-state live bytes held on stack DURING coroutine.send(None).
+live_samples.clear()
+bare = runner(5)
 tracemalloc.start()
-snap1 = tracemalloc.take_snapshot()
-try:
-    while True:
-        c.send(None)
-except StopIteration:
-    pass
-snap2 = tracemalloc.take_snapshot()
-tracemalloc.stop()
-# Compare against bare coroutine for the same 50 steps.
-bare = runner(50)
-tracemalloc.start()
-b1 = tracemalloc.take_snapshot()
+base_bare = tracemalloc.get_traced_memory()[0]
 try:
     while True:
         bare.send(None)
 except StopIteration:
     pass
-b2 = tracemalloc.take_snapshot()
-tracemalloc.stop()
-held_allocs = sum(stat.count for stat in snap2.compare_to(snap1, 'lineno') if stat.count > 0)
-bare_allocs = sum(stat.count for stat in b2.compare_to(b1, 'lineno') if stat.count > 0)
-# Count Python heap objects created per HeldCoroutine.send step using gc or tracemalloc total.
-# Since tracemalloc only tracks live objects at snapshot time, count send calls via PyTuple/PyString
-# by wrapping the coroutine's send method or measuring peak bytes.
-c2 = hold(runner(50))
-tracemalloc.start()
-tracemalloc.reset_peak()
-try:
-    while True:
-        c2.send(None)
-except StopIteration:
-    pass
-_, held_peak = tracemalloc.get_traced_memory()
+bare_delta = live_samples[2] - base_bare
 tracemalloc.stop()
 
-bare2 = runner(50)
+live_samples.clear()
+held = hold(runner(5))
 tracemalloc.start()
-tracemalloc.reset_peak()
+base_held = tracemalloc.get_traced_memory()[0]
 try:
     while True:
-        bare2.send(None)
+        held.send(None)
 except StopIteration:
     pass
-_, bare_peak = tracemalloc.get_traced_memory()
+held_delta = live_samples[2] - base_held
 tracemalloc.stop()
-extra_peak_bytes = max(0, held_peak - bare_peak)
+
+extra_live_bytes = max(0, held_delta - bare_delta)
 ",
             Some(&globals),
             None,
         )?;
         globals
-            .get_item("extra_peak_bytes")?
-            .expect("extra_peak_bytes")
+            .get_item("extra_live_bytes")?
+            .expect("extra_live_bytes")
             .extract()
     })
     .expect("run held coroutine step count");
     assert_eq!(
-        count, 0,
-        "F-I01: HeldCoroutine::send allocated {count} extra Python peak bytes (PyTuple + un-interned 'send' PyString)"
+        extra_live, 0,
+        "F-I01: HeldCoroutine::send held {extra_live} extra live Python bytes on stack per step (PyTuple + un-interned 'send' PyString)"
     );
 }

@@ -171,4 +171,31 @@ mod efficiency_tests {
             stats.large_allocs, stats.large_bytes
         );
     }
+
+    #[test]
+    fn f_v04_value_codec_decode_avoids_payload_vec_copy() {
+        Python::initialize();
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::Schedule(Uuid::from_u128(1)));
+        let codec = Python::attach(|py| {
+            let ns = PyDict::new(py);
+            py.run(
+                c"class Identity:\n    def encode(self, b, ctx): return b\n    def decode(self, b, ctx): return b\nc = Identity()",
+                Some(&ns),
+                None,
+            )
+            .expect("define Identity");
+            PyValueCodec::new(ns.get_item("c").expect("read c").expect("c").unbind())
+        });
+        let payload = vec![b'y'; 65_536];
+        let (decoded, stats) =
+            crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
+                codec.decode(&payload, &ctx)
+            });
+        assert_eq!(decoded.expect("some bytes").len(), 65_536);
+        assert_eq!(
+            stats.large_allocs, 0,
+            "F-V04: PyValueCodec::decode copied payload into Rust Vec ({} large allocs, {} bytes)",
+            stats.large_allocs, stats.large_bytes
+        );
+    }
 }

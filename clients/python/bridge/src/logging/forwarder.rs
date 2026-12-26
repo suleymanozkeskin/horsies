@@ -575,4 +575,22 @@ mod tests {
             stats.allocs, stats.bytes
         );
     }
+
+    #[test]
+    fn f_c10_receive_avoids_full_256_batch_alloc_for_single_record() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        tx.send(CoreLogRecord::bridge(
+            RecordLevel::Info,
+            "single".to_owned(),
+        ))
+        .expect("send single record");
+        let (got, stats) =
+            crate::efficiency_counts::measure_allocs(|| receive(&rx, Duration::from_millis(10)));
+        assert!(matches!(got, Received::Batch(ref b) if b.len() == 1));
+        assert!(
+            stats.bytes < 4096,
+            "F-C10: forwarder receive() allocated {} bytes (capacity 256 Vec) for 1 log record",
+            stats.bytes
+        );
+    }
 }

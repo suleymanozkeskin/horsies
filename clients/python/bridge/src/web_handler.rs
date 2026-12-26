@@ -319,4 +319,30 @@ mod tests {
             stats.allocs
         );
     }
+
+    #[test]
+    fn f_c09_web_request_clone_avoids_string_clones() {
+        let req = WebRequest {
+            parts: RequestParts {
+                method: Method::GET,
+                path: "/runs/01900000-0000-7000-8000-000000000001".to_owned(),
+                raw_query: Some("page_size=50".to_owned()),
+                intent_header: Some("horsies-ui".to_owned()),
+                content_type: Some("application/json".to_owned()),
+                body: Bytes::from_static(b"{}"),
+                base_path: "/horsies".to_owned(),
+            },
+            grant: CoreGrant {
+                may_view: true,
+                may_act: false,
+            },
+        };
+        let (cloned, stats) = crate::efficiency_counts::measure_allocs(|| req.clone());
+        assert_eq!(cloned.parts.path, req.parts.path);
+        assert_eq!(
+            stats.allocs, 0,
+            "F-C09: WebRequest::clone made {} Rust heap allocations cloning request Strings (handle_async should move or share)",
+            stats.allocs
+        );
+    }
 }

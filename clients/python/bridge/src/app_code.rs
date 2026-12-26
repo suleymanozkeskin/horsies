@@ -1977,4 +1977,50 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn f_v04_decode_db_step_result_avoids_payload_copy() {
+        Python::initialize();
+        Python::attach(|py| {
+            let payload = vec![b'c'; 65_536];
+            let dict = PyDict::new(py);
+            dict.set_item("kind", "OK").expect("set kind");
+            dict.set_item("output", PyBytes::new(py, &payload))
+                .expect("set output");
+            let obj: Py<PyAny> = dict.into_any().unbind();
+            let (decoded, stats) =
+                crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
+                    decode_db_step_result(py, &obj)
+                });
+            assert!(decoded.is_ok());
+            assert_eq!(
+                stats.large_allocs, 0,
+                "F-V04: decode_db_step_result copied payload ({} large allocs, {} bytes)",
+                stats.large_allocs, stats.large_bytes
+            );
+        });
+    }
+
+    #[test]
+    fn f_v04_decode_stand_in_result_avoids_payload_copy() {
+        Python::initialize();
+        Python::attach(|py| {
+            let payload = vec![b'd'; 65_536];
+            let dict = PyDict::new(py);
+            dict.set_item("kind", "OK").expect("set kind");
+            dict.set_item("output", PyBytes::new(py, &payload))
+                .expect("set output");
+            let obj: Py<PyAny> = dict.into_any().unbind();
+            let (decoded, stats) =
+                crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
+                    decode_stand_in_result(py, &obj)
+                });
+            assert!(matches!(decoded, StandInResult::Completed(_)));
+            assert_eq!(
+                stats.large_allocs, 0,
+                "F-V04: decode_stand_in_result copied payload ({} large allocs, {} bytes)",
+                stats.large_allocs, stats.large_bytes
+            );
+        });
+    }
 }
