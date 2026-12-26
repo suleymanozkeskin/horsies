@@ -299,4 +299,17 @@ mod tests {
             );
         }
     }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn efficiency_ts_c4_uuid_of_text_zero_heap_allocations() {
+        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let (parsed, counts) = crate::efficiency_alloc::measure_allocs(|| uuid_of_text("taskId", text));
+        assert!(parsed.is_ok());
+        assert_eq!(
+            counts.allocs, 0,
+            "TS-C4 (Rust): expected 0 heap allocations in uuid_of_text, observed {} ({} bytes)",
+            counts.allocs, counts.bytes
+        );
+    }
 }

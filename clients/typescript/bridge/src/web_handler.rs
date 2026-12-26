@@ -273,3 +273,29 @@ pub fn create_web_handler(
         })
     })
 }
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_tests {
+    use horsies_core::web::{Bytes, ResponseParts, StatusCode};
+
+    use super::NativeWebResponse;
+
+    #[test]
+    fn efficiency_ts_v9_web_response_from_avoids_body_copy() {
+        let body = Bytes::from(vec![b'x'; 65_536]);
+        let parts = ResponseParts {
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body,
+        };
+        let (resp, counts) =
+            crate::efficiency_alloc::measure_allocs(|| NativeWebResponse::from(parts));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body.len(), 65_536);
+        assert_eq!(
+            counts.large_allocs, 0,
+            "TS-V9 (web_handler): expected 0 large (>=64 KiB) body copies in NativeWebResponse::from, observed {} ({} bytes)",
+            counts.large_allocs, counts.bytes
+        );
+    }
+}

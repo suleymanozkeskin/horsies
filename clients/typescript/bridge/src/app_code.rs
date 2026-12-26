@@ -1599,4 +1599,23 @@ mod tests {
     fn a_durable_failed_answer_without_error_code_is_a_defect() {
         let _ = decode_durable_answer(durable_answer("FAILED"));
     }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn efficiency_ts_v9_declared_error_data_avoids_double_large_copy() {
+        let mut json = String::with_capacity(66_000);
+        json.push('"');
+        for _ in 0..65_536 {
+            json.push('a');
+        }
+        json.push('"');
+        let input = Uint8Array::new(json.into_bytes());
+        let (parsed, counts) = crate::efficiency_alloc::measure_allocs(|| declared_error_data(Some(input)));
+        assert!(parsed.is_some());
+        assert!(
+            counts.large_allocs <= 1,
+            "TS-V9 (declared_error_data): expected <= 1 large (>=64 KiB) allocation, observed {} ({} total allocs, {} bytes)",
+            counts.large_allocs, counts.allocs, counts.bytes
+        );
+    }
 }

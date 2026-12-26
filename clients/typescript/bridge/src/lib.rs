@@ -38,6 +38,8 @@ mod child;
 mod client;
 mod declared_number;
 mod durable_context;
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_alloc;
 mod logging;
 mod parse_config;
 mod parse_definitions;
@@ -54,3 +56,8 @@ mod wire;
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Thread-local counting allocator for unit test allocation counts.
+#[cfg(all(test, not(target_env = "musl")))]
+#[global_allocator]
+static TEST_ALLOCATOR: efficiency_alloc::CountingAllocator = efficiency_alloc::CountingAllocator;

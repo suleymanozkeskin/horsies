@@ -629,3 +629,32 @@ fn convert_could_not_test_group(g: &ReplayCouldNotTestGroup) -> NativeReplayCoul
         total: g.total,
     }
 }
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_tests {
+    use crate::app_code::DurableWorkflowEntryDto;
+    use crate::declared_number::WideNumber;
+
+    use super::{deploy_entry_refused, DeployManifestDto};
+
+    #[test]
+    fn efficiency_ts_s4_deploy_entry_refused_builds_no_error_text_on_valid_manifest() {
+        let dto = DeployManifestDto {
+            durable_workflows: (1..=50)
+                .map(|i| DurableWorkflowEntryDto {
+                    name: format!("wf_{i}"),
+                    version: WideNumber(i),
+                })
+                .collect(),
+            graph_workflows: Vec::new(),
+        };
+        let (refused, counts) =
+            crate::efficiency_alloc::measure_allocs(|| deploy_entry_refused(&dto));
+        assert!(refused.is_none());
+        assert!(
+            counts.allocs <= 10,
+            "TS-S4 (Rust deploy_entry_refused): expected <= 10 allocations (lookup structure only, 0 error strings) for 50 valid entries, observed {} allocs ({} bytes)",
+            counts.allocs, counts.bytes
+        );
+    }
+}
