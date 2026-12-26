@@ -548,9 +548,7 @@ mod tests {
 
     /// Python `test_task_error_stored_decode.py::TestRecoveryReaders::test_finalize_records_a_refused_result_as_undecodable`
     /// (its `_NOT_A_TASK_ERROR` cases): an envelope whose err slot is not a
-    /// task error is refused, and the text of the refusal, which the outcome
-    /// writer stores as the diagnosis of `RESULT_REFUSED_BY_STORAGE`
-    /// (`worker/executor/slots/report_tests.rs`), names the cause.
+    /// task error is refused, and the text of the refusal names the cause.
     #[test]
     fn an_err_slot_that_is_not_a_task_error_is_refused_with_its_cause() {
         for (err_slot, cause) in [

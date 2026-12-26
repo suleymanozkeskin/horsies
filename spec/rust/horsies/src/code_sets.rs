@@ -235,6 +235,7 @@ pub enum ReasonCode {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
     ResultTooLarge,
@@ -260,7 +261,8 @@ pub enum ReasonCode {
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -295,6 +297,7 @@ pub enum FailureCause {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
     ResultTooLarge,
@@ -321,7 +324,8 @@ pub enum FailureCause {
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -471,14 +475,14 @@ catalog_codes!(
 );
 
 code_parts!(BuiltInCode => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, StoredInputUnreadable,
-    TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit,
-    InlineStepStoppedByDatabaseFailure, StepTransactionAborted, AttemptCrashedItsChildProcess,
-    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
-    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
-    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut,
-    UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByStorage,
-    TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
+    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
+    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
+    ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -3321,6 +3325,7 @@ pub enum NodeEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
     ResultTooLarge,
@@ -3346,7 +3351,8 @@ pub enum NodeEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -3355,14 +3361,15 @@ pub enum NodeEndFailure {
 }
 
 code_set!(NodeEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, StoredInputUnreadable,
-    TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit,
-    InlineStepStoppedByDatabaseFailure, StepTransactionAborted, AttemptCrashedItsChildProcess,
-    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
-    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
-    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByStorage, TaskCancelled,
-    ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
+    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
+    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
+    ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator,
+    FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -6718,6 +6725,7 @@ pub enum StepEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
     ResultTooLarge,
@@ -6741,20 +6749,22 @@ pub enum StepEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
 
 code_set!(StepEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, StoredInputUnreadable,
-    TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit,
-    InlineStepStoppedByDatabaseFailure, StepTransactionAborted, AttemptCrashedItsChildProcess,
-    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
-    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
-    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    WorkerResolutionError, ResultRefusedByStorage, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
+    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
+    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
+    ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `task_rerun`.
@@ -6904,6 +6914,7 @@ pub enum TaskRunEndFailure {
     ReturnTypeMismatch,
     ReturnNotATaskResult,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
     ResultTooLarge,
@@ -6925,20 +6936,22 @@ pub enum TaskRunEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
 
 code_set!(TaskRunEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, StoredInputUnreadable,
-    TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit,
-    InlineStepStoppedByDatabaseFailure, StepTransactionAborted, AttemptCrashedItsChildProcess,
-    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
-    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
-    NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
-    ResultRefusedByStorage, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
+    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
+    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.

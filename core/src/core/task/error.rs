@@ -26,7 +26,8 @@ pub enum OperationalCode {
     /// The task panicked or raised an error that no exception mapper turned into a task error.
     UnhandledException,
     WorkerResolutionError,
-    ResultRefusedByStorage,
+    ResultRefusedByValueCodec,
+    ResultRefusedByDatabase,
     /// Another task held the event loop of this task's shared async child past the block limit, before
     /// this task's `timeout_micros`. The worker killed the child. A retry runs only when `retry_for`
     /// names this code.
@@ -34,10 +35,11 @@ pub enum OperationalCode {
 }
 
 impl OperationalCode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::UnhandledException,
         Self::WorkerResolutionError,
-        Self::ResultRefusedByStorage,
+        Self::ResultRefusedByValueCodec,
+        Self::ResultRefusedByDatabase,
         Self::NeighbourBlockedLoop,
     ];
 }
@@ -53,10 +55,15 @@ impl OperationalCode {
 pub enum ContractCode {
     ReturnTypeMismatch,
     ReturnValueNotStorable,
+    ReturnTextNotJson,
 }
 
 impl ContractCode {
-    pub const ALL: [Self; 2] = [Self::ReturnTypeMismatch, Self::ReturnValueNotStorable];
+    pub const ALL: [Self; 3] = [
+        Self::ReturnTypeMismatch,
+        Self::ReturnValueNotStorable,
+        Self::ReturnTextNotJson,
+    ];
 }
 
 /// A non-bug execution outcome or control-flow result.
@@ -950,14 +957,25 @@ mod tests {
 
     #[test]
     fn task_error_code_builtin_serde() {
-        let code = TaskErrorCode::BuiltIn(OperationalCode::ResultRefusedByStorage.into());
-        let json = serde_json::to_string(&code).unwrap();
-        assert_eq!(
-            json,
-            r#"{"__builtin_task_code__":"RESULT_REFUSED_BY_STORAGE"}"#
-        );
-        let back: TaskErrorCode = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, code);
+        for (code, expected) in [
+            (
+                TaskErrorCode::BuiltIn(OperationalCode::ResultRefusedByValueCodec.into()),
+                r#"{"__builtin_task_code__":"RESULT_REFUSED_BY_VALUE_CODEC"}"#,
+            ),
+            (
+                TaskErrorCode::BuiltIn(OperationalCode::ResultRefusedByDatabase.into()),
+                r#"{"__builtin_task_code__":"RESULT_REFUSED_BY_DATABASE"}"#,
+            ),
+            (
+                TaskErrorCode::BuiltIn(ContractCode::ReturnTextNotJson.into()),
+                r#"{"__builtin_task_code__":"RETURN_TEXT_NOT_JSON"}"#,
+            ),
+        ] {
+            let json = serde_json::to_string(&code).unwrap();
+            assert_eq!(json, expected);
+            let back: TaskErrorCode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, code);
+        }
     }
 
     #[test]

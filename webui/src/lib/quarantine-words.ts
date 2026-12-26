@@ -24,7 +24,7 @@ export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
   RETURN_TYPE_MISMATCH: 'the function returned a value of another type',
   RETURN_NOT_A_TASK_RESULT: 'the function returned no result',
   RETURN_VALUE_NOT_STORABLE: 'the returned value cannot be stored',
-  RESULT_REFUSED_BY_STORAGE: 'the text of the returned value is no JSON',
+  RETURN_TEXT_NOT_JSON: 'the text of the returned value is no JSON',
 };
 
 /** What the code does now at a step, as the two lines of a card. */
