@@ -1519,8 +1519,8 @@ class DurableContextEngine:
     __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_ended_by')
     _core: _core.CoreDurableContext
     _wf_name: str
-    _origin: Origin
-    _root_origin: Origin
+    _origin: Origin | None
+    _root_origin: Origin | None
     _value_codec: ValueCodec | None
     _ended_by: _UnreadableRecord | HorsiesDefect | None
 
@@ -1533,10 +1533,22 @@ class DurableContextEngine:
     ) -> None:
         self._core = core_ctx
         self._wf_name = wf_name
-        self._origin = decode_origin_dict(core_ctx.origin)
-        self._root_origin = decode_origin_dict(core_ctx.root_origin)
+        self._origin = None
+        self._root_origin = None
         self._value_codec = value_codec
         self._ended_by = None
+
+    @property
+    def origin(self) -> Origin:
+        if self._origin is None:
+            self._origin = decode_origin_dict(self._core.origin)
+        return self._origin
+
+    @property
+    def root_origin(self) -> Origin:
+        if self._root_origin is None:
+            self._root_origin = decode_origin_dict(self._core.root_origin)
+        return self._root_origin
 
     @property
     def ended_by(self) -> _UnreadableRecord | HorsiesDefect | None:
