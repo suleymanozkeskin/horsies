@@ -12,7 +12,7 @@ from horsies._reasons import HorsiesDefect
 __all__ = ['BodyScanFloors', 'CHECK_RULES', 'CheckRule', 'FloorEntry', 'LanguageFloor', 'rule_of']
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FloorEntry:
     """One form that a body scan refuses: a path of a call or member read, or a form of syntax in words."""
 
@@ -24,7 +24,7 @@ LanguageFloor = tuple[FloorEntry, ...] | Literal['NOT_A_MISTAKE']
 """What a language refuses for one code: these forms, at least; or nothing, because the mistake does not exist there."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BodyScanFloors:
     """The floor list of each language for one code of the body scan."""
 
@@ -33,7 +33,7 @@ class BodyScanFloors:
     rust: LanguageFloor
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CheckRule:
     """The rule of one client check code."""
 
