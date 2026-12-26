@@ -95,7 +95,11 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
         HealthStatus::Failing
     );
     assert_eq!(
-        decide_schema(&facts(vec![1, 2], SchemaAdmission::CompatibleNewer)).status,
+        decide_schema(
+            &facts(vec![1, 2], SchemaAdmission::CompatibleNewer),
+            ValueCompression::Lz4
+        )
+        .status,
         HealthStatus::Passing
     );
 }
