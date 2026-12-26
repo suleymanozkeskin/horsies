@@ -13,10 +13,10 @@ autotests = false
 [lib]
 name = "horsies_core"
 
-# The integration tests: one program (`tests/all.rs`).
+# The integration tests: one program (`tests/core_integration.rs`).
 [[test]]
-name = "all"
-path = "tests/all.rs"
+name = "core_integration"
+path = "tests/core_integration.rs"
 
 [features]
 default = []

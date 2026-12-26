@@ -6,7 +6,7 @@ A name in `--tests` is one of these, with spaces or line ends between them:
 - a filter of the core library tests:       workflow_engine::signals::tests
 - a filter of the Rust client library:      horsies::compile::tests
 - a test file of the Rust client:           clients/rust/horsies/tests/caller_transaction_e2e.rs
-  (tests/all.rs stands for the program with all files that have none of their own)
+  (tests/client_integration.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
 or the one word `none`, for a change that no test can show, such as a text.
@@ -126,7 +126,7 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
 
 
 def rust_client_programs() -> frozenset[str]:
-    """The test programs of the Rust client. Every other file of its tests is a module of the program `all`."""
+    """The test programs of the Rust client. Every other file of its tests is a module of the program `client_integration`."""
     manifest = tomllib.loads((REPOSITORY / 'clients/rust/horsies/Cargo.toml').read_text(encoding='utf-8'))
     return frozenset(program['name'] for program in manifest['test'])
 

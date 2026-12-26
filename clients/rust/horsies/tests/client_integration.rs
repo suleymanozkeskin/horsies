@@ -67,18 +67,21 @@ mod psql;
 #[test]
 fn each_file_of_the_folder_is_a_module_of_this_program_or_a_program_of_its_own() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let program = include_str!("all.rs");
+    let program = include_str!("client_integration.rs");
     let manifest = include_str!("../Cargo.toml");
     for entry in std::fs::read_dir(&folder).expect("read the folder of the tests") {
         let file = entry.expect("an entry of the folder").file_name();
         let file = file.to_str().expect("a UTF-8 file name");
-        let Some(name) = file.strip_suffix(".rs").filter(|name| *name != "all") else {
+        let Some(name) = file
+            .strip_suffix(".rs")
+            .filter(|name| *name != "client_integration")
+        else {
             continue;
         };
         assert!(
             program.contains(&format!("\nmod {name};\n"))
                 || manifest.contains(&format!("path = \"tests/{file}\"")),
-            "tests/{file} is in no test program: add `mod {name};` to tests/all.rs"
+            "tests/{file} is in no test program: add `mod {name};` to tests/client_integration.rs"
         );
     }
 }
