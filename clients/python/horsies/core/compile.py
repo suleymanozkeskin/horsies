@@ -474,7 +474,7 @@ def compile_app_definitions(
     return app_defs
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class _SignalDeclaration:
     """One declaration of a signal in a workflow, with the site of its class."""
 
@@ -488,7 +488,7 @@ class _SignalDeclaration:
         return {'name': self.name, 'buffer_limit': self.buffer_limit, 'match_key_rule': self.match_key_rule}
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class _WorkflowDeclaration:
     """The one declaration of a workflow name, merged from its versions in the order of the definitions: the form of
     its first version, the signals and the published value names of all its versions (`merge_version`)."""
@@ -895,7 +895,6 @@ def compile_app_code(
     value_types: list[BridgeDict] = []
     # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
-    stored_value_limit = definitions._cluster._stored_value_limit_bytes
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -942,7 +941,7 @@ def compile_app_code(
                     'workflow_name': wf.name,
                     'version': wf.version,
                     'is_blocking': not df_impl._is_async,
-                    'body': wrap_body(df_impl, stored_value_limit=stored_value_limit, value_codec=value_codec),
+                    'body': wrap_body(df_impl, value_codec=value_codec),
                 }
             )
             scan, _scan_problems = scan_durable_body(df_impl)
@@ -1560,7 +1559,7 @@ def client_refusal(
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class ClientSettings:
     """The compiled settings of an app, as the bound check reads them: the config of the client, and the app database
     names that the caller listed more than once (a mapping keeps one entry per name). The cluster settings are part of

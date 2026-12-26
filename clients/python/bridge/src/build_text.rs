@@ -1,4 +1,4 @@
 // Written by scripts/gen_build_text.py. Do not edit.
 
 /// The build of the package that this module belongs to.
-pub(crate) const BUILD_TEXT: &str = "0.9.0 28861bd7b7770dda";
+pub(crate) const BUILD_TEXT: &str = "0.9.0 cb9f0d3605c982ec";

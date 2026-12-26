@@ -367,8 +367,6 @@ pub struct DatabaseStepConfig {
     /// Optional per-attempt timeout; each attempt's effective bound is
     /// `min(step_timeout, remaining wake-up time)`.
     pub step_timeout: Option<Duration>,
-    /// Cluster `stored_value_limit` in bytes.
-    pub stored_value_limit: usize,
     /// The definitions that the call can start.
     pub candidates: crate::workflow_engine::durable::CallCandidates,
 }
@@ -378,7 +376,6 @@ impl Default for DatabaseStepConfig {
         Self {
             retry: StepRetry::NoRetry,
             step_timeout: None,
-            stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
             candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
         }
     }
@@ -405,6 +402,8 @@ pub struct DatabaseStepRequest {
     pub(crate) encoded_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: DatabaseStepConfig,
+    /// The stored value limit that the cluster registered, in bytes: it judges the output.
+    pub(crate) stored_value_limit: usize,
     /// The trace of the run's start; the step's task run copies it.
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
@@ -1551,7 +1550,7 @@ where
             remaining_ms: budget.millis,
             app_database: call.target.app_database.clone(),
             codec: call.codec,
-            stored_value_limit: call.req.config.stored_value_limit,
+            stored_value_limit: call.req.stored_value_limit,
             creating_run: call.req.workflow_run_id,
             creating_step_seq: call.req.step_seq,
             pool_role: call.target.pool.role(),
@@ -2028,7 +2027,7 @@ async fn end_returned(
         root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::Output,
     };
-    let limit = Some(call.req.config.stored_value_limit);
+    let limit = Some(call.req.stored_value_limit);
     let stored = match encode_stored_bytes(Some(call.codec), &output, &context, limit) {
         Ok(stored) => stored,
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
@@ -2275,7 +2274,7 @@ fn failure_to_store(
         root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
-    let limit = Some(call.req.config.stored_value_limit);
+    let limit = Some(call.req.stored_value_limit);
     match encode_stored_bytes(Some(call.codec), plain, &context, limit) {
         Ok(stored) => Ok((failure, Some(stored), then)),
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {

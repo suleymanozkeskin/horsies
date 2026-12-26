@@ -24,9 +24,9 @@ pub mod workflow_rerun;
 // The text forms of the ids, positions, tokens and cursors of v9 (`to_text`,
 // `parse`), and the error of a text form.
 pub use crate::broker::repeat::{
-    ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin, PageCursorText,
-    QuarantineIdText, TaskRunIdText, TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText,
-    TEXT_FORM_FORMAT_VERSION,
+    ChangeTokenText, ChildProcessIncidentIdText, DeferredCallText, FeedPositionText,
+    FeedPositionWithin, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError,
+    TextFormKind, WorkerIdText, WorkflowRunIdText, TEXT_FORM_FORMAT_VERSION,
 };
 
 use crate::broker::outbox::RunDefinition;

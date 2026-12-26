@@ -110,7 +110,7 @@ class _Core:
 def _engine(core: _Core) -> DurableContextEngine:
     # SAFETY: the engine reads the two origins of the native context when it is made, and `new_segment` for the call.
     native = cast('Any', core)
-    return DurableContextEngine(native, 'after', value_codec=None, stored_value_limit=1_000)
+    return DurableContextEngine(native, 'after', value_codec=None)
 
 
 # SAFETY: `new_segment` reads the name, the version and the input type of its workflow, and the type is a type expression.

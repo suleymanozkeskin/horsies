@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from horsies._definitions import Definitions
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class ClientCheckFindings:
     """What the host checks found: as the bridge takes it, the graphs that the builders made, the scans of the durable
     bodies, and the host problems (the core gives each its severity). `builder_targets`: the targets that the scan of each

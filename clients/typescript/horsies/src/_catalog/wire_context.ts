@@ -3,6 +3,19 @@
 import { WireDecodeError, WireDecoder, WireEncoder, decodeAnswerEnvelope, parseWireJson } from "./wire_common.ts";
 import type { WireCall, WireJson } from "./wire_common.ts";
 
+export interface CtxRunStepReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxRunStepReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxRunStepReqPlainInput =
+  | CtxRunStepReqPlainInputJson
+  | CtxRunStepReqPlainInputAboveStoredMaximum;
+
 export interface CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
   readonly length: number;
@@ -50,7 +63,7 @@ export type CtxRunStepReqDeadline =
 
 export interface CtxRunStepReq {
   readonly taskName: string;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxRunStepReqPlainInput;
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly limitKey?: Uint8Array | null | undefined;
@@ -91,6 +104,19 @@ export type CtxRunStepAns =
   | CtxRunStepAnsFailed
   | CtxRunStepAnsCancelled
   | CtxRunStepAnsKeptRunning;
+
+export interface CtxStartStepReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxStartStepReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxStartStepReqPlainInput =
+  | CtxStartStepReqPlainInputJson
+  | CtxStartStepReqPlainInputAboveStoredMaximum;
 
 export interface CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
@@ -139,7 +165,7 @@ export type CtxStartStepReqDeadline =
 
 export interface CtxStartStepReq {
   readonly taskName: string;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxStartStepReqPlainInput;
   readonly queueOverride?: string | null | undefined;
   readonly priorityOverride?: number | null | undefined;
   readonly limitKey?: Uint8Array | null | undefined;
@@ -154,6 +180,19 @@ export interface CtxStartStepAns {
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
 }
+
+export interface CtxStartStepsReqItemsItemPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxStartStepsReqItemsItemPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxStartStepsReqItemsItemPlainInput =
+  | CtxStartStepsReqItemsItemPlainInputJson
+  | CtxStartStepsReqItemsItemPlainInputAboveStoredMaximum;
 
 export interface CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
@@ -201,7 +240,7 @@ export type CtxStartStepsReqItemsItemDeadline =
   | CtxStartStepsReqItemsItemDeadlineAfterDue;
 
 export interface CtxStartStepsReqItemsItem {
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxStartStepsReqItemsItemPlainInput;
   readonly priorityOverride?: number | null | undefined;
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartStepsReqItemsItemEndHooksItem>;
@@ -266,6 +305,19 @@ export type CtxAwaitStepAns =
   | CtxAwaitStepAnsCancelled
   | CtxAwaitStepAnsKeptRunning;
 
+export interface CtxRunInlineStepReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxRunInlineStepReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxRunInlineStepReqPlainInput =
+  | CtxRunInlineStepReqPlainInputJson
+  | CtxRunInlineStepReqPlainInputAboveStoredMaximum;
+
 export interface CtxRunInlineStepReqConfigRetryNoRetry {
   readonly kind: "no_retry";
 }
@@ -282,7 +334,6 @@ export type CtxRunInlineStepReqConfigRetry =
 export interface CtxRunInlineStepReqConfig {
   readonly retry: CtxRunInlineStepReqConfigRetry;
   readonly attemptTimeout?: number | null | undefined;
-  readonly storedValueLimit: number;
 }
 
 export interface CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd {
@@ -316,7 +367,7 @@ export type CtxRunInlineStepReqEndHooksItem =
 
 export interface CtxRunInlineStepReq {
   readonly taskName: string;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxRunInlineStepReqPlainInput;
   readonly config: CtxRunInlineStepReqConfig;
   readonly endHooks: ReadonlyArray<CtxRunInlineStepReqEndHooksItem>;
   readonly among?: ReadonlyArray<string> | null | undefined;
@@ -355,6 +406,19 @@ export type CtxRunInlineStepAns =
   | CtxRunInlineStepAnsCancelled
   | CtxRunInlineStepAnsKeptRunning;
 
+export interface CtxRunDatabaseStepReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxRunDatabaseStepReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxRunDatabaseStepReqPlainInput =
+  | CtxRunDatabaseStepReqPlainInputJson
+  | CtxRunDatabaseStepReqPlainInputAboveStoredMaximum;
+
 export interface CtxRunDatabaseStepReqConfigRetryNoRetry {
   readonly kind: "no_retry";
 }
@@ -371,7 +435,6 @@ export type CtxRunDatabaseStepReqConfigRetry =
 export interface CtxRunDatabaseStepReqConfig {
   readonly retry: CtxRunDatabaseStepReqConfigRetry;
   readonly stepTimeout?: number | null | undefined;
-  readonly storedValueLimit: number;
 }
 
 export interface CtxRunDatabaseStepReqEndHooksItemTaskDeadlineAfterEnd {
@@ -405,7 +468,7 @@ export type CtxRunDatabaseStepReqEndHooksItem =
 
 export interface CtxRunDatabaseStepReq {
   readonly taskName: string;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxRunDatabaseStepReqPlainInput;
   readonly config: CtxRunDatabaseStepReqConfig;
   readonly endHooks: ReadonlyArray<CtxRunDatabaseStepReqEndHooksItem>;
   readonly among?: ReadonlyArray<string> | null | undefined;
@@ -655,6 +718,19 @@ export type CtxStepStatementAns =
   | CtxStepStatementAnsFailed
   | CtxStepStatementAnsRefused;
 
+export interface CtxRunChildReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxRunChildReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxRunChildReqPlainInput =
+  | CtxRunChildReqPlainInputJson
+  | CtxRunChildReqPlainInputAboveStoredMaximum;
+
 export interface CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
   readonly length: number;
@@ -705,7 +781,7 @@ export type CtxRunChildReqDeadline =
 export interface CtxRunChildReq {
   readonly workflowName: string;
   readonly version?: number | null | undefined;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxRunChildReqPlainInput;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
   readonly limitKey?: Uint8Array | null | undefined;
@@ -746,6 +822,19 @@ export type CtxRunChildAns =
   | CtxRunChildAnsFailed
   | CtxRunChildAnsCancelled
   | CtxRunChildAnsKeptRunning;
+
+export interface CtxStartChildReqPlainInputJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxStartChildReqPlainInputAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxStartChildReqPlainInput =
+  | CtxStartChildReqPlainInputJson
+  | CtxStartChildReqPlainInputAboveStoredMaximum;
 
 export interface CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
@@ -797,7 +886,7 @@ export type CtxStartChildReqDeadline =
 export interface CtxStartChildReq {
   readonly workflowName: string;
   readonly version?: number | null | undefined;
-  readonly plainInput: Uint8Array;
+  readonly plainInput: CtxStartChildReqPlainInput;
   readonly priorityOverride?: number | null | undefined;
   readonly whenParentEnds: "CANCEL" | "KEEP_RUNNING";
   readonly limitKey?: Uint8Array | null | undefined;
@@ -5146,8 +5235,21 @@ export type CtxWaitAllAns =
 
 export interface CtxSegmentStepsLeftReq {}
 
+export interface CtxNewSegmentReqCarryJson {
+  readonly kind: "json";
+  readonly value: Uint8Array;
+}
+
+export interface CtxNewSegmentReqCarryAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
+export type CtxNewSegmentReqCarry =
+  | CtxNewSegmentReqCarryJson
+  | CtxNewSegmentReqCarryAboveStoredMaximum;
+
 export interface CtxNewSegmentReq {
-  readonly carry: Uint8Array;
+  readonly carry: CtxNewSegmentReqCarry;
   readonly targetWorkflow: string;
   readonly targetVersion?: number | null | undefined;
 }
@@ -5220,6 +5322,10 @@ export interface CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarg
   readonly limitBytes: number;
 }
 
+export interface CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum {
+  readonly kind: "carry_value_above_stored_maximum";
+}
+
 export interface CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec {
   readonly kind: "codec";
   readonly detail: string;
@@ -5233,6 +5339,7 @@ export interface CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker {
 export type CtxUnansweredReplyFailedErrorNewSegmentRefusal =
   | CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps
   | CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge
+  | CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum
   | CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec
   | CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker;
 
@@ -5385,6 +5492,26 @@ export type CtxUnansweredReply =
   | CtxUnansweredReplyFailed
   | CtxUnansweredReplyDefect;
 
+function encCtxRunStepReqPlainInputJson(val: CtxRunStepReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxRunStepReqPlainInputAboveStoredMaximum(_val: CtxRunStepReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxRunStepReqPlainInput(val: CtxRunStepReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxRunStepReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxRunStepReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxRunStepReqEndHooksItemTaskDeadlineAfterEnd(val: CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["length"] = enc.micros(val.length);
@@ -5458,7 +5585,7 @@ function encCtxRunStepReqDeadline(val: CtxRunStepReqDeadline, enc: WireEncoder):
 function encCtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["task_name"] = val.taskName;
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxRunStepReqPlainInput(val.plainInput, enc);
 
   if (val.queueOverride !== undefined && val.queueOverride !== null) {
     const vQueueOverride = val.queueOverride;
@@ -5593,6 +5720,26 @@ function decCtxRunStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunSt
   }
 }
 
+function encCtxStartStepReqPlainInputJson(val: CtxStartStepReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxStartStepReqPlainInputAboveStoredMaximum(_val: CtxStartStepReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxStartStepReqPlainInput(val: CtxStartStepReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxStartStepReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxStartStepReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxStartStepReqEndHooksItemTaskDeadlineAfterEnd(val: CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["length"] = enc.micros(val.length);
@@ -5666,7 +5813,7 @@ function encCtxStartStepReqDeadline(val: CtxStartStepReqDeadline, enc: WireEncod
 function encCtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["task_name"] = val.taskName;
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxStartStepReqPlainInput(val.plainInput, enc);
 
   if (val.queueOverride !== undefined && val.queueOverride !== null) {
     const vQueueOverride = val.queueOverride;
@@ -5725,6 +5872,26 @@ function decCtxStartStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxSta
     taskRunId: fTaskRunId,
     childWorkflowRunId: fChildWorkflowRunId,
   };
+}
+
+function encCtxStartStepsReqItemsItemPlainInputJson(val: CtxStartStepsReqItemsItemPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemPlainInputAboveStoredMaximum(_val: CtxStartStepsReqItemsItemPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxStartStepsReqItemsItemPlainInput(val: CtxStartStepsReqItemsItemPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxStartStepsReqItemsItemPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxStartStepsReqItemsItemPlainInputAboveStoredMaximum(val, enc) };
+  }
 }
 
 function encCtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd(val: CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
@@ -5799,7 +5966,7 @@ function encCtxStartStepsReqItemsItemDeadline(val: CtxStartStepsReqItemsItemDead
 
 function encCtxStartStepsReqItemsItem(val: CtxStartStepsReqItemsItem, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxStartStepsReqItemsItemPlainInput(val.plainInput, enc);
 
   if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
     const vPriorityOverride = val.priorityOverride;
@@ -5992,6 +6159,26 @@ function decCtxAwaitStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxAwa
   }
 }
 
+function encCtxRunInlineStepReqPlainInputJson(val: CtxRunInlineStepReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxRunInlineStepReqPlainInputAboveStoredMaximum(_val: CtxRunInlineStepReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxRunInlineStepReqPlainInput(val: CtxRunInlineStepReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxRunInlineStepReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxRunInlineStepReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxRunInlineStepReqConfigRetryNoRetry(_val: CtxRunInlineStepReqConfigRetryNoRetry, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
@@ -6020,8 +6207,6 @@ function encCtxRunInlineStepReqConfig(val: CtxRunInlineStepReqConfig, enc: WireE
     const vAttemptTimeout = val.attemptTimeout;
     obj["attempt_timeout"] = enc.micros(vAttemptTimeout);
   }
-
-  obj["stored_value_limit"] = val.storedValueLimit;
 
   return obj;
 }
@@ -6074,7 +6259,7 @@ function encCtxRunInlineStepReqEndHooksItem(val: CtxRunInlineStepReqEndHooksItem
 function encCtxRunInlineStepReq(val: CtxRunInlineStepReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["task_name"] = val.taskName;
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxRunInlineStepReqPlainInput(val.plainInput, enc);
   obj["config"] = encCtxRunInlineStepReqConfig(val.config, enc);
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunInlineStepReqEndHooksItem(item0, enc));
 
@@ -6189,6 +6374,26 @@ function decCtxRunInlineStepAns(raw: WireJson | undefined, dec: WireDecoder): Ct
   }
 }
 
+function encCtxRunDatabaseStepReqPlainInputJson(val: CtxRunDatabaseStepReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxRunDatabaseStepReqPlainInputAboveStoredMaximum(_val: CtxRunDatabaseStepReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxRunDatabaseStepReqPlainInput(val: CtxRunDatabaseStepReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxRunDatabaseStepReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxRunDatabaseStepReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxRunDatabaseStepReqConfigRetryNoRetry(_val: CtxRunDatabaseStepReqConfigRetryNoRetry, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
@@ -6217,8 +6422,6 @@ function encCtxRunDatabaseStepReqConfig(val: CtxRunDatabaseStepReqConfig, enc: W
     const vStepTimeout = val.stepTimeout;
     obj["step_timeout"] = enc.micros(vStepTimeout);
   }
-
-  obj["stored_value_limit"] = val.storedValueLimit;
 
   return obj;
 }
@@ -6271,7 +6474,7 @@ function encCtxRunDatabaseStepReqEndHooksItem(val: CtxRunDatabaseStepReqEndHooks
 function encCtxRunDatabaseStepReq(val: CtxRunDatabaseStepReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["task_name"] = val.taskName;
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxRunDatabaseStepReqPlainInput(val.plainInput, enc);
   obj["config"] = encCtxRunDatabaseStepReqConfig(val.config, enc);
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunDatabaseStepReqEndHooksItem(item0, enc));
 
@@ -6910,6 +7113,26 @@ function decCtxStepStatementAns(raw: WireJson | undefined, dec: WireDecoder): Ct
   }
 }
 
+function encCtxRunChildReqPlainInputJson(val: CtxRunChildReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxRunChildReqPlainInputAboveStoredMaximum(_val: CtxRunChildReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxRunChildReqPlainInput(val: CtxRunChildReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxRunChildReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxRunChildReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxRunChildReqEndHooksItemTaskDeadlineAfterEnd(val: CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["length"] = enc.micros(val.length);
@@ -6990,7 +7213,7 @@ function encCtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder): Record<string
     obj["version"] = vVersion;
   }
 
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxRunChildReqPlainInput(val.plainInput, enc);
 
   if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
     const vPriorityOverride = val.priorityOverride;
@@ -7122,6 +7345,26 @@ function decCtxRunChildAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunC
   }
 }
 
+function encCtxStartChildReqPlainInputJson(val: CtxStartChildReqPlainInputJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxStartChildReqPlainInputAboveStoredMaximum(_val: CtxStartChildReqPlainInputAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxStartChildReqPlainInput(val: CtxStartChildReqPlainInput, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxStartChildReqPlainInputJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxStartChildReqPlainInputAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxStartChildReqEndHooksItemTaskDeadlineAfterEnd(val: CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["length"] = enc.micros(val.length);
@@ -7202,7 +7445,7 @@ function encCtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder): Record<st
     obj["version"] = vVersion;
   }
 
-  obj["plain_input"] = enc.slot(val.plainInput);
+  obj["plain_input"] = encCtxStartChildReqPlainInput(val.plainInput, enc);
 
   if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
     const vPriorityOverride = val.priorityOverride;
@@ -19900,9 +20143,29 @@ function encCtxSegmentStepsLeftReq(_val: CtxSegmentStepsLeftReq, _enc: WireEncod
   return {};
 }
 
+function encCtxNewSegmentReqCarryJson(val: CtxNewSegmentReqCarryJson, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["value"] = enc.slot(val.value);
+
+  return obj;
+}
+
+function encCtxNewSegmentReqCarryAboveStoredMaximum(_val: CtxNewSegmentReqCarryAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxNewSegmentReqCarry(val: CtxNewSegmentReqCarry, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "json":
+      return { kind: "json", ...encCtxNewSegmentReqCarryJson(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxNewSegmentReqCarryAboveStoredMaximum(val, enc) };
+  }
+}
+
 function encCtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["carry"] = enc.slot(val.carry);
+  obj["carry"] = encCtxNewSegmentReqCarry(val.carry, enc);
   obj["target_workflow"] = val.targetWorkflow;
 
   if (val.targetVersion !== undefined && val.targetVersion !== null) {
@@ -20131,6 +20394,12 @@ function decCtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(raw
   };
 }
 
+function decCtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum {
+  dec.expectObject(raw, "CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum");
+
+  return { kind: "carry_value_above_stored_maximum" };
+}
+
 function decCtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec {
   const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec");
 
@@ -20172,6 +20441,8 @@ function decCtxUnansweredReplyFailedErrorNewSegmentRefusal(raw: WireJson | undef
       return decCtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(obj, dec);
     case "carry_value_too_large":
       return decCtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(obj, dec);
+    case "carry_value_above_stored_maximum":
+      return decCtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum(obj, dec);
     case "codec":
       return decCtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(obj, dec);
     case "broker":
