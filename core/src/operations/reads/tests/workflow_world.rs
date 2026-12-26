@@ -98,7 +98,7 @@ pub(super) fn name_of(text: &str) -> RegisteredName {
 /// Runs the next wake-up of `dur.w` with `body`.
 pub(super) async fn durable_turn<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let _report = h.durable_turn_of("dur.w", body).await;
 }
@@ -109,7 +109,7 @@ pub(super) async fn durable_turn_with_codec<F>(
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
     body: F,
 ) where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = h.begin_next_wake_up_of("dur.w").await;
     let options = DurableRunOptions {
