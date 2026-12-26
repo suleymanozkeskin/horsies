@@ -525,7 +525,7 @@ async fn probe_with_savepoint(
     stmt_name: &'static str,
     sql: &str,
     types: &[ParameterType],
-    params: &[&(dyn SizedValue)],
+    params: &[&dyn SizedValue],
     deadline: WorkDeadline,
 ) -> Result<LeafQueryOutcome, BrokerError> {
     log.log_script(&SAVEPOINT_LEAF_PROBE);

@@ -163,7 +163,7 @@ pub(super) struct LeafRead<'a> {
     pub(super) label: &'static str,
     pub(super) sql: &'a str,
     pub(super) types: &'a [ParameterType],
-    pub(super) values: &'a [&'a (dyn crate::db::SizedValue)],
+    pub(super) values: &'a [&'a dyn crate::db::SizedValue],
 }
 
 impl ContextDatabase {

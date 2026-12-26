@@ -1227,6 +1227,7 @@ mod tests {
         let metered = MeteredValue {
             value: &wrong,
             meter: &meter,
+            room: RoomFirst::MadeByTheFirstValue,
         };
         let mut out = BytesMut::new();
         let refused = metered.to_sql_checked(&Type::TEXT, &mut out);

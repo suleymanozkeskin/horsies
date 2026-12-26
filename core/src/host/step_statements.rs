@@ -388,14 +388,11 @@ pub async fn answer_step_statement(
         ));
     }
     let (types, values) = bound_params(&statement.params);
-    let parameters: Vec<(ParameterType, &(dyn crate::db::SizedValue))> = types
+    let parameters: Vec<(ParameterType, &dyn crate::db::SizedValue)> = types
         .into_iter()
         .zip(&values)
         .map(|(parameter_type, value)| {
-            (
-                parameter_type,
-                value.as_ref() as &(dyn crate::db::SizedValue),
-            )
+            (parameter_type, value.as_ref() as &dyn crate::db::SizedValue)
         })
         .collect();
     let answer = tx

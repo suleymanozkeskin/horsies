@@ -796,7 +796,7 @@ async fn compare_and_swap_in(
         ParameterType::Int2,
         ParameterType::Int2,
     ];
-    let mut values: Vec<&(dyn crate::db::SizedValue)> = vec![
+    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
         &command.target.workflow_run_id,
         &command.target.retention_class_id,
         &from,

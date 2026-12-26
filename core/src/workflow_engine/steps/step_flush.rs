@@ -676,7 +676,7 @@ async fn update_run_counters_in(
         ParameterType::Int4,
         ParameterType::Int4,
     ];
-    let mut values: Vec<&(dyn crate::db::SizedValue)> = vec![
+    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
         &run.workflow_run_id,
         &run.retention_class_id,
         &counters.open_steps,

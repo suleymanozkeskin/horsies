@@ -581,7 +581,7 @@ async fn the_end_of_one_item_raises_for_a_missing_leaf_and_at_another_level() {
                    p_task_run_id => $1, p_retention_class_id => $2, \
                    p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                    p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint)";
-    let values: [&(dyn crate::db::SizedValue); 4] = [
+    let values: [&(dyn tokio_postgres::types::ToSql + Sync); 4] = [
         &fence.task_run_id,
         &class,
         &fence.worker_id,

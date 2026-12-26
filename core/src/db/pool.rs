@@ -2447,7 +2447,7 @@ impl PooledConnection {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn crate::db::SizedValue)],
+        values: &[&dyn crate::db::SizedValue],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_usable(name)?;
@@ -2506,7 +2506,7 @@ impl PooledConnection {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn crate::db::SizedValue)],
+        values: &[&dyn crate::db::SizedValue],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         assert!(
@@ -2605,7 +2605,7 @@ impl PooledConnection {
         &mut self,
         name: &'static str,
         sql: &str,
-        parameters: &[(ParameterType, &(dyn crate::db::SizedValue))],
+        parameters: &[(ParameterType, &dyn crate::db::SizedValue)],
         most: usize,
         deadline: WorkDeadline,
     ) -> Result<CountedFirstRows, StatementFailure> {
@@ -2634,7 +2634,7 @@ impl PooledConnection {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn crate::db::SizedValue)],
+        values: &[&dyn crate::db::SizedValue],
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_usable(name)?;

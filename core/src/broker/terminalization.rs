@@ -1541,7 +1541,7 @@ pub(crate) struct WritesWithTheEnd<'a> {
     /// the end function has the 26 parameters before them.
     pub(crate) parameter_types: &'a [ParameterType],
     /// One value for each of `parameter_types`.
-    pub(crate) values: &'a [&'a (dyn SizedValue)],
+    pub(crate) values: &'a [&'a dyn SizedValue],
 }
 
 /// As [`end_direct_step_task_in_tx`], with the writes `writes` in the same

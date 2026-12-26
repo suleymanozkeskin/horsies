@@ -833,7 +833,7 @@ impl DatabaseStepBody for EachWayToRunAStatement {
     ) -> DatabaseStepFuture<'a> {
         Box::pin(async move {
             let types = [ParameterType::Text];
-            let values: [&(dyn SizedValue); 1] = [&PARAMETER_VALUE];
+            let values: [&dyn SizedValue; 1] = [&PARAMETER_VALUE];
             tx.execute_sql("first", "SELECT $1 AS way_1", &types, &values)
                 .await?;
             let _count = tx

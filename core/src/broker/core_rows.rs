@@ -249,7 +249,7 @@ pub(crate) fn query_unnamed_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -269,7 +269,7 @@ pub(crate) fn execute_unnamed_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
     let run = query_unnamed_in(
@@ -291,7 +291,7 @@ pub(crate) fn query_unnamed_on<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -313,7 +313,7 @@ pub(crate) fn query_leaf_on<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -335,7 +335,7 @@ pub(crate) fn query_leaf_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -358,7 +358,7 @@ pub(crate) fn execute_leaf_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn SizedValue)],
+    values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
     let run = query_leaf_in(

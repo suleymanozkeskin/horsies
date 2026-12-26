@@ -197,7 +197,7 @@ impl TimedRun<'_> {
             ParameterType::Int2,
             ParameterType::Int4,
         ];
-        let mut values: Vec<&(dyn SizedValue)> = vec![
+        let mut values: Vec<&dyn SizedValue> = vec![
             &self.location.workflow_run_id,
             &self.location.retention_class_id,
             &self.steps_after,

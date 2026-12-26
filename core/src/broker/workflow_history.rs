@@ -396,7 +396,7 @@ async fn run_keyset_query(
     ];
     types.extend(keyset_types);
     let keyset_bound = keyset_values(keyset);
-    let mut values: Vec<&(dyn crate::db::SizedValue)> = vec![
+    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
         &location.workflow_run_id,
         &location.retention_class_id,
         &limit,
