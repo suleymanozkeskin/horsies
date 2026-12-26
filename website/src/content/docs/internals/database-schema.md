@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 70 tables and 126 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 70 tables and 130 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -1788,12 +1788,15 @@ A transaction takes locks in this order:
 1. The first rows: one workflow run row or one schedule state row. A recorded workflow command locks two workflow run rows in ascending id order. Schedule registration locks every schedule state row in ascending order.
 2. All advisory locks, in ascending namespace order and ascending second key within a namespace.
 3. Live rows, in table order and key order.
+4. The permit stripes that it returns a permit to, in ascending (`pool_id`, `stripe`) order. They are its last locks.
 
-A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit.
+A transaction of the core with several statements owes its permit returns. It sets `horsies.permit_returns` to `owed` for the transaction. `horsies_return_permits` then keeps the returns in a list and locks nothing. The commit command calls `horsies_return_owed_permits()` and then commits. A statement in autocommit returns its permits at once.
+
+A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit command.
 
 ## Functions
 
-The schema has 128 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 70 are:
+The schema has 131 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 73 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1832,6 +1835,7 @@ The schema has 128 functions. A function that a client calls is part of the inst
 - `horsies_owe_notice`
 - `horsies_owe_permit_notice`
 - `horsies_owe_run_change`
+- `horsies_owed_permit_returns_of`
 - `horsies_quarantine_workflow_run`
 - `horsies_release_attempt`
 - `horsies_release_attempt_to_isolated_route`
@@ -1842,7 +1846,9 @@ The schema has 128 functions. A function that a client calls is part of the inst
 - `horsies_renew_attempt_leases`
 - `horsies_reset_installation`
 - `horsies_return_attempt_permits`
+- `horsies_return_owed_permits`
 - `horsies_return_permits`
+- `horsies_return_permits_now`
 - `horsies_return_permits_of_entries`
 - `horsies_return_wake_up_permits`
 - `horsies_run_limit_arrive_attempt_locked`

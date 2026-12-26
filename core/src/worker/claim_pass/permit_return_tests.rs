@@ -4,7 +4,8 @@
 //! The count: after each writer, the permits in use of every pool equal the
 //! entries that hold a stripe of the pool. The order: a writer returns its
 //! permits as its last lock, so it does not wait for a writer that waits for one
-//! of its stripes.
+//! of its stripes. The writers of these tests are one statement each; those that
+//! send several statements in one transaction are in `owed_permit_tests.rs`.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,6 +19,7 @@
 use std::time::Duration;
 
 use serde_json::json;
+use tokio_postgres::Client;
 
 use super::kept_claim_tests::{
     both_end, claim_one_wake_up, durable_workflow, told, two_steps_side_by_side, StripeHolder,
@@ -41,7 +43,7 @@ const CAPPED_QUEUE: &str = "capped";
 
 /// The use of one permit pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PoolUse {
+pub(super) struct PoolUse {
     /// The permits that its stripes count as taken.
     in_use: i64,
     /// The attempts and wake-ups that hold a stripe of it.
@@ -50,7 +52,7 @@ struct PoolUse {
 
 /// The use of each permit pool of the database, in the order of the pool ids,
 /// from one snapshot.
-async fn use_of_each_pool(h: &GraphTestHarness) -> Vec<PoolUse> {
+pub(super) async fn use_of_each_pool(h: &GraphTestHarness) -> Vec<PoolUse> {
     h.db.client()
         .query(
             "WITH held AS ( \
@@ -90,7 +92,7 @@ async fn use_of_each_pool(h: &GraphTestHarness) -> Vec<PoolUse> {
 }
 
 /// `pools` pools, each with `permits` permits in use and as many holders. Pure.
-fn each_of(pools: usize, permits: i64) -> Vec<PoolUse> {
+pub(super) fn each_of(pools: usize, permits: i64) -> Vec<PoolUse> {
     let pool = PoolUse {
         in_use: permits,
         holders: permits,
@@ -100,7 +102,7 @@ fn each_of(pools: usize, permits: i64) -> Vec<PoolUse> {
 
 /// A harness of `config` with a test clock and one graph run whose two task
 /// steps wait to be claimed. No wake-up is due and no permit is in use.
-async fn with_two_due_steps(config: HarnessConfig) -> GraphTestHarness {
+pub(super) async fn with_two_due_steps(config: HarnessConfig) -> GraphTestHarness {
     let mut h = GraphTestHarness::new(config).await;
     h.install_test_clock().await;
     h.register_builder(GRAPH, 1, |_| Ok(two_steps_side_by_side()));
@@ -109,8 +111,24 @@ async fn with_two_due_steps(config: HarnessConfig) -> GraphTestHarness {
     h
 }
 
+/// The permit stripes that another transaction has locked now.
+pub(super) async fn locked_stripes(client: &Client) -> i64 {
+    client
+        .query_one(
+            "SELECT (SELECT count(*) FROM horsies.horsies_queue_permit_stripes) \
+                  - (SELECT count(*) FROM ( \
+                         SELECT 1 FROM horsies.horsies_queue_permit_stripes \
+                         FOR UPDATE SKIP LOCKED \
+                     ) free)",
+            &[],
+        )
+        .await
+        .expect("read the locked stripes")
+        .get(0)
+}
+
 /// Claims one due attempt as the claim pass does, and does not begin it.
-async fn claim_one_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
+pub(super) async fn claim_one_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),

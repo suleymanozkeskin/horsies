@@ -273,7 +273,9 @@ async fn quarantine_at_the_limit(
     let (pool, begun) = (failed.pool, failed.begun);
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &FAILED_WAKE_UPS_IN_A_ROW, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let failures = failures_before_in(&mut tx, failed, deadline)
         .await?
         .saturating_add(1);

@@ -1363,7 +1363,9 @@ async fn build_or_run_slice(
 
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
-            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            let mut tx = conn
+                .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+                .await?;
             tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
             // Boxed: the future of the build is large, and a debug build keeps a
             // stack slot for it in this frame.
@@ -1436,7 +1438,9 @@ async fn build_or_run_slice(
 
     // Stage 1: graph is already built & immutable. Execute one wake-up slice transaction.
     let (post_action, child_cascades, emitted_notices) = {
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
         // Boxed: the future of the slice is large, and a debug build keeps a
         // stack slot for it in this frame.
@@ -2488,7 +2492,9 @@ async fn finish_end_workflow_run(
     };
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_END_WORKFLOW_RUN, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let superseded = match decided_for {
         EndDecidedFor::EndingRun => false,
         EndDecidedFor::OpenRun => {
@@ -2560,7 +2566,9 @@ async fn quarantine_run(
 ) -> Result<GraphWakeUpReport, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let run = WorkflowRunLocation {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
