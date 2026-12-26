@@ -276,15 +276,20 @@ impl Dice {
     }
 }
 
-/// Python's `repr` of floats that lie in the middle of two shortest texts: the text with the even last digit.
+/// Floats that lie in the middle of two shortest texts. The texts are the ones that Python's `repr` and JavaScript's `String`
+/// give: the shortest digits that read back, and of two such texts the one with the even last digit.
+///
+/// `5.960464477539063e-08` (2^-24) is no exception: the even text `5.960464477539062e-08` does not read back, because below a
+/// power of two the floats lie closer.
 #[test]
 fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
-    let table: [(f64, &str); 8] = [
+    let table: [(f64, &str); 9] = [
         (2.0_f64.powi(-25), "2.9802322387695312e-08"),
         (5.0 * 2.0_f64.powi(-23), "5.960464477539062e-07"),
         (9.0 * 2.0_f64.powi(-23), "1.0728836059570312e-06"),
         (2.0_f64.powi(-24), "5.960464477539063e-08"),
         (3.0 * 2.0_f64.powi(-24), "1.7881393432617188e-07"),
+        (-4_276_988_522_146_825.0 / 4.0, "-1069247130536706.2"),
         (5_126_933_103_096_309.0 / 4.0, "1281733275774077.2"),
         (8_514_242_627_359_937.0 / 4.0, "2128560656839984.2"),
         (455_188_041_455_083.0 / 16.0, "28449252590942.688"),
