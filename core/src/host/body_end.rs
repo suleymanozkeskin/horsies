@@ -288,11 +288,9 @@ pub fn settle_by_seal(
             CodePlace::DurableFunctionBody,
             &format!("{}: {}", error_type.as_str(), message.as_str()),
         ))),
-        (HostBodyEnd::ReturnRefused { fault, message }, BodySeal::Open) => {
-            Err(DurableBodyError::Quarantine(
-                QuarantineDetail::return_refused(fault, message.as_str()),
-            ))
-        }
+        (HostBodyEnd::ReturnRefused { fault, message }, BodySeal::Open) => Err(
+            DurableBodyError::Quarantine(QuarantineDetail::return_refused(fault, message.as_str())),
+        ),
     }
 }
 

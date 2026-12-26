@@ -313,7 +313,7 @@ A value that user code builds has two more rules:
 - At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value. The data of a declared error has at most 199 levels, because the error object around it is one level.
 - No key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the key `__builtin_task_code__`.
 
-The value that a body returns has these rules in every client. A task run or a step that returns another value fails, and a workflow run is quarantined.
+The value that a body returns has these rules in every client. A task run or a step that returns another value fails with `RETURN_VALUE_NOT_STORABLE`. A workflow run is quarantined with that reason and keeps its recorded steps, so a corrected build and an unblock complete it.
 
 A text that is not UTF-8 is refused for that fault first. A value or a text with several other faults is refused for the first one in the order of its text. For example, `{"a": {"k": 1, "k": 2}, "b": NaN}` is refused for the repeated key.
 

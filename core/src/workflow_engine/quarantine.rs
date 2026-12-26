@@ -60,8 +60,8 @@ pub mod live_call;
 pub(crate) use commit::{commit_quarantine, commit_quarantine_at_crash_limit, LastWriteQuarantine};
 pub use detail::{
     render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
-    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
-    ReturnFault, UnreadableRecord,
+    QuarantineDetail, QuarantineDetailUnreadable, ReturnFault, SentCall, StepCallKind,
+    StepDefinitionMiss, UnreadableRecord,
 };
 
 static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(

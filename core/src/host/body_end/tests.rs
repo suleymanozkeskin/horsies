@@ -75,9 +75,18 @@ fn a_returned_body_over_an_open_cursor_gives_its_result() {
 #[test]
 fn a_refused_return_quarantines_with_the_reason_of_its_fault() {
     for (fault, reason) in [
-        (ReturnFault::TypeMismatch, QuarantineReason::ReturnTypeMismatch),
-        (ReturnFault::NotAResult, QuarantineReason::ReturnNotATaskResult),
-        (ReturnFault::ValueNotStorable, QuarantineReason::ReturnValueNotStorable),
+        (
+            ReturnFault::TypeMismatch,
+            QuarantineReason::ReturnTypeMismatch,
+        ),
+        (
+            ReturnFault::NotAResult,
+            QuarantineReason::ReturnNotATaskResult,
+        ),
+        (
+            ReturnFault::ValueNotStorable,
+            QuarantineReason::ReturnValueNotStorable,
+        ),
     ] {
         let end = HostBodyEnd::ReturnRefused {
             fault,

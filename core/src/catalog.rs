@@ -308,7 +308,10 @@ mod tests {
             "WORKER_SERIALIZATION_ERROR",
             "NEIGHBOUR_BLOCKED_LOOP",
         ]);
-        assert_python_members::<ContractCode>(&["RETURN_TYPE_MISMATCH", "RETURN_VALUE_NOT_STORABLE"]);
+        assert_python_members::<ContractCode>(&[
+            "RETURN_TYPE_MISMATCH",
+            "RETURN_VALUE_NOT_STORABLE",
+        ]);
         assert_python_members::<OutcomeCode>(&["TASK_CANCELLED", "TASK_TIMEOUT"]);
     }
 

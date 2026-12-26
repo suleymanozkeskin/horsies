@@ -353,9 +353,18 @@ fn reasons_18_and_19_store_the_requested_version_and_their_events_hold_it() {
 #[test]
 fn reasons_20_to_22_store_the_text_of_the_return_and_their_events_hold_none() {
     for (reason, text) in [
-        (QuarantineReason::ReturnTypeMismatch, "expected int, got str"),
-        (QuarantineReason::ReturnNotATaskResult, "the body returned int"),
-        (QuarantineReason::ReturnValueNotStorable, "price is not finite"),
+        (
+            QuarantineReason::ReturnTypeMismatch,
+            "expected int, got str",
+        ),
+        (
+            QuarantineReason::ReturnNotATaskResult,
+            "the body returned int",
+        ),
+        (
+            QuarantineReason::ReturnValueNotStorable,
+            "price is not finite",
+        ),
     ] {
         assert_three_forms(&sample_detail(reason), &[], text);
     }

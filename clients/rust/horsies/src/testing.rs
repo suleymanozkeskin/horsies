@@ -1075,7 +1075,9 @@ mod stand_in_mapping_tests {
             }
         }
         match stand_in_result_of::<Unencodable, NoError>(Ok(Unencodable)) {
-            StandInResult::Failed(failed) => assert_eq!(failed.error_code, "RETURN_VALUE_NOT_STORABLE"),
+            StandInResult::Failed(failed) => {
+                assert_eq!(failed.error_code, "RETURN_VALUE_NOT_STORABLE")
+            }
             other => panic!("not a failure: {other:?}"),
         }
     }

@@ -36,9 +36,18 @@ pub fn returned_workflow_output(output: Vec<u8>) -> HostBodyEnd {
 /// Pure.
 pub fn refused_return(code: &str, message: &str) -> HostBodyEnd {
     let fault = [
-        (QuarantineReason::ReturnTypeMismatch, ReturnFault::TypeMismatch),
-        (QuarantineReason::ReturnNotATaskResult, ReturnFault::NotAResult),
-        (QuarantineReason::ReturnValueNotStorable, ReturnFault::ValueNotStorable),
+        (
+            QuarantineReason::ReturnTypeMismatch,
+            ReturnFault::TypeMismatch,
+        ),
+        (
+            QuarantineReason::ReturnNotATaskResult,
+            ReturnFault::NotAResult,
+        ),
+        (
+            QuarantineReason::ReturnValueNotStorable,
+            ReturnFault::ValueNotStorable,
+        ),
     ]
     .into_iter()
     .find(|(reason, _)| reason.as_str() == code);

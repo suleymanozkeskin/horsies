@@ -24,6 +24,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `UNHANDLED_EXCEPTION` | The body threw an error that it did not catch. |
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
+| `RETURN_VALUE_NOT_STORABLE` | The body returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value: a number that is not finite, a lone surrogate, a reserved key, or more than 200 levels. The message names the fault. |
 | `STORED_INPUT_UNREADABLE` | The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
 | `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
@@ -118,6 +119,9 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 | `DATABASE_STATEMENT_REFUSED` | The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wakeUpCrashLimit`. Before that, the run tries again. A failure that can clear, such as a deadlock (40P01) or a serialization failure (40001), does not count. The detail names the statement, the SQLSTATE and the text of the server. |
 | `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL` | `ctx.newSegment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal. |
 | `NEW_SEGMENT_CHANGES_RUN_LIMIT` | `ctx.newSegment` names a version with another run limit than the version of the run. A run keeps its limit place. |
+| `RETURN_TYPE_MISMATCH` | The function returned a value that does not fit its declared output or error types. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RETURN_NOT_A_TASK_RESULT` | The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RETURN_VALUE_NOT_STORABLE` | The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a number that is not finite. The recorded steps stay: a corrected build and an unblock complete the run. |
 
 ## Reasons of Calls
 

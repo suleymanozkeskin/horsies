@@ -905,6 +905,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ReturnNotATaskResult => {
             horsies_core::catalog::BuiltInCode::ReturnNotATaskResult
         }
+        BuiltInCode::ReturnValueNotStorable => {
+            horsies_core::catalog::BuiltInCode::ReturnValueNotStorable
+        }
         BuiltInCode::StoredInputUnreadable => {
             horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
@@ -988,6 +991,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ReturnTypeMismatch => BuiltInCode::ReturnTypeMismatch,
         horsies_core::catalog::BuiltInCode::ReturnNotATaskResult => {
             BuiltInCode::ReturnNotATaskResult
+        }
+        horsies_core::catalog::BuiltInCode::ReturnValueNotStorable => {
+            BuiltInCode::ReturnValueNotStorable
         }
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
             BuiltInCode::StoredInputUnreadable
@@ -1256,6 +1262,15 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::NewSegmentChangesRunLimit => {
             horsies_core::catalog::QuarantineReason::NewSegmentChangesRunLimit
         }
+        QuarantineReason::ReturnTypeMismatch => {
+            horsies_core::catalog::QuarantineReason::ReturnTypeMismatch
+        }
+        QuarantineReason::ReturnNotATaskResult => {
+            horsies_core::catalog::QuarantineReason::ReturnNotATaskResult
+        }
+        QuarantineReason::ReturnValueNotStorable => {
+            horsies_core::catalog::QuarantineReason::ReturnValueNotStorable
+        }
     }
 }
 
@@ -1314,6 +1329,15 @@ pub(crate) fn quarantine_reason_of_core(
         }
         horsies_core::catalog::QuarantineReason::NewSegmentChangesRunLimit => {
             QuarantineReason::NewSegmentChangesRunLimit
+        }
+        horsies_core::catalog::QuarantineReason::ReturnTypeMismatch => {
+            QuarantineReason::ReturnTypeMismatch
+        }
+        horsies_core::catalog::QuarantineReason::ReturnNotATaskResult => {
+            QuarantineReason::ReturnNotATaskResult
+        }
+        horsies_core::catalog::QuarantineReason::ReturnValueNotStorable => {
+            QuarantineReason::ReturnValueNotStorable
         }
     }
 }
@@ -3147,6 +3171,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
+        ReasonCode::ReturnValueNotStorable => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
         ReasonCode::ResultTooLarge => None,
