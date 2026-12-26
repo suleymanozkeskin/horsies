@@ -2746,7 +2746,9 @@ id = "a-refused-return-of-owed-permits-rolls-its-transaction-back"
 file = "core/src/db/transaction.rs"
 find = '''                // The answer to the caller is the refusal, also when the
                 // ROLLBACK fails: it discards the connection then.
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
 '''
 replace = '''                let _not_used = deadline;
                 self.state = TransactionState::Ended;
@@ -2758,12 +2760,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-database-step-owes-its-permit-returns-again-after-its-body"
 file = "core/src/workflow_engine/durable/database_step.rs"
-find = '''        "; ",
-        owe_permit_returns!()
-'''
-replace = '''        "; -- ",
-        owe_permit_returns!()
-'''
+find = "         SET LOCAL lock_timeout = '10000ms'; {}\","
+replace = "         SET LOCAL lock_timeout = '10000ms'; -- {}\","
 command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45

@@ -233,9 +233,8 @@ static READ_OWED_RETURNS: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// A call of the body can end a claim, and the step then owes a permit return: an entry of a list
-/// that is a setting of the transaction. The script after the body resets the settings and keeps
-/// that list, for the commit command.
+/// A permit return that the transaction owes is an entry of a list, and that list is a setting. The
+/// script after the body resets the settings and keeps the list, for the commit command.
 #[tokio::test]
 async fn the_script_after_the_body_keeps_the_permit_returns_that_the_step_owes() {
     let fx = DurableFixture::new().await;

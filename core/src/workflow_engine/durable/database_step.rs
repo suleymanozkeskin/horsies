@@ -276,8 +276,8 @@ const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
 /// release is not part of the transaction. A lock of the transaction stays up to the commit.
 ///
 /// The transaction owes its permit returns up to the commit, and both the mode and the list
-/// are settings. The reset keeps the list, for a claim that a call of the body ended, and the
-/// last statement sets the mode again, also after a `RESET ALL` of the body.
+/// are settings. The reset keeps the list, so a return that a statement before it owed is not
+/// lost, and the last statement sets the mode again, also after a `RESET ALL` of the body.
 ///
 /// Behind PgBouncer in transaction mode the server session is shared. There the settings
 /// hold for the transaction only, and a session setting of the body stays on the server
