@@ -1030,6 +1030,41 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-database-step-puts-the-settings-of-its-session-back"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''        SessionSetup::Ran(script) => {
+            format!(
+                "RESET SESSION AUTHORIZATION; RESET ROLE; {}; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}",
+                reset_all_but_owed_returns!()
+            )
+'''
+replace = '''        SessionSetup::Ran(_script) => {
+            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::what_a_body_sets_for_the_session_ends_with_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-gives-back-the-session-locks-of-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}\","
+replace = "                 {script}\","
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::a_session_lock_that_a_body_takes_is_gone_after_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-reset-after-a-body-keeps-the-owed-permit-returns"
+file = "core/src/db/transaction.rs"
+find = "             PERFORM pg_catalog.set_config('horsies.permit_returns_owed', v_owed, true); \\"
+replace = "             PERFORM pg_catalog.set_config('horsies.permit_returns_owed', '', true); \\"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::the_script_after_the_body_keeps_the_permit_returns_that_the_step_owes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
 file = "core/src/workflow_engine/durable/step_hooks.rs"
 find = "    let rows = query_leaf_in("
@@ -2711,7 +2746,9 @@ id = "a-refused-return-of-owed-permits-rolls-its-transaction-back"
 file = "core/src/db/transaction.rs"
 find = '''                // The answer to the caller is the refusal, also when the
                 // ROLLBACK fails: it discards the connection then.
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
 '''
 replace = '''                let _not_used = deadline;
                 self.state = TransactionState::Ended;
@@ -2723,12 +2760,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-database-step-owes-its-permit-returns-again-after-its-body"
 file = "core/src/workflow_engine/durable/database_step.rs"
-find = '''        "; ",
-        owe_permit_returns!()
-'''
-replace = '''        "; -- ",
-        owe_permit_returns!()
-'''
+find = "         SET LOCAL lock_timeout = '10000ms'; {}\","
+replace = "         SET LOCAL lock_timeout = '10000ms'; -- {}\","
 command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45
