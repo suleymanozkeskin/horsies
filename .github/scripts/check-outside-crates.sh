@@ -7,8 +7,8 @@
 # Usage: .github/scripts/check-outside-crates.sh [--list]
 #   --list   print the folders that a run checks, and check nothing
 #
-# Exit status: nonzero if a crate does not compile or if its Cargo.lock is not complete. Every crate is checked, also
-# after a failure.
+# Exit status: nonzero if a crate does not compile, if its Cargo.lock is not complete, or if git lists no such crate.
+# Every crate is checked, also after a failure.
 set -euo pipefail
 
 # Prints why a crate is not checked here, or nothing.
@@ -28,6 +28,10 @@ while IFS= read -r manifest; do
     folders+=("$folder")
   fi
 done < <(git ls-files '*/Cargo.toml' | xargs grep -lE '^\[workspace\]')
+if [ "${#folders[@]}" -eq 0 ]; then
+  echo "::error::git lists no crate that is a workspace of its own, so nothing would be checked" >&2
+  exit 1
+fi
 
 if [ "${1:-}" = "--list" ]; then
   printf '%s\n' "${folders[@]}"
