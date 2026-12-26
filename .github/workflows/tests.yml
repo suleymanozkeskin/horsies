@@ -528,7 +528,7 @@ jobs:
 
   webui:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_webui == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -581,13 +581,10 @@ jobs:
         # Bun's own runner against the same files and fail.
         run: bun run test
 
-      - name: Build
-        if: steps.changed.outputs.run == 'true'
-        working-directory: webui
-        run: bun run build
-
-      # Builds into core/webui-dist/, which horsies-core embeds,
-      # and fails if the committed build differs (webui/scripts/check-core-dist.sh).
+      # Builds the page into webui/dist and fails when core/webui-dist, the
+      # committed build that horsies-core embeds, differs from it. No step
+      # before it may run `bun run build`: that writes core/webui-dist, and the
+      # comparison then finds no difference (webui/scripts/check-core-dist.sh).
       - name: Check the core's committed build
         if: steps.changed.outputs.run == 'true'
         working-directory: webui
@@ -615,6 +612,8 @@ jobs:
       run_rust: ${{ steps.landing.outputs.run_rust || steps.decide.outputs.run_rust }}
       run_python: ${{ steps.decide.outputs.run_python }}
       run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
+      # Outside a landing run the page job starts with the Python jobs and looks at the changed paths itself.
+      run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
       run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
