@@ -26,6 +26,7 @@ from tests.e2e.scenarios.programs.capture import (
     HOLD_GATE,
     JITTER_PERCENT,
     JITTER_RETRY_BASE,
+    OUTLIVES_START_BY,
     PROGRESS,
     RETRY_ATTEMPTS,
     RETRY_BASE,
@@ -137,7 +138,7 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
             'exhausts': await send_capture('exhausts'),
             'not_listed': await send_capture('not_listed'),
             'blocked': await send_wide('blocked', deadline=horsies.Deadline.every_attempt(EVERY_ATTEMPT_START_BY)),
-            'outlives': await send_capture('outlives', deadline=horsies.Deadline.first_attempt(FIRST_ATTEMPT_START_BY)),
+            'outlives': await send_capture('outlives', deadline=horsies.Deadline.first_attempt(OUTLIVES_START_BY)),
         }
         held = await app.send(prog.hold, HoldIn(ref='open'))
         assert isinstance(held, horsies.Sent), held

@@ -23,6 +23,7 @@ import {
   HOLD_GATE,
   JITTER_PERCENT,
   JITTER_RETRY_BASE,
+  OUTLIVES_START_BY,
   PROGRESS,
   RETRY_ATTEMPTS,
   RETRY_BASE,
@@ -237,7 +238,7 @@ async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<v
       deadline: H.Deadline.everyAttempt({ startBy: EVERY_ATTEMPT_START_BY }),
     }),
     outlives: await sendCapture("outlives", {
-      deadline: H.Deadline.firstAttempt({ startBy: FIRST_ATTEMPT_START_BY }),
+      deadline: H.Deadline.firstAttempt({ startBy: OUTLIVES_START_BY }),
     }),
   };
 
@@ -477,7 +478,7 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
 
         await harness.openApp(prog.definitions, url, async (app) => {
           for (const worker of started) {
-            await harness.liveWorkerId(app, worker.pid);
+            await harness.servingWorkerId(app, worker.pid);
           }
 
           await runCapture(app, prog, url);

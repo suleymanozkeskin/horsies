@@ -96,8 +96,8 @@ export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 export const TIMEOUT_MS = 1_000;
 
 /** The timeout that stops a thread task. The first run of a thread seat starts its thread and loads the program there, and
- * that time counts. */
-export const THREAD_TIMEOUT_MS = 2_000;
+ * that time counts: it can take more than 2 s on a machine with 4 processors and many children. */
+export const THREAD_TIMEOUT_MS = 5_000;
 
 /** The timeouts that no body reaches: of a task, and of a step, which has to be below the limit of its wake-up. */
 const FAR_TIMEOUT_MS = 60_000;
@@ -119,7 +119,7 @@ const BEFORE_THE_CALL_MS = 2_000;
 
 /** How long a run holds the seat beside a body: longer than the timeout of the body, its grace and the time that it goes
  * on, and shorter than the drain time of a child process. */
-const RUN_BESIDE_MS = 8_000;
+const RUN_BESIDE_MS = 12_000;
 
 /** How long a run holds its seat that only waits for one. */
 const WAITING_RUN_MS = 200;
