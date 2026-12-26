@@ -1,25 +1,26 @@
-//! Single-pass streaming byte checker over `CompiledTypePlan`.
+//! Single-pass streaming byte checker over `CompiledTypePlan`, built directly
+//! on `core::codec::strict_read`'s single shared scanner and `KeyTracker`.
 //!
 //! Validates stored UTF-8 JSON bytes against a compiled plan with:
 //! - Explicit heap stack (no recursion; depth 200 for `UserValue`, 300 for `Stored`).
 //! - Zero intermediate `serde_json::Value` tree.
-//! - Duplicate object key rejection (unescaped key equality).
+//! - Zero `HashSet<String>` per object and zero `String` per key/field on valid inputs.
+//! - Exact first-fault-in-text-order strict JSON errors shared with `strict_read`.
 //! - Exact `JSON.parse` hazard reporting (`BIG_INT`, `INDEX_KEY_ORDER`,
 //!   `INTEGRAL_FLOAT`) with navigation paths and exact `[offset, len)` byte
 //!   ranges so TypeScript can use native `JSON.parse` and patch ONLY affected
 //!   nodes.
 
-use std::collections::HashSet;
-
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::scanner::{is_ecmascript_array_index, ByteScanner, JsonKind, NumKind, ScanFailure};
 use super::{
-    CompiledLiteralSet, CompiledNode, CompiledRecord, CompiledTypePlan, CompiledUnionMember,
-    IntRange, NodeId, OpaqueIdKind, KIND_ARRAY, KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_NULL,
-    KIND_OBJECT, KIND_STR,
+    CompiledLiteralSet, CompiledNode, CompiledTypePlan, CompiledUnionMember, IntRange, NodeId,
+    OpaqueIdKind, KIND_ARRAY, KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_NULL, KIND_OBJECT, KIND_STR,
 };
-use crate::core::codec::strict_read::MAX_JSON_DEPTH;
+use crate::core::codec::strict_read::{
+    check_json_bytes_with, is_ecmascript_array_index, JsonKind, KeySpan, KeyTracker, NumKind,
+    ObjectKeyMark, StrictJsonError, StrictScanner, SyntaxReason, TextRule, MAX_JSON_DEPTH,
+};
 use crate::core::codec::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 use crate::text_forms::{
     ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
@@ -44,6 +45,13 @@ impl CheckMode {
         match self {
             Self::Stored => MAX_JSON_DEPTH,
             Self::UserValue => MAX_VALUE_JSON_DEPTH,
+        }
+    }
+
+    pub(crate) const fn text_rule(self) -> TextRule {
+        match self {
+            Self::Stored => TextRule::Stored,
+            Self::UserValue => TextRule::UserValue,
         }
     }
 }
@@ -85,6 +93,21 @@ impl CheckFailureCode {
             Self::ValueRefused => "VALUE_REFUSED",
             Self::NoUnionBranch => "NO_UNION_BRANCH",
         }
+    }
+
+    const fn is_strict_json(self) -> bool {
+        matches!(
+            self,
+            Self::NotUtf8
+                | Self::BytesNotJson
+                | Self::DuplicateKey
+                | Self::LoneSurrogate
+                | Self::NonStandardConstant
+                | Self::NonFiniteFloat
+                | Self::IntegerTooLong
+                | Self::TooDeep
+                | Self::EngineKey
+        )
     }
 }
 
@@ -140,6 +163,40 @@ pub struct CheckOk {
     pub hazards: Vec<JsonParseHazard>,
 }
 
+/// Zero-allocation bitset for tracking seen record fields (up to 64 fields
+/// inline in a `u64`; heap `Vec<bool>` only for records with > 64 fields).
+enum SeenBits {
+    Small(u64),
+    Large(Vec<bool>),
+}
+
+impl SeenBits {
+    #[inline]
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            Self::Small(0)
+        } else {
+            Self::Large(vec![false; len])
+        }
+    }
+
+    #[inline]
+    fn is_set(&self, idx: usize) -> bool {
+        match self {
+            Self::Small(bits) => (bits & (1u64 << idx)) != 0,
+            Self::Large(v) => v[idx],
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, idx: usize) {
+        match self {
+            Self::Small(bits) => *bits |= 1u64 << idx,
+            Self::Large(v) => v[idx] = true,
+        }
+    }
+}
+
 /// Safe path segment for failure reporting (never holds map keys or extra member names).
 #[derive(Debug, Clone)]
 enum SafePathSeg {
@@ -174,7 +231,7 @@ fn format_safe_path(segs: &[SafePathSeg]) -> String {
     out
 }
 
-/// Tracks ECMAScript `OwnPropertyKeys` ordering hazard for one JSON object (zero allocations!).
+/// Tracks ECMAScript `OwnPropertyKeys` ordering hazard for one JSON object (zero allocations).
 #[derive(Debug, Clone, Copy, Default)]
 struct IndexOrderTracker {
     obj_start: usize,
@@ -184,6 +241,7 @@ struct IndexOrderTracker {
 }
 
 impl IndexOrderTracker {
+    #[inline]
     fn new(obj_start: usize) -> Self {
         Self {
             obj_start,
@@ -213,7 +271,8 @@ impl IndexOrderTracker {
     }
 }
 
-/// Active container frame on the explicit checker stack.
+/// Active container frame on the explicit checker stack (zero per-frame heap
+/// allocations on clean objects/records/maps/arrays).
 enum CheckFrame {
     Array {
         item: NodeId,
@@ -230,16 +289,16 @@ enum CheckFrame {
         val_node: NodeId,
         key_is_plain_str: bool,
         entry_pos: usize,
-        seen_keys: HashSet<String>,
+        key_mark: ObjectKeyMark,
+        cur_key: KeySpan,
         order: IndexOrderTracker,
-        cur_raw_key: String,
         need_comma: bool,
     },
     Record {
         node: NodeId,
-        seen: Vec<bool>,
+        seen: SeenBits,
         entry_pos: usize,
-        cur_field: String,
+        cur_field_idx: Option<usize>,
         order: IndexOrderTracker,
         need_comma: bool,
     },
@@ -249,9 +308,9 @@ enum CheckFrame {
     },
     AnyObject {
         entry_pos: usize,
-        seen_keys: HashSet<String>,
+        key_mark: ObjectKeyMark,
+        cur_key: KeySpan,
         order: IndexOrderTracker,
-        cur_raw_key: String,
         need_comma: bool,
     },
 }
@@ -261,57 +320,58 @@ impl CompiledTypePlan {
     /// single streaming pass.
     pub fn check_bytes(&self, stored: &[u8], mode: CheckMode) -> Result<CheckOk, CheckFailure> {
         if stored.is_empty() {
-            return Err(CheckFailure {
-                code: CheckFailureCode::BytesNotJson,
-                path: String::new(),
-                reason: "JSON text is empty".to_owned(),
-            });
+            return Err(strict_error_to_check(StrictJsonError::Empty));
         }
         if let Err(err) = std::str::from_utf8(stored) {
-            return Err(CheckFailure {
-                code: CheckFailureCode::NotUtf8,
-                path: String::new(),
-                reason: format!(
-                    "JSON payload is not UTF-8 at byte {}",
-                    err.valid_up_to()
-                ),
-            });
+            return Err(strict_error_to_check(StrictJsonError::NotUtf8 {
+                offset: err.valid_up_to(),
+            }));
         }
         // Root `EncodedValue`: any valid UTF-8 text is accepted without JSON parsing.
         if matches!(self.nodes[self.root], CompiledNode::EncodedValue) {
             return Ok(CheckOk::default());
         }
-        // Refuse UTF-8 BOM (strict_read rule).
-        if stored.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            return Err(CheckFailure {
-                code: CheckFailureCode::BytesNotJson,
-                path: String::new(),
-                reason: "JSON parse failed at byte 0: unexpected UTF-8 BOM".to_owned(),
-            });
-        }
 
         let mut checker = ByteChecker {
             plan: self,
             mode,
+            rule: mode.text_rule(),
             max_depth: mode.max_depth(),
             frames: Vec::new(),
+            keys: KeyTracker::new(),
             scratch: Vec::new(),
             hazards: Vec::new(),
         };
-        let mut scanner = ByteScanner::new(stored);
-        checker.check_root(&mut scanner, self.root)?;
-        scanner.expect_eof().map_err(scan_failure_to_check)?;
-        Ok(CheckOk {
-            hazards: checker.hazards,
-        })
+        let mut scanner = StrictScanner::new(stored);
+        let outcome = checker
+            .check_root(&mut scanner, self.root)
+            .and_then(|()| scanner.expect_eof().map_err(strict_error_to_check));
+        match outcome {
+            Ok(()) => Ok(CheckOk {
+                hazards: checker.hazards,
+            }),
+            Err(fail) => {
+                // Guarantee strict JSON faults (in exact text order) always take
+                // precedence over an earlier declared-type mismatch, matching
+                // `from_json_bytes_with` and `decode_bytes`.
+                if !fail.code.is_strict_json() {
+                    if let Err(strict_err) = check_json_bytes_with(stored, mode.text_rule()) {
+                        return Err(strict_error_to_check(strict_err));
+                    }
+                }
+                Err(fail)
+            }
+        }
     }
 }
 
 struct ByteChecker<'p> {
     plan: &'p CompiledTypePlan,
     mode: CheckMode,
+    rule: TextRule,
     max_depth: usize,
     frames: Vec<CheckFrame>,
+    keys: KeyTracker,
     scratch: Vec<u8>,
     hazards: Vec<JsonParseHazard>,
 }
@@ -321,38 +381,33 @@ impl<'p> ByteChecker<'p> {
     fn safe_path(&self) -> String {
         let mut segs = Vec::with_capacity(self.frames.len());
         for f in &self.frames {
-            match f {
-                CheckFrame::Array { index, .. }
-                | CheckFrame::Tuple { index, .. }
-                | CheckFrame::AnyArray { index, .. } => segs.push(SafePathSeg::Index(*index)),
-                CheckFrame::Map { entry_pos, .. } | CheckFrame::AnyObject { entry_pos, .. } => {
-                    segs.push(SafePathSeg::Entry(entry_pos.saturating_sub(1)));
-                }
-                CheckFrame::Record { cur_field, .. } => {
-                    if !cur_field.is_empty() {
-                        segs.push(SafePathSeg::Field(cur_field.clone()));
-                    }
-                }
-            }
+            push_safe_seg(&mut segs, f, self.plan);
         }
         format_safe_path(&segs)
     }
 
     #[cold]
-    fn hazard_path(&self) -> Vec<HazardPathSeg> {
+    fn hazard_path(&self, input: &[u8]) -> Vec<HazardPathSeg> {
         let mut path = Vec::with_capacity(self.frames.len());
         for f in &self.frames {
             match f {
                 CheckFrame::Array { index, .. }
                 | CheckFrame::Tuple { index, .. }
                 | CheckFrame::AnyArray { index, .. } => path.push(HazardPathSeg::Index(*index)),
-                CheckFrame::Map { cur_raw_key, .. }
-                | CheckFrame::AnyObject { cur_raw_key, .. } => {
-                    path.push(HazardPathSeg::Key(cur_raw_key.clone()));
+                CheckFrame::Map { cur_key, .. } | CheckFrame::AnyObject { cur_key, .. } => {
+                    path.push(HazardPathSeg::Key(
+                        self.keys.span_str(input, *cur_key).to_owned(),
+                    ));
                 }
-                CheckFrame::Record { cur_field, .. } => {
-                    if !cur_field.is_empty() {
-                        path.push(HazardPathSeg::Key(cur_field.clone()));
+                CheckFrame::Record {
+                    node,
+                    cur_field_idx,
+                    ..
+                } => {
+                    if let (Some(idx), CompiledNode::Record(rec)) =
+                        (*cur_field_idx, &self.plan.nodes[*node])
+                    {
+                        path.push(HazardPathSeg::Key(rec.fields[idx].name.clone()));
                     }
                 }
             }
@@ -362,44 +417,48 @@ impl<'p> ByteChecker<'p> {
 
     fn check_root(
         &mut self,
-        scanner: &mut ByteScanner<'_>,
+        scanner: &mut StrictScanner<'_>,
         root: NodeId,
     ) -> Result<(), CheckFailure> {
         let base_depth = self.frames.len();
         self.enter_node(scanner, root)?;
-
         while self.frames.len() > base_depth {
             self.step_top_frame(scanner)?;
         }
         Ok(())
     }
 
+    #[inline]
     fn check_depth(&self) -> Result<(), CheckFailure> {
         if self.frames.len() >= self.max_depth {
-            return Err(CheckFailure {
-                code: CheckFailureCode::TooDeep,
-                path: String::new(),
-                reason: format!("JSON text is nested deeper than {} levels", self.max_depth),
-            });
+            return Err(strict_error_to_check(StrictJsonError::TooDeep {
+                limit: self.max_depth,
+            }));
         }
         Ok(())
     }
 
     fn enter_node(
         &mut self,
-        scanner: &mut ByteScanner<'_>,
+        scanner: &mut StrictScanner<'_>,
         node_id: NodeId,
     ) -> Result<(), CheckFailure> {
-        if node_id == usize::MAX || matches!(self.plan.nodes[node_id], CompiledNode::Any | CompiledNode::EncodedValue | CompiledNode::OpaquePassthrough) {
+        if node_id == usize::MAX
+            || matches!(
+                self.plan.nodes[node_id],
+                CompiledNode::Any | CompiledNode::EncodedValue | CompiledNode::OpaquePassthrough
+            )
+        {
             return self.enter_any(scanner);
         }
+        let input = scanner.bytes();
         match &self.plan.nodes[node_id] {
             CompiledNode::None => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Null {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Null {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("null", found));
                 }
-                scanner.scan_null().map_err(scan_failure_to_check)
+                scanner.scan_null().map_err(strict_error_to_check)
             }
             CompiledNode::Never => Err(CheckFailure {
                 code: CheckFailureCode::ValueRefused,
@@ -407,52 +466,52 @@ impl<'p> ByteChecker<'p> {
                 reason: "cannot read a value into Never".to_owned(),
             }),
             CompiledNode::Bool => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Bool {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Bool {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("bool", found));
                 }
-                let _ = scanner.scan_bool().map_err(scan_failure_to_check)?;
+                let _ = scanner.scan_bool().map_err(strict_error_to_check)?;
                 Ok(())
             }
             CompiledNode::Int { range } => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Number {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Number {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("int", found));
                 }
-                let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+                let num = scanner.scan_number().map_err(strict_error_to_check)?;
                 match num.kind {
                     NumKind::Float(_) => Err(self.wrong_kind("int", "float")),
                     NumKind::I64(v) => {
-                        if *range == IntRange::SafeI53 && !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v) {
+                        if *range == IntRange::SafeI53
+                            && !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v)
+                        {
                             return Err(self.value_refused("integer outside safe 53-bit range"));
                         }
                         if !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v) {
-                            self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                            self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                         }
                         Ok(())
                     }
-                    NumKind::U64(_) | NumKind::BigInt(_) => {
-                        match *range {
-                            IntRange::Any => {
-                                self.push_hazard(JsonParseHazardKind::BigInt, num.range);
-                                Ok(())
-                            }
-                            IntRange::SafeI53 => {
-                                Err(self.value_refused("integer outside safe 53-bit range"))
-                            }
-                            IntRange::I64 => {
-                                Err(self.value_refused("integer outside signed 64-bit range"))
-                            }
+                    NumKind::U64(_) | NumKind::BigInt(_) => match *range {
+                        IntRange::Any => {
+                            self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
+                            Ok(())
                         }
-                    }
+                        IntRange::SafeI53 => {
+                            Err(self.value_refused("integer outside safe 53-bit range"))
+                        }
+                        IntRange::I64 => {
+                            Err(self.value_refused("integer outside signed 64-bit range"))
+                        }
+                    },
                 }
             }
             CompiledNode::Float => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Number {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Number {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("float", found));
                 }
-                let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+                let num = scanner.scan_number().map_err(strict_error_to_check)?;
                 if let NumKind::BigInt(s) = num.kind {
                     let f = s.parse::<f64>().unwrap_or(f64::INFINITY);
                     if !f.is_finite() {
@@ -462,27 +521,30 @@ impl<'p> ByteChecker<'p> {
                 Ok(())
             }
             CompiledNode::Str => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("str", found));
                 }
-                let _ = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                Ok(())
+                scanner.skip_string().map_err(strict_error_to_check)
             }
             CompiledNode::Bytes => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("base64 str for bytes", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 validate_base64_str(&s).map_err(|msg| self.value_refused(msg))
             }
             CompiledNode::Uuid => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("UUID str", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 if uuid::Uuid::try_parse(&s).is_ok() {
                     Ok(())
                 } else {
@@ -490,19 +552,23 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             CompiledNode::Datetime => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("ISO datetime str", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 validate_iso_datetime(&s).map_err(|msg| self.value_refused(msg))
             }
             CompiledNode::Date => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("ISO date str", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 if validate_iso_date(&s) {
                     Ok(())
                 } else {
@@ -510,11 +576,13 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             CompiledNode::Time => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("ISO time str", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 if validate_iso_time(&s) {
                     Ok(())
                 } else {
@@ -522,11 +590,13 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             CompiledNode::PlainDatetime => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("ISO plain datetime str", found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 if validate_plain_datetime(&s) {
                     Ok(())
                 } else {
@@ -534,30 +604,34 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             CompiledNode::Duration => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Number {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Number {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("int microseconds for duration", found));
                 }
-                let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+                let num = scanner.scan_number().map_err(strict_error_to_check)?;
                 match num.kind {
-                    NumKind::Float(_) => Err(self.wrong_kind("int microseconds for duration", "float")),
+                    NumKind::Float(_) => {
+                        Err(self.wrong_kind("int microseconds for duration", "float"))
+                    }
                     NumKind::I64(v) => {
                         if !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v) {
-                            self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                            self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                         }
                         Ok(())
                     }
                     NumKind::U64(_) | NumKind::BigInt(_) => {
-                        self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                        self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                         Ok(())
                     }
                 }
             }
             CompiledNode::Decimal { accept_int } => {
-                let kind = scanner.peek_kind().map_err(scan_failure_to_check)?;
+                let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
                 match kind {
                     JsonKind::String => {
-                        let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                        let s = scanner
+                            .scan_str(&mut self.scratch)
+                            .map_err(strict_error_to_check)?;
                         if validate_decimal_str(&s) {
                             Ok(())
                         } else {
@@ -565,14 +639,14 @@ impl<'p> ByteChecker<'p> {
                         }
                     }
                     JsonKind::Number if *accept_int => {
-                        let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+                        let num = scanner.scan_number().map_err(strict_error_to_check)?;
                         if num.kind.is_float() {
                             return Err(self.wrong_kind("Decimal str", "float"));
                         }
                         if matches!(num.kind, NumKind::U64(_) | NumKind::BigInt(_))
                             || matches!(num.kind, NumKind::I64(v) if !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v))
                         {
-                            self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                            self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                         }
                         Ok(())
                     }
@@ -583,22 +657,33 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             CompiledNode::OpaqueId(kind) => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::String {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind(&format!("str for {}", kind.class_name()), found));
                 }
-                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
+                let s = scanner
+                    .scan_str(&mut self.scratch)
+                    .map_err(strict_error_to_check)?;
                 if validate_opaque_id(*kind, &s) {
                     Ok(())
                 } else {
-                    Err(self.value_refused(&format!("not the text form of a {}", kind.class_name())))
+                    Err(self
+                        .value_refused(&format!("not the text form of a {}", kind.class_name())))
                 }
             }
             CompiledNode::TaskRunRef => self.check_task_run_ref(scanner),
             CompiledNode::DurableRunRef => self.check_workflow_run_ref(scanner, true),
             CompiledNode::GraphRunRef => self.check_workflow_run_ref(scanner, false),
             CompiledNode::Literal { set, display } => {
-                let matched = check_literal_set(scanner, &mut self.scratch, set, false, self.max_depth)?;
+                let matched = check_literal_set(
+                    scanner,
+                    &mut self.keys,
+                    &mut self.scratch,
+                    set,
+                    false,
+                    self.rule,
+                    self.frames.len(),
+                )?;
                 if matched {
                     Ok(())
                 } else {
@@ -611,7 +696,7 @@ impl<'p> ByteChecker<'p> {
                 allow_int_for_float,
                 open_fallback,
             } => {
-                let kind = scanner.peek_kind().map_err(scan_failure_to_check)?;
+                let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
                 let kind_bit = peek_kind_bit(scanner, kind)?;
                 if (set.allowed_kinds & kind_bit) == 0 {
                     let found = peek_found_name(scanner)?;
@@ -619,10 +704,12 @@ impl<'p> ByteChecker<'p> {
                 }
                 let matched = check_literal_set(
                     scanner,
+                    &mut self.keys,
                     &mut self.scratch,
                     set,
                     *allow_int_for_float,
-                    self.max_depth,
+                    self.rule,
+                    self.frames.len(),
                 )?;
                 if matched || *open_fallback {
                     Ok(())
@@ -632,12 +719,12 @@ impl<'p> ByteChecker<'p> {
             }
             CompiledNode::Optional { inner } => {
                 if scanner.peek_byte() == Some(b'n') {
-                    return scanner.scan_null().map_err(scan_failure_to_check);
+                    return scanner.scan_null().map_err(strict_error_to_check);
                 }
                 self.enter_node(scanner, *inner)
             }
             CompiledNode::Array { item } => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Array {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Array {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("list", found));
                 }
@@ -651,7 +738,7 @@ impl<'p> ByteChecker<'p> {
                 Ok(())
             }
             CompiledNode::Tuple { .. } => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Array {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Array {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("list for tuple", found));
                 }
@@ -669,27 +756,28 @@ impl<'p> ByteChecker<'p> {
                 value,
                 key_is_plain_str,
             } => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Object {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Object {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("dict", found));
                 }
                 self.check_depth()?;
                 let obj_start = scanner.pos();
                 scanner.set_pos(obj_start + 1);
+                let key_mark = self.keys.enter();
                 self.frames.push(CheckFrame::Map {
                     key_node: *key,
                     val_node: *value,
                     key_is_plain_str: *key_is_plain_str,
                     entry_pos: 0,
-                    seen_keys: HashSet::new(),
+                    key_mark,
+                    cur_key: KeySpan::EMPTY,
                     order: IndexOrderTracker::new(obj_start),
-                    cur_raw_key: String::new(),
                     need_comma: false,
                 });
                 Ok(())
             }
             CompiledNode::Record(rec) => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Object {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Object {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind(&format!("object for {}", rec.name), found));
                 }
@@ -698,9 +786,9 @@ impl<'p> ByteChecker<'p> {
                 scanner.set_pos(obj_start + 1);
                 self.frames.push(CheckFrame::Record {
                     node: node_id,
-                    seen: vec![false; rec.fields.len()],
+                    seen: SeenBits::new(rec.fields.len()),
                     entry_pos: 0,
-                    cur_field: String::new(),
+                    cur_field_idx: None,
                     order: IndexOrderTracker::new(obj_start),
                     need_comma: false,
                 });
@@ -710,16 +798,24 @@ impl<'p> ByteChecker<'p> {
                 takes_none,
                 members,
             } => {
-                let kind = scanner.peek_kind().map_err(scan_failure_to_check)?;
+                let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
                 if kind == JsonKind::Null && *takes_none {
-                    return scanner.scan_null().map_err(scan_failure_to_check);
+                    return scanner.scan_null().map_err(strict_error_to_check);
                 }
                 if kind != JsonKind::Object {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("object for record union", found));
                 }
+                self.check_depth()?;
                 let start = scanner.pos();
-                let target_node = select_record_union_member(scanner, members, self.max_depth)?;
+                let target_node = select_record_union_member(
+                    scanner,
+                    &mut self.keys,
+                    &mut self.scratch,
+                    members,
+                    self.rule,
+                    self.frames.len(),
+                )?;
                 scanner.set_pos(start);
                 match target_node {
                     Some(member_node) => self.enter_node(scanner, member_node),
@@ -734,27 +830,31 @@ impl<'p> ByteChecker<'p> {
                 takes_none,
                 members,
             } => {
-                let kind = scanner.peek_kind().map_err(scan_failure_to_check)?;
+                let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
                 if kind == JsonKind::Null && *takes_none {
-                    return scanner.scan_null().map_err(scan_failure_to_check);
+                    return scanner.scan_null().map_err(strict_error_to_check);
                 }
                 let start = scanner.pos();
-                let range = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
+                let range = scanner
+                    .skip_value(&mut self.keys, self.rule, self.frames.len())
+                    .map_err(strict_error_to_check)?;
                 let mut tried = Vec::new();
                 for m in members {
-                    let mut sub_scan = ByteScanner::from_pos(scanner.bytes(), start);
+                    let mut sub_scan = StrictScanner::from_pos(scanner.bytes(), start);
                     let mut sub = ByteChecker {
                         plan: self.plan,
                         mode: self.mode,
+                        rule: self.rule,
                         max_depth: self.max_depth.saturating_sub(self.frames.len()),
                         frames: Vec::new(),
+                        keys: KeyTracker::new(),
                         scratch: Vec::new(),
                         hazards: Vec::new(),
                     };
                     match sub.check_root(&mut sub_scan, m.node) {
                         Ok(()) => {
                             if !sub.hazards.is_empty() {
-                                let prefix = self.hazard_path();
+                                let prefix = self.hazard_path(input);
                                 for mut h in sub.hazards {
                                     let mut full = prefix.clone();
                                     full.extend(h.path);
@@ -769,7 +869,7 @@ impl<'p> ByteChecker<'p> {
                     }
                 }
                 let found = {
-                    let mut peek = ByteScanner::from_pos(scanner.bytes(), start);
+                    let mut peek = StrictScanner::from_pos(scanner.bytes(), start);
                     peek_found_name(&mut peek)?
                 };
                 Err(CheckFailure {
@@ -779,7 +879,7 @@ impl<'p> ByteChecker<'p> {
                 })
             }
             CompiledNode::Completed { inner } => {
-                if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Object {
+                if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Object {
                     let found = peek_found_name(scanner)?;
                     return Err(self.wrong_kind("graph outcome ok object", found));
                 }
@@ -788,42 +888,71 @@ impl<'p> ByteChecker<'p> {
                 scanner.set_pos(start + 1);
                 let mut kind_ok = false;
                 let mut val_start: Option<usize> = None;
-                let mut seen_keys = HashSet::new();
-                if !scanner.consume_byte(b'}') {
-                    loop {
-                        let k = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?.into_owned();
-                        if !seen_keys.insert(k.clone()) {
-                            return Err(self.duplicate_key(scanner.pos()));
-                        }
-                        if !scanner.consume_byte(b':') {
-                            return Err(scan_failure_to_check(ScanFailure::Syntax("expected ':'".to_owned())));
-                        }
-                        if k == "kind" {
-                            if scanner.peek_kind().map_err(scan_failure_to_check)? == JsonKind::String {
-                                let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                                kind_ok = s == "ok";
-                            } else {
-                                let _ = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
-                            }
-                        } else if k == "value" {
+                let mut mark = self.keys.enter();
+                let base_depth = self.frames.len() + 1;
+                let outcome: Result<(), CheckFailure> = (|| {
+                    if !scanner.consume_byte(b'}') {
+                        loop {
                             scanner.skip_ws();
-                            let vs = scanner.pos();
-                            let _ = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
-                            val_start = Some(vs);
-                        } else {
-                            let _ = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
+                            let kp = scanner.pos();
+                            let span = scanner
+                                .scan_key_span(&mut self.keys.arena)
+                                .map_err(strict_error_to_check)?;
+                            if self.mode == CheckMode::UserValue
+                                && is_engine_key(self.keys.span_str(input, span))
+                            {
+                                return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                                    offset: kp,
+                                }));
+                            }
+                            if !self.keys.insert(&mut mark, input, span) {
+                                return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                                    offset: kp,
+                                }));
+                            }
+                            if !scanner.consume_byte(b':') {
+                                return Err(expected_byte_error(scanner));
+                            }
+                            let key_is_kind = self.keys.span_bytes(input, span) == b"kind";
+                            let key_is_value = self.keys.span_bytes(input, span) == b"value";
+                            if key_is_kind {
+                                if scanner.peek_kind().map_err(strict_error_to_check)?
+                                    == JsonKind::String
+                                {
+                                    let s = scanner
+                                        .scan_str(&mut self.scratch)
+                                        .map_err(strict_error_to_check)?;
+                                    kind_ok = s == "ok";
+                                } else {
+                                    let _ = scanner
+                                        .skip_value(&mut self.keys, self.rule, base_depth)
+                                        .map_err(strict_error_to_check)?;
+                                }
+                            } else if key_is_value {
+                                scanner.skip_ws();
+                                let vs = scanner.pos();
+                                let _ = scanner
+                                    .skip_value(&mut self.keys, self.rule, base_depth)
+                                    .map_err(strict_error_to_check)?;
+                                val_start = Some(vs);
+                            } else {
+                                let _ = scanner
+                                    .skip_value(&mut self.keys, self.rule, base_depth)
+                                    .map_err(strict_error_to_check)?;
+                            }
+                            if scanner.consume_byte(b',') {
+                                continue;
+                            }
+                            if scanner.consume_byte(b'}') {
+                                break;
+                            }
+                            return Err(expected_byte_error(scanner));
                         }
-                        if scanner.consume_byte(b',') {
-                            continue;
-                        }
-                        if scanner.consume_byte(b'}') {
-                            break;
-                        }
-                        return Err(scan_failure_to_check(ScanFailure::Syntax(
-                            "expected ',' or '}'".to_owned(),
-                        )));
                     }
-                }
+                    Ok(())
+                })();
+                self.keys.exit(mark);
+                outcome?;
                 let Some(vs) = val_start else {
                     return Err(self.wrong_kind("graph outcome ok object", "dict"));
                 };
@@ -831,7 +960,7 @@ impl<'p> ByteChecker<'p> {
                     return Err(self.wrong_kind("graph outcome ok object", "dict"));
                 }
                 let end = scanner.pos();
-                let mut sub_scan = ByteScanner::from_pos(scanner.bytes(), vs);
+                let mut sub_scan = StrictScanner::from_pos(scanner.bytes(), vs);
                 self.check_root(&mut sub_scan, *inner)?;
                 scanner.set_pos(end);
                 Ok(())
@@ -842,36 +971,34 @@ impl<'p> ByteChecker<'p> {
         }
     }
 
-    fn enter_any(&mut self, scanner: &mut ByteScanner<'_>) -> Result<(), CheckFailure> {
-        match scanner.peek_kind().map_err(scan_failure_to_check)? {
-            JsonKind::Null => scanner.scan_null().map_err(scan_failure_to_check),
+    fn enter_any(&mut self, scanner: &mut StrictScanner<'_>) -> Result<(), CheckFailure> {
+        let input = scanner.bytes();
+        match scanner.peek_kind().map_err(strict_error_to_check)? {
+            JsonKind::Null => scanner.scan_null().map_err(strict_error_to_check),
             JsonKind::Bool => {
-                let _ = scanner.scan_bool().map_err(scan_failure_to_check)?;
+                let _ = scanner.scan_bool().map_err(strict_error_to_check)?;
                 Ok(())
             }
             JsonKind::Number => {
-                let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+                let num = scanner.scan_number().map_err(strict_error_to_check)?;
                 match num.kind {
                     NumKind::I64(v) => {
                         if !(JS_MIN_SAFE_INT..=JS_MAX_SAFE_INT).contains(&v) {
-                            self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                            self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                         }
                     }
                     NumKind::U64(_) | NumKind::BigInt(_) => {
-                        self.push_hazard(JsonParseHazardKind::BigInt, num.range);
+                        self.push_hazard(input, JsonParseHazardKind::BigInt, num.range);
                     }
                     NumKind::Float(f) => {
                         if f.fract() == 0.0 {
-                            self.push_hazard(JsonParseHazardKind::IntegralFloat, num.range);
+                            self.push_hazard(input, JsonParseHazardKind::IntegralFloat, num.range);
                         }
                     }
                 }
                 Ok(())
             }
-            JsonKind::String => {
-                let _ = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                Ok(())
-            }
+            JsonKind::String => scanner.skip_string().map_err(strict_error_to_check),
             JsonKind::Array => {
                 self.check_depth()?;
                 scanner.set_pos(scanner.pos() + 1);
@@ -885,11 +1012,12 @@ impl<'p> ByteChecker<'p> {
                 self.check_depth()?;
                 let obj_start = scanner.pos();
                 scanner.set_pos(obj_start + 1);
+                let key_mark = self.keys.enter();
                 self.frames.push(CheckFrame::AnyObject {
                     entry_pos: 0,
-                    seen_keys: HashSet::new(),
+                    key_mark,
+                    cur_key: KeySpan::EMPTY,
                     order: IndexOrderTracker::new(obj_start),
-                    cur_raw_key: String::new(),
                     need_comma: false,
                 });
                 Ok(())
@@ -897,7 +1025,8 @@ impl<'p> ByteChecker<'p> {
         }
     }
 
-    fn step_top_frame(&mut self, scanner: &mut ByteScanner<'_>) -> Result<(), CheckFailure> {
+    fn step_top_frame(&mut self, scanner: &mut StrictScanner<'_>) -> Result<(), CheckFailure> {
+        let input = scanner.bytes();
         let Some(frame) = self.frames.last_mut() else {
             return Ok(());
         };
@@ -917,10 +1046,7 @@ impl<'p> ByteChecker<'p> {
                         let _ = self.frames.pop();
                         return Ok(());
                     }
-                    return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                        "JSON parse failed at byte {}: expected ',' or ']'",
-                        scanner.pos()
-                    ))));
+                    return Err(expected_byte_error(scanner));
                 }
                 if scanner.consume_byte(b']') {
                     let _ = self.frames.pop();
@@ -944,9 +1070,9 @@ impl<'p> ByteChecker<'p> {
                         *index += 1;
                         let Some(&child) = items.get(*index) else {
                             let _ = self.frames.pop();
-                            return Err(self.value_refused(&format!(
-                                "expected tuple of length {expected}"
-                            )));
+                            return Err(
+                                self.value_refused(&format!("expected tuple of length {expected}"))
+                            );
                         };
                         return self.enter_node(scanner, child);
                     }
@@ -960,10 +1086,7 @@ impl<'p> ByteChecker<'p> {
                         }
                         return Ok(());
                     }
-                    return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                        "JSON parse failed at byte {}: expected ',' or ']'",
-                        scanner.pos()
-                    ))));
+                    return Err(expected_byte_error(scanner));
                 }
                 if scanner.consume_byte(b']') {
                     let _ = self.frames.pop();
@@ -986,9 +1109,9 @@ impl<'p> ByteChecker<'p> {
                 val_node,
                 key_is_plain_str,
                 entry_pos,
-                seen_keys,
+                key_mark,
+                cur_key,
                 order,
-                cur_raw_key,
                 need_comma,
             } => {
                 let (kn, vn, plain_str) = (*key_node, *val_node, *key_is_plain_str);
@@ -998,64 +1121,69 @@ impl<'p> ByteChecker<'p> {
                             let flagged = order.flagged;
                             let start = order.obj_start;
                             let end = scanner.pos();
+                            let mark = *key_mark;
                             let _ = self.frames.pop();
+                            self.keys.exit(mark);
                             if flagged {
-                                self.push_hazard(JsonParseHazardKind::IndexKeyOrder, start..end);
+                                self.push_hazard(
+                                    input,
+                                    JsonParseHazardKind::IndexKeyOrder,
+                                    start..end,
+                                );
                             }
                             return Ok(());
                         }
-                        return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                            "JSON parse failed at byte {}: expected ',' or '}}'",
-                            scanner.pos()
-                        ))));
+                        return Err(expected_byte_error(scanner));
                     }
                 } else if scanner.consume_byte(b'}') {
+                    let mark = *key_mark;
                     let _ = self.frames.pop();
+                    self.keys.exit(mark);
                     return Ok(());
                 } else {
                     *need_comma = true;
                 }
+                scanner.skip_ws();
                 let key_pos = scanner.pos();
-                let key = scanner
-                    .scan_str(&mut self.scratch)
-                    .map_err(scan_failure_to_check)?
-                    .into_owned();
-                if self.mode == CheckMode::UserValue && is_engine_key(&key) {
-                    return Err(CheckFailure {
-                        code: CheckFailureCode::EngineKey,
-                        path: String::new(),
-                        reason: format!("JSON object holds a reserved engine key at byte {key_pos}"),
-                    });
+                let span = scanner
+                    .scan_key_span(&mut self.keys.arena)
+                    .map_err(strict_error_to_check)?;
+                let key_str = self.keys.span_str(input, span);
+                if self.mode == CheckMode::UserValue && is_engine_key(key_str) {
+                    return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                        offset: key_pos,
+                    }));
                 }
-                if !seen_keys.insert(key.clone()) {
-                    return Err(self.duplicate_key(key_pos));
+                order.observe_key(key_str);
+                if !self.keys.insert(key_mark, input, span) {
+                    return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                        offset: key_pos,
+                    }));
                 }
-                order.observe_key(&key);
                 let pos_idx = *entry_pos;
                 *entry_pos += 1;
-                *cur_raw_key = key.clone();
+                *cur_key = span;
                 if !scanner.consume_byte(b':') {
-                    return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                        "JSON parse failed at byte {}: expected ':'",
-                        scanner.pos()
-                    ))));
+                    return Err(expected_byte_error(scanner));
                 }
                 if !plain_str {
-                    // Validate key string against key node.
-                    let key_json = serde_json::to_string(&key).unwrap_or_default();
-                    let mut ks = ByteScanner::new(key_json.as_bytes());
+                    let key_owned = self.keys.span_str(input, span).to_owned();
+                    let key_json = serde_json::to_string(&key_owned).unwrap_or_default();
+                    let mut ks = StrictScanner::new(key_json.as_bytes());
                     let mut sub = ByteChecker {
                         plan: self.plan,
                         mode: self.mode,
+                        rule: self.rule,
                         max_depth: self.max_depth,
                         frames: Vec::new(),
+                        keys: KeyTracker::new(),
                         scratch: Vec::new(),
                         hazards: Vec::new(),
                     };
                     if let Err(mut fail) = sub.check_root(&mut ks, kn) {
                         let mut segs = Vec::new();
                         for f in &self.frames[..self.frames.len() - 1] {
-                            push_safe_seg(&mut segs, f);
+                            push_safe_seg(&mut segs, f, self.plan);
                         }
                         segs.push(SafePathSeg::KeyOfEntry(pos_idx));
                         fail.path = format_safe_path(&segs);
@@ -1075,10 +1203,7 @@ impl<'p> ByteChecker<'p> {
                         let _ = self.frames.pop();
                         return Ok(());
                     }
-                    return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                        "JSON parse failed at byte {}: expected ',' or ']'",
-                        scanner.pos()
-                    ))));
+                    return Err(expected_byte_error(scanner));
                 }
                 if scanner.consume_byte(b']') {
                     let _ = self.frames.pop();
@@ -1089,9 +1214,9 @@ impl<'p> ByteChecker<'p> {
             }
             CheckFrame::AnyObject {
                 entry_pos,
-                seen_keys,
+                key_mark,
+                cur_key,
                 order,
-                cur_raw_key,
                 need_comma,
             } => {
                 if *need_comma {
@@ -1100,53 +1225,57 @@ impl<'p> ByteChecker<'p> {
                             let flagged = order.flagged;
                             let start = order.obj_start;
                             let end = scanner.pos();
+                            let mark = *key_mark;
                             let _ = self.frames.pop();
+                            self.keys.exit(mark);
                             if flagged {
-                                self.push_hazard(JsonParseHazardKind::IndexKeyOrder, start..end);
+                                self.push_hazard(
+                                    input,
+                                    JsonParseHazardKind::IndexKeyOrder,
+                                    start..end,
+                                );
                             }
                             return Ok(());
                         }
-                        return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                            "JSON parse failed at byte {}: expected ',' or '}}'",
-                            scanner.pos()
-                        ))));
+                        return Err(expected_byte_error(scanner));
                     }
                 } else if scanner.consume_byte(b'}') {
+                    let mark = *key_mark;
                     let _ = self.frames.pop();
+                    self.keys.exit(mark);
                     return Ok(());
                 } else {
                     *need_comma = true;
                 }
+                scanner.skip_ws();
                 let key_pos = scanner.pos();
-                let key = scanner
-                    .scan_str(&mut self.scratch)
-                    .map_err(scan_failure_to_check)?
-                    .into_owned();
-                if self.mode == CheckMode::UserValue && is_engine_key(&key) {
-                    return Err(CheckFailure {
-                        code: CheckFailureCode::EngineKey,
-                        path: String::new(),
-                        reason: format!("JSON object holds a reserved engine key at byte {key_pos}"),
-                    });
+                let span = scanner
+                    .scan_key_span(&mut self.keys.arena)
+                    .map_err(strict_error_to_check)?;
+                let key_str = self.keys.span_str(input, span);
+                if self.mode == CheckMode::UserValue && is_engine_key(key_str) {
+                    return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                        offset: key_pos,
+                    }));
                 }
-                if !seen_keys.insert(key.clone()) {
-                    return Err(self.duplicate_key(key_pos));
+                order.observe_key(key_str);
+                if !self.keys.insert(key_mark, input, span) {
+                    return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                        offset: key_pos,
+                    }));
                 }
-                order.observe_key(&key);
                 *entry_pos += 1;
-                *cur_raw_key = key;
+                *cur_key = span;
                 if !scanner.consume_byte(b':') {
-                    return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                        "JSON parse failed at byte {}: expected ':'",
-                        scanner.pos()
-                    ))));
+                    return Err(expected_byte_error(scanner));
                 }
                 self.enter_any(scanner)
             }
         }
     }
 
-    fn step_record_frame(&mut self, scanner: &mut ByteScanner<'_>) -> Result<(), CheckFailure> {
+    fn step_record_frame(&mut self, scanner: &mut StrictScanner<'_>) -> Result<(), CheckFailure> {
+        let input = scanner.bytes();
         let (node_id, need_comma, entry_pos) = match self.frames.last_mut() {
             Some(CheckFrame::Record {
                 node,
@@ -1163,10 +1292,7 @@ impl<'p> ByteChecker<'p> {
             } else if scanner.consume_byte(b'}') {
                 true
             } else {
-                return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                    "JSON parse failed at byte {}: expected ',' or '}}'",
-                    scanner.pos()
-                ))));
+                return Err(expected_byte_error(scanner));
             }
         } else if scanner.consume_byte(b'}') {
             true
@@ -1189,7 +1315,7 @@ impl<'p> ByteChecker<'p> {
             };
             if !rec.allow_missing {
                 for (i, f) in rec.fields.iter().enumerate() {
-                    if f.required && !seen[i] {
+                    if f.required && !seen.is_set(i) {
                         return Err(CheckFailure {
                             code: CheckFailureCode::MemberMissing,
                             path: self.safe_path(),
@@ -1199,27 +1325,24 @@ impl<'p> ByteChecker<'p> {
                 }
             }
             if order.flagged {
-                self.push_hazard(JsonParseHazardKind::IndexKeyOrder, order.obj_start..scanner.pos());
+                self.push_hazard(
+                    input,
+                    JsonParseHazardKind::IndexKeyOrder,
+                    order.obj_start..scanner.pos(),
+                );
             }
             return Ok(());
         }
 
+        scanner.skip_ws();
         let key_pos = scanner.pos();
         let key_cow = scanner
             .scan_str(&mut self.scratch)
-            .map_err(scan_failure_to_check)?;
+            .map_err(strict_error_to_check)?;
         if self.mode == CheckMode::UserValue && is_engine_key(&key_cow) {
-            return Err(CheckFailure {
-                code: CheckFailureCode::EngineKey,
-                path: String::new(),
-                reason: format!("JSON object holds a reserved engine key at byte {key_pos}"),
-            });
-        }
-        if !scanner.consume_byte(b':') {
-            return Err(scan_failure_to_check(ScanFailure::Syntax(format!(
-                "JSON parse failed at byte {}: expected ':'",
-                scanner.pos()
-            ))));
+            return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                offset: key_pos,
+            }));
         }
 
         let CompiledNode::Record(rec) = &self.plan.nodes[node_id] else {
@@ -1228,7 +1351,7 @@ impl<'p> ByteChecker<'p> {
         let Some(fidx) = rec.lookup(&key_cow) else {
             let mut segs = Vec::new();
             for f in &self.frames[..self.frames.len() - 1] {
-                push_safe_seg(&mut segs, f);
+                push_safe_seg(&mut segs, f, self.plan);
             }
             segs.push(SafePathSeg::Entry(entry_pos));
             return Err(CheckFailure {
@@ -1239,28 +1362,33 @@ impl<'p> ByteChecker<'p> {
         };
 
         let fnode = rec.fields[fidx].node;
-        let fname = rec.fields[fidx].name.clone();
         if let Some(CheckFrame::Record {
             seen,
             entry_pos: ep,
-            cur_field,
+            cur_field_idx,
             order,
             ..
         }) = self.frames.last_mut()
         {
-            if seen[fidx] {
-                return Err(self.duplicate_key(key_pos));
+            if seen.is_set(fidx) {
+                return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                    offset: key_pos,
+                }));
             }
-            seen[fidx] = true;
+            seen.set(fidx);
             *ep += 1;
-            *cur_field = fname;
+            *cur_field_idx = Some(fidx);
             order.observe_key(&key_cow);
+        }
+        if !scanner.consume_byte(b':') {
+            return Err(expected_byte_error(scanner));
         }
         self.enter_node(scanner, fnode)
     }
 
-    fn check_task_run_ref(&mut self, scanner: &mut ByteScanner<'_>) -> Result<(), CheckFailure> {
-        if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Object {
+    fn check_task_run_ref(&mut self, scanner: &mut StrictScanner<'_>) -> Result<(), CheckFailure> {
+        let input = scanner.bytes();
+        if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Object {
             let found = peek_found_name(scanner)?;
             return Err(self.wrong_kind("object for TaskRunRef", found));
         }
@@ -1268,57 +1396,81 @@ impl<'p> ByteChecker<'p> {
         scanner.set_pos(scanner.pos() + 1);
         let mut seen_id = false;
         let mut seen_name = false;
-        let mut seen_keys = HashSet::new();
-        if !scanner.consume_byte(b'}') {
-            loop {
-                let kp = scanner.pos();
-                let k = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?.into_owned();
-                if !seen_keys.insert(k.clone()) {
-                    return Err(self.duplicate_key(kp));
-                }
-                if !scanner.consume_byte(b':') {
-                    return Err(scan_failure_to_check(ScanFailure::Syntax("expected ':'".to_owned())));
-                }
-                match k.as_str() {
-                    "id" => {
-                        seen_id = true;
-                        if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
-                            let found = peek_found_name(scanner)?;
-                            return Err(self.wrong_kind("str for TaskRunId", found));
-                        }
-                        let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                        if TaskRunIdText::parse(&s).is_err() {
-                            return Err(self.value_refused("not the text form of a TaskRunId"));
-                        }
+        let mut mark = self.keys.enter();
+        let base_depth = self.frames.len() + 1;
+        let outcome: Result<(), CheckFailure> = (|| {
+            if !scanner.consume_byte(b'}') {
+                loop {
+                    scanner.skip_ws();
+                    let kp = scanner.pos();
+                    let span = scanner
+                        .scan_key_span(&mut self.keys.arena)
+                        .map_err(strict_error_to_check)?;
+                    if self.mode == CheckMode::UserValue
+                        && is_engine_key(self.keys.span_str(input, span))
+                    {
+                        return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                            offset: kp,
+                        }));
                     }
-                    "task_name" => {
-                        seen_name = true;
-                        match scanner.peek_kind().map_err(scan_failure_to_check)? {
-                            JsonKind::Null => scanner.scan_null().map_err(scan_failure_to_check)?,
-                            JsonKind::String => {
-                                let _ = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                            }
-                            _ => {
+                    if !self.keys.insert(&mut mark, input, span) {
+                        return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                            offset: kp,
+                        }));
+                    }
+                    if !scanner.consume_byte(b':') {
+                        return Err(expected_byte_error(scanner));
+                    }
+                    match self.keys.span_bytes(input, span) {
+                        b"id" => {
+                            seen_id = true;
+                            if scanner.peek_kind().map_err(strict_error_to_check)?
+                                != JsonKind::String
+                            {
                                 let found = peek_found_name(scanner)?;
-                                return Err(self.wrong_kind("str or None", found));
+                                return Err(self.wrong_kind("str for TaskRunId", found));
+                            }
+                            let s = scanner
+                                .scan_str(&mut self.scratch)
+                                .map_err(strict_error_to_check)?;
+                            if TaskRunIdText::parse(&s).is_err() {
+                                return Err(self.value_refused("not the text form of a TaskRunId"));
                             }
                         }
+                        b"task_name" => {
+                            seen_name = true;
+                            match scanner.peek_kind().map_err(strict_error_to_check)? {
+                                JsonKind::Null => {
+                                    scanner.scan_null().map_err(strict_error_to_check)?;
+                                }
+                                JsonKind::String => {
+                                    scanner.skip_string().map_err(strict_error_to_check)?;
+                                }
+                                _ => {
+                                    let found = peek_found_name(scanner)?;
+                                    return Err(self.wrong_kind("str or None", found));
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = scanner
+                                .skip_value(&mut self.keys, self.rule, base_depth)
+                                .map_err(strict_error_to_check)?;
+                        }
                     }
-                    _ => {
-                        let _ = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
+                    if scanner.consume_byte(b',') {
+                        continue;
                     }
+                    if scanner.consume_byte(b'}') {
+                        break;
+                    }
+                    return Err(expected_byte_error(scanner));
                 }
-                if scanner.consume_byte(b',') {
-                    continue;
-                }
-                if scanner.consume_byte(b'}') {
-                    break;
-                }
-                return Err(scan_failure_to_check(ScanFailure::Syntax(
-                    "expected ',' or '}'".to_owned(),
-                )));
             }
-        }
+            Ok(())
+        })();
+        self.keys.exit(mark);
+        outcome?;
         if !seen_id {
             return Err(CheckFailure {
                 code: CheckFailureCode::MemberMissing,
@@ -1338,9 +1490,10 @@ impl<'p> ByteChecker<'p> {
 
     fn check_workflow_run_ref(
         &mut self,
-        scanner: &mut ByteScanner<'_>,
+        scanner: &mut StrictScanner<'_>,
         is_durable: bool,
     ) -> Result<(), CheckFailure> {
+        let input = scanner.bytes();
         let cls = if is_durable {
             "DurableRunRef"
         } else {
@@ -1351,93 +1504,126 @@ impl<'p> ByteChecker<'p> {
         } else {
             "GRAPH"
         };
-        if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::Object {
+        if scanner.peek_kind().map_err(strict_error_to_check)? != JsonKind::Object {
             let found = peek_found_name(scanner)?;
             return Err(self.wrong_kind(&format!("object for {cls}"), found));
         }
         self.check_depth()?;
         scanner.set_pos(scanner.pos() + 1);
-        let (mut seen_id, mut seen_form, mut seen_name, mut seen_ver) = (false, false, false, false);
-        let mut seen_keys = HashSet::new();
-        if !scanner.consume_byte(b'}') {
-            loop {
-                let kp = scanner.pos();
-                let k = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?.into_owned();
-                if !seen_keys.insert(k.clone()) {
-                    return Err(self.duplicate_key(kp));
-                }
-                if !scanner.consume_byte(b':') {
-                    return Err(scan_failure_to_check(ScanFailure::Syntax("expected ':'".to_owned())));
-                }
-                match k.as_str() {
-                    "id" => {
-                        seen_id = true;
-                        if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
-                            let found = peek_found_name(scanner)?;
-                            return Err(self.wrong_kind("str for WorkflowRunId", found));
-                        }
-                        let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                        if WorkflowRunIdText::parse(&s).is_err() {
-                            return Err(self.value_refused("not the text form of a WorkflowRunId"));
-                        }
+        let (mut seen_id, mut seen_form, mut seen_name, mut seen_ver) =
+            (false, false, false, false);
+        let mut mark = self.keys.enter();
+        let base_depth = self.frames.len() + 1;
+        let outcome: Result<(), CheckFailure> = (|| {
+            if !scanner.consume_byte(b'}') {
+                loop {
+                    scanner.skip_ws();
+                    let kp = scanner.pos();
+                    let span = scanner
+                        .scan_key_span(&mut self.keys.arena)
+                        .map_err(strict_error_to_check)?;
+                    if self.mode == CheckMode::UserValue
+                        && is_engine_key(self.keys.span_str(input, span))
+                    {
+                        return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                            offset: kp,
+                        }));
                     }
-                    "form" => {
-                        seen_form = true;
-                        if scanner.peek_kind().map_err(scan_failure_to_check)? != JsonKind::String {
-                            let found = peek_found_name(scanner)?;
-                            return Err(self.wrong_kind("str", found));
-                        }
-                        let s = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                        if s != expected_form {
-                            return Err(self.value_refused(&format!(
-                                "a {cls} needs form {expected_form:?}, got another form"
-                            )));
-                        }
+                    if !self.keys.insert(&mut mark, input, span) {
+                        return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                            offset: kp,
+                        }));
                     }
-                    "workflow_name" => {
-                        seen_name = true;
-                        match scanner.peek_kind().map_err(scan_failure_to_check)? {
-                            JsonKind::Null => scanner.scan_null().map_err(scan_failure_to_check)?,
-                            JsonKind::String => {
-                                let _ = scanner.scan_str(&mut self.scratch).map_err(scan_failure_to_check)?;
-                            }
-                            _ => {
+                    if !scanner.consume_byte(b':') {
+                        return Err(expected_byte_error(scanner));
+                    }
+                    match self.keys.span_bytes(input, span) {
+                        b"id" => {
+                            seen_id = true;
+                            if scanner.peek_kind().map_err(strict_error_to_check)?
+                                != JsonKind::String
+                            {
                                 let found = peek_found_name(scanner)?;
-                                return Err(self.wrong_kind("str or None", found));
+                                return Err(self.wrong_kind("str for WorkflowRunId", found));
+                            }
+                            let s = scanner
+                                .scan_str(&mut self.scratch)
+                                .map_err(strict_error_to_check)?;
+                            if WorkflowRunIdText::parse(&s).is_err() {
+                                return Err(
+                                    self.value_refused("not the text form of a WorkflowRunId")
+                                );
                             }
                         }
-                    }
-                    "workflow_version" => {
-                        seen_ver = true;
-                        match scanner.peek_kind().map_err(scan_failure_to_check)? {
-                            JsonKind::Null => scanner.scan_null().map_err(scan_failure_to_check)?,
-                            JsonKind::Number => {
-                                let n = scanner.scan_number().map_err(scan_failure_to_check)?;
-                                if n.kind.is_float() {
-                                    return Err(self.wrong_kind("int or None", "float"));
+                        b"form" => {
+                            seen_form = true;
+                            if scanner.peek_kind().map_err(strict_error_to_check)?
+                                != JsonKind::String
+                            {
+                                let found = peek_found_name(scanner)?;
+                                return Err(self.wrong_kind("str", found));
+                            }
+                            let s = scanner
+                                .scan_str(&mut self.scratch)
+                                .map_err(strict_error_to_check)?;
+                            if s != expected_form {
+                                return Err(self.value_refused(&format!(
+                                    "a {cls} needs form {expected_form:?}, got another form"
+                                )));
+                            }
+                        }
+                        b"workflow_name" => {
+                            seen_name = true;
+                            match scanner.peek_kind().map_err(strict_error_to_check)? {
+                                JsonKind::Null => {
+                                    scanner.scan_null().map_err(strict_error_to_check)?;
+                                }
+                                JsonKind::String => {
+                                    scanner.skip_string().map_err(strict_error_to_check)?;
+                                }
+                                _ => {
+                                    let found = peek_found_name(scanner)?;
+                                    return Err(self.wrong_kind("str or None", found));
                                 }
                             }
-                            _ => {
-                                let found = peek_found_name(scanner)?;
-                                return Err(self.wrong_kind("int or None", found));
+                        }
+                        b"workflow_version" => {
+                            seen_ver = true;
+                            match scanner.peek_kind().map_err(strict_error_to_check)? {
+                                JsonKind::Null => {
+                                    scanner.scan_null().map_err(strict_error_to_check)?;
+                                }
+                                JsonKind::Number => {
+                                    let n = scanner.scan_number().map_err(strict_error_to_check)?;
+                                    if n.kind.is_float() {
+                                        return Err(self.wrong_kind("int or None", "float"));
+                                    }
+                                }
+                                _ => {
+                                    let found = peek_found_name(scanner)?;
+                                    return Err(self.wrong_kind("int or None", found));
+                                }
                             }
                         }
+                        _ => {
+                            let _ = scanner
+                                .skip_value(&mut self.keys, self.rule, base_depth)
+                                .map_err(strict_error_to_check)?;
+                        }
                     }
-                    _ => {
-                        let _ = scanner.skip_value(self.max_depth).map_err(scan_failure_to_check)?;
+                    if scanner.consume_byte(b',') {
+                        continue;
                     }
+                    if scanner.consume_byte(b'}') {
+                        break;
+                    }
+                    return Err(expected_byte_error(scanner));
                 }
-                if scanner.consume_byte(b',') {
-                    continue;
-                }
-                if scanner.consume_byte(b'}') {
-                    break;
-                }
-                return Err(scan_failure_to_check(ScanFailure::Syntax(
-                    "expected ',' or '}'".to_owned(),
-                )));
             }
-        }
+            Ok(())
+        })();
+        self.keys.exit(mark);
+        outcome?;
         for (ok, field) in [
             (seen_id, "id"),
             (seen_form, "form"),
@@ -1455,10 +1641,16 @@ impl<'p> ByteChecker<'p> {
         Ok(())
     }
 
-    fn push_hazard(&mut self, kind: JsonParseHazardKind, range: std::ops::Range<usize>) {
+    #[cold]
+    fn push_hazard(
+        &mut self,
+        input: &[u8],
+        kind: JsonParseHazardKind,
+        range: std::ops::Range<usize>,
+    ) {
         self.hazards.push(JsonParseHazard {
             kind,
-            path: self.hazard_path(),
+            path: self.hazard_path(input),
             offset: range.start,
             len: range.end - range.start,
         });
@@ -1481,18 +1673,9 @@ impl<'p> ByteChecker<'p> {
             reason: reason.to_owned(),
         }
     }
-
-    #[cold]
-    fn duplicate_key(&self, offset: usize) -> CheckFailure {
-        CheckFailure {
-            code: CheckFailureCode::DuplicateKey,
-            path: self.safe_path(),
-            reason: format!("JSON object repeats the key at byte {offset}"),
-        }
-    }
 }
 
-fn push_safe_seg(segs: &mut Vec<SafePathSeg>, f: &CheckFrame) {
+fn push_safe_seg(segs: &mut Vec<SafePathSeg>, f: &CheckFrame, plan: &CompiledTypePlan) {
     match f {
         CheckFrame::Array { index, .. }
         | CheckFrame::Tuple { index, .. }
@@ -1500,61 +1683,59 @@ fn push_safe_seg(segs: &mut Vec<SafePathSeg>, f: &CheckFrame) {
         CheckFrame::Map { entry_pos, .. } | CheckFrame::AnyObject { entry_pos, .. } => {
             segs.push(SafePathSeg::Entry(entry_pos.saturating_sub(1)));
         }
-        CheckFrame::Record { cur_field, .. } => {
-            if !cur_field.is_empty() {
-                segs.push(SafePathSeg::Field(cur_field.clone()));
+        CheckFrame::Record {
+            node,
+            cur_field_idx,
+            ..
+        } => {
+            if let (Some(idx), CompiledNode::Record(rec)) = (*cur_field_idx, &plan.nodes[*node]) {
+                segs.push(SafePathSeg::Field(rec.fields[idx].name.clone()));
             }
         }
     }
 }
 
-fn scan_failure_to_check(err: ScanFailure) -> CheckFailure {
-    match err {
-        ScanFailure::Syntax(reason) => CheckFailure {
-            code: CheckFailureCode::BytesNotJson,
-            path: String::new(),
-            reason,
-        },
-        ScanFailure::NonStandardConstant(c) => CheckFailure {
-            code: CheckFailureCode::NonStandardConstant,
-            path: String::new(),
-            reason: format!("Non-standard JSON constant is not allowed: {c}"),
-        },
-        ScanFailure::IntegerTooLong { offset } => CheckFailure {
-            code: CheckFailureCode::IntegerTooLong,
-            path: String::new(),
-            reason: format!("JSON integer at byte {offset} has more than 4300 digits"),
-        },
-        ScanFailure::NonFiniteFloat { .. } => CheckFailure {
-            code: CheckFailureCode::NonFiniteFloat,
-            path: String::new(),
-            reason: "JSON number is outside the finite binary64 range".to_owned(),
-        },
-        ScanFailure::LoneSurrogate { .. } => CheckFailure {
-            code: CheckFailureCode::LoneSurrogate,
-            path: String::new(),
-            reason: "JSON string holds a lone surrogate".to_owned(),
-        },
-        ScanFailure::TooDeep { limit } => CheckFailure {
-            code: CheckFailureCode::TooDeep,
-            path: String::new(),
-            reason: format!("JSON text is nested deeper than {limit} levels"),
-        },
+#[cold]
+fn expected_byte_error(scanner: &mut StrictScanner<'_>) -> CheckFailure {
+    let reason = match scanner.peek_byte() {
+        None => SyntaxReason::UnexpectedEnd,
+        Some(_) => SyntaxReason::UnexpectedCharacter,
+    };
+    strict_error_to_check(scanner.syntax(reason))
+}
+
+#[cold]
+fn strict_error_to_check(err: StrictJsonError) -> CheckFailure {
+    let code = match err {
+        StrictJsonError::Empty | StrictJsonError::Syntax { .. } => CheckFailureCode::BytesNotJson,
+        StrictJsonError::NotUtf8 { .. } => CheckFailureCode::NotUtf8,
+        StrictJsonError::NonStandardConstant { .. } => CheckFailureCode::NonStandardConstant,
+        StrictJsonError::IntegerTooLong { .. } => CheckFailureCode::IntegerTooLong,
+        StrictJsonError::NonFiniteFloat { .. } => CheckFailureCode::NonFiniteFloat,
+        StrictJsonError::LoneSurrogate { .. } => CheckFailureCode::LoneSurrogate,
+        StrictJsonError::TooDeep { .. } => CheckFailureCode::TooDeep,
+        StrictJsonError::EngineKey { .. } => CheckFailureCode::EngineKey,
+        StrictJsonError::DuplicateKey { .. } => CheckFailureCode::DuplicateKey,
+    };
+    CheckFailure {
+        code,
+        path: String::new(),
+        reason: err.to_string(),
     }
 }
 
-fn peek_found_name(scanner: &mut ByteScanner<'_>) -> Result<&'static str, CheckFailure> {
+fn peek_found_name(scanner: &mut StrictScanner<'_>) -> Result<&'static str, CheckFailure> {
     let saved = scanner.pos();
-    let kind = scanner.peek_kind().map_err(scan_failure_to_check)?;
+    let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
     if kind != JsonKind::Number {
         return Ok(kind.found_name(false));
     }
-    let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+    let num = scanner.scan_number().map_err(strict_error_to_check)?;
     scanner.set_pos(saved);
     Ok(num.kind.found_name())
 }
 
-fn peek_kind_bit(scanner: &mut ByteScanner<'_>, kind: JsonKind) -> Result<u8, CheckFailure> {
+fn peek_kind_bit(scanner: &mut StrictScanner<'_>, kind: JsonKind) -> Result<u8, CheckFailure> {
     match kind {
         JsonKind::Null => Ok(KIND_NULL),
         JsonKind::Bool => Ok(KIND_BOOL),
@@ -1563,7 +1744,7 @@ fn peek_kind_bit(scanner: &mut ByteScanner<'_>, kind: JsonKind) -> Result<u8, Ch
         JsonKind::Object => Ok(KIND_OBJECT),
         JsonKind::Number => {
             let saved = scanner.pos();
-            let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+            let num = scanner.scan_number().map_err(strict_error_to_check)?;
             scanner.set_pos(saved);
             Ok(if num.kind.is_float() {
                 KIND_FLOAT
@@ -1576,90 +1757,133 @@ fn peek_kind_bit(scanner: &mut ByteScanner<'_>, kind: JsonKind) -> Result<u8, Ch
 
 /// Select the matching member of a `record_union` by scanning top-level keys
 /// and literal field values in one pass against `members`'s `known`, `required`,
-/// and `literals` marks (matching `RECORD_UNION_MEMBERS_OVERLAP`).
+/// and `literals` marks (matching `RECORD_UNION_MEMBERS_OVERLAP`) with zero
+/// per-key `String` allocations.
 fn select_record_union_member(
-    scanner: &mut ByteScanner<'_>,
+    scanner: &mut StrictScanner<'_>,
+    key_tracker: &mut KeyTracker,
+    scratch: &mut Vec<u8>,
     members: &[CompiledUnionMember],
-    max_depth: usize,
+    rule: TextRule,
+    base_depth: usize,
 ) -> Result<Option<NodeId>, CheckFailure> {
+    let input = scanner.bytes();
     scanner.set_pos(scanner.pos() + 1); // skip '{'
-    let mut scratch = Vec::new();
-    let mut keys: Vec<(String, std::ops::Range<usize>)> = Vec::new();
-    if !scanner.consume_byte(b'}') {
-        loop {
-            let k = scanner
-                .scan_str(&mut scratch)
-                .map_err(scan_failure_to_check)?
-                .into_owned();
-            if !scanner.consume_byte(b':') {
-                return Err(scan_failure_to_check(ScanFailure::Syntax(
-                    "expected ':'".to_owned(),
-                )));
+    let mut mark = key_tracker.enter();
+    let mut scanned: Vec<(KeySpan, std::ops::Range<usize>)> = Vec::new();
+    let probe_depth = base_depth + 1;
+
+    let scan_res: Result<(), CheckFailure> = (|| {
+        if !scanner.consume_byte(b'}') {
+            loop {
+                scanner.skip_ws();
+                let kp = scanner.pos();
+                let span = scanner
+                    .scan_key_span(&mut key_tracker.arena)
+                    .map_err(strict_error_to_check)?;
+                if rule == TextRule::UserValue && is_engine_key(key_tracker.span_str(input, span)) {
+                    return Err(strict_error_to_check(StrictJsonError::EngineKey {
+                        offset: kp,
+                    }));
+                }
+                if !key_tracker.insert(&mut mark, input, span) {
+                    return Err(strict_error_to_check(StrictJsonError::DuplicateKey {
+                        offset: kp,
+                    }));
+                }
+                if !scanner.consume_byte(b':') {
+                    return Err(expected_byte_error(scanner));
+                }
+                let vr = scanner
+                    .skip_value(key_tracker, rule, probe_depth)
+                    .map_err(strict_error_to_check)?;
+                scanned.push((span, vr));
+                if scanner.consume_byte(b',') {
+                    continue;
+                }
+                if scanner.consume_byte(b'}') {
+                    break;
+                }
+                return Err(expected_byte_error(scanner));
             }
-            let vr = scanner.skip_value(max_depth).map_err(scan_failure_to_check)?;
-            keys.push((k, vr));
-            if scanner.consume_byte(b',') {
+        }
+        Ok(())
+    })();
+
+    let mut chosen = None;
+    if scan_res.is_ok() {
+        for m in members {
+            if !scanned
+                .iter()
+                .all(|(sp, _)| m.known.contains(key_tracker.span_str(input, *sp)))
+            {
                 continue;
             }
-            if scanner.consume_byte(b'}') {
+            if !m.required.iter().all(|req| {
+                scanned
+                    .iter()
+                    .any(|(sp, _)| key_tracker.span_str(input, *sp) == req.as_str())
+            }) {
+                continue;
+            }
+            let mut literals_ok = true;
+            for (lname, lset) in &m.literals {
+                if let Some((_, vr)) = scanned
+                    .iter()
+                    .find(|(sp, _)| key_tracker.span_str(input, *sp) == lname.as_str())
+                {
+                    let mut ls = StrictScanner::new(&input[vr.clone()]);
+                    let ok = check_literal_set(
+                        &mut ls,
+                        key_tracker,
+                        scratch,
+                        lset,
+                        false,
+                        rule,
+                        probe_depth,
+                    )?;
+                    if !ok {
+                        literals_ok = false;
+                        break;
+                    }
+                }
+            }
+            if literals_ok {
+                chosen = Some(m.node);
                 break;
             }
-            return Err(scan_failure_to_check(ScanFailure::Syntax(
-                "expected ',' or '}'".to_owned(),
-            )));
         }
     }
 
-    for m in members {
-        if !keys.iter().all(|(k, _)| m.known.contains(k)) {
-            continue;
-        }
-        if !m
-            .required
-            .iter()
-            .all(|req| keys.iter().any(|(k, _)| k == req))
-        {
-            continue;
-        }
-        let mut literals_ok = true;
-        for (lname, lset) in &m.literals {
-            if let Some((_, vr)) = keys.iter().find(|(k, _)| k == lname) {
-                let mut ls = ByteScanner::new(&scanner.bytes()[vr.clone()]);
-                if !check_literal_set(&mut ls, &mut scratch, lset, false, max_depth)? {
-                    literals_ok = false;
-                    break;
-                }
-            }
-        }
-        if literals_ok {
-            return Ok(Some(m.node));
-        }
-    }
-    Ok(None)
+    key_tracker.exit(mark);
+    scan_res?;
+    Ok(chosen)
 }
 
 fn check_literal_set(
-    scanner: &mut ByteScanner<'_>,
+    scanner: &mut StrictScanner<'_>,
+    key_tracker: &mut KeyTracker,
     scratch: &mut Vec<u8>,
     set: &CompiledLiteralSet,
     allow_int_for_float: bool,
-    max_depth: usize,
+    rule: TextRule,
+    base_depth: usize,
 ) -> Result<bool, CheckFailure> {
-    match scanner.peek_kind().map_err(scan_failure_to_check)? {
+    match scanner.peek_kind().map_err(strict_error_to_check)? {
         JsonKind::Null => {
-            scanner.scan_null().map_err(scan_failure_to_check)?;
+            scanner.scan_null().map_err(strict_error_to_check)?;
             Ok(set.has_null)
         }
         JsonKind::Bool => {
-            let b = scanner.scan_bool().map_err(scan_failure_to_check)?;
+            let b = scanner.scan_bool().map_err(strict_error_to_check)?;
             Ok(if b { set.has_true } else { set.has_false })
         }
         JsonKind::String => {
-            let s = scanner.scan_str(scratch).map_err(scan_failure_to_check)?;
+            let s = scanner.scan_str(scratch).map_err(strict_error_to_check)?;
             Ok(set.strs.contains(s.as_ref()))
         }
         JsonKind::Number => {
-            let num = scanner.scan_number().map_err(scan_failure_to_check)?;
+            let num = scanner.scan_number().map_err(strict_error_to_check)?;
             match num.kind {
                 NumKind::Float(f) => Ok(set.floats.iter().any(|&v| v == f)),
                 NumKind::I64(v) => {
@@ -1676,7 +1900,9 @@ fn check_literal_set(
             }
         }
         JsonKind::Array | JsonKind::Object => {
-            let range = scanner.skip_value(max_depth).map_err(scan_failure_to_check)?;
+            let range = scanner
+                .skip_value(key_tracker, rule, base_depth)
+                .map_err(strict_error_to_check)?;
             let raw = std::str::from_utf8(&scanner.bytes()[range]).unwrap_or("");
             Ok(set.json_canonicals.contains(raw))
         }
@@ -1732,7 +1958,6 @@ fn validate_iso_datetime(text: &str) -> Result<(), &'static str> {
             return Ok(());
         }
     }
-    // Check space separator (`YYYY-MM-DD HH:MM:SS+00:00`) or naive rejection.
     if text.len() >= 19 && text.as_bytes()[10] == b' ' {
         let mut buf = text.as_bytes().to_vec();
         buf[10] = b'T';
@@ -1771,7 +1996,6 @@ fn validate_plain_datetime(text: &str) -> bool {
         || NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S").is_ok()
 }
 
-/// Validate a finite decimal string (`[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?`).
 fn validate_decimal_str(text: &str) -> bool {
     let b = text.as_bytes();
     let len = b.len();
@@ -1904,13 +2128,19 @@ mod tests {
         let ok = plan.check_bytes(raw, CheckMode::Stored).expect("valid");
         assert_eq!(ok.hazards.len(), 2);
         assert_eq!(ok.hazards[0].kind, JsonParseHazardKind::BigInt);
-        assert_eq!(ok.hazards[0].path, vec![HazardPathSeg::Key("order_id".to_owned())]);
+        assert_eq!(
+            ok.hazards[0].path,
+            vec![HazardPathSeg::Key("order_id".to_owned())]
+        );
         assert_eq!(
             &raw[ok.hazards[0].offset..ok.hazards[0].offset + ok.hazards[0].len],
             b"9007199254740993"
         );
         assert_eq!(ok.hazards[1].kind, JsonParseHazardKind::IndexKeyOrder);
-        assert_eq!(ok.hazards[1].path, vec![HazardPathSeg::Key("meta".to_owned())]);
+        assert_eq!(
+            ok.hazards[1].path,
+            vec![HazardPathSeg::Key("meta".to_owned())]
+        );
         assert_eq!(
             &raw[ok.hazards[1].offset..ok.hazards[1].offset + ok.hazards[1].len],
             br#"{"source":"web","1":"first"}"#
@@ -1939,15 +2169,48 @@ mod tests {
         let err = plan.check_bytes(dup, CheckMode::Stored).expect_err("dup");
         assert_eq!(err.code, CheckFailureCode::DuplicateKey);
 
-        let surr = br#"{"order_id":1,"price":"1","payment":{"kind":"card","last4":"\uD800"},"meta":{}}"#;
-        let err = plan.check_bytes(surr, CheckMode::Stored).expect_err("surrogate");
+        let surr =
+            br#"{"order_id":1,"price":"1","payment":{"kind":"card","last4":"\uD800"},"meta":{}}"#;
+        let err = plan
+            .check_bytes(surr, CheckMode::Stored)
+            .expect_err("surrogate");
         assert_eq!(err.code, CheckFailureCode::LoneSurrogate);
 
         let extra = br#"{"order_id":1,"secretKey":99,"price":"1","payment":{"kind":"card","last4":"1234"},"meta":{}}"#;
-        let err = plan.check_bytes(extra, CheckMode::Stored).expect_err("extra");
+        let err = plan
+            .check_bytes(extra, CheckMode::Stored)
+            .expect_err("extra");
         assert_eq!(err.code, CheckFailureCode::MemberNotInType);
         assert_eq!(err.path, "[entry 1]");
         assert!(!err.reason.contains("secretKey") && !err.path.contains("secretKey"));
+    }
+
+    #[test]
+    fn strict_json_fault_after_type_mismatch_reports_first_strict_fault() {
+        let plan = sample_order_plan();
+        // `order_id` has wrong type (`str`), and later `meta` contains `NaN`.
+        // Strict JSON refusal always wins over a declared-type mismatch.
+        let raw = br#"{"order_id":"bad","price":"1","payment":{"kind":"card","last4":"1234"},"meta":{"k":NaN}}"#;
+        let err = plan.check_bytes(raw, CheckMode::Stored).expect_err("NaN");
+        assert_eq!(err.code, CheckFailureCode::NonStandardConstant);
+        assert_eq!(err.reason, "Non-standard JSON constant is not allowed: NaN");
+
+        // Two strict JSON faults: first in text order wins.
+        let any_plan = CompiledTypePlan::from_json(r#"{"root":0,"nodes":[{"kind":"any"}]}"#)
+            .expect("any plan");
+        let dup_first = br#"{"value":{"a":1,"a":2},"other":NaN}"#;
+        let err = any_plan
+            .check_bytes(dup_first, CheckMode::Stored)
+            .expect_err("dup first");
+        assert_eq!(err.code, CheckFailureCode::DuplicateKey);
+        assert_eq!(err.reason, "JSON object repeats the key at byte 16");
+
+        let nan_first = br#"{"value":NaN,"other":{"a":1,"a":2}}"#;
+        let err = any_plan
+            .check_bytes(nan_first, CheckMode::Stored)
+            .expect_err("nan first");
+        assert_eq!(err.code, CheckFailureCode::NonStandardConstant);
+        assert_eq!(err.reason, "Non-standard JSON constant is not allowed: NaN");
     }
 
     #[test]
@@ -1987,6 +2250,93 @@ mod tests {
                 .expect_err("over 300")
                 .code,
             CheckFailureCode::TooDeep
+        );
+    }
+
+    /// Checking an array of 2,000 nested typed records (including record unions
+    /// and maps) allocates constant bounded heap (zero per-record / per-key allocs).
+    #[test]
+    fn checking_many_typed_orders_uses_constant_heap() {
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let desc = r#"{
+            "root": 0,
+            "nodes": [
+                {"kind": "array", "item": 1},
+                {
+                    "kind": "record",
+                    "name": "Order",
+                    "fields": [
+                        {"name": "order_id", "node": 2, "required": true},
+                        {"name": "price", "node": 3, "required": true},
+                        {"name": "payment", "node": 4, "required": true},
+                        {"name": "meta", "node": 7, "required": true}
+                    ]
+                },
+                {"kind": "int", "range": "i64"},
+                {"kind": "decimal"},
+                {
+                    "kind": "record_union",
+                    "members": [
+                        {
+                            "node": 5,
+                            "name": "CardPayment",
+                            "fields": ["kind", "last4"],
+                            "required": ["kind", "last4"],
+                            "literals": [{"name": "kind", "values": [{"kind": "str", "value": "card"}]}]
+                        },
+                        {
+                            "node": 6,
+                            "name": "WalletPayment",
+                            "fields": ["kind", "provider"],
+                            "required": ["kind", "provider"],
+                            "literals": [{"name": "kind", "values": [{"kind": "str", "value": "wallet"}]}]
+                        }
+                    ]
+                },
+                {
+                    "kind": "record",
+                    "name": "CardPayment",
+                    "fields": [
+                        {"name": "kind", "node": 8, "required": true, "is_literal": true},
+                        {"name": "last4", "node": 10, "required": true}
+                    ]
+                },
+                {
+                    "kind": "record",
+                    "name": "WalletPayment",
+                    "fields": [
+                        {"name": "kind", "node": 9, "required": true, "is_literal": true},
+                        {"name": "provider", "node": 10, "required": true}
+                    ]
+                },
+                {"kind": "map", "key": 10, "value": 10, "key_is_plain_str": true},
+                {"kind": "literal", "values": [{"kind": "str", "value": "card"}]},
+                {"kind": "literal", "values": [{"kind": "str", "value": "wallet"}]},
+                {"kind": "str"}
+            ]
+        }"#;
+        let plan = CompiledTypePlan::from_json(desc).expect("valid array plan");
+        let mut raw = String::from("[");
+        for i in 0..2_000 {
+            if i > 0 {
+                raw.push(',');
+            }
+            raw.push_str(&format!(
+                r#"{{"order_id":{i},"price":"19.99","payment":{{"kind":"card","last4":"4242"}},"meta":{{"src":"web","tier":"plus"}}}}"#
+            ));
+        }
+        raw.push(']');
+        let bytes = raw.as_bytes();
+        let before = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let ok = plan.check_bytes(bytes, CheckMode::Stored).expect("valid");
+        let peak = peak_bytes_of_this_thread() - before;
+        assert!(ok.hazards.is_empty());
+        assert!(
+            peak <= 8 * 1024,
+            "typed check of 2,000 nested orders peaked at {peak} bytes (bound 8 KiB)"
         );
     }
 }

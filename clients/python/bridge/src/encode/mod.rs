@@ -83,7 +83,13 @@ fn parse_json_bytes<'py>(
     let max_int_digits = walk_decode::py_int_max_str_digits(py);
     match walk_decode::parse_slice_to_py(py, slice, max_int_digits) {
         Ok(obj) => Ok((true, obj).into_pyobject(py)?.into_any()),
-        Err(WalkError::Failure(f)) => Ok((false, f.problem()).into_pyobject(py)?.into_any()),
+        Err(WalkError::Failure(f)) => {
+            let detail = match f.kind {
+                FailureKind::BytesNotJson { detail } => detail,
+                _ => f.problem(),
+            };
+            Ok((false, detail).into_pyobject(py)?.into_any())
+        }
         Err(WalkError::Py(e)) => Err(e),
     }
 }

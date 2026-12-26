@@ -9,7 +9,6 @@
 //! `INTEGRAL_FLOAT`) so the clients never drift.
 
 mod check;
-mod scanner;
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +18,6 @@ pub use self::check::{
     CheckFailure, CheckFailureCode, CheckMode, CheckOk, HazardPathSeg, JsonParseHazard,
     JsonParseHazardKind,
 };
-pub(crate) use self::scanner::is_ecmascript_array_index;
 
 /// Index into `TypePlanDesc::nodes` / `CompiledTypePlan::nodes`.
 pub type NodeId = usize;
@@ -80,13 +78,23 @@ impl OpaqueIdKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiteralToken {
     Null,
-    Bool { value: bool },
+    Bool {
+        value: bool,
+    },
     /// Exact decimal text of an integer (handles arbitrary-precision ints).
-    Int { value: String },
-    Float { value: f64 },
-    Str { value: String },
+    Int {
+        value: String,
+    },
+    Float {
+        value: f64,
+    },
+    Str {
+        value: String,
+    },
     /// Canonical compact JSON text for compound literal/enum values (lists/objects).
-    Json { canonical: String },
+    Json {
+        canonical: String,
+    },
 }
 
 /// One declared field of a `record` node.
@@ -383,7 +391,9 @@ pub(crate) enum CompiledNode {
     None,
     Never,
     Bool,
-    Int { range: IntRange },
+    Int {
+        range: IntRange,
+    },
     Float,
     Str,
     Bytes,
@@ -394,7 +404,9 @@ pub(crate) enum CompiledNode {
     Time,
     PlainDatetime,
     Duration,
-    Decimal { accept_int: bool },
+    Decimal {
+        accept_int: bool,
+    },
     OpaqueId(OpaqueIdKind),
     TaskRunRef,
     DurableRunRef,
@@ -409,15 +421,21 @@ pub(crate) enum CompiledNode {
         allow_int_for_float: bool,
         open_fallback: bool,
     },
-    Array { item: NodeId },
-    Tuple { items: Vec<NodeId> },
+    Array {
+        item: NodeId,
+    },
+    Tuple {
+        items: Vec<NodeId>,
+    },
     Map {
         key: NodeId,
         value: NodeId,
         key_is_plain_str: bool,
     },
     Record(CompiledRecord),
-    Optional { inner: NodeId },
+    Optional {
+        inner: NodeId,
+    },
     RecordUnion {
         takes_none: bool,
         members: Vec<CompiledUnionMember>,
@@ -426,7 +444,9 @@ pub(crate) enum CompiledNode {
         takes_none: bool,
         members: Vec<CompiledGeneralUnionMember>,
     },
-    Completed { inner: NodeId },
+    Completed {
+        inner: NodeId,
+    },
     OpaquePassthrough,
 }
 

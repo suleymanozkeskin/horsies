@@ -106,26 +106,56 @@ pub(super) struct WalkFailure {
 #[derive(Debug, Clone)]
 pub(super) enum FailureKind {
     // --- Encode failures ---
-    TypeCannotCrossWire { type_name: String },
-    NumberNotFinite { kind: &'static str },
+    TypeCannotCrossWire {
+        type_name: String,
+    },
+    NumberNotFinite {
+        kind: &'static str,
+    },
     DatetimeNotTimezoneAware,
     DatetimeOutsideUtcYears,
-    NestingTooDeep { limit: usize },
-    ObjectKeyNotText { key_type: String },
-    CoreRefusedValue { detail: String },
-    OverBound { limit: usize },
+    NestingTooDeep {
+        limit: usize,
+    },
+    ObjectKeyNotText {
+        key_type: String,
+    },
+    CoreRefusedValue {
+        detail: String,
+    },
+    OverBound {
+        limit: usize,
+    },
 
     // --- Shared (encode or decode) ---
     MemberNotInType,
 
     // --- Decode failures ---
-    BytesNotJson { detail: String },
-    TextNotUtf8 { offset: usize },
-    WrongJsonKind { expected: String, found: String },
-    MemberMissing { owner: String, member: String },
-    ValueRefused { target: String, detail: String },
-    NoUnionBranch { found: String, tried: Vec<String> },
-    ErrorCodeNotDeclared { code: String },
+    BytesNotJson {
+        detail: String,
+    },
+    TextNotUtf8 {
+        offset: usize,
+    },
+    WrongJsonKind {
+        expected: String,
+        found: String,
+    },
+    MemberMissing {
+        owner: String,
+        member: String,
+    },
+    ValueRefused {
+        target: String,
+        detail: String,
+    },
+    NoUnionBranch {
+        found: String,
+        tried: Vec<String>,
+    },
+    ErrorCodeNotDeclared {
+        code: String,
+    },
     /// Pre-built Python failure instance from a delegated Python reader
     /// (e.g. `RunEndHookInput`, `StepEndHookInput`, `NodeOutcome`, aliased pydantic).
     Prebuilt {
@@ -228,7 +258,10 @@ impl WalkFailure {
                 format!("expected {expected}, got {found}")
             }
             FailureKind::MemberMissing { owner, member } => {
-                format!("{owner} missing required member {}", py_single_quote(member))
+                format!(
+                    "{owner} missing required member {}",
+                    py_single_quote(member)
+                )
             }
             FailureKind::ValueRefused { detail, .. } => detail.clone(),
             FailureKind::NoUnionBranch { found, tried } => {
@@ -269,17 +302,11 @@ impl WalkFailure {
             }
             FailureKind::DatetimeNotTimezoneAware => {
                 kw.set_item("path", path)?;
-                helpers
-                    .f_datetime_not_tz
-                    .bind(py)
-                    .call((), Some(&kw))
+                helpers.f_datetime_not_tz.bind(py).call((), Some(&kw))
             }
             FailureKind::DatetimeOutsideUtcYears => {
                 kw.set_item("path", path)?;
-                helpers
-                    .f_datetime_outside_utc
-                    .bind(py)
-                    .call((), Some(&kw))
+                helpers.f_datetime_outside_utc.bind(py).call((), Some(&kw))
             }
             FailureKind::NestingTooDeep { limit } => {
                 helpers.f_nesting_too_deep.bind(py).call1((*limit,))

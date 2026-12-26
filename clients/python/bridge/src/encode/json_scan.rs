@@ -168,10 +168,7 @@ impl<'a> JsonScanner<'a> {
         if self.pos == self.bytes.len() {
             Ok(())
         } else {
-            Err(ScanError::new(format!(
-                "Extra data at byte {}",
-                self.pos
-            )))
+            Err(ScanError::new(format!("Extra data at byte {}", self.pos)))
         }
     }
 
@@ -181,10 +178,25 @@ impl<'a> JsonScanner<'a> {
         match self.peek_byte() {
             Some(b'n') => Ok(JsonKind::Null),
             Some(b't' | b'f') => Ok(JsonKind::Bool),
-            Some(b'-' | b'0'..=b'9') => Ok(JsonKind::Number),
+            Some(b'-') => {
+                if self.bytes[self.pos..].starts_with(b"-Infinity") {
+                    Err(ScanError::new(
+                        "Non-standard JSON constant is not allowed: -Infinity",
+                    ))
+                } else {
+                    Ok(JsonKind::Number)
+                }
+            }
+            Some(b'0'..=b'9') => Ok(JsonKind::Number),
             Some(b'"') => Ok(JsonKind::String),
             Some(b'[') => Ok(JsonKind::Array),
             Some(b'{') => Ok(JsonKind::Object),
+            Some(b'N') if self.bytes[self.pos..].starts_with(b"NaN") => Err(ScanError::new(
+                "Non-standard JSON constant is not allowed: NaN",
+            )),
+            Some(b'I') if self.bytes[self.pos..].starts_with(b"Infinity") => Err(ScanError::new(
+                "Non-standard JSON constant is not allowed: Infinity",
+            )),
             Some(_) => Err(ScanError::new(format!(
                 "Expecting value at byte {}",
                 self.pos
@@ -260,8 +272,9 @@ impl<'a> JsonScanner<'a> {
                 self.pos = start + hit + 1;
                 // SAFETY: `self.bytes` is valid UTF-8 and both `start` and `start + hit`
                 // lie on ASCII `"` boundaries, so `slice` is valid UTF-8.
-                let text = std::str::from_utf8(slice)
-                    .map_err(|e| ScanError::new(format!("invalid UTF-8 at byte {}", e.valid_up_to())))?;
+                let text = std::str::from_utf8(slice).map_err(|e| {
+                    ScanError::new(format!("invalid UTF-8 at byte {}", e.valid_up_to()))
+                })?;
                 return Ok(Cow::Borrowed(text));
             }
             return Err(ScanError::new(format!(
@@ -328,9 +341,7 @@ impl<'a> JsonScanner<'a> {
             // Escape sequence after `\`.
             i += 1;
             let Some(&esc) = self.bytes.get(i) else {
-                return Err(ScanError::new(format!(
-                    "Unterminated escape at byte {i}"
-                )));
+                return Err(ScanError::new(format!("Unterminated escape at byte {i}")));
             };
             i += 1;
             match esc {
@@ -348,31 +359,23 @@ impl<'a> JsonScanner<'a> {
                     let ch = if (0xD800..=0xDBFF).contains(&code) {
                         // High surrogate: must be followed by \uDC00..\uDFFF.
                         if self.bytes.get(i..i + 2) != Some(b"\\u") {
-                            return Err(ScanError::new(format!(
-                                "Lone high surrogate escape at byte {i}"
-                            )));
+                            return Err(ScanError::new("JSON string holds a lone surrogate"));
                         }
                         let low = parse_hex4(self.bytes, i + 2)?;
                         if !(0xDC00..=0xDFFF).contains(&low) {
-                            return Err(ScanError::new(format!(
-                                "Invalid low surrogate escape at byte {i}"
-                            )));
+                            return Err(ScanError::new("JSON string holds a lone surrogate"));
                         }
                         i += 6;
                         let combined = 0x10000
                             + ((u32::from(code) - 0xD800) << 10)
                             + (u32::from(low) - 0xDC00);
-                        char::from_u32(combined).ok_or_else(|| {
-                            ScanError::new(format!("Invalid Unicode scalar at byte {i}"))
-                        })?
+                        char::from_u32(combined)
+                            .ok_or_else(|| ScanError::new("JSON string holds a lone surrogate"))?
                     } else if (0xDC00..=0xDFFF).contains(&code) {
-                        return Err(ScanError::new(format!(
-                            "Lone low surrogate escape at byte {i}"
-                        )));
+                        return Err(ScanError::new("JSON string holds a lone surrogate"));
                     } else {
-                        char::from_u32(u32::from(code)).ok_or_else(|| {
-                            ScanError::new(format!("Invalid Unicode scalar at byte {i}"))
-                        })?
+                        char::from_u32(u32::from(code))
+                            .ok_or_else(|| ScanError::new("JSON string holds a lone surrogate"))?
                     };
                     let mut utf8 = [0u8; 4];
                     scratch.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
@@ -465,12 +468,17 @@ impl<'a> JsonScanner<'a> {
             let f = lexeme
                 .parse::<f64>()
                 .map_err(|_| ScanError::new(format!("Invalid float at byte {start}")))?;
+            if !f.is_finite() {
+                return Err(ScanError::new(
+                    "JSON number is outside the finite binary64 range",
+                ));
+            }
             return Ok(NumToken::Float(f));
         }
 
         if self.max_int_digits > 0 && int_digits > self.max_int_digits {
             return Err(ScanError::new(format!(
-                "Exceeds the limit ({} digits) for integer string conversion",
+                "JSON integer at byte {start} has more than {} digits",
                 self.max_int_digits
             )));
         }
@@ -817,7 +825,11 @@ mod tests {
         let mut s = JsonScanner::from_utf8_bytes(deep.as_bytes(), 4300);
         assert!(s.skip_value(MAX_STORED_JSON_DEPTH).is_err());
 
-        let ok = format!("{}{}", "[".repeat(MAX_STORED_JSON_DEPTH), "]".repeat(MAX_STORED_JSON_DEPTH));
+        let ok = format!(
+            "{}{}",
+            "[".repeat(MAX_STORED_JSON_DEPTH),
+            "]".repeat(MAX_STORED_JSON_DEPTH)
+        );
         let mut s_ok = JsonScanner::from_utf8_bytes(ok.as_bytes(), 4300);
         let range = s_ok.skip_value(MAX_STORED_JSON_DEPTH).expect("fits");
         assert_eq!(range, 0..ok.len());
@@ -826,8 +838,13 @@ mod tests {
     #[test]
     fn canonicalize_compacts_and_formats_floats() {
         let mut out = OutputBlocks::new(usize::MAX);
-        canonicalize_json_into(r#" { "a" : 1.00 , "b" : [ true , 1e-5 ] } "#, &mut out, 0, 4300)
-            .expect("canonicalizes");
+        canonicalize_json_into(
+            r#" { "a" : 1.00 , "b" : [ true , 1e-5 ] } "#,
+            &mut out,
+            0,
+            4300,
+        )
+        .expect("canonicalizes");
         assert_eq!(
             String::from_utf8(out.into_bytes()).expect("utf8"),
             r#"{"a":1.0,"b":[true,1e-05]}"#

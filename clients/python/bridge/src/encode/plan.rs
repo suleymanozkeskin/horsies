@@ -448,20 +448,40 @@ pub(super) enum PlanNode {
     GraphRunRef,
     Literal(LiteralSpec),
     Enum(EnumSpec),
-    List { elem: NodeId },
-    Set { elem: NodeId, frozen: bool },
-    TupleFixed { elems: Vec<NodeId> },
-    TupleVariadic { elem: NodeId },
-    Dict { key: NodeId, val: NodeId, key_is_plain_str: bool },
+    List {
+        elem: NodeId,
+    },
+    Set {
+        elem: NodeId,
+        frozen: bool,
+    },
+    TupleFixed {
+        elems: Vec<NodeId>,
+    },
+    TupleVariadic {
+        elem: NodeId,
+    },
+    Dict {
+        key: NodeId,
+        val: NodeId,
+        key_is_plain_str: bool,
+    },
     Dataclass(DataclassSpec),
     TypedDict(TypedDictSpec),
     PydanticModel(PydanticSpec),
-    Optional { inner: NodeId },
+    Optional {
+        inner: NodeId,
+    },
     Union(UnionSpec),
-    Completed { inner: NodeId },
+    Completed {
+        inner: NodeId,
+    },
     /// Cold-path delegate for rare internal wrappers (`RunEndHookInput`,
     /// `StepEndHookInput`, `NotCompleted`, `NodeNotEnded`, unsupported defect).
-    PyDelegate { reader: Py<PyAny>, name: String },
+    PyDelegate {
+        reader: Py<PyAny>,
+        name: String,
+    },
 }
 
 impl PlanNode {
@@ -708,7 +728,11 @@ fn parse_plan_node(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<PlanNode> 
 
 fn parse_precompiled_members(
     list: &Bound<'_, PyList>,
-) -> PyResult<(Vec<PrecompiledMember>, HashMap<String, usize>, HashMap<i64, usize>)> {
+) -> PyResult<(
+    Vec<PrecompiledMember>,
+    HashMap<String, usize>,
+    HashMap<i64, usize>,
+)> {
     let mut members = Vec::with_capacity(list.len());
     let mut by_str = HashMap::new();
     let mut by_i64 = HashMap::new();

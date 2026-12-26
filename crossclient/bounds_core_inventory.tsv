@@ -5,8 +5,19 @@ clients/python/bridge/src/bridge/completion_queue.rs	MAX_CALLS_IN_FLIGHT_PER_LOO
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_DRAIN_BATCH	usize	4_096	no
 clients/python/bridge/src/bridge/completion_queue.rs	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	BLOCK_BYTES	usize	1 << 20	no
+clients/python/bridge/src/encode/json_scan.rs	MAX_STORED_JSON_DEPTH	usize	300	no
+clients/python/bridge/src/encode/plan.rs	KIND_BOOL	u8	1 << 1	no
+clients/python/bridge/src/encode/plan.rs	KIND_DICT	u8	1 << 6	no
+clients/python/bridge/src/encode/plan.rs	KIND_FLOAT	u8	1 << 3	no
+clients/python/bridge/src/encode/plan.rs	KIND_INT	u8	1 << 2	no
+clients/python/bridge/src/encode/plan.rs	KIND_LIST	u8	1 << 5	no
+clients/python/bridge/src/encode/plan.rs	KIND_NONE	u8	1 << 0	no
+clients/python/bridge/src/encode/plan.rs	KIND_STR	u8	1 << 4	no
+clients/python/bridge/src/encode/text.rs	B64_ENC	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/encode/text.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	1023	no
+clients/python/bridge/src/encode/walk_encode.rs	STEP_CHECK_MASK	u32	1023	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/levels.rs	DEFAULT_THRESHOLD	u8	30	no
@@ -230,9 +241,22 @@ core/src/core/codec/strict.rs	MOST_FLOAT_DIGITS	usize	17	no
 core/src/core/codec/strict.rs	ONES	u64	u64::MAX / 0xff	no
 core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+core/src/core/codec/strict_read.rs	EMPTY	Self	Self::Input { start: 0, len: 0 }	no
+core/src/core/codec/strict_read.rs	HI_BITS	u64	0x8080_8080_8080_8080	no
+core/src/core/codec/strict_read.rs	KEYS_LINEAR_THRESHOLD	usize	16	no
+core/src/core/codec/strict_read.rs	LO_BITS	u64	0x0101_0101_0101_0101	no
+core/src/core/codec/strict_read.rs	MASK_TOP3	u64	0xE0E0_E0E0_E0E0_E0E0	no
 core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	no
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
+core/src/core/codec/type_plan/check.rs	JS_MAX_SAFE_INT	i64	9_007_199_254_740_991	no
+core/src/core/codec/type_plan/mod.rs	KIND_ARRAY	u8	1 << 5	no
+core/src/core/codec/type_plan/mod.rs	KIND_BOOL	u8	1 << 1	no
+core/src/core/codec/type_plan/mod.rs	KIND_FLOAT	u8	1 << 3	no
+core/src/core/codec/type_plan/mod.rs	KIND_INT	u8	1 << 2	no
+core/src/core/codec/type_plan/mod.rs	KIND_NULL	u8	1 << 0	no
+core/src/core/codec/type_plan/mod.rs	KIND_OBJECT	u8	1 << 6	no
+core/src/core/codec/type_plan/mod.rs	KIND_STR	u8	1 << 4	no
 core/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no
 core/src/core/codec/user_value.rs	MAX_VALUE_JSON_DEPTH	usize	200	yes
 core/src/core/config/app_databases.rs	APP_DATABASE_NAME_MAX_BYTES	usize	63	no

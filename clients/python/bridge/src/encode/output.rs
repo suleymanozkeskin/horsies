@@ -84,9 +84,9 @@ impl EncodedOutput {
 
     /// Copy into a Python `bytes` object without consuming the blocks.
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = self.copy_to_vec().ok_or_else(|| {
-            PyRuntimeError::new_err("EncodedOutput has already been consumed")
-        })?;
+        let bytes = self
+            .copy_to_vec()
+            .ok_or_else(|| PyRuntimeError::new_err("EncodedOutput has already been consumed"))?;
         Ok(PyBytes::new(py, &bytes))
     }
 }

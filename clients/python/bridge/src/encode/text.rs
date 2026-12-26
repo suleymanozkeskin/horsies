@@ -337,9 +337,8 @@ pub(super) fn push_base64_json_str(out: &mut OutputBlocks, input: &[u8]) -> Resu
         let mut o = 0usize;
         let mut iter = chunk.chunks_exact(3);
         for triple in &mut iter {
-            let n = (u32::from(triple[0]) << 16)
-                | (u32::from(triple[1]) << 8)
-                | u32::from(triple[2]);
+            let n =
+                (u32::from(triple[0]) << 16) | (u32::from(triple[1]) << 8) | u32::from(triple[2]);
             chunk_buf[o] = B64_ENC[((n >> 18) & 0x3F) as usize];
             chunk_buf[o + 1] = B64_ENC[((n >> 12) & 0x3F) as usize];
             chunk_buf[o + 2] = B64_ENC[((n >> 6) & 0x3F) as usize];

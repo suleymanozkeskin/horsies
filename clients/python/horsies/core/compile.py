@@ -42,7 +42,6 @@ from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     declared_error_classes,
-    decode_bytes,
     encode_failed_outcome_error_data,
     encode_value,
     extract_declared_error_payload,

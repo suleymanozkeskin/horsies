@@ -93,7 +93,10 @@ pub(super) fn encode_one_shot_output<'py>(
     );
     match state.run_until(py, None) {
         Ok(EncodeStepOutcome::Done(blocks)) => {
-            let output = Py::new(py, EncodedOutput::from_result_blocks(blocks.into_result_blocks()))?;
+            let output = Py::new(
+                py,
+                EncodedOutput::from_result_blocks(blocks.into_result_blocks()),
+            )?;
             Ok((true, output).into_pyobject(py)?.into_any())
         }
         Ok(EncodeStepOutcome::Paused) => Err(PyRuntimeError::new_err(
@@ -1014,24 +1017,18 @@ impl EncodeState {
                     ) {
                         Ok(()) => Ok(()),
                         Err(CanonicalizeError::OverBound) => Err(self.over_bound()),
-                        Err(CanonicalizeError::DepthExceeded) => {
-                            Err(WalkError::Failure(WalkFailure::encode(
-                                FailureKind::NestingTooDeep {
-                                    limit: MAX_VALUE_JSON_DEPTH,
-                                },
-                            )))
-                        }
-                        Err(CanonicalizeError::NotFiniteFloat) => {
-                            Err(WalkError::Failure(
-                                WalkFailure::encode(FailureKind::NumberNotFinite { kind: "float" })
-                                    .with_path(&self.current_path()),
-                            ))
-                        }
-                        Err(CanonicalizeError::InvalidJson(detail)) => {
-                            Err(WalkError::Failure(WalkFailure::decode(
-                                FailureKind::BytesNotJson { detail },
-                            )))
-                        }
+                        Err(CanonicalizeError::DepthExceeded) => Err(WalkError::Failure(
+                            WalkFailure::encode(FailureKind::NestingTooDeep {
+                                limit: MAX_VALUE_JSON_DEPTH,
+                            }),
+                        )),
+                        Err(CanonicalizeError::NotFiniteFloat) => Err(WalkError::Failure(
+                            WalkFailure::encode(FailureKind::NumberNotFinite { kind: "float" })
+                                .with_path(&self.current_path()),
+                        )),
+                        Err(CanonicalizeError::InvalidJson(detail)) => Err(WalkError::Failure(
+                            WalkFailure::decode(FailureKind::BytesNotJson { detail }),
+                        )),
                     };
                 }
                 // Any valid wire value can also be encoded as an EncodedValue!
@@ -1060,8 +1057,14 @@ impl EncodeState {
                             },
                         )));
                     }
-                    return encode_workflow_run_ref(py, helpers, "DURABLE_FUNCTION", val, &mut self.out)
-                        .map_err(|e| attach_encode_path(self, e));
+                    return encode_workflow_run_ref(
+                        py,
+                        helpers,
+                        "DURABLE_FUNCTION",
+                        val,
+                        &mut self.out,
+                    )
+                    .map_err(|e| attach_encode_path(self, e));
                 }
                 self.encode_cross_representation(py, helpers, node_id, val)
             }
@@ -1104,7 +1107,9 @@ impl EncodeState {
                     );
                     match sub.run_until(py, None) {
                         Ok(EncodeStepOutcome::Done(blocks)) => {
-                            scratch.push_blocks(&blocks).map_err(|_| self.over_bound())?;
+                            scratch
+                                .push_blocks(&blocks)
+                                .map_err(|_| self.over_bound())?;
                         }
                         Ok(EncodeStepOutcome::Paused) => unreachable!("sync"),
                         Err(WalkError::Failure(f)) => {
@@ -1335,12 +1340,7 @@ impl EncodeState {
             );
             // Preserve nesting depth so `depth + 1` applies inside set items!
             // Set elements are at `depth + 1`.
-            let bytes = match encode_sub_at_depth(
-                py,
-                helpers,
-                &mut sub,
-                depth + 1,
-            ) {
+            let bytes = match encode_sub_at_depth(py, helpers, &mut sub, depth + 1) {
                 Ok(b) => b,
                 Err(WalkError::Failure(f)) => {
                     let mut path = self.current_path();
@@ -1384,15 +1384,8 @@ impl EncodeState {
                 },
             )));
         }
-        if try_encode_any_scalar(
-            py,
-            helpers,
-            val,
-            &mut self.out,
-            depth,
-            self.max_int_digits,
-        )
-        .map_err(|e| attach_encode_path(self, e))?
+        if try_encode_any_scalar(py, helpers, val, &mut self.out, depth, self.max_int_digits)
+            .map_err(|e| attach_encode_path(self, e))?
         {
             return Ok(());
         }
@@ -1427,15 +1420,8 @@ impl EncodeState {
                     },
                 )));
             }
-            return encode_any_set(
-                py,
-                helpers,
-                val,
-                &mut self.out,
-                depth,
-                self.max_int_digits,
-            )
-            .map_err(|e| attach_encode_path(self, e));
+            return encode_any_set(py, helpers, val, &mut self.out, depth, self.max_int_digits)
+                .map_err(|e| attach_encode_path(self, e));
         }
         if let Ok(dict) = val.cast::<PyDict>() {
             if depth >= MAX_VALUE_JSON_DEPTH {
@@ -1609,16 +1595,17 @@ impl EncodeState {
                 return Err(WalkError::Failure(f.with_path(&self.current_path())));
             }
             let native = res.getattr("value")?;
-            return encode_json_native_into(py, &native, &mut self.out, MAX_VALUE_JSON_DEPTH - depth)
-                .map_err(|e| attach_encode_path(self, e));
+            return encode_json_native_into(
+                py,
+                &native,
+                &mut self.out,
+                MAX_VALUE_JSON_DEPTH - depth,
+            )
+            .map_err(|e| attach_encode_path(self, e));
         }
 
         // Untyped dataclass instance:
-        let is_dc: bool = helpers
-            .py_is_dataclass
-            .bind(py)
-            .call1((val,))?
-            .extract()?;
+        let is_dc: bool = helpers.py_is_dataclass.bind(py).call1((val,))?.extract()?;
         if is_dc && !val.is_instance_of::<pyo3::types::PyType>() {
             if depth >= MAX_VALUE_JSON_DEPTH {
                 return Err(WalkError::Failure(WalkFailure::encode(
@@ -1860,9 +1847,8 @@ fn try_encode_flat_dataclass(
                 let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
                 let mut all_present = true;
                 for (i, f) in spec.fields.iter().enumerate() {
-                    let p = unsafe {
-                        ffi::PyDict_GetItemWithError(dict.as_ptr(), f.py_name.as_ptr())
-                    };
+                    let p =
+                        unsafe { ffi::PyDict_GetItemWithError(dict.as_ptr(), f.py_name.as_ptr()) };
                     if p.is_null() {
                         if unsafe { !ffi::PyErr_Occurred().is_null() } {
                             return Err(WalkError::Py(PyErr::fetch(py)));
@@ -2093,9 +2079,8 @@ fn try_encode_inline_scalar(
         PlanNode::Str => {
             if let Ok(s) = val.cast::<PyString>() {
                 // Exact `str` fast path (avoid `Enum` subclass depth check corner case when depth == MAX).
-                if unsafe {
-                    ffi::Py_TYPE(val.as_ptr()) == py.get_type::<PyString>().as_type_ptr()
-                } {
+                if unsafe { ffi::Py_TYPE(val.as_ptr()) == py.get_type::<PyString>().as_type_ptr() }
+                {
                     write_py_str(s, out, out.bound())?;
                     return Ok(true);
                 }
@@ -2546,8 +2531,7 @@ fn check_dataclass_undeclared(
         let k_str: String = k.extract()?;
         if spec.lookup_field(&k_str).is_none() {
             return Err(WalkError::Failure(
-                WalkFailure::encode(FailureKind::MemberNotInType)
-                    .with_path(&[PathSeg::Entry(pos)]),
+                WalkFailure::encode(FailureKind::MemberNotInType).with_path(&[PathSeg::Entry(pos)]),
             ));
         }
     }
@@ -2786,9 +2770,7 @@ fn encode_any_set(
         let mut item_out = OutputBlocks::new(remaining.saturating_sub(total_bytes));
         encode_any_into_at_depth(py, helpers, &item, &mut item_out, depth + 1, max_int_digits)
             .map_err(|e| match e {
-                WalkError::Failure(f) => {
-                    WalkError::Failure(f.with_path(&[PathSeg::Index(idx)]))
-                }
+                WalkError::Failure(f) => WalkError::Failure(f.with_path(&[PathSeg::Index(idx)])),
                 WalkError::Py(e) => WalkError::Py(e),
             })?;
         let bytes = item_out.into_bytes();

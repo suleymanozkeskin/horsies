@@ -155,7 +155,11 @@ impl OutputBlocks {
                 .checked_next_power_of_two()
                 .unwrap_or(BLOCK_BYTES)
                 .clamp(64, BLOCK_BYTES);
-            let target = target.min(self.bound.saturating_sub(self.written - self.current.len()).max(needed));
+            let target = target.min(
+                self.bound
+                    .saturating_sub(self.written - self.current.len())
+                    .max(needed),
+            );
             let target = target.min(BLOCK_BYTES);
             self.current.reserve_exact(target - self.current.len());
         }

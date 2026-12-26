@@ -1,64 +1,47 @@
 """Differential, behavioral, re-entrancy, time-slicing, and early-stop tests for the native Rust codec walk."""
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
-import base64
-import dataclasses
 import enum
+import importlib.util
 import json
 import math
 import sys
 import time as time_mod
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, Literal, NotRequired, Required, Sequence, TypedDict, cast
+from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict, cast
 
 import pydantic
-import pytest
 
 import horsies._core as _core
 from horsies import (
-    ChangeToken,
     Completed,
-    DurableRunRef,
     EncodedValue,
     Err,
-    FeedPosition,
-    GraphRunRef,
     Ok,
-    PageCursor,
     QuarantineId,
     TaskRunId,
-    TaskRunRef,
     WorkerId,
     WorkflowRunId,
 )
 from horsies.core import codec as _codec
-from horsies.core.codec import decode_bytes, decode_parsed, encode_value, parse_json_bytes
+from horsies.core.codec import decode_bytes, decode_parsed, encode_value
 from horsies.core.codec_failures import (
     AboveStoredMaximum,
     BytesNotJson,
     CoreRefusedValue,
-    DatetimeNotTimezoneAware,
-    DatetimeOutsideUtcYears,
     DecodeFailure,
     EncodeFailure,
-    MemberMissing,
-    MemberNotInType,
     NestingTooDeep,
-    NoUnionBranch,
-    NumberNotFinite,
-    ObjectKeyNotText,
     TextNotUtf8,
-    TypeCannotCrossWire,
     ValueRefused,
-    WrongJsonKind,
 )
-from horsies.core.codec_plan import encode_typed_bytes, plan_of
+from horsies.core.codec_plan import plan_of
 from horsies.core.declared_members import encode_as_declared
 
 
@@ -74,7 +57,8 @@ def _ref_encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     try:
         return Ok(_core.encode_user_value(native.value))
     except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_codec._place_of_a_text_that_is_not_utf8(value)))
+        support = _codec.codec_plan_support()
+        return Err(CoreRefusedValue(str(err), path=support.place_of_non_utf8(value)))
 
 
 def _ref_decode_bytes(raw: bytes, target_type: object) -> Ok[object] | Err[DecodeFailure]:
@@ -86,17 +70,15 @@ def _ref_decode_bytes(raw: bytes, target_type: object) -> Ok[object] | Err[Decod
             return Err(TextNotUtf8(err.start))
         return Ok(EncodedValue(text=text, size_bytes=len(raw)))
     try:
-        parsed = json.loads(raw.decode('utf-8'))
+        parsed: object = json.loads(raw.decode('utf-8'))
     except UnicodeDecodeError as err:
         return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
     except (ValueError, RecursionError) as err:
         return Err(BytesNotJson(str(err)))
     try:
-        decoded = _codec._reader_of(unwrapped)(parsed, None)
+        decoded = _codec.codec_plan_support().reader_of(unwrapped)(parsed, None)
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
-    if isinstance(decoded, Ok):
-        _codec._keep_text_of_hook_input(decoded.value, raw)
     return decoded
 
 
@@ -288,9 +270,9 @@ def _assert_same_encode_result(
             f'{context}: failure class mismatch: {type(got.error).__name__} ({got.error!r}) '
             f'!= {type(ref.error).__name__} ({ref.error!r})'
         )
-        assert got.error.path == ref.error.path, (
-            f'{context}: failure path mismatch: {got.error.path!r} != {ref.error.path!r}'
-        )
+        got_path = getattr(got.error, 'path', '')
+        ref_path = getattr(ref.error, 'path', '')
+        assert got_path == ref_path, f'{context}: failure path mismatch: {got_path!r} != {ref_path!r}'
 
 
 def _assert_same_decode_result(
@@ -312,9 +294,9 @@ def _assert_same_decode_result(
             f'{context}: failure class mismatch: {type(got.error).__name__} ({got.error!r}) '
             f'!= {type(ref.error).__name__} ({ref.error!r})'
         )
-        assert got.error.path == ref.error.path, (
-            f'{context}: failure path mismatch: {got.error.path!r} != {ref.error.path!r}'
-        )
+        got_path = getattr(got.error, 'path', '')
+        ref_path = getattr(ref.error, 'path', '')
+        assert got_path == ref_path, f'{context}: failure path mismatch: {got_path!r} != {ref_path!r}'
 
 
 def test_differential_all_valid_types_and_roundtrips() -> None:
@@ -422,15 +404,15 @@ def test_differential_all_valid_types_and_roundtrips() -> None:
         _assert_same_decode_result(got_dec, ref_dec, f'decode_bytes({name})')
 
         if tp is not EncodedValue:
-            parsed = json.loads(got_enc.value.decode('utf-8'))
+            parsed: object = json.loads(got_enc.value.decode('utf-8'))
             got_dp = decode_parsed(parsed, tp)
             _assert_same_decode_result(got_dp, ref_dec, f'decode_parsed({name})')
 
-    # Verify opaque IDs & run refs round-trip identically
-    task_id = TaskRunId._from_uuid(sample_uuid)
-    wf_id = WorkflowRunId._from_uuid(sample_uuid)
-    q_id = QuarantineId._from_parts(sample_uuid, sample_uuid)
-    w_id = WorkerId._from_text('worker-01')
+    # Verify opaque IDs round-trip identically
+    task_id = TaskRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    wf_id = WorkflowRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    q_id = QuarantineId._from_parts(sample_uuid, sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    w_id = WorkerId._from_text('worker-01')  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
     for name, val, tp in (
         ('TaskRunId', task_id, TaskRunId),
         ('WorkflowRunId', wf_id, WorkflowRunId),
@@ -554,14 +536,6 @@ def test_reentrant_user_property_and_destructor_do_not_deadlock() -> None:
             if isinstance(res, Ok):
                 reentered.append(res.value)
 
-    @dataclass
-    class Outer:
-        items: list[int]
-
-        @property
-        def dynamic_trigger(self) -> int:
-            return 1
-
     class CustomMapping(dict[str, object]):
         def items(self) -> Any:
             inner = encode_as_declared(SlottedPoint(x=1, y=2.0), SlottedPoint)
@@ -647,28 +621,37 @@ def test_size_limit_stops_walk_immediately() -> None:
     assert elapsed_ms < 50.0, f'size-limit walk took {elapsed_ms:.1f} ms; should stop immediately'
 
 
-def test_shared_realistic_corpus_round_trip(tmp_path: Path) -> None:
+def _load_module(name: str, path: Path) -> object:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_shared_realistic_corpus_round_trip() -> None:
     """Verify the shared realistic corpus models decode and re-encode byte-for-byte."""
     corpus_dir = Path(__file__).resolve().parents[4] / 'crossclient' / 'bench_corpus'
-    sys.path.insert(0, str(corpus_dir))
-    try:
-        import generate as gen  # type: ignore[import-not-found]
-        import models_py  # type: ignore[import-not-found]
+    gen = _load_module('_horsies_bench_generate', corpus_dir / 'generate.py')
+    models = _load_module('_horsies_bench_models_py', corpus_dir / 'models_py.py')
 
-        for size_name in ('1kb', '100kb'):
-            target = gen.TARGET_SIZES[size_name]
-            for dataset, model_cls, builder in (
-                ('order_batch', models_py.OrderBatch, gen.generate_order_batch),
-                ('document', models_py.Document, gen.generate_document),
-                ('event_batch', models_py.EventBatch, gen.generate_event_batch),
-            ):
-                raw_text = gen.canonical_dumps(builder(gen.DEFAULT_SEED, target))
-                raw_bytes = raw_text.encode('utf-8')
-                decoded = decode_bytes(raw_bytes, model_cls)
-                assert isinstance(decoded, Ok), f'{dataset}_{size_name} decode failed: {decoded}'
-                reencoded = encode_as_declared(decoded.value, model_cls)
-                assert isinstance(reencoded, Ok), f'{dataset}_{size_name} re-encode failed: {reencoded}'
-                assert reencoded.value == raw_bytes, f'{dataset}_{size_name} round-trip bytes differed!'
-    finally:
-        if str(corpus_dir) in sys.path:
-            sys.path.remove(str(corpus_dir))
+    target_sizes = cast('dict[str, int]', getattr(gen, 'TARGET_SIZES'))
+    default_seed = cast('int', getattr(gen, 'DEFAULT_SEED'))
+    canonical_dumps = cast('Callable[[object], str]', getattr(gen, 'canonical_dumps'))
+
+    for size_name in ('1kb', '100kb'):
+        target = target_sizes[size_name]
+        for dataset, cls_name, fn_name in (
+            ('order_batch', 'OrderBatch', 'generate_order_batch'),
+            ('document', 'Document', 'generate_document'),
+            ('event_batch', 'EventBatch', 'generate_event_batch'),
+        ):
+            model_cls: object = getattr(models, cls_name)
+            builder = cast('Callable[[int, int], object]', getattr(gen, fn_name))
+            raw_bytes = canonical_dumps(builder(default_seed, target)).encode('utf-8')
+            decoded = decode_bytes(raw_bytes, model_cls)
+            assert isinstance(decoded, Ok), f'{dataset}_{size_name} decode failed: {decoded}'
+            reencoded = encode_as_declared(decoded.value, model_cls)
+            assert isinstance(reencoded, Ok), f'{dataset}_{size_name} re-encode failed: {reencoded}'
+            assert reencoded.value == raw_bytes, f'{dataset}_{size_name} round-trip bytes differed!'

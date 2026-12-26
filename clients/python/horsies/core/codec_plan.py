@@ -6,7 +6,6 @@ refs, opaque IDs, outcomes, and hook inputs) is lowered once into a flat node
 table and cached with an LRU cache so per-value encode and decode pay zero
 Python reflection or closure overhead.
 """
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -80,29 +79,24 @@ _OPAQUE_IDS: Final[dict[type[object], str]] = {
 _PLANS_KEPT: Final[int] = 1_024
 """Engine tuning: maximum compiled native plans kept in the LRU cache."""
 
-_HELPERS_CACHE: _core.CodecHelpers | None = None
-_ANY_PLAN_CACHE: _core.TypePlan | None = None
+_helpers_cache: _core.CodecHelpers | None = None
+_any_plan_cache: _core.TypePlan | None = None
+_helpers_have_pydantic: bool = False
 
 
 def _codec_helpers() -> _core.CodecHelpers:
     """Build and cache the frozen `_core.CodecHelpers` once on first codec use."""
-    global _HELPERS_CACHE
-    if _HELPERS_CACHE is not None:
-        return _HELPERS_CACHE
+    global _helpers_cache, _helpers_have_pydantic
+    if _helpers_cache is not None:
+        return _helpers_cache
 
     from horsies._context import RunEndHookInput, StepEndHookInput
     from horsies.core import codec as _codec
 
+    support = _codec.codec_plan_support()
     pydantic_mod = sys.modules.get('pydantic')
     base_model: object = getattr(pydantic_mod, 'BaseModel', None) if pydantic_mod is not None else None
-
-    def _decode_graph_outcome_for_bridge(
-        raw_obj: dict[str, object],
-        members: tuple[object, ...],
-        error_map: Mapping[str, type] | None,
-    ) -> Ok[object] | Err[DecodeFailure] | None:
-        res = _codec._try_decode_graph_outcome_union(raw_obj, members, error_map=error_map)
-        return None if isinstance(res, _codec._Sentinel) else res
+    _helpers_have_pydantic = base_model is not None
 
     cfg: dict[str, object] = {
         'datetime': datetime,
@@ -134,10 +128,10 @@ def _codec_helpers() -> _core.CodecHelpers:
         'NodeNotEnded': NodeNotEnded,
         'RunEndHookInput': RunEndHookInput,
         'StepEndHookInput': StepEndHookInput,
-        'refusal_of_class': _codec._refusal_of_a_class,
+        'refusal_of_class': support.refusal_of_class,
         'model_problems': _codec.model_problems,
-        'encode_not_completed': _codec._not_completed_to_json,
-        'decode_graph_outcome_union': _decode_graph_outcome_for_bridge,
+        'encode_not_completed': support.encode_not_completed,
+        'decode_graph_outcome_union': support.decode_graph_outcome_union,
         'parse_iso_datetime': _codec.parse_iso_datetime,
         'date_fromisoformat': date.fromisoformat,
         'time_fromisoformat': time.fromisoformat,
@@ -159,16 +153,16 @@ def _codec_helpers() -> _core.CodecHelpers:
         'NoUnionBranch': NoUnionBranch,
         'ErrorCodeNotDeclared': ErrorCodeNotDeclared,
     }
-    _HELPERS_CACHE = _core.CodecHelpers(cfg)
-    return _HELPERS_CACHE
+    _helpers_cache = _core.CodecHelpers(cfg)
+    return _helpers_cache
 
 
 def any_plan() -> _core.TypePlan:
     """The cached native plan for untyped `Any` / `object` values."""
-    global _ANY_PLAN_CACHE
-    if _ANY_PLAN_CACHE is None:
-        _ANY_PLAN_CACHE = _core.TypePlan([{'kind': 'any'}], 0, _codec_helpers(), False, False)
-    return _ANY_PLAN_CACHE
+    global _any_plan_cache
+    if _any_plan_cache is None:
+        _any_plan_cache = _core.TypePlan([{'kind': 'any'}], 0, _codec_helpers(), False, False)
+    return _any_plan_cache
 
 
 # SAFETY: `declared` is a Python type expression, which the standard library has no type for.
@@ -191,16 +185,18 @@ def _compile_plan(declared: object) -> _core.TypePlan:
     from horsies._context import RunEndHookInput, StepEndHookInput
     from horsies.core import codec as _codec
 
-    # Refresh BaseModel in helpers if pydantic was imported after helpers init!
-    if _HELPERS_CACHE is not None and 'pydantic' in sys.modules:
-        _ensure_pydantic_in_helpers()
+    # Refresh BaseModel in helpers if pydantic was imported after helpers init.
+    if _helpers_cache is not None and not _helpers_have_pydantic and 'pydantic' in sys.modules:
+        _refresh_helpers_for_pydantic()
 
     unwrapped = _codec.unwrap_type(declared)
     origin = get_origin(unwrapped)
     root_is_encoded_value = unwrapped is EncodedValue
-    root_is_hook_input = unwrapped in (RunEndHookInput, StepEndHookInput) or origin in (
-        RunEndHookInput,
-        StepEndHookInput,
+    root_is_hook_input = (
+        unwrapped is RunEndHookInput
+        or unwrapped is StepEndHookInput
+        or origin is RunEndHookInput
+        or origin is StepEndHookInput
     )
     builder = _PlanBuilder()
     root_id = builder.compile(unwrapped)
@@ -213,18 +209,12 @@ def _compile_plan(declared: object) -> _core.TypePlan:
     )
 
 
-def _ensure_pydantic_in_helpers() -> None:
-    """If `pydantic` was imported lazily after `_HELPERS_CACHE` was built, refresh once."""
-    global _HELPERS_CACHE, _ANY_PLAN_CACHE
-    if _HELPERS_CACHE is None:
-        return
-    if getattr(_ensure_pydantic_in_helpers, '_has_pydantic', False):
-        return
-    if 'pydantic' in sys.modules:
-        _HELPERS_CACHE = None
-        _ANY_PLAN_CACHE = None
-        _cached_plan_of.cache_clear()
-        setattr(_ensure_pydantic_in_helpers, '_has_pydantic', True)
+def _refresh_helpers_for_pydantic() -> None:
+    """If `pydantic` was imported lazily after `_helpers_cache` was built, refresh once."""
+    global _helpers_cache, _any_plan_cache
+    _helpers_cache = None
+    _any_plan_cache = None
+    _cached_plan_of.cache_clear()
 
 
 def _json_kind_bit(native: object) -> int:
@@ -289,21 +279,27 @@ def _dataclass_plain_dict_access(cls: type[object], field_names: Sequence[str], 
     return True
 
 
-def _pydantic_has_custom_validation(cls: type[Any]) -> bool:
+def _pydantic_has_custom_validation(cls: type[object]) -> bool:
     """True iff a pydantic model has field/model validators, constraints, aliases, or RootModel."""
-    if getattr(cls, '__pydantic_root_model__', False):
+    if bool(getattr(cls, '__pydantic_root_model__', False)):
         return True
     decs = getattr(cls, '__pydantic_decorators__', None)
     if decs is not None:
         for attr in ('field_validators', 'model_validators', 'root_validators', 'validators'):
             if getattr(decs, attr, None):
                 return True
-    config = getattr(cls, 'model_config', None) or {}
-    if config.get('extra') == 'allow' or config.get('strict'):
-        return True
-    for info in cls.model_fields.values():
-        if getattr(info, 'metadata', None):
+    raw_config: object = getattr(cls, 'model_config', None)
+    if isinstance(raw_config, Mapping):
+        # SAFETY: pydantic's `model_config` is a string-keyed mapping (`ConfigDict`).
+        config = cast('Mapping[str, object]', raw_config)
+        if config.get('extra') == 'allow' or config.get('strict'):
             return True
+    raw_fields: object = getattr(cls, 'model_fields', None)
+    if isinstance(raw_fields, Mapping):
+        # SAFETY: pydantic's `model_fields` maps field names to `FieldInfo` objects.
+        for info in cast('Mapping[str, object]', raw_fields).values():
+            if getattr(info, 'metadata', None):
+                return True
     return False
 
 
@@ -326,6 +322,7 @@ class _PlanBuilder:
         from horsies._context import RunEndHookInput, StepEndHookInput
         from horsies.core import codec as _codec
 
+        support = _codec.codec_plan_support()
         tp = _codec.unwrap_type(declared)
 
         if tp is Any or tp is object or isinstance(tp, typing.TypeVar):
@@ -367,7 +364,7 @@ class _PlanBuilder:
             return self._compile_literal(args)
 
         # Union / Optional
-        if origin in (typing.Union, types.UnionType):
+        if origin is typing.Union or origin is types.UnionType:
             return self._compile_union(_codec.union_members(tp))
 
         # Completed[T]
@@ -376,15 +373,23 @@ class _PlanBuilder:
             return self._add({'kind': 'completed', 'inner': inner})
 
         # Hook inputs & standalone outcomes -> delegate to exact Python reader
-        if tp in (RunEndHookInput, StepEndHookInput) or origin in (RunEndHookInput, StepEndHookInput):
-            cls_obj = origin if origin is not None else tp
-            reader = _codec._hook_input_reader(cast('type[object]', cls_obj), args)
-            if reader is not None:
-                return self._add({'kind': 'py_delegate', 'reader': reader, 'name': getattr(cls_obj, '__name__', 'HookInput')})
+        if (
+            tp is RunEndHookInput
+            or tp is StepEndHookInput
+            or origin is RunEndHookInput
+            or origin is StepEndHookInput
+        ):
+            cls_obj = origin if isinstance(origin, type) else tp
+            if isinstance(cls_obj, type):
+                reader = support.hook_input_reader(cls_obj, args)
+                if reader is not None:
+                    return self._add({'kind': 'py_delegate', 'reader': reader, 'name': cls_obj.__name__})
 
-        if tp in (NotCompleted, NodeNotEnded) or origin in (NotCompleted, NodeNotEnded):
-            reader = _codec._reader_of(tp)
-            return self._add({'kind': 'py_delegate', 'reader': reader, 'name': getattr(origin or tp, '__name__', 'Outcome')})
+        if tp is NotCompleted or tp is NodeNotEnded or origin is NotCompleted or origin is NodeNotEnded:
+            reader = support.reader_of(tp)
+            owner = origin if isinstance(origin, type) else tp
+            owner_name = owner.__name__ if isinstance(owner, type) else 'Outcome'
+            return self._add({'kind': 'py_delegate', 'reader': reader, 'name': owner_name})
 
         # Run refs
         if tp is TaskRunRef or origin is TaskRunRef:
@@ -395,10 +400,10 @@ class _PlanBuilder:
             return self._add({'kind': 'graph_run_ref'})
 
         # Containers
-        if origin in (list, Sequence) or tp in (list, Sequence):
+        if origin is list or origin is Sequence or tp is list or tp is Sequence:
             elem = self.compile(args[0] if args else object)
             return self._add({'kind': 'list', 'elem': elem})
-        if origin in (set, frozenset) or tp in (set, frozenset):
+        if origin is set or origin is frozenset or tp is set or tp is frozenset:
             elem = self.compile(args[0] if args else object)
             frozen = origin is frozenset or tp is frozenset
             return self._add({'kind': 'set', 'elem': elem, 'frozen': frozen})
@@ -413,10 +418,10 @@ class _PlanBuilder:
                 return self._add({'kind': 'tuple_fixed', 'elems': []})
             elems = [self.compile(a) for a in args]
             return self._add({'kind': 'tuple_fixed', 'elems': elems})
-        if origin in (dict, Mapping) or tp in (dict, Mapping):
+        if origin is dict or origin is Mapping or tp is dict or tp is Mapping:
             k_tp = _codec.unwrap_type(args[0]) if len(args) >= 1 else str
             v_tp = args[1] if len(args) >= 2 else object
-            key_is_plain_str = k_tp in (str, Any, object)
+            key_is_plain_str = k_tp is str or k_tp is Any or k_tp is object
             k_node = self.compile(k_tp)
             v_node = self.compile(v_tp)
             return self._add({'kind': 'dict', 'key': k_node, 'val': v_node, 'key_is_plain_str': key_is_plain_str})
@@ -428,7 +433,7 @@ class _PlanBuilder:
                 return self._add({'kind': 'opaque_id', 'name': _OPAQUE_IDS[cls_obj]})
             if issubclass(cls_obj, enum.Enum):
                 return self._compile_enum(cls_obj)
-            if _codec._is_pydantic_model_class(cls_obj):
+            if support.is_pydantic_model_class(cls_obj):
                 return self._compile_pydantic(cls_obj, tp)
             if typing.is_typeddict(cls_obj):
                 return self._compile_typed_dict(cls_obj, args, tp)
@@ -436,7 +441,7 @@ class _PlanBuilder:
                 return self._compile_dataclass(cls_obj, args, tp)
 
         # Unsupported wire type: delegate so exact `HorsiesDefect` is raised at decode time.
-        return self._add({'kind': 'py_delegate', 'reader': _codec._unsupported_reader(tp), 'name': str(tp)})
+        return self._add({'kind': 'py_delegate', 'reader': support.unsupported_reader(tp), 'name': str(tp)})
 
     def _precompile_items(self, items: Sequence[object]) -> list[tuple[bytes, object, int, object]]:
         from horsies.core import codec as _codec
@@ -462,7 +467,9 @@ class _PlanBuilder:
             allowed_kinds |= bit
         if allowed_kinds & _KIND_FLOAT:
             allowed_kinds |= _KIND_INT  # float enum reads int too
-        has_missing = getattr(cls._missing_, '__func__', None) is not getattr(enum.Enum._missing_, '__func__', None)
+        cls_missing = getattr(cls, '_missing_', None)
+        base_missing = getattr(enum.Enum, '_missing_', None)
+        has_missing = getattr(cls_missing, '__func__', None) is not getattr(base_missing, '__func__', None)
         has_missing_or_flag = has_missing or issubclass(cls, enum.Flag)
         return self._add(
             {
@@ -478,14 +485,16 @@ class _PlanBuilder:
     def _compile_dataclass(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
+        support = _codec.codec_plan_support()
         key = ('dc', _codec.type_key(key_tp))
         if key in self._seen:
             return self._seen[key]
         node_id = self._add({'kind': 'any'})  # placeholder for cycles
         self._seen[key] = node_id
 
+        # SAFETY: caller proved `dataclasses.is_dataclass(cls)` and `isinstance(cls, type)`.
         declared = dataclasses.fields(cast('Any', cls))
-        hints = _codec._types_of_fields(cls, args).types
+        hints = support.types_of_fields(cls, args).types
         slots_only = _is_slots_only(cls)
         has_custom = _dataclass_has_custom_validation(cls)
         field_names = [f.name for f in declared]
@@ -494,7 +503,7 @@ class _PlanBuilder:
 
         field_descs: list[dict[str, object]] = []
         for f in declared:
-            ft = hints.get(f.name, object)
+            ft: object = hints.get(f.name, object)
             f_node = self.compile(ft)
             has_default = f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING
             required = f.init and not has_default
@@ -510,7 +519,7 @@ class _PlanBuilder:
                     'node': f_node,
                     'init': f.init,
                     'required': required,
-                    'is_literal': _codec._is_literal(ft),
+                    'is_literal': support.is_literal(ft),
                     'default_kind': def_kind,
                     'default': def_val,
                 }
@@ -531,13 +540,14 @@ class _PlanBuilder:
     def _compile_typed_dict(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
+        support = _codec.codec_plan_support()
         key = ('td', _codec.type_key(key_tp))
         if key in self._seen:
             return self._seen[key]
         node_id = self._add({'kind': 'any'})
         self._seen[key] = node_id
 
-        hints = _codec._types_of_fields(cls, args).types
+        hints = support.types_of_fields(cls, args).types
         req = _codec.required_members(cls)
         field_descs: list[dict[str, object]] = []
         for fname, ft in hints.items():
@@ -547,7 +557,7 @@ class _PlanBuilder:
                     'name': fname,
                     'node': f_node,
                     'required': fname in req,
-                    'is_literal': _codec._is_literal(ft),
+                    'is_literal': support.is_literal(ft),
                 }
             )
         self.nodes[node_id] = {
@@ -557,15 +567,17 @@ class _PlanBuilder:
         }
         return node_id
 
-    def _compile_pydantic(self, cls: type[Any], key_tp: object) -> int:
+    def _compile_pydantic(self, cls: type[object], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
+        support = _codec.codec_plan_support()
         key = ('pm', _codec.type_key(key_tp))
         if key in self._seen:
             return self._seen[key]
         node_id = self._add({'kind': 'any'})
         self._seen[key] = node_id
 
+        assert support.is_pydantic_model_class(cls)
         declared = _codec.pydantic_fields(cls)
         is_root = bool(getattr(cls, '__pydantic_root_model__', False))
         keys = [place.key for f in declared for place in f.places]
@@ -585,7 +597,7 @@ class _PlanBuilder:
 
         for f in declared:
             f_node = self.compile(f.field_type)
-            is_lit = _codec._is_literal(f.field_type)
+            is_lit = support.is_literal(f.field_type)
             field_descs.append(
                 {
                     'name': f.name,
@@ -599,7 +611,7 @@ class _PlanBuilder:
                     if not place.path:
                         marks_literals.append((place.key, f_node))
 
-        py_aliased_reader: object = _codec._ModelReader(cls) if has_aliases else None
+        py_aliased_reader: object = support.model_reader_cls(cls) if has_aliases else None
         self.nodes[node_id] = {
             'kind': 'pydantic',
             'cls': cls,
@@ -618,9 +630,10 @@ class _PlanBuilder:
     def _compile_union(self, members: tuple[object, ...]) -> int:
         from horsies.core import codec as _codec
 
+        support = _codec.codec_plan_support()
         takes_none = any(_codec.is_none_type(m) for m in members)
         named = tuple(m for m in members if not _codec.is_none_type(m) and not _codec.is_never_type(m))
-        is_outcome = _codec._is_outcome_union(members)
+        is_outcome = support.is_outcome_union(members)
         if len(named) == 0 and takes_none:
             return self._add({'kind': 'none'})
         if len(named) == 1 and takes_none and not is_outcome:
@@ -629,7 +642,7 @@ class _PlanBuilder:
         if len(named) == 1 and not takes_none and not is_outcome:
             return self.compile(named[0])
 
-        forms = _codec._UnionForms.of(named)
+        forms = support.union_forms_of(named)
         member_descs: list[dict[str, object]] = []
         record_count = 0
         for m in named:
@@ -643,7 +656,7 @@ class _PlanBuilder:
             # (TypedDict values are plain `dict`, so they dispatch by marks).
             exact_cls: object = None
             if cls_obj is not None and not typing.is_typeddict(cls_obj) and (
-                dataclasses.is_dataclass(cls_obj) or _codec._is_pydantic_model_class(cls_obj)
+                dataclasses.is_dataclass(cls_obj) or support.is_pydantic_model_class(cls_obj)
             ):
                 exact_cls = cls_obj
             m_node = self.compile(m)

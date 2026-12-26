@@ -69,7 +69,6 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
-    TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
@@ -776,16 +775,6 @@ def decode_bytes(
     from horsies.core.codec_plan import decode_typed_bytes
 
     return decode_typed_bytes(raw, target_type, error_map=error_map)
-
-
-# SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
-def _keep_text_of_hook_input(value: object, text: bytes) -> None:
-    """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
-    segment of a run carries it on (`stored_text_of_hook_input`)."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
-        value._stored_text = text
 
 
 # SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
@@ -3436,3 +3425,50 @@ class ValueCodecBridgeAdapter:
             log_codec_failure('decode', ctx, error)
             raise
         return decoded
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class CodecPlanSupport:
+    """Package-internal hooks from `codec` consumed once by `codec_plan` to build native `_core.TypePlan`s."""
+
+    decode_graph_outcome_union: Callable[[dict[str, object], tuple[object, ...], Mapping[str, type] | None], Ok[object] | Err[DecodeFailure] | None]
+    refusal_of_class: Callable[[type[object], BaseException], DecodeFailure]
+    encode_not_completed: Callable[..., Ok[object] | Err[EncodeFailure]]
+    hook_input_reader: Callable[[type[object], tuple[object, ...]], _Reader | None]
+    reader_of: Callable[[object], _Reader]
+    unsupported_reader: Callable[[object], _Reader]
+    types_of_fields: Callable[[type[object], tuple[object, ...]], _FieldTypes]
+    is_literal: Callable[[object], bool]
+    model_reader_cls: type[_ModelReader]
+    is_outcome_union: Callable[[tuple[object, ...]], bool]
+    union_forms_of: Callable[[tuple[object, ...]], _UnionForms]
+    is_pydantic_model_class: Callable[[object], TypeIs[type[_PydanticModel]]]
+    place_of_non_utf8: Callable[[object], str]
+
+
+def _decode_graph_outcome_or_none(
+    raw_obj: dict[str, object],
+    members: tuple[object, ...],
+    error_map: Mapping[str, type] | None,
+) -> Ok[object] | Err[DecodeFailure] | None:
+    res = _try_decode_graph_outcome_union(raw_obj, members, error_map=error_map)
+    return None if isinstance(res, _Sentinel) else res
+
+
+def codec_plan_support() -> CodecPlanSupport:
+    """Return the package-internal codec hooks for compiling native `_core.TypePlan`s."""
+    return CodecPlanSupport(
+        decode_graph_outcome_union=_decode_graph_outcome_or_none,
+        refusal_of_class=_refusal_of_a_class,
+        encode_not_completed=_not_completed_to_json,
+        hook_input_reader=_hook_input_reader,
+        reader_of=_reader_of,
+        unsupported_reader=_unsupported_reader,
+        types_of_fields=_types_of_fields,
+        is_literal=_is_literal,
+        model_reader_cls=_ModelReader,
+        is_outcome_union=_is_outcome_union,
+        union_forms_of=_UnionForms.of,
+        is_pydantic_model_class=_is_pydantic_model_class,
+        place_of_non_utf8=_place_of_a_text_that_is_not_utf8,
+    )

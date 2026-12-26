@@ -72,7 +72,10 @@ pub(super) fn decode_one_shot_bytes<'py>(
 
     if let Err(err) = std::str::from_utf8(slice) {
         let f = WalkFailure::decode(FailureKind::BytesNotJson {
-            detail: format!("byte {} does not start a valid UTF-8 sequence", err.valid_up_to()),
+            detail: format!(
+                "byte {} does not start a valid UTF-8 sequence",
+                err.valid_up_to()
+            ),
         })
         .to_py_failure(py, helpers)?;
         return Ok((false, f).into_pyobject(py)?.into_any());
@@ -151,16 +154,7 @@ impl DecodeStepper {
         error_map: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let max_int_digits = py_int_max_str_digits(py);
-        let state = DecodeState::new_with_precheck(
-            Arc::clone(&plan.nodes),
-            plan.root,
-            plan.helpers.clone_ref(py),
-            raw.clone().unbind(),
-            error_map.map(|m| m.clone().unbind()),
-            max_int_digits,
-            plan.root_is_encoded_value,
-            plan.root_is_hook_input,
-        );
+        let state = DecodeState::from_plan(py, plan, raw, error_map, max_int_digits);
         Ok(Self {
             state: Mutex::new(Some(state)),
             helpers: plan.helpers.clone_ref(py),
@@ -218,7 +212,7 @@ enum StepOutcome {
     Paused,
 }
 
-    /// Active container frame on the explicit heap stack.
+/// Active container frame on the explicit heap stack.
 enum DecodeFrame {
     List {
         elem: NodeId,
@@ -341,26 +335,22 @@ impl DecodeState {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "constructor for explicit resumable stepper state")]
-    fn new_with_precheck(
-        nodes: Arc<Vec<PlanNode>>,
-        root: NodeId,
-        helpers: Py<CodecHelpers>,
-        raw: Py<PyBytes>,
-        error_map: Option<Py<PyAny>>,
+    fn from_plan(
+        py: Python<'_>,
+        plan: &TypePlan,
+        raw: &Bound<'_, PyBytes>,
+        error_map: Option<&Bound<'_, PyAny>>,
         max_int_digits: usize,
-        root_is_encoded_value: bool,
-        root_is_hook_input: bool,
     ) -> Self {
         Self {
-            nodes,
-            root,
-            helpers,
-            raw,
-            error_map,
+            nodes: Arc::clone(&plan.nodes),
+            root: plan.root,
+            helpers: plan.helpers.clone_ref(py),
+            raw: raw.clone().unbind(),
+            error_map: error_map.map(|m| m.clone().unbind()),
             max_int_digits,
-            root_is_encoded_value,
-            root_is_hook_input,
+            root_is_encoded_value: plan.root_is_encoded_value,
+            root_is_hook_input: plan.root_is_hook_input,
             pos: 0,
             started: false,
             frames: Vec::new(),
@@ -432,19 +422,23 @@ impl DecodeState {
         path
     }
 
-    /// Ensure the remaining JSON text is syntactically valid before returning a
-    /// type failure, so malformed JSON always returns `BytesNotJson` (Rule 1).
+    /// Ensure the JSON text satisfies the core strict JSON read rule before
+    /// returning a declared-type mismatch, so strict JSON faults (in exact
+    /// left-to-right text order) always take precedence as `BytesNotJson`.
     #[cold]
-    fn verify_syntax_before_failure(
-        &self,
-        bytes: &[u8],
-        failure: WalkFailure,
-    ) -> WalkError {
+    fn verify_syntax_before_failure(&self, bytes: &[u8], failure: WalkFailure) -> WalkError {
         if matches!(
             failure.kind,
             FailureKind::BytesNotJson { .. } | FailureKind::TextNotUtf8 { .. }
         ) {
             return WalkError::Failure(failure);
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            if let Err(strict_err) = horsies_core::values::JsonText::parse(text) {
+                return WalkError::Failure(WalkFailure::decode(FailureKind::BytesNotJson {
+                    detail: strict_err.to_string(),
+                }));
+            }
         }
         let mut check = JsonScanner::from_utf8_bytes(bytes, self.max_int_digits);
         if let Err(scan_err) = check
@@ -475,7 +469,9 @@ impl DecodeState {
 
         match result {
             Ok(outcome) => Ok(outcome),
-            Err(WalkError::Failure(failure)) => Err(self.verify_syntax_before_failure(bytes, failure)),
+            Err(WalkError::Failure(failure)) => {
+                Err(self.verify_syntax_before_failure(bytes, failure))
+            }
             Err(WalkError::Py(err)) => Err(WalkError::Py(err)),
         }
     }
@@ -501,7 +497,10 @@ impl DecodeState {
             // Check time budget periodically.
             if let Some(limit_at) = deadline {
                 self.ops = self.ops.wrapping_add(1);
-                if (self.ops & STEP_CHECK_MASK) == 0 && ready_val.is_none() && Instant::now() >= limit_at {
+                if (self.ops & STEP_CHECK_MASK) == 0
+                    && ready_val.is_none()
+                    && Instant::now() >= limit_at
+                {
                     return Ok(StepOutcome::Paused);
                 }
             }
@@ -623,9 +622,7 @@ impl DecodeState {
 
         match frame {
             DecodeFrame::List {
-                elem,
-                need_comma,
-                ..
+                elem, need_comma, ..
             } => {
                 let elem_node = *elem;
                 if *need_comma {
@@ -654,9 +651,7 @@ impl DecodeState {
             }
 
             DecodeFrame::TupleVariadic {
-                elem,
-                need_comma,
-                ..
+                elem, need_comma, ..
             } => {
                 let elem_node = *elem;
                 if *need_comma {
@@ -706,7 +701,9 @@ impl DecodeState {
                             // Too many elements: count total length by skipping rest.
                             let mut actual = cur_idx;
                             loop {
-                                let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                                let _ = scanner
+                                    .skip_value(MAX_STORED_JSON_DEPTH)
+                                    .map_err(scan_to_walk)?;
                                 actual += 1;
                                 if scanner.consume_byte(b',') {
                                     continue;
@@ -778,7 +775,9 @@ impl DecodeState {
                     // expected_len == 0 but array is non-empty: count elements.
                     let mut actual = 0usize;
                     loop {
-                        let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                        let _ = scanner
+                            .skip_value(MAX_STORED_JSON_DEPTH)
+                            .map_err(scan_to_walk)?;
                         actual += 1;
                         if scanner.consume_byte(b',') {
                             continue;
@@ -805,9 +804,7 @@ impl DecodeState {
             }
 
             DecodeFrame::Set {
-                elem,
-                need_comma,
-                ..
+                elem, need_comma, ..
             } => {
                 let elem_node = *elem;
                 if *need_comma {
@@ -872,6 +869,8 @@ impl DecodeState {
                     *need_comma = true;
                 }
 
+                scanner.skip_ws();
+                let key_pos = scanner.pos();
                 let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
                 if !scanner.consume_byte(b':') {
                     return Err(scan_to_walk(ScanError::new(format!(
@@ -882,7 +881,8 @@ impl DecodeState {
                 let key_py: Py<PyAny> = if plain_str {
                     PyString::new(py, &key_cow).into_any().unbind()
                 } else {
-                    match decode_str_key(py, helpers, &self.helpers, &self.nodes, k_node, &key_cow) {
+                    match decode_str_key(py, helpers, &self.helpers, &self.nodes, k_node, &key_cow)
+                    {
                         Ok(k) => k,
                         Err(WalkError::Failure(fail)) => {
                             let mut path = self.current_path();
@@ -895,7 +895,17 @@ impl DecodeState {
                         Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
                     }
                 };
-                if let Some(DecodeFrame::Dict { pending_key: pk, .. }) = self.frames.last_mut() {
+                if let Some(DecodeFrame::Dict {
+                    out,
+                    pending_key: pk,
+                    ..
+                }) = self.frames.last_mut()
+                {
+                    if out.bind(py).contains(&key_py)? {
+                        return Err(scan_to_walk(ScanError::new(format!(
+                            "JSON object repeats the key at byte {key_pos}"
+                        ))));
+                    }
                     *pk = Some(key_py);
                 } else {
                     let _ = pending_key;
@@ -932,6 +942,7 @@ impl DecodeState {
                 Ok(FrameStep::DecodeChild(usize::MAX))
             }
             DecodeFrame::AnyObject {
+                out,
                 pending_key,
                 need_comma,
                 ..
@@ -958,14 +969,22 @@ impl DecodeState {
                     }
                     *need_comma = true;
                 }
+                scanner.skip_ws();
+                let key_pos = scanner.pos();
                 let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
+                let py_key = PyString::new(py, &key_cow);
+                if out.bind(py).contains(&py_key)? {
+                    return Err(scan_to_walk(ScanError::new(format!(
+                        "JSON object repeats the key at byte {key_pos}"
+                    ))));
+                }
                 if !scanner.consume_byte(b':') {
                     return Err(scan_to_walk(ScanError::new(format!(
                         "Expecting ':' at byte {}",
                         scanner.pos()
                     ))));
                 }
-                *pending_key = Some(PyString::new(py, &key_cow).unbind());
+                *pending_key = Some(py_key.unbind());
                 Ok(FrameStep::DecodeChild(usize::MAX))
             }
         }
@@ -979,11 +998,9 @@ impl DecodeState {
     ) -> Result<FrameStep, WalkError> {
         let name = if frozen { "frozenset" } else { "set" };
         let res: PyResult<Py<PyAny>> = if frozen {
-            PyFrozenSet::new(py, out.iter().map(|v| v.bind(py)))
-                .map(|s| s.into_any().unbind())
+            PyFrozenSet::new(py, out.iter().map(|v| v.bind(py))).map(|s| s.into_any().unbind())
         } else {
-            PySet::new(py, out.iter().map(|v| v.bind(py)))
-                .map(|s| s.into_any().unbind())
+            PySet::new(py, out.iter().map(|v| v.bind(py))).map(|s| s.into_any().unbind())
         };
         match res {
             Ok(obj) => Ok(FrameStep::Finished(obj)),
@@ -1099,6 +1116,8 @@ impl DecodeState {
         }
 
         // Read next key in JSON object.
+        scanner.skip_ws();
+        let key_pos = scanner.pos();
         let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
         if !scanner.consume_byte(b':') {
             return Err(scan_to_walk(ScanError::new(format!(
@@ -1134,6 +1153,11 @@ impl DecodeState {
             ..
         }) = self.frames.last_mut()
         {
+            if seen[field_idx] {
+                return Err(scan_to_walk(ScanError::new(format!(
+                    "JSON object repeats the key at byte {key_pos}"
+                ))));
+            }
             seen[field_idx] = true;
             *ep += 1;
             *cur_field = if field_init { Some(field_idx) } else { None };
@@ -1144,25 +1168,36 @@ impl DecodeState {
             // Already hit an earlier field error; just skip value (still check literal marks!).
             if is_literal_field {
                 let start = scanner.pos();
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
-                let mut lit_scan = JsonScanner::from_utf8_at(scanner.bytes(), start, scanner.max_int_digits());
-                if let Err(WalkError::Failure(f)) = self.decode_next_value_sync(py, helpers, &mut lit_scan, field_node) {
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
+                let mut lit_scan =
+                    JsonScanner::from_utf8_at(scanner.bytes(), start, scanner.max_int_digits());
+                if let Err(WalkError::Failure(f)) =
+                    self.decode_next_value_sync(py, helpers, &mut lit_scan, field_node)
+                {
                     let mut path = self.current_path();
                     let _ = path.pop(); // literal error has NO `.under(key)` in `_RecordMarks.other_literal`!
-                    if let Some(DecodeFrame::Dataclass { deferred_err, .. }) = self.frames.last_mut() {
+                    if let Some(DecodeFrame::Dataclass { deferred_err, .. }) =
+                        self.frames.last_mut()
+                    {
                         *deferred_err = Some(f.with_path(&path));
                     }
                 }
                 scanner.set_pos(range.end);
                 return self.step_dataclass_frame(py, helpers, scanner);
             }
-            let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let _ = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             return self.step_dataclass_frame(py, helpers, scanner);
         }
 
         if !field_init {
             // Known `init=False` field: still allowed in JSON object, ignored by constructor.
-            let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let _ = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             return self.step_dataclass_frame(py, helpers, scanner);
         }
 
@@ -1171,7 +1206,10 @@ impl DecodeState {
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::Dataclass { slots, cur_field, .. }) = self.frames.last_mut() {
+                    if let Some(DecodeFrame::Dataclass {
+                        slots, cur_field, ..
+                    }) = self.frames.last_mut()
+                    {
                         slots[field_idx] = Some(val);
                         *cur_field = None;
                     }
@@ -1187,7 +1225,9 @@ impl DecodeState {
                     }
                     let full = fail.with_path(&path);
                     // Skip the rejected value so we can scan remaining keys.
-                    let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                    let _ = scanner
+                        .skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?;
                     return Ok(FrameStep::ChildDeferredError(full));
                 }
                 Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
@@ -1266,6 +1306,8 @@ impl DecodeState {
             return Ok(FrameStep::Finished(out.into_any()));
         }
 
+        scanner.skip_ws();
+        let key_pos = scanner.pos();
         let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
         if !scanner.consume_byte(b':') {
             return Err(scan_to_walk(ScanError::new(format!(
@@ -1300,6 +1342,11 @@ impl DecodeState {
             ..
         }) = self.frames.last_mut()
         {
+            if seen[field_idx] {
+                return Err(scan_to_walk(ScanError::new(format!(
+                    "JSON object repeats the key at byte {key_pos}"
+                ))));
+            }
             seen[field_idx] = true;
             *ep += 1;
             *cur_field_name = field_name;
@@ -1307,14 +1354,19 @@ impl DecodeState {
         }
 
         if has_deferred {
-            let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let _ = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             return self.step_typed_dict_frame(py, helpers, scanner);
         }
 
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::TypedDict { out, cur_py_key, .. }) = self.frames.last_mut() {
+                    if let Some(DecodeFrame::TypedDict {
+                        out, cur_py_key, ..
+                    }) = self.frames.last_mut()
+                    {
                         out.bind(py).set_item(py_key, val)?;
                         *cur_py_key = None;
                     }
@@ -1326,7 +1378,9 @@ impl DecodeState {
                         let _ = path.pop();
                     }
                     let full = fail.with_path(&path);
-                    let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                    let _ = scanner
+                        .skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?;
                     return Ok(FrameStep::ChildDeferredError(full));
                 }
                 Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
@@ -1398,16 +1452,19 @@ impl DecodeState {
             } else {
                 out_bound.clone().into_any()
             };
-            let validated = validate_pydantic_model(py, helpers, spec, &taken).map_err(|e| match e {
-                WalkError::Failure(f) => {
-                    let path = self.current_path();
-                    WalkError::Failure(f.with_path(&path))
-                }
-                WalkError::Py(e) => WalkError::Py(e),
-            })?;
+            let validated =
+                validate_pydantic_model(py, helpers, spec, &taken).map_err(|e| match e {
+                    WalkError::Failure(f) => {
+                        let path = self.current_path();
+                        WalkError::Failure(f.with_path(&path))
+                    }
+                    WalkError::Py(e) => WalkError::Py(e),
+                })?;
             return Ok(FrameStep::Finished(validated));
         }
 
+        scanner.skip_ws();
+        let key_pos = scanner.pos();
         let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
         if !scanner.consume_byte(b':') {
             return Err(scan_to_walk(ScanError::new(format!(
@@ -1442,6 +1499,11 @@ impl DecodeState {
             ..
         }) = self.frames.last_mut()
         {
+            if seen[field_idx] {
+                return Err(scan_to_walk(ScanError::new(format!(
+                    "JSON object repeats the key at byte {key_pos}"
+                ))));
+            }
             seen[field_idx] = true;
             *ep += 1;
             *cur_field_name = field_name;
@@ -1449,14 +1511,19 @@ impl DecodeState {
         }
 
         if has_deferred {
-            let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let _ = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             return self.step_pydantic_frame(py, helpers, scanner);
         }
 
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::Pydantic { out, cur_py_key, .. }) = self.frames.last_mut() {
+                    if let Some(DecodeFrame::Pydantic {
+                        out, cur_py_key, ..
+                    }) = self.frames.last_mut()
+                    {
                         out.bind(py).set_item(py_key, val)?;
                         *cur_py_key = None;
                     }
@@ -1468,7 +1535,9 @@ impl DecodeState {
                         let _ = path.pop();
                     }
                     let full = fail.with_path(&path);
-                    let _ = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                    let _ = scanner
+                        .skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?;
                     return Ok(FrameStep::ChildDeferredError(full));
                 }
                 Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
@@ -1507,8 +1576,12 @@ impl DecodeState {
             PlanNode::Time => decode_time(py, helpers, scanner, &mut self.scratch),
             PlanNode::TimeDelta => decode_timedelta(py, helpers, scanner),
             PlanNode::Decimal => decode_decimal(py, helpers, scanner, &mut self.scratch),
-            PlanNode::OpaqueId(kind) => decode_opaque_id(py, helpers, *kind, scanner, &mut self.scratch),
-            PlanNode::Literal(spec) => decode_literal(py, helpers, spec, scanner, &mut self.scratch),
+            PlanNode::OpaqueId(kind) => {
+                decode_opaque_id(py, helpers, *kind, scanner, &mut self.scratch)
+            }
+            PlanNode::Literal(spec) => {
+                decode_literal(py, helpers, spec, scanner, &mut self.scratch)
+            }
             PlanNode::Enum(spec) => decode_enum(py, helpers, spec, scanner, &mut self.scratch),
             PlanNode::Optional { inner } => {
                 if scanner.peek_byte() == Some(b'n') {
@@ -1538,7 +1611,9 @@ impl DecodeState {
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, node_id) {
             return res;
         }
-        let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+        let range = scanner
+            .skip_value(MAX_STORED_JSON_DEPTH)
+            .map_err(scan_to_walk)?;
         decode_slice_node(
             py,
             &self.nodes,
@@ -1588,10 +1663,16 @@ impl DecodeState {
                 Err(WalkError::Py(PyErr::from_value(exc)))
             }
             PlanNode::EncodedValue => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let slice = &scanner.bytes()[range];
-                let text = std::str::from_utf8(slice)
-                    .map_err(|e| scan_to_walk(ScanError::new(format!("invalid UTF-8 at {}", e.valid_up_to()))))?;
+                let text = std::str::from_utf8(slice).map_err(|e| {
+                    scan_to_walk(ScanError::new(format!(
+                        "invalid UTF-8 at {}",
+                        e.valid_up_to()
+                    )))
+                })?;
                 let ev = helpers
                     .py_encoded_value
                     .bind(py)
@@ -1600,13 +1681,18 @@ impl DecodeState {
                 Ok(NextStep::Value(ev))
             }
             PlanNode::TaskRunRef => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
-                let v = decode_task_run_ref(py, helpers, &scanner.bytes()[range], self.max_int_digits)
-                    .map_err(|e| attach_path(self, e))?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
+                let v =
+                    decode_task_run_ref(py, helpers, &scanner.bytes()[range], self.max_int_digits)
+                        .map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
             PlanNode::DurableRunRef => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let v = decode_workflow_run_ref(
                     py,
                     helpers,
@@ -1618,7 +1704,9 @@ impl DecodeState {
                 Ok(NextStep::Value(v))
             }
             PlanNode::GraphRunRef => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let v = decode_workflow_run_ref(
                     py,
                     helpers,
@@ -1818,8 +1906,11 @@ impl DecodeState {
                 // Non-object value or complex aliased model: parse JSON value and
                 // validate via `cls.model_validate` or `py_aliased_reader`.
                 if kind != JsonKind::Object || spec.has_aliases {
-                    let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
-                    let raw_py = parse_slice_to_py(py, &scanner.bytes()[range], self.max_int_digits)?;
+                    let range = scanner
+                        .skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?;
+                    let raw_py =
+                        parse_slice_to_py(py, &scanner.bytes()[range], self.max_int_digits)?;
                     if let Some(reader) = &spec.py_aliased_reader {
                         let v = call_py_reader(py, reader, &raw_py, self.error_map.as_ref())
                             .map_err(|e| attach_path(self, e))?;
@@ -1853,40 +1944,42 @@ impl DecodeState {
                 self.decode_next_value(py, helpers, scanner, inner)
             }
             PlanNode::Union(spec) => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let slice = &scanner.bytes()[range];
-                let v = decode_union_slice(
-                    py,
+                let ctx = SliceDecodeCtx {
                     helpers,
-                    &self.nodes,
-                    &self.helpers,
-                    spec,
-                    slice,
-                    self.error_map.as_ref(),
-                    self.max_int_digits,
-                )
-                .map_err(|e| attach_path(self, e))?;
+                    nodes: &self.nodes,
+                    helpers_py: &self.helpers,
+                    error_map: self.error_map.as_ref(),
+                    max_int_digits: self.max_int_digits,
+                };
+                let v =
+                    decode_union_slice(py, &ctx, spec, slice).map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
             PlanNode::Completed { inner } => {
                 let inner = *inner;
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let slice = &scanner.bytes()[range];
-                let v = decode_completed_slice(
-                    py,
+                let ctx = SliceDecodeCtx {
                     helpers,
-                    &self.nodes,
-                    &self.helpers,
-                    inner,
-                    slice,
-                    self.error_map.as_ref(),
-                    self.max_int_digits,
-                )
-                .map_err(|e| attach_path(self, e))?;
+                    nodes: &self.nodes,
+                    helpers_py: &self.helpers,
+                    error_map: self.error_map.as_ref(),
+                    max_int_digits: self.max_int_digits,
+                };
+                let v = decode_completed_slice(py, &ctx, inner, slice)
+                    .map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
             PlanNode::PyDelegate { reader, .. } => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let range = scanner
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
                 let raw_py = parse_slice_to_py(py, &scanner.bytes()[range], self.max_int_digits)?;
                 let v = call_py_reader(py, reader, &raw_py, self.error_map.as_ref())
                     .map_err(|e| attach_path(self, e))?;
@@ -1924,7 +2017,9 @@ impl DecodeState {
             }
             JsonKind::Bool => {
                 let b = scanner.scan_bool().map_err(scan_to_walk)?;
-                Ok(NextStep::Value(PyBool::new(py, b).to_owned().into_any().unbind()))
+                Ok(NextStep::Value(
+                    PyBool::new(py, b).to_owned().into_any().unbind(),
+                ))
             }
             JsonKind::Number => {
                 let tok = scanner.scan_number().map_err(scan_to_walk)?;
@@ -2133,7 +2228,9 @@ pub(super) fn parse_slice_to_py(
             Some(DecodeFrame::AnyArray { need_comma, .. }) => {
                 if *need_comma {
                     if scanner.consume_byte(b',') {
-                        if let NextStep::Value(v) = next_val(&mut scanner, &mut frames, &mut scratch)? {
+                        if let NextStep::Value(v) =
+                            next_val(&mut scanner, &mut frames, &mut scratch)?
+                        {
                             ready = Some(v);
                         }
                         continue;
@@ -2163,6 +2260,7 @@ pub(super) fn parse_slice_to_py(
                 }
             }
             Some(DecodeFrame::AnyObject {
+                out,
                 pending_key,
                 need_comma,
                 ..
@@ -2191,14 +2289,22 @@ pub(super) fn parse_slice_to_py(
                     }
                     *need_comma = true;
                 }
+                scanner.skip_ws();
+                let key_pos = scanner.pos();
                 let k = scanner.scan_str(&mut scratch).map_err(scan_to_walk)?;
+                let py_key = PyString::new(py, &k);
+                if out.bind(py).contains(&py_key)? {
+                    return Err(scan_to_walk(ScanError::new(format!(
+                        "JSON object repeats the key at byte {key_pos}"
+                    ))));
+                }
                 if !scanner.consume_byte(b':') {
                     return Err(scan_to_walk(ScanError::new(format!(
                         "Expecting ':' at byte {}",
                         scanner.pos()
                     ))));
                 }
-                *pending_key = Some(PyString::new(py, &k).unbind());
+                *pending_key = Some(py_key.unbind());
                 if let NextStep::Value(v) = next_val(&mut scanner, &mut frames, &mut scratch)? {
                     ready = Some(v);
                 }
@@ -2373,14 +2479,12 @@ fn decode_uuid(
     // Cold fallback: Python accepts URN / braced forms; refuse with exact ValueRefused.
     match helpers.py_uuid.bind(py).call1((s.as_ref(),)) {
         Ok(obj) => Ok(obj.unbind()),
-        Err(err) if err.is_instance_of::<PyValueError>(py) => {
-            Err(WalkError::Failure(WalkFailure::decode(
-                FailureKind::ValueRefused {
-                    target: "UUID".to_owned(),
-                    detail: format!("invalid UUID: {}", py_exc_message(py, &err)),
-                },
-            )))
-        }
+        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(WalkError::Failure(
+            WalkFailure::decode(FailureKind::ValueRefused {
+                target: "UUID".to_owned(),
+                detail: format!("invalid UUID: {}", py_exc_message(py, &err)),
+            }),
+        )),
         Err(err) => Err(WalkError::Py(err)),
     }
 }
@@ -2412,7 +2516,10 @@ fn decode_datetime(
         }
     }
     // Cold fallback for non-RFC3339 Python ISO forms (space separator, compact, naive check).
-    let res = helpers.fn_parse_iso_datetime.bind(py).call1((s.as_ref(),))?;
+    let res = helpers
+        .fn_parse_iso_datetime
+        .bind(py)
+        .call1((s.as_ref(),))?;
     unwrap_py_ok_err(py, &res)
 }
 
@@ -2443,14 +2550,12 @@ fn decode_date(
     }
     match helpers.fn_date_fromisoformat.bind(py).call1((s.as_ref(),)) {
         Ok(obj) => Ok(obj.unbind()),
-        Err(err) if err.is_instance_of::<PyValueError>(py) => {
-            Err(WalkError::Failure(WalkFailure::decode(
-                FailureKind::ValueRefused {
-                    target: "date".to_owned(),
-                    detail: "not an ISO date".to_owned(),
-                },
-            )))
-        }
+        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(WalkError::Failure(
+            WalkFailure::decode(FailureKind::ValueRefused {
+                target: "date".to_owned(),
+                detail: "not an ISO date".to_owned(),
+            }),
+        )),
         Err(err) => Err(WalkError::Py(err)),
     }
 }
@@ -2479,14 +2584,12 @@ fn decode_time(
     }
     match helpers.fn_time_fromisoformat.bind(py).call1((s.as_ref(),)) {
         Ok(obj) => Ok(obj.unbind()),
-        Err(err) if err.is_instance_of::<PyValueError>(py) => {
-            Err(WalkError::Failure(WalkFailure::decode(
-                FailureKind::ValueRefused {
-                    target: "time".to_owned(),
-                    detail: "not an ISO time".to_owned(),
-                },
-            )))
-        }
+        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(WalkError::Failure(
+            WalkFailure::decode(FailureKind::ValueRefused {
+                target: "time".to_owned(),
+                detail: "not an ISO time".to_owned(),
+            }),
+        )),
         Err(err) => Err(WalkError::Py(err)),
     }
 }
@@ -2523,14 +2626,12 @@ fn decode_timedelta(
             kw.set_item("microseconds", us)?;
             match helpers.py_timedelta.bind(py).call((), Some(&kw)) {
                 Ok(obj) => Ok(obj.unbind()),
-                Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
-                    Err(WalkError::Failure(WalkFailure::decode(
-                        FailureKind::ValueRefused {
-                            target: "timedelta".to_owned(),
-                            detail: "a length outside the range of a timedelta".to_owned(),
-                        },
-                    )))
-                }
+                Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => Err(
+                    WalkError::Failure(WalkFailure::decode(FailureKind::ValueRefused {
+                        target: "timedelta".to_owned(),
+                        detail: "a length outside the range of a timedelta".to_owned(),
+                    })),
+                ),
                 Err(err) => Err(WalkError::Py(err)),
             }
         }
@@ -2540,14 +2641,12 @@ fn decode_timedelta(
             kw.set_item("microseconds", py_int)?;
             match helpers.py_timedelta.bind(py).call((), Some(&kw)) {
                 Ok(obj) => Ok(obj.unbind()),
-                Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
-                    Err(WalkError::Failure(WalkFailure::decode(
-                        FailureKind::ValueRefused {
-                            target: "timedelta".to_owned(),
-                            detail: "a length outside the range of a timedelta".to_owned(),
-                        },
-                    )))
-                }
+                Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => Err(
+                    WalkError::Failure(WalkFailure::decode(FailureKind::ValueRefused {
+                        target: "timedelta".to_owned(),
+                        detail: "a length outside the range of a timedelta".to_owned(),
+                    })),
+                ),
                 Err(err) => Err(WalkError::Py(err)),
             }
         }
@@ -2761,7 +2860,9 @@ fn decode_literal(
                 }
                 NumToken::U64(_) | NumToken::BigInt(_) => {
                     let py_val = num_token_to_py(py, tok)?;
-                    if let Some(hit) = match_member_py(py, helpers, &spec.members, KIND_INT, &py_val)? {
+                    if let Some(hit) =
+                        match_member_py(py, helpers, &spec.members, KIND_INT, &py_val)?
+                    {
                         return Ok(hit);
                     }
                 }
@@ -2807,14 +2908,17 @@ fn decode_literal(
         }
         JsonKind::Array | JsonKind::Object => {
             let found = kind.py_found_name(false);
-            let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let range = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             let kind_bit = if kind == JsonKind::Array {
                 KIND_LIST
             } else {
                 KIND_DICT
             };
             if spec.members.iter().any(|m| m.json_kind == kind_bit) {
-                let py_val = parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
+                let py_val =
+                    parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
                 if let Some(hit) = match_member_py(py, helpers, &spec.members, kind_bit, &py_val)? {
                     return Ok(hit);
                 }
@@ -2837,111 +2941,117 @@ fn decode_enum(
     scratch: &mut Vec<u8>,
 ) -> Result<Py<PyAny>, WalkError> {
     let kind = scanner.peek_kind().map_err(scan_to_walk)?;
-    let (kind_bit, found_name, prim_opt, py_val_opt): (u8, &str, Option<PrimKey>, Option<Py<PyAny>>) =
-        match kind {
-            JsonKind::Null => {
-                scanner.scan_null().map_err(scan_to_walk)?;
-                (KIND_NONE, "NoneType", Some(PrimKey::Null), None)
-            }
-            JsonKind::Bool => {
-                let b = scanner.scan_bool().map_err(scan_to_walk)?;
-                (KIND_BOOL, "bool", Some(PrimKey::Bool(b)), None)
-            }
-            JsonKind::String => {
-                let s = scanner.scan_str(scratch).map_err(scan_to_walk)?;
-                if (spec.allowed_kinds & KIND_STR) == 0 {
-                    return Err(WalkError::Failure(WalkFailure::decode(
-                        FailureKind::ValueRefused {
-                            target: spec.name.clone(),
-                            detail: format!("a str is no value of {}", spec.name),
-                        },
-                    )));
-                }
-                if let Some(&idx) = spec.by_str.get(s.as_ref()) {
-                    return Ok(spec.members[idx].py_value.clone_ref(py));
-                }
-                if spec.has_missing_or_flag {
-                    let arg = PyString::new(py, &s).into_any().unbind();
-                    return enum_cls_fallback(py, spec, &arg);
-                }
+    let (kind_bit, found_name, prim_opt, py_val_opt): (
+        u8,
+        &str,
+        Option<PrimKey>,
+        Option<Py<PyAny>>,
+    ) = match kind {
+        JsonKind::Null => {
+            scanner.scan_null().map_err(scan_to_walk)?;
+            (KIND_NONE, "NoneType", Some(PrimKey::Null), None)
+        }
+        JsonKind::Bool => {
+            let b = scanner.scan_bool().map_err(scan_to_walk)?;
+            (KIND_BOOL, "bool", Some(PrimKey::Bool(b)), None)
+        }
+        JsonKind::String => {
+            let s = scanner.scan_str(scratch).map_err(scan_to_walk)?;
+            if (spec.allowed_kinds & KIND_STR) == 0 {
                 return Err(WalkError::Failure(WalkFailure::decode(
                     FailureKind::ValueRefused {
                         target: spec.name.clone(),
-                        detail: format!("not a value of {}", spec.name),
+                        detail: format!("a str is no value of {}", spec.name),
                     },
                 )));
             }
-            JsonKind::Number => {
-                let tok = scanner.scan_number().map_err(scan_to_walk)?;
-                match tok {
-                    NumToken::I64(v) => {
-                        if (spec.allowed_kinds & KIND_INT) == 0 {
-                            return Err(WalkError::Failure(WalkFailure::decode(
-                                FailureKind::ValueRefused {
-                                    target: spec.name.clone(),
-                                    detail: format!("a int is no value of {}", spec.name),
-                                },
-                            )));
-                        }
-                        if let Some(&idx) = spec.by_i64.get(&v) {
-                            return Ok(spec.members[idx].py_value.clone_ref(py));
-                        }
-                        // Float enum member may accept an integer (`1` == `1.0`).
-                        if (spec.allowed_kinds & KIND_FLOAT) != 0 {
-                            let fv = v as f64;
-                            for m in &spec.members {
-                                if m.prim == Some(PrimKey::Float(fv)) {
-                                    return Ok(m.py_value.clone_ref(py));
-                                }
-                            }
-                        }
-                        if spec.has_missing_or_flag {
-                            let arg = v.into_pyobject(py)?.into_any().unbind();
-                            return enum_cls_fallback(py, spec, &arg);
-                        }
+            if let Some(&idx) = spec.by_str.get(s.as_ref()) {
+                return Ok(spec.members[idx].py_value.clone_ref(py));
+            }
+            if spec.has_missing_or_flag {
+                let arg = PyString::new(py, &s).into_any().unbind();
+                return enum_cls_fallback(py, spec, &arg);
+            }
+            return Err(WalkError::Failure(WalkFailure::decode(
+                FailureKind::ValueRefused {
+                    target: spec.name.clone(),
+                    detail: format!("not a value of {}", spec.name),
+                },
+            )));
+        }
+        JsonKind::Number => {
+            let tok = scanner.scan_number().map_err(scan_to_walk)?;
+            match tok {
+                NumToken::I64(v) => {
+                    if (spec.allowed_kinds & KIND_INT) == 0 {
                         return Err(WalkError::Failure(WalkFailure::decode(
                             FailureKind::ValueRefused {
                                 target: spec.name.clone(),
-                                detail: format!("not a value of {}", spec.name),
+                                detail: format!("a int is no value of {}", spec.name),
                             },
                         )));
                     }
-                    NumToken::Float(f) => {
-                        (KIND_FLOAT, "float", Some(PrimKey::Float(f)), None)
+                    if let Some(&idx) = spec.by_i64.get(&v) {
+                        return Ok(spec.members[idx].py_value.clone_ref(py));
                     }
-                    NumToken::U64(_) | NumToken::BigInt(_) => {
-                        let py_v = num_token_to_py(py, tok)?;
-                        (KIND_INT, "int", None, Some(py_v))
+                    // Float enum member may accept an integer (`1` == `1.0`).
+                    if (spec.allowed_kinds & KIND_FLOAT) != 0 {
+                        let fv = v as f64;
+                        for m in &spec.members {
+                            if m.prim == Some(PrimKey::Float(fv)) {
+                                return Ok(m.py_value.clone_ref(py));
+                            }
+                        }
                     }
-                }
-            }
-            JsonKind::Array => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
-                if (spec.allowed_kinds & KIND_LIST) == 0 {
+                    if spec.has_missing_or_flag {
+                        let arg = v.into_pyobject(py)?.into_any().unbind();
+                        return enum_cls_fallback(py, spec, &arg);
+                    }
                     return Err(WalkError::Failure(WalkFailure::decode(
                         FailureKind::ValueRefused {
                             target: spec.name.clone(),
-                            detail: format!("a list is no value of {}", spec.name),
+                            detail: format!("not a value of {}", spec.name),
                         },
                     )));
                 }
-                let py_v = parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
-                (KIND_LIST, "list", None, Some(py_v))
-            }
-            JsonKind::Object => {
-                let range = scanner.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
-                if (spec.allowed_kinds & KIND_DICT) == 0 {
-                    return Err(WalkError::Failure(WalkFailure::decode(
-                        FailureKind::ValueRefused {
-                            target: spec.name.clone(),
-                            detail: format!("a dict is no value of {}", spec.name),
-                        },
-                    )));
+                NumToken::Float(f) => (KIND_FLOAT, "float", Some(PrimKey::Float(f)), None),
+                NumToken::U64(_) | NumToken::BigInt(_) => {
+                    let py_v = num_token_to_py(py, tok)?;
+                    (KIND_INT, "int", None, Some(py_v))
                 }
-                let py_v = parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
-                (KIND_DICT, "dict", None, Some(py_v))
             }
-        };
+        }
+        JsonKind::Array => {
+            let range = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
+            if (spec.allowed_kinds & KIND_LIST) == 0 {
+                return Err(WalkError::Failure(WalkFailure::decode(
+                    FailureKind::ValueRefused {
+                        target: spec.name.clone(),
+                        detail: format!("a list is no value of {}", spec.name),
+                    },
+                )));
+            }
+            let py_v = parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
+            (KIND_LIST, "list", None, Some(py_v))
+        }
+        JsonKind::Object => {
+            let range = scanner
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
+            if (spec.allowed_kinds & KIND_DICT) == 0 {
+                return Err(WalkError::Failure(WalkFailure::decode(
+                    FailureKind::ValueRefused {
+                        target: spec.name.clone(),
+                        detail: format!("a dict is no value of {}", spec.name),
+                    },
+                )));
+            }
+            let py_v = parse_slice_to_py(py, &scanner.bytes()[range], scanner.max_int_digits())?;
+            (KIND_DICT, "dict", None, Some(py_v))
+        }
+    };
 
     if (spec.allowed_kinds & kind_bit) == 0 {
         return Err(WalkError::Failure(WalkFailure::decode(
@@ -2990,14 +3100,12 @@ fn enum_cls_fallback(
 ) -> Result<Py<PyAny>, WalkError> {
     match spec.cls.bind(py).call1((arg.bind(py),)) {
         Ok(obj) => Ok(obj.unbind()),
-        Err(err) if err.is_instance_of::<PyValueError>(py) => {
-            Err(WalkError::Failure(WalkFailure::decode(
-                FailureKind::ValueRefused {
-                    target: spec.name.clone(),
-                    detail: format!("not a value of {}", spec.name),
-                },
-            )))
-        }
+        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(WalkError::Failure(
+            WalkFailure::decode(FailureKind::ValueRefused {
+                target: spec.name.clone(),
+                detail: format!("not a value of {}", spec.name),
+            }),
+        )),
         Err(err) => Err(WalkError::Py(err)),
     }
 }
@@ -3081,12 +3189,7 @@ fn construct_dataclass(
             if spec.all_init_positional {
                 ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), n_init, std::ptr::null_mut())
             } else {
-                ffi::PyObject_Vectorcall(
-                    cls_ptr,
-                    args.as_ptr(),
-                    0,
-                    spec.kw_names_tuple.as_ptr(),
-                )
+                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), 0, spec.kw_names_tuple.as_ptr())
             }
         }
     } else {
@@ -3102,12 +3205,7 @@ fn construct_dataclass(
             if spec.all_init_positional {
                 ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), n_init, std::ptr::null_mut())
             } else {
-                ffi::PyObject_Vectorcall(
-                    cls_ptr,
-                    args.as_ptr(),
-                    0,
-                    spec.kw_names_tuple.as_ptr(),
-                )
+                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), 0, spec.kw_names_tuple.as_ptr())
             }
         }
     };
@@ -3352,8 +3450,7 @@ fn decode_workflow_run_ref(
             },
         )));
     };
-    if !raw_ver.is_none()
-        && (raw_ver.cast::<PyBool>().is_ok() || raw_ver.cast::<PyInt>().is_err())
+    if !raw_ver.is_none() && (raw_ver.cast::<PyBool>().is_ok() || raw_ver.cast::<PyInt>().is_err())
     {
         return Err(WalkError::Failure(
             WalkFailure::decode(FailureKind::WrongJsonKind {
@@ -3374,18 +3471,21 @@ fn decode_workflow_run_ref(
         .unbind())
 }
 
-#[allow(clippy::too_many_arguments, reason = "explicit context for Completed decode")]
+struct SliceDecodeCtx<'a> {
+    helpers: &'a CodecHelpers,
+    nodes: &'a Arc<Vec<PlanNode>>,
+    helpers_py: &'a Py<CodecHelpers>,
+    error_map: Option<&'a Py<PyAny>>,
+    max_int_digits: usize,
+}
+
 fn decode_completed_slice(
     py: Python<'_>,
-    helpers: &CodecHelpers,
-    nodes: &Arc<Vec<PlanNode>>,
-    helpers_py: &Py<CodecHelpers>,
+    ctx: &SliceDecodeCtx<'_>,
     inner: NodeId,
     slice: &[u8],
-    error_map: Option<&Py<PyAny>>,
-    max_int_digits: usize,
 ) -> Result<Py<PyAny>, WalkError> {
-    let mut scan = JsonScanner::from_utf8_bytes(slice, max_int_digits);
+    let mut scan = JsonScanner::from_utf8_bytes(slice, ctx.max_int_digits);
     let kind = scan.peek_kind().map_err(scan_to_walk)?;
     if kind != JsonKind::Object {
         let found = peek_found_name(&mut scan)?;
@@ -3411,12 +3511,19 @@ fn decode_completed_slice(
                     let v = scan.scan_str(&mut scratch).map_err(scan_to_walk)?;
                     kind_ok = v == "ok";
                 } else {
-                    let _ = scan.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                    let _ = scan
+                        .skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?;
                 }
             } else if k == "value" {
-                value_range = Some(scan.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?);
+                value_range = Some(
+                    scan.skip_value(MAX_STORED_JSON_DEPTH)
+                        .map_err(scan_to_walk)?,
+                );
             } else {
-                let _ = scan.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+                let _ = scan
+                    .skip_value(MAX_STORED_JSON_DEPTH)
+                    .map_err(scan_to_walk)?;
             }
             if scan.consume_byte(b',') {
                 continue;
@@ -3445,32 +3552,32 @@ fn decode_completed_slice(
     }
     let inner_val = decode_slice_node(
         py,
-        nodes,
+        ctx.nodes,
         inner,
-        helpers_py,
+        ctx.helpers_py,
         &slice[vr],
-        error_map,
-        max_int_digits,
+        ctx.error_map,
+        ctx.max_int_digits,
     )
     .map_err(|e| match e {
         WalkError::Failure(f) => WalkError::Failure(f.under("value")),
         WalkError::Py(e) => WalkError::Py(e),
     })?;
-    Ok(helpers.py_completed.bind(py).call1((inner_val,))?.unbind())
+    Ok(ctx
+        .helpers
+        .py_completed
+        .bind(py)
+        .call1((inner_val,))?
+        .unbind())
 }
 
-#[allow(clippy::too_many_arguments, reason = "explicit context for union decode")]
 fn decode_union_slice(
     py: Python<'_>,
-    helpers: &CodecHelpers,
-    nodes: &Arc<Vec<PlanNode>>,
-    helpers_py: &Py<CodecHelpers>,
+    ctx: &SliceDecodeCtx<'_>,
     spec: &UnionSpec,
     slice: &[u8],
-    error_map: Option<&Py<PyAny>>,
-    max_int_digits: usize,
 ) -> Result<Py<PyAny>, WalkError> {
-    let mut scan = JsonScanner::from_utf8_bytes(slice, max_int_digits);
+    let mut scan = JsonScanner::from_utf8_bytes(slice, ctx.max_int_digits);
     let kind = scan.peek_kind().map_err(scan_to_walk)?;
     if kind == JsonKind::Null && spec.takes_none {
         return Ok(py.None());
@@ -3479,12 +3586,12 @@ fn decode_union_slice(
     // Graph outcome union (`NodeOutcome[T, E]`) when value is a JSON object.
     if kind == JsonKind::Object && spec.is_outcome_union {
         if let Some(members_tup) = &spec.py_members_tuple {
-            let parsed = parse_slice_to_py(py, slice, max_int_digits)?;
-            let em: Bound<'_, PyAny> = match error_map {
+            let parsed = parse_slice_to_py(py, slice, ctx.max_int_digits)?;
+            let em: Bound<'_, PyAny> = match ctx.error_map {
                 Some(m) => m.bind(py).clone(),
                 None => py.None().into_bound(py),
             };
-            let res = helpers.fn_decode_graph_outcome_union.bind(py).call1((
+            let res = ctx.helpers.fn_decode_graph_outcome_union.bind(py).call1((
                 parsed.bind(py),
                 members_tup.bind(py),
                 em,
@@ -3498,7 +3605,7 @@ fn decode_union_slice(
 
     // Record-marks pre-filtering when union has multiple record members and input is an object.
     let candidate_indices: Vec<usize> = if kind == JsonKind::Object && spec.has_multiple_records {
-        filter_union_records(py, helpers, nodes, spec, slice, max_int_digits)?
+        filter_union_records(py, ctx.helpers, ctx.nodes, spec, slice, ctx.max_int_digits)?
     } else {
         (0..spec.members.len()).collect()
     };
@@ -3517,12 +3624,12 @@ fn decode_union_slice(
         let member = &spec.members[idx];
         match decode_slice_node(
             py,
-            nodes,
+            ctx.nodes,
             member.node,
-            helpers_py,
+            ctx.helpers_py,
             slice,
-            error_map,
-            max_int_digits,
+            ctx.error_map,
+            ctx.max_int_digits,
         ) {
             Ok(decoded) => {
                 if !compares {
@@ -3531,12 +3638,18 @@ fn decode_union_slice(
                 let written_py = match &written_py_cache {
                     Some(v) => v,
                     None => {
-                        let parsed = parse_slice_to_py(py, slice, max_int_digits)?;
+                        let parsed = parse_slice_to_py(py, slice, ctx.max_int_digits)?;
                         written_py_cache = Some(parsed);
                         written_py_cache.as_ref().expect("just set")
                     }
                 };
-                if is_written_as_same_json(py, helpers, &decoded, written_py, max_int_digits)? {
+                if is_written_as_same_json(
+                    py,
+                    ctx.helpers,
+                    &decoded,
+                    written_py,
+                    ctx.max_int_digits,
+                )? {
                     return Ok(decoded);
                 }
                 if older.is_none() {
@@ -3595,11 +3708,16 @@ fn filter_union_records(
     scan.set_pos(scan.pos() + 1); // skip '{'
     if !scan.consume_byte(b'}') {
         loop {
-            let k = scan.scan_str(&mut scratch).map_err(scan_to_walk)?.into_owned();
+            let k = scan
+                .scan_str(&mut scratch)
+                .map_err(scan_to_walk)?
+                .into_owned();
             if !scan.consume_byte(b':') {
                 return Err(scan_to_walk(ScanError::new("Expecting ':'")));
             }
-            let vr = scan.skip_value(MAX_STORED_JSON_DEPTH).map_err(scan_to_walk)?;
+            let vr = scan
+                .skip_value(MAX_STORED_JSON_DEPTH)
+                .map_err(scan_to_walk)?;
             keys.push((k, vr));
             if scan.consume_byte(b',') {
                 continue;
@@ -3618,7 +3736,8 @@ fn filter_union_records(
             fits.push((idx, true));
             continue;
         }
-        let ok = object_fits_record_marks(py, helpers, nodes, m.node, &keys, slice, max_int_digits)?;
+        let ok =
+            object_fits_record_marks(py, helpers, nodes, m.node, &keys, slice, max_int_digits)?;
         if ok {
             any_record_fits = true;
         }
@@ -3643,14 +3762,15 @@ fn object_fits_record_marks(
     slice: &[u8],
     max_int_digits: usize,
 ) -> Result<bool, WalkError> {
-    let check_literal = |lit_node: NodeId, vr: &std::ops::Range<usize>| -> Result<bool, WalkError> {
-        let PlanNode::Literal(lit_spec) = &nodes[lit_node] else {
-            return Ok(true);
+    let check_literal =
+        |lit_node: NodeId, vr: &std::ops::Range<usize>| -> Result<bool, WalkError> {
+            let PlanNode::Literal(lit_spec) = &nodes[lit_node] else {
+                return Ok(true);
+            };
+            let mut s = JsonScanner::from_utf8_bytes(&slice[vr.clone()], max_int_digits);
+            let mut sc = Vec::new();
+            Ok(decode_literal(py, helpers, lit_spec, &mut s, &mut sc).is_ok())
         };
-        let mut s = JsonScanner::from_utf8_bytes(&slice[vr.clone()], max_int_digits);
-        let mut sc = Vec::new();
-        Ok(decode_literal(py, helpers, lit_spec, &mut s, &mut sc).is_ok())
-    };
     match &nodes[node_id] {
         PlanNode::Dataclass(dc) => {
             for (k, _) in keys {
@@ -3807,7 +3927,14 @@ pub(super) fn decode_one_shot_parsed<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let helpers = plan.helpers.bind(py).get();
     let em = error_map.map(|m| m.clone().unbind());
-    match decode_py_value_node(py, &plan.helpers, &plan.nodes, plan.root, parsed, em.as_ref()) {
+    match decode_py_value_node(
+        py,
+        &plan.helpers,
+        &plan.nodes,
+        plan.root,
+        parsed,
+        em.as_ref(),
+    ) {
         Ok(val) => Ok((true, val).into_pyobject(py)?.into_any()),
         Err(WalkError::Failure(failure)) => {
             let py_fail = failure.to_py_failure(py, helpers)?;
