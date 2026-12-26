@@ -387,9 +387,22 @@ fn key_facts(once: Option<SendOnce>) -> Vec<(LostCallSubtag, LostCallKey)> {
     rerun.once = once.clone();
     let form = WorkflowForm::Graph;
     let texts = [
-        OutcomeUnknownTaskSend { send }.to_text(),
-        OutcomeUnknownTaskSendBatch { batch: sends }.to_text(),
-        OutcomeUnknownWorkflowStart { start, form }.to_text(),
+        OutcomeUnknownTaskSend {
+            send,
+            options: OptionsOfLostSend::AsTheCallReadThem,
+        }
+        .to_text(),
+        OutcomeUnknownTaskSendBatch {
+            batch: sends,
+            options: OptionsOfLostSend::AsTheCallReadThem,
+        }
+        .to_text(),
+        OutcomeUnknownWorkflowStart {
+            start,
+            form,
+            class: LeftOutOptions::AsTheCallReadThem,
+        }
+        .to_text(),
         OutcomeUnknownWorkflowStartBatch {
             batch: starts,
             form,
