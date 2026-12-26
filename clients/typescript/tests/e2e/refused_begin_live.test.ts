@@ -1,5 +1,5 @@
-// A begin that the database refuses for good (42501) charges no attempt and holds back no other task, in each
-// execution mode.
+// A begin that the database refuses, in each execution mode. For a missing permission (42501) it charges no attempt and
+// holds back no other task. For a value of the row of its run (23514) it counts beside a run that begins, and it ends the run.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ const WORKER_TASKS_SOURCE = [
 ].join("\n");
 
 const OTHER_SEATS =
-  "isolated: { count: 1 }, sharedThread: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, ";
+  "isolated: { count: 2 }, sharedThread: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, ";
 
 /** The database refuses each begin of the task `taskName` with an error that no resend clears (42501). */
 async function refuseTheBeginsOf(connection: Client, taskName: string): Promise<void> {
@@ -49,6 +49,21 @@ async function refuseTheBeginsOf(connection: Client, taskName: string): Promise<
   await connection.query(
     "CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW " +
       `WHEN (OLD.state = 2 AND NEW.state = 3) EXECUTE FUNCTION public.refuse_the_begin(${connection.escapeLiteral(taskName)})`,
+  );
+}
+
+/** The priority that marks the refused run: no other run of this file has it. */
+const REFUSED_PRIORITY = 7;
+
+/** The database refuses each begin of a run of `REFUSED_PRIORITY`, with a code that a value of its row gives (23514). */
+async function refuseTheBeginsWithTheMarkedPriority(connection: Client): Promise<void> {
+  await connection.query(
+    "CREATE FUNCTION public.refuse_the_marked_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+      "RAISE EXCEPTION 'the row of the run is refused' USING ERRCODE = '23514'; END $$",
+  );
+  await connection.query(
+    "CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW " +
+      `WHEN (OLD.state = 2 AND NEW.state = 3 AND NEW.priority = ${REFUSED_PRIORITY}) EXECUTE FUNCTION public.refuse_the_marked_run()`,
   );
 }
 
@@ -168,6 +183,57 @@ async function aRefusedBeginChargesNothing(refused: Mode): Promise<void> {
     assert.ok(attempts.kind === "FOUND" && attempts.value.length === 1, JSON.stringify(attempts));
   });
 }
+
+/** A batch commits as one, so one claim pass takes both runs. The begin of the other run shows that the cause belongs to the
+ * refused run: the refusal counts, and the run ends at its maximum of one attempt with no attempt made. */
+async function aCountedRefusalEndsTheRun(mode: Mode): Promise<void> {
+  await withWorker(`counted_refusal_${mode}`, async (app, connection) => {
+    const first = await app.wait(await sentRun(app, mode), { maxWait: MAX_WAIT });
+
+    // guarantee: X1
+    assert.ok(first.kind === "COMPLETED", `the worker is ready for the task: ${JSON.stringify(first)}`);
+    await refuseTheBeginsWithTheMarkedPriority(connection);
+
+    const batch = await app.sendBatch(TASKS[mode], [{ input: 21, priority: REFUSED_PRIORITY }, { input: 21 }]);
+
+    // guarantee: X1
+    assert.ok(batch.kind === "BATCH_SENT", JSON.stringify(batch));
+
+    const [refused, beside] = batch.answers.map((answer) => answer.run);
+
+    assert.ok(refused !== undefined && beside !== undefined, "one answer for each item");
+
+    const completed = await app.wait(beside, { maxWait: MAX_WAIT });
+
+    // guarantee: X1
+    assert.ok(completed.kind === "COMPLETED" && completed.value === 42, JSON.stringify(completed));
+
+    const end = await app.wait(refused, { maxWait: MAX_WAIT });
+
+    assert.ok(end.kind === "NOT_COMPLETED" && end.reason.kind === "BUILT_IN_FAILURE", JSON.stringify(end));
+    assert.equal(end.reason.code, "TASK_RUN_BEGIN_REFUSED");
+    assert.ok(end.reason.detail?.includes("SQLSTATE 23514: the row of the run is refused"), JSON.stringify(end));
+
+    const attempts = await app.attempts(refused);
+
+    // guarantee: R15
+    assert.ok(attempts.kind === "FOUND" && attempts.value.length === 0, JSON.stringify(attempts));
+  });
+}
+
+describe("a begin that the row of its run refuses", () => {
+  test("a begin that the row of its run refuses ends the run and the run beside it completes [ISOLATED]", async () => {
+    await aCountedRefusalEndsTheRun("ISOLATED");
+  }, TEST_TIMEOUT_MS);
+
+  test("a begin that the row of its run refuses ends the run and the run beside it completes [SHARED_ASYNC]", async () => {
+    await aCountedRefusalEndsTheRun("SHARED_ASYNC");
+  }, TEST_TIMEOUT_MS);
+
+  test("a begin that the row of its run refuses ends the run and the run beside it completes [SHARED_THREAD]", async () => {
+    await aCountedRefusalEndsTheRun("SHARED_THREAD");
+  }, TEST_TIMEOUT_MS);
+});
 
 describe("a begin that the database refuses for good", () => {
   test("a begin that the database refuses is not charged and holds back no other task [ISOLATED]", async () => {

@@ -8,7 +8,7 @@ import pathlib
 import time
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, Never, overload
+from typing import Any, Final, Never, overload
 
 import psutil
 import psycopg
@@ -453,6 +453,54 @@ async def test_a_begin_that_the_database_refuses_is_not_charged_and_holds_back_n
             assert isinstance(await _end(app, run), horsies.Completed)
             # guarantee: R15
             assert await _attempt_count(app, run) == 1
+
+
+_REFUSED_PRIORITY: Final = 7
+"""The priority that marks the refused run: no other run of these tests has it."""
+
+
+def _refuse_the_begins_with_the_marked_priority(connection: psycopg.Connection[TupleRow]) -> None:
+    """The database refuses each begin of a run of `_REFUSED_PRIORITY`, with a code that a value of its row gives (23514)."""
+    connection.execute(
+        'CREATE FUNCTION public.refuse_the_marked_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN '
+        "RAISE EXCEPTION 'the row of the run is refused' USING ERRCODE = '23514'; END $$"
+    )
+    connection.execute(
+        sql.SQL(
+            'CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW '
+            'WHEN (OLD.state = 2 AND NEW.state = 3 AND NEW.priority = {}) EXECUTE FUNCTION public.refuse_the_marked_run()'
+        ).format(sql.Literal(_REFUSED_PRIORITY))
+    )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'task', [apps.report_pid, apps.async_value, apps.thread_value], ids=['isolated', 'shared_async', 'shared_thread']
+)
+async def test_a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes(
+    db_url: str, task: horsies.Task[int, int, Never]
+) -> None:
+    """A batch commits as one, so one claim pass takes both runs. The begin of the other run shows that the cause belongs to
+    the refused run: the refusal counts, and the run ends at its maximum of one attempt with no attempt made."""
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            with psycopg.connect(db_url, autocommit=True) as connection:
+                _refuse_the_begins_with_the_marked_priority(connection)
+            # guarantee: X1
+            assert isinstance(await _end(app, await _sent(app, task, 20)), horsies.Completed), 'the worker is ready for the task'
+            batch = await app.send_batch(task, [horsies.SendItem(21, priority=_REFUSED_PRIORITY), horsies.SendItem(22)])
+            # guarantee: X1
+            assert isinstance(batch, horsies.BatchSent), batch
+            refused, beside = (answer.run for answer in batch.answers)
+            # guarantee: X1
+            assert isinstance(await _end(app, beside), horsies.Completed)
+            end = await _end(app, refused)
+            assert _failure_code(end) is horsies.BuiltInCode.TASK_RUN_BEGIN_REFUSED
+            assert isinstance(end, horsies.NotCompleted) and 'SQLSTATE 23514: the row of the run is refused' in str(end.reason.detail), end
+            # guarantee: R15
+            assert await _attempt_count(app, refused) == 0
 
 
 # Public names of the shared live-worker helpers: other test modules import these.

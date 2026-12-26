@@ -706,6 +706,76 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_processes_live.py::test_a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A trigger refuses the begin of one run of a batch with 23514, in each execution mode: the other run completes, and the refused run ends with TASK_RUN_BEGIN_REFUSED and no attempt"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_shared_async"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_row_of_its_run_refuses_ends_the_run_and_the_run_beside_it_completes_shared_thread"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the row of its run refuses ends the run and the run beside it completes [ISOLATED]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the row of its run refuses ends the run and the run beside it completes [SHARED_ASYNC]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the row of its run refuses ends the run and the run beside it completes [SHARED_THREAD]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
 cell = "unstarted-is-not-a-crash/child-before-start"
 guarantee = "unstarted-is-not-a-crash"
 client = "python"
