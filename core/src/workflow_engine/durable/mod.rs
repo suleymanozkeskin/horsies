@@ -79,6 +79,8 @@ mod part4_facts_tests;
 mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
+#[cfg(test)]
+mod record_count_tests;
 pub mod recorded_calls;
 #[cfg(test)]
 mod refused_calls_tests;
@@ -136,6 +138,8 @@ mod step_without_body_tests;
 mod steps_between_attempts;
 #[cfg(test)]
 mod steps_page_tests;
+#[cfg(test)]
+mod stop_in_the_begin_tests;
 #[cfg(test)]
 mod trace_of_the_run_tests;
 pub use step_retry::StepRetry;
