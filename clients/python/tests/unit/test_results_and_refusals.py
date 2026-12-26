@@ -444,13 +444,17 @@ def test_typed_ids_and_tokens_reject_malformed_text(
     assert isinstance(res.error, InvalidCall)
 
 
+def _wire_filter_of(run_filter: RunFilter) -> object:
+    return run_filter._wire_filter  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+
+
 def test_a_run_list_with_no_set_asks_for_every_member() -> None:
     """A set that is left out is every state, end or reason on the wire, so the core reads one meaning."""
-    open_tasks = RunFilter.open_task_runs()._wire_filter
-    open_workflows = RunFilter.open_workflow_runs()._wire_filter
-    ended_tasks = RunFilter.ended_task_runs()._wire_filter
-    ended_workflows = RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)._wire_filter
-    quarantined = RunFilter.quarantined_workflow_runs()._wire_filter
+    open_tasks = _wire_filter_of(RunFilter.open_task_runs())
+    open_workflows = _wire_filter_of(RunFilter.open_workflow_runs())
+    ended_tasks = _wire_filter_of(RunFilter.ended_task_runs())
+    ended_workflows = _wire_filter_of(RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED))
+    quarantined = _wire_filter_of(RunFilter.quarantined_workflow_runs())
     assert isinstance(open_tasks, wo.ListRunsReqFilterOpenTaskRuns)
     assert set(open_tasks.states) == {code.value for code in TaskRunStateCode} - {'ENDED'}
     assert isinstance(open_workflows, wo.ListRunsReqFilterOpenWorkflowRuns)
@@ -465,7 +469,7 @@ def test_a_run_list_with_no_set_asks_for_every_member() -> None:
 
 def test_a_run_list_keeps_its_narrowings() -> None:
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    wire = RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now)._wire_filter
+    wire = _wire_filter_of(RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now))
     assert isinstance(wire, wo.ListRunsReqFilterEndedTaskRuns)
     assert wire.target == wo.ListRunsReqFilterOpenTaskRunsTargetTask(name='pay')
     assert (set(wire.ends), wire.before) == ({'FAILED', 'CANCELLED', 'DEADLINE_PASSED'}, now)

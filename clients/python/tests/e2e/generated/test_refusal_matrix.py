@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Never, cast
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -20,10 +20,16 @@ from tests.ss_support import uuid_of
 SECONDS = timedelta(seconds=1)
 KIND_IDS = [kind.name for kind in rm.KINDS]
 Body = Callable[[horsies.AsyncAttempt, Any], Awaitable[horsies.TaskResult[Any]]]
+type MatrixTask = horsies.Task[Any, Any, Never]
+"""A task of a generated value kind: its annotations carry the types, so a type checker knows none of them."""
+type MatrixGraph = horsies.Graph[Any, Any]
+"""A graph of a generated value kind, as `MatrixTask`."""
+type MatrixRun = horsies.TaskRunRef[Any, Any, Never]
+"""A run of a `MatrixTask`."""
 
 
 # SAFETY: input_type and output_type are Python type expressions of the generated value kind; the annotations carry them to the core check.
-def _task(name: str, input_type: object, output_type: object, body: Body) -> horsies.AnyTask:
+def _task(name: str, input_type: object, output_type: object, body: Body) -> MatrixTask:
     # SAFETY: the checker calls the body with the decoded value of the generated Python type, so the runner accepts Any.
     async def runner(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         return await body(attempt, value)
@@ -39,7 +45,7 @@ def _task(name: str, input_type: object, output_type: object, body: Body) -> hor
     )(runner)
 
 
-def _echo_task(kind: rm.ValueKind) -> horsies.AnyTask:
+def _echo_task(kind: rm.ValueKind) -> MatrixTask:
     # SAFETY: the checker calls the body with a decoded value of the generated Python type, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         return horsies.Ok(value)
@@ -47,7 +53,7 @@ def _echo_task(kind: rm.ValueKind) -> horsies.AnyTask:
     return _task(f'rm_echo_{kind.name.replace("-", "_")}', kind.python_type, kind.python_type, body)
 
 
-def _return_task(kind: rm.ValueKind, samples: tuple[rm.InvalidSample, ...]) -> horsies.AnyTask:
+def _return_task(kind: rm.ValueKind, samples: tuple[rm.InvalidSample, ...]) -> MatrixTask:
     values = tuple(sample.value for sample in samples)
 
     # SAFETY: the checker calls the body with a decoded selector of the generated type, so the body accepts Any.
@@ -58,7 +64,7 @@ def _return_task(kind: rm.ValueKind, samples: tuple[rm.InvalidSample, ...]) -> h
 
 
 # SAFETY: output_type is a Python type expression of the generated value kind and value is one of its matrix values, passed to the core codec check.
-def _deploy_task(kind: rm.ValueKind, name: str, output_type: object, value: object) -> horsies.AnyTask:
+def _deploy_task(kind: rm.ValueKind, name: str, output_type: object, value: object) -> MatrixTask:
     # SAFETY: the checker calls the body with a decoded selector of the generated type, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, selector: Any) -> horsies.TaskResult[Any]:
         _ = selector
@@ -73,12 +79,12 @@ def _graph(
     kind: rm.ValueKind,
     check_input: object,
     static_inputs: tuple[object, ...],
-    task: horsies.AnyTask,
-) -> horsies.AnyWorkflow:
+    task: MatrixTask,
+) -> MatrixGraph:
     # SAFETY: data is the generated check input of the kind's Python type, read by the builder and annotated on `build` below.
-    def build(g: horsies.GraphBuilder, data: object) -> object:
+    def build(g: horsies.GraphBuilder, data: object) -> horsies.GraphEnd[Any]:
         _ = data
-        previous = None
+        previous: horsies.WorkNode[Any, Never] | None = None
         for index, static in enumerate(static_inputs):
             previous = g.task(f'n{index}', task, static)
         assert previous is not None
@@ -117,9 +123,9 @@ async def _signal_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies
             return horsies.Ok(value)
 
 
-def _bound_graph(name: str, kind: rm.ValueKind, task: horsies.AnyTask) -> horsies.AnyWorkflow:
+def _bound_graph(name: str, kind: rm.ValueKind, task: MatrixTask) -> MatrixGraph:
     # SAFETY: data is a generated check input of the kind's Python type, annotated on `build` below.
-    def build(g: horsies.GraphBuilder, data: object) -> object:
+    def build(g: horsies.GraphBuilder, data: object) -> horsies.GraphEnd[Any]:
         node = g.task('n0', task, data)
         return g.end(output=node, completes_when=horsies.AllOf(node))
 
@@ -140,7 +146,7 @@ def _bad_signal() -> _IntSignal:
 
 
 # SAFETY: input_value is a generated matrix value of the task input's Python type, passed through to the schedule input codec check.
-def _schedule(name: str, task: horsies.AnyTask, input_value: object) -> horsies.Schedule:
+def _schedule(name: str, task: MatrixTask, input_value: object) -> horsies.Schedule:
     return horsies.Schedule(
         name,
         target=task,
@@ -169,9 +175,9 @@ def _created_codes(definitions: horsies.Definitions, url: str, *, stored_limit: 
     worker = None
     if stored_limit is not None:
         definitions = horsies.Definitions(
-            tasks=definitions._tasks,
-            workflows=definitions._workflows,
-            schedules=definitions._schedules,
+            tasks=definitions._tasks,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+            workflows=definitions._workflows,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+            schedules=definitions._schedules,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             cluster=horsies.Cluster(stored_value_limit_bytes=stored_limit),
         )
         worker = horsies.Worker(
@@ -237,7 +243,7 @@ async def test_every_value_kind_round_trips_at_send_and_read(database_url: str) 
     tasks = tuple(_echo_task(kind) for kind in rm.KINDS)
     runtime = await _open(horsies.Definitions(tasks=tasks), database_url)
     async with runtime:
-        sent = []
+        sent: list[tuple[rm.ValueKind, MatrixRun]] = []
         for kind, task in zip(rm.KINDS, tasks, strict=True):
             outcome = await runtime.app.send(task, kind.valid[0])
             assert isinstance(outcome, horsies.Sent), (kind.name, outcome)
@@ -425,7 +431,7 @@ async def test_a_misfit_outbox_call_is_refused_and_writes_nothing(database_url: 
 async def test_every_misfit_or_unencodable_return_ends_with_return_type_mismatch_and_stores_nothing(
     database_url: str,
 ) -> None:
-    tasks = []
+    tasks: list[MatrixTask] = []
     samples: dict[str, tuple[rm.InvalidSample, ...]] = {
         kind.name: (*kind.unencodable, *kind.misfits) for kind in rm.KINDS
     }
@@ -433,7 +439,7 @@ async def test_every_misfit_or_unencodable_return_ends_with_return_type_mismatch
         tasks.append(_return_task(kind, samples[kind.name]))
     runtime = await _open(horsies.Definitions(tasks=tuple(tasks)), database_url)
     async with runtime:
-        runs: list[tuple[str, str, horsies.AnyTaskRunRef]] = []
+        runs: list[tuple[str, str, MatrixRun]] = []
         for kind, task in zip(rm.KINDS, tasks, strict=True):
             for index, sample in enumerate(samples[kind.name]):
                 sent = await runtime.app.send(task, rm.Selector(n=index))
@@ -466,7 +472,7 @@ async def test_every_misfit_stored_input_ends_as_stored_input_unreadable_and_rea
     runtime = await _open(horsies.Definitions(tasks=tasks), database_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
-        runs = []
+        runs: list[tuple[rm.ValueKind, MatrixRun]] = []
         for kind, task in zip(rm.KINDS, tasks, strict=True):
             sent = await runtime.app.send(task, kind.valid[0])
             assert isinstance(sent, horsies.Sent), (kind.name, sent)
@@ -656,11 +662,8 @@ def test_a_graph_static_input_above_the_registered_stored_limit_is_refused_at_de
 
 @pytest.mark.asyncio
 async def test_every_stored_outcome_of_a_changed_type_is_stored_outcome_type_changed(database_url: str) -> None:
-    defs_a = horsies.Definitions(
-        tasks=tuple(
-            _deploy_task(kind, f'rm_dep_{kind.name.replace("-", "_")}', kind.python_type, kind.valid[0])
-            for kind in rm.KINDS
-        )
+    tasks_a = tuple(
+        _deploy_task(kind, f'rm_dep_{kind.name.replace("-", "_")}', kind.python_type, kind.valid[0]) for kind in rm.KINDS
     )
     defs_b = horsies.Definitions(
         tasks=tuple(
@@ -673,10 +676,10 @@ async def test_every_stored_outcome_of_a_changed_type_is_stored_outcome_type_cha
             for kind in rm.KINDS
         )
     )
-    runtime = await _open(defs_a, database_url)
+    runtime = await _open(horsies.Definitions(tasks=tasks_a), database_url)
     async with runtime:
-        runs = []
-        for kind, task in zip(rm.KINDS, defs_a._tasks, strict=True):
+        runs: list[MatrixRun] = []
+        for kind, task in zip(rm.KINDS, tasks_a, strict=True):
             outcome = await runtime.app.send(task, rm.Selector(n=0))
             assert isinstance(outcome, horsies.Sent), (kind.name, outcome)
             runs.append(outcome.run)

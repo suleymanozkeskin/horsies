@@ -44,6 +44,9 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
         'the run of the key is open and of the workflow of the call: an ending or ended run gives a refusal of the key'
     ),
     r'wait_all answer<all_ended>.members = empty': 'a wait has a member',
+    r'new_segment answer( = (cancelled_by_end_request|completed|failed|yield)|<failed>.error_\w+ = \w+)': (
+        'the core answers a new segment, or refuses the call'
+    ),
     r'.*codec_root = (held_call|schedule)': (
         'an output and a published value have the root of a task run or of a workflow run'
     ),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -43,6 +42,8 @@ from tests.e2e.history.form import (
     record_from_json,
     record_json,
     write_history_file,
+    is_raw_list,
+    is_raw_record,
 )
 from tests.e2e.history.predicates import PREDICATE_NAMES, check_history
 
@@ -110,17 +111,22 @@ def _planted(
     return clean, copied
 
 
+def _detail_of(row: RawRecord) -> RawRecord:
+    detail = row['detail']
+    assert is_raw_record(detail), detail
+    return detail
+
+
 def _only_detail(rows: list[RawRecord], type_name: str, scenario_order: int) -> RawRecord:
     for row in rows:
-        if row['detail']['type'] == type_name and row['source_order'] == scenario_order:
-            detail: RawRecord = row['detail']
-            return detail
+        if _detail_of(row)['type'] == type_name and row['source_order'] == scenario_order:
+            return _detail_of(row)
     raise AssertionError(f'{type_name} at {scenario_order} not found')
 
 
 def _history_row(rows: list[RawRecord], event_type: str, scenario_order: int) -> RawRecord:
     for row in rows:
-        if row['detail']['type'] == event_type and row['source_order'] == scenario_order:
+        if _detail_of(row)['type'] == event_type and row['source_order'] == scenario_order:
             return row
     raise AssertionError(f'{event_type} at {scenario_order} not found')
 
@@ -158,7 +164,7 @@ def test_one_end_per_run_finds_a_wait_that_disagrees_with_the_end_event(
 ) -> None:
     def plant(rows: list[RawRecord]) -> None:
         for row in rows:
-            detail = row['detail']
+            detail = _detail_of(row)
             if detail['type'] == 'WaitOutcome' and detail['run_kind'] == 'workflow':
                 detail['end'] = 'FAILED'
 
@@ -190,8 +196,7 @@ def test_legal_end_order_finds_a_recorded_step_after_the_end(
     def plant(rows: list[RawRecord]) -> None:
         late = _history_row(rows, 'StepRecorded', 4).copy()
         late['source_order'] = 8
-        late['detail'] = dict(late['detail'])
-        late['detail']['state'] = 'FAILED'
+        late['detail'] = {**_detail_of(late), 'state': 'FAILED'}
         rows.append(late)
 
     clean, copied = _planted(tmp_path, plant)
@@ -340,11 +345,11 @@ def test_the_typescript_adapter_finds_a_planted_repeat_with_another_operation_ke
     assert check_history(tuple(clean)).clean
     planted = _typescript_capture()
     ledger = planted['ledger']
-    assert isinstance(ledger, dict)
+    assert is_raw_record(ledger)
     repeats = ledger['repeats']
-    assert isinstance(repeats, list)
+    assert is_raw_list(repeats)
     repeat = repeats[0]
-    assert isinstance(repeat, dict)
+    assert is_raw_record(repeat)
     repeat['operationKey'] = 'other-op'
     records = adapt_typescript_scenario(planted)
     findings = check_history(tuple(records)).findings
@@ -401,9 +406,9 @@ def test_the_rust_adapter_finds_a_planted_token_that_does_not_grow() -> None:
     assert check_history(tuple(clean)).clean
     planted = _rust_capture()
     ledger = planted['ledger']
-    assert isinstance(ledger, dict)
+    assert is_raw_record(ledger)
     starts = ledger['starts']
-    assert isinstance(starts, list)
+    assert is_raw_list(starts)
     starts.append(
         {'id': 3, 'body': 'step_a', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 3, 'fencing_token': 1, 'pid': 300, 'task_run_id': None}
     )

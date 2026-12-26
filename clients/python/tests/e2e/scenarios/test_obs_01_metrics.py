@@ -37,7 +37,7 @@ from tests.e2e.scenarios.programs.fulfilment import (
 )
 from tests.e2e.scenarios.test_composition import wait_open
 from tests.e2e.test_telemetry_and_health_live import HttpAnswered, free_port, http_get
-from tests.integration.test_pt_web_shell import _asgi_get
+from tests.integration.test_pt_web_shell import asgi_get
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_metrics:app_shared_async'
 RECEIVER_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_metrics:app_isolated'
@@ -338,7 +338,7 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
         async def open_waits() -> dict[str, float]:
             """The open waits by kind that the metrics route of the web UI gives. The route reads the database at the
             first request, and then at most once in 15 seconds."""
-            status, _, body = await _asgi_get(web, '/metrics')
+            status, _, body = await asgi_get(web, '/metrics')
             assert status == 200, (status, body[:500])
             samples = parse_metrics(body.decode()).get('horsies_workflow_open_waits', [])
             return {labels['kind']: value for labels, value in samples}

@@ -954,6 +954,8 @@ fn start_failure(failure: StartWorkflowError) -> WorkflowRerunError {
         | StartWorkflowError::BatchTooLarge { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }

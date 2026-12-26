@@ -127,7 +127,8 @@ async fn started_by(h: &GraphTestHarness, call: &PreparedSignalOrStart) -> Uuid 
         SignalOrStartAnswer::StartedWithSignal {
             workflow_run_id, ..
         } => workflow_run_id,
-        other @ SignalOrStartAnswer::SignaledOpenRun { .. } => {
+        other @ (SignalOrStartAnswer::StartedByEarlierCopy { .. }
+        | SignalOrStartAnswer::SignaledOpenRun { .. }) => {
             panic!("expected a start, got {other:?}")
         }
     }
@@ -256,7 +257,10 @@ async fn of_two_calls_on_one_ended_key_one_starts_the_run_and_the_other_tries_ag
             workflow_run_id,
             ..
         }) => workflow_run_id,
-        other @ (SignalOrStartTry::Written(SignalOrStartAnswer::SignaledOpenRun { .. })
+        other @ (SignalOrStartTry::Written(
+            SignalOrStartAnswer::StartedByEarlierCopy { .. }
+            | SignalOrStartAnswer::SignaledOpenRun { .. },
+        )
         | SignalOrStartTry::NothingWritten(_)
         | SignalOrStartTry::KeyMoved) => panic!("call A: expected a start, got {other:?}"),
     };
@@ -469,11 +473,7 @@ async fn assert_first_copy_found(
             repeat,
             Ok(SignalOrStartRepaired {
                 first_call_committed: true,
-                answer: SignalOrStartAnswer::SignaledOpenRun {
-                    workflow_run_id,
-                    signal: SignalSendAnswer::AlreadyApplied { .. },
-                    ..
-                },
+                answer: SignalOrStartAnswer::StartedByEarlierCopy { workflow_run_id, .. },
             }) if *workflow_run_id == new_run
         ),
         "got {repeat:?}"

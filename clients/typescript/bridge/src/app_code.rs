@@ -21,9 +21,10 @@ use horsies_core::host::{
     EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
-    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    ReturnedFailedOutcome, SeatPreparation, StoredValueOwner, StoredValueTypeCheck, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
+    WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -271,6 +272,12 @@ pub struct NativeChildHookAnswer {
     pub cause: Option<String>,
 }
 
+/// The seats that a shared thread child asks JS to make before it reports ready.
+#[napi(object)]
+pub struct NativeSeatPreparation {
+    pub seats: u32,
+}
+
 /// Argument passed to JS for a feed notice handler.
 #[napi(object)]
 pub struct NativeNoticeInvocation {
@@ -292,6 +299,7 @@ pub struct RegisteredHostCallbacks {
     pub durable_body: Option<Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer>>>,
     pub graph_builder: Option<Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer>>>,
     pub child_start_hook: Option<Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer>>>,
+    pub prepare_seats: Option<Arc<JsCallback<NativeSeatPreparation, bool>>>,
     pub value_codec: Option<Arc<JsValueCodec>>,
     pub type_checker: Option<Arc<JsStoredValueTypeChecker>>,
 }
@@ -307,6 +315,7 @@ pub struct NativeHostCallbacks<'env> {
     pub durable_body: Option<Function<'env, FnArgs<(BigInt, NativeDurableInvocation)>, ()>>,
     pub graph_builder: Option<Function<'env, FnArgs<(BigInt, NativeGraphInvocation)>, ()>>,
     pub child_start_hook: Option<Function<'env, FnArgs<(BigInt, NativeChildHookInvocation)>, ()>>,
+    pub prepare_seats: Option<Function<'env, FnArgs<(BigInt, NativeSeatPreparation)>, ()>>,
     pub value_codec: Option<Function<'env, FnArgs<(BigInt, NativeCodecArg)>, ()>>,
     pub type_check: Option<Function<'env, FnArgs<(BigInt, NativeTypeCheckArg)>, ()>>,
 }
@@ -320,6 +329,7 @@ impl RegisteredHostCallbacks {
                 durable_body: None,
                 graph_builder: None,
                 child_start_hook: None,
+                prepare_seats: None,
                 value_codec: None,
                 type_checker: None,
             });
@@ -351,6 +361,12 @@ impl RegisteredHostCallbacks {
                 .map(Arc::new),
             child_start_hook: cb
                 .child_start_hook
+                .as_ref()
+                .map(JsCallback::register)
+                .transpose()?
+                .map(Arc::new),
+            prepare_seats: cb
+                .prepare_seats
                 .as_ref()
                 .map(JsCallback::register)
                 .transpose()?
@@ -557,6 +573,32 @@ pub fn build_child_start_hooks(
         });
     }
     Ok(ChildStartHook::Run(hooks))
+}
+
+/// The seat preparation of a child whose thread seats JS makes with `prepare`.
+/// Only a shared thread child has such seats. A failed call is logged: the
+/// first run on a missing seat starts it.
+pub fn seat_preparation_of(
+    prepare: Option<&Arc<JsCallback<NativeSeatPreparation, bool>>>,
+) -> SeatPreparation {
+    let Some(prepare) = prepare.map(Arc::clone) else {
+        return SeatPreparation::NothingToPrepare;
+    };
+    SeatPreparation::Prepare(Box::new(move |facts| {
+        Box::pin(async move {
+            let seats = match facts {
+                ChildStartFacts::SharedThread { seats, .. } => u32::try_from(seats.get())
+                    .expect("the seats of a shared thread child are bounded far below u32"),
+                ChildStartFacts::Isolated
+                | ChildStartFacts::SharedAsync { .. }
+                | ChildStartFacts::Handler => return,
+            };
+            let asked = NativeSeatPreparation { seats };
+            if let Err(failure) = prepare.call(asked, CallbackWait::NoBound).await {
+                tracing::warn!("the seats of the child were not made: {failure:?}");
+            }
+        })
+    }))
 }
 
 /// The key of the code of a workflow version, or none when the code key

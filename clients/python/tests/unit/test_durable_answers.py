@@ -178,6 +178,48 @@ def test_a_stored_value_that_no_codec_reads_ends_the_wake_up_as_an_unreadable_re
     assert not isinstance(unreadable.value, Exception), 'a handler of the body must not catch it'
 
 
+def _core_that_yields_at_new_segment() -> _core.CoreDurableContext:
+    """A core context that breaks its contract: it answers `new_segment` with the end of a body that yields."""
+    by_caller = {'kind': 'SENT_BY_CALLER'}
+    meta = json.dumps({'answer': {'kind': 'yield'}}).encode()
+
+    def new_segment(_meta: bytes, _values: bytes) -> tuple[bool, bytes, bytes]:
+        return True, meta, b''
+
+    # SAFETY: `new_segment` of the engine reads only the two origins and this call.
+    return cast(
+        '_core.CoreDurableContext', SimpleNamespace(origin=by_caller, root_origin=by_caller, new_segment=new_segment)
+    )
+
+
+@pytest.mark.parametrize(
+    'fact',
+    [
+        wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(
+            state='COMPLETED', ended_at=ENDS_AT, stored_result=None, codec_root=RUN
+        ),
+        wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
+            outcome='COMPLETED', ended_at=ENDS_AT, stored_result=None,
+            codec_root=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(id=RUN),
+        ),
+    ],
+    ids=['a_workflow_run', 'a_task_run'],
+)
+def test_a_completed_run_with_no_stored_value_is_a_defect_and_not_a_null_value(
+    fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact,
+) -> None:
+    ended = wc.CtxWaitFirstAnsChanged(member=0, answer=wc.CtxWaitFirstAnsChangedAnswerObserved(fact=fact))
+    member = horsies.ChangeOf.end(receiver.ref(horsies.WorkflowRunId(RUN)))
+    with pytest.raises(horsies.HorsiesDefect, match='the ended fact of a completed run carries no value'):
+        _engine_with(_RefusingCodec()).decode_wait_first_answer(ended, [horsies.Named('ended', member)])
+
+
+def test_an_answer_of_new_segment_that_is_no_new_segment_is_a_defect() -> None:
+    engine = DurableContextEngine(_core_that_yields_at_new_segment(), 'answers_receiver')
+    with pytest.raises(horsies.HorsiesDefect, match='new_segment got the answer CtxNewSegmentAnsYield'):
+        engine.new_segment(receiver, 1)
+
+
 # --- the stored value limit of a step that runs inside the wake-up
 
 DECLARED_LIMIT = 32 * 1024 * 1024
