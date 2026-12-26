@@ -219,6 +219,7 @@ impl CallerOperation for RerunWorkflowRunInCaller {
             RefusalCode::RerunSourceIsChild,
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunNotFoundMayStillCommit,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::CallerTransactionFailed,

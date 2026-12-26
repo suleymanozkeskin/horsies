@@ -765,7 +765,8 @@ fn prepare_items<'item>(
             | AttemptEndedBy::StoppedByWorkflowCode
             | AttemptEndedBy::TaskRunCancelByRun
             | AttemptEndedBy::RefusedByRunLimit
-            | AttemptEndedBy::TaskRunRecordUnreadable => false,
+            | AttemptEndedBy::TaskRunRecordUnreadable
+            | AttemptEndedBy::TaskRunBeginRefused => false,
         };
         if requires_fence && item.fence.is_none() {
             return Err(TerminalizationError::MissingFence {

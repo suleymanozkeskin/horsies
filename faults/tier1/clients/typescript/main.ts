@@ -207,6 +207,7 @@ function isAbsentReason(reason: { readonly code?: string }): boolean {
   return (
     reason.code === "RUN_NOT_FOUND" ||
     reason.code === "RUN_DROPPED_BY_RETENTION" ||
+    reason.code === "RUN_DROPPED_OUTSIDE_RETENTION" ||
     reason.code === "RUN_NOT_FOUND_MAY_STILL_COMMIT" ||
     reason.code === "RUN_OF_ANOTHER_DEFINITION"
   );

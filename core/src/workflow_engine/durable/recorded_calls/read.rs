@@ -155,6 +155,8 @@ pub enum RecordedReadRefusal {
     /// No row, and the id range of the run is open: a start may still commit.
     RunNotFoundMayStillCommit,
     RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
     /// The run is a run of another definition than the caller's ref names;
     /// `found` is the definition that the run has.
     RunOfAnotherDefinition {
@@ -211,6 +213,9 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
         }
         StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention) => {
             RecordedRefusalCode::RunDroppedByRetention
+        }
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedOutsideRetention) => {
+            RecordedRefusalCode::RunDroppedOutsideRetention
         }
         StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition { .. }) => {
             RecordedRefusalCode::RunOfAnotherDefinition
@@ -467,6 +472,9 @@ fn read_refusal_of_workflow_absence(reason: WorkflowAbsenceReason) -> RecordedRe
             RecordedReadRefusal::RunNotFoundMayStillCommit
         }
         WorkflowAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            RecordedReadRefusal::RunDroppedOutsideRetention
+        }
     }
 }
 
@@ -480,6 +488,9 @@ fn read_refusal_of_task_absence(
             RecordedReadRefusal::RunNotFoundMayStillCommit
         }
         TaskAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+        TaskAbsenceReason::RunDroppedOutsideRetention => {
+            RecordedReadRefusal::RunDroppedOutsideRetention
+        }
     }
 }
 
@@ -523,6 +534,9 @@ async fn absent_target(
             RecordedReadRefusal::RunNotFoundMayStillCommit
         }
         WorkflowAbsenceReason::RunDroppedByRetention => RecordedReadRefusal::RunDroppedByRetention,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            RecordedReadRefusal::RunDroppedOutsideRetention
+        }
     }))
 }
 
@@ -646,6 +660,9 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
         ),
         MemberFactRead::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Ok(
             StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention),
+        ),
+        MemberFactRead::Refused(ChangeMemberRefusal::RunDroppedOutsideRetention) => Ok(
+            StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedOutsideRetention),
         ),
         MemberFactRead::Refused(ChangeMemberRefusal::RunNotFoundMayStillCommit) => Ok(
             StoredRecordedRead::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit),

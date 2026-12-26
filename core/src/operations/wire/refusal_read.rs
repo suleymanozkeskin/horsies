@@ -143,6 +143,7 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "ScheduleNameTaken" => RefusalKind::ScheduleNameTaken,
         "RunNotFound" => RefusalKind::RunNotFound,
         "RunDroppedByRetention" => RefusalKind::RunDroppedByRetention,
+        "RunDroppedOutsideRetention" => RefusalKind::RunDroppedOutsideRetention,
         "SignalRefusedWorkflowRunEnding" => RefusalKind::SignalRefusedWorkflowRunEnding,
         "AttemptLostClaim" => RefusalKind::AttemptLostClaim,
         "OutputAfterLimit" => RefusalKind::OutputAfterLimit,

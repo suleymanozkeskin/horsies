@@ -114,6 +114,10 @@ fn domain_classes_1() -> Vec<ClassSample> {
             RefusalKind::RunDroppedByRetention,
         ),
         (
+            "RUN_DROPPED_OUTSIDE_RETENTION",
+            RefusalKind::RunDroppedOutsideRetention,
+        ),
+        (
             "RUN_ALREADY_ENDED",
             RefusalKind::RunAlreadyEnded {
                 end: RunEndKind::Failed,

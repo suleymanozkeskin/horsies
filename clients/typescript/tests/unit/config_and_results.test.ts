@@ -859,6 +859,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       ["ATTEMPT_LOST_CLAIM", "NEVER"],
       ["RUN_NOT_FOUND", "NEVER"],
       ["RUN_DROPPED_BY_RETENTION", "NEVER"],
+      ["RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"],
       ["SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"],
       ["SCHEDULE_WAS_REMOVED", "NEVER"],
       ["REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"],

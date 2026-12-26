@@ -45,6 +45,16 @@ A worker reads the stored record of a claimed run before its attempt begins: the
 - A value codec that fails is another case, because its key service can come back. The run goes back to `WAITING` with no count, until the codec works or the deadline passes.
 - A database of a newer schema version is another case too, because a newer build can write a form that this worker does not know. The run goes back to `WAITING` with no count, for a worker of the newer build.
 
+### A Run Whose Begin The Database Refuses
+
+The database can refuse the begin of a claimed run with an SQLSTATE that a value of its row gives: class `22`, `23502` or `23514`. A trigger on a table of horsies can refuse many runs with the same codes. So horsies counts the refusal only when the same claim pass also began another run. That begin shows that the cause belongs to the refused run.
+
+- A counted run goes back to `WAITING` for 5 seconds. When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_BEGIN_REFUSED`. The message names the SQLSTATE and the text of the server. The end names no attempt.
+- When the pass began no other run, nothing is counted, and the run goes back to `WAITING`. The metric `horsies.task.begins.refused` and one log line of the worker for each pass name the SQLSTATE.
+- A refused run that is alone in each of its passes comes back until another run begins beside it.
+- A cause that refuses every run of one task ends those runs while runs of other tasks begin in the same passes. Remove the cause first, then rerun them.
+- Every other refusal, for example a missing permission or a lock, is never counted.
+
 ## Reads
 
 | Call | Gives |

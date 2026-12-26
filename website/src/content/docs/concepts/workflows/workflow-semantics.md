@@ -373,7 +373,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 - `end_hooks` start a task or a workflow when a run or a step ends. See [End Hooks](#end-hooks).
 - A graph that an end hook starts needs a sample of the hook input in its `check_inputs`. `for_check` makes one: `RunEndHookInput[Order, int, Never].for_check(input=Order("o-1"), end=Completed(2))`, and `StepEndHookInput[...]` in the same way. The run of a sample has an id of zeros and no workflow name.
 - A durable function that an end hook starts can go on in a new segment with its own input: `ctx.new_segment(workflow, input)`.
-- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`.
+- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. When something other than horsies dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
 
 ## End Hooks
 

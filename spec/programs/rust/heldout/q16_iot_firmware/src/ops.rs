@@ -71,6 +71,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::ReturnTextNotJson
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::TaskRunRecordUnreadable
+        | BuiltInCode::TaskRunBeginRefused
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull

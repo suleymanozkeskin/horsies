@@ -9,7 +9,7 @@
 # A durable body's calls are recorded: the replay handles transient and deployment faults, so its calls list neither.
 
 [reason_group]
-READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
 
 [[call]]
 id = "output_writer.write"
@@ -587,7 +587,7 @@ surfaces = ["change_of"]
 name = "reply"
 family = "member"
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }]
-outcomes = ["Replied", "ReplyNotComing", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased"] }]
+outcomes = ["Replied", "ReplyNotComing", { name = "NotRead", reasons = ["RunDroppedByRetention", "RunDroppedOutsideRetention", "ValueErased"] }]
 
 [[call]]
 id = "graph_builder.task"

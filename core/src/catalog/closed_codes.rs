@@ -70,6 +70,9 @@ pub enum BuiltInCode {
     /// The stored record of the task run (its row, its options, its input, or
     /// the row of an earlier attempt) could not be read or used.
     TaskRunRecordUnreadable,
+    /// The database refused the begin of the task run for a value of its own
+    /// row, at each claim of its attempts. No attempt began.
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -147,7 +150,7 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -156,6 +159,7 @@ impl BuiltInCode {
         Self::ReturnTextNotJson,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
+        Self::TaskRunBeginRefused,
         Self::ResultTooLarge,
         Self::TaskTimeout,
         Self::TaskStuck,
@@ -198,6 +202,7 @@ impl BuiltInCode {
             Self::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            Self::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
@@ -243,6 +248,7 @@ impl BuiltInCode {
             "RETURN_TEXT_NOT_JSON" => Some(Self::ReturnTextNotJson),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
+            "TASK_RUN_BEGIN_REFUSED" => Some(Self::TaskRunBeginRefused),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
             "TASK_TIMEOUT" => Some(Self::TaskTimeout),
             "TASK_STUCK" => Some(Self::TaskStuck),
@@ -303,14 +309,15 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Unreadable stored inputs and records, workflow-step pre-execution refusals and a
-    /// result over the stored value limit are never retried by a task retry policy. A passed deadline is no
-    /// failure: its codes are [`DeadlineCause`]s, which no policy names.
+    /// Unreadable stored inputs and records, refused begins, and workflow-step pre-execution refusals are
+    /// never retried by a task retry policy, and neither is a result that is too large. A
+    /// passed deadline is no failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::TaskRunBeginRefused
                 | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
@@ -1810,10 +1817,13 @@ pub enum AttemptEndedBy {
     /// A claim that could not read the stored record of the run ended it. No
     /// attempt began.
     TaskRunRecordUnreadable,
+    /// A claim whose begin the database refused for a value of the run's own row
+    /// ended it. No attempt began.
+    TaskRunBeginRefused,
 }
 
 impl AttemptEndedBy {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Worker,
         Self::Recovery,
         Self::TaskRunCancel,
@@ -1823,6 +1833,7 @@ impl AttemptEndedBy {
         Self::TaskRunCancelByRun,
         Self::RefusedByRunLimit,
         Self::TaskRunRecordUnreadable,
+        Self::TaskRunBeginRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1836,6 +1847,7 @@ impl AttemptEndedBy {
             Self::TaskRunCancelByRun => "TASK_RUN_CANCEL_BY_RUN",
             Self::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            Self::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
         }
     }
 
@@ -1850,6 +1862,7 @@ impl AttemptEndedBy {
             "TASK_RUN_CANCEL_BY_RUN" => Some(Self::TaskRunCancelByRun),
             "REFUSED_BY_RUN_LIMIT" => Some(Self::RefusedByRunLimit),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
+            "TASK_RUN_BEGIN_REFUSED" => Some(Self::TaskRunBeginRefused),
             _ => None,
         }
     }
@@ -1865,6 +1878,7 @@ impl AttemptEndedBy {
             Self::TaskRunCancelByRun => 7,
             Self::RefusedByRunLimit => 8,
             Self::TaskRunRecordUnreadable => 9,
+            Self::TaskRunBeginRefused => 10,
         }
     }
 
@@ -1879,6 +1893,7 @@ impl AttemptEndedBy {
             7 => Some(Self::TaskRunCancelByRun),
             8 => Some(Self::RefusedByRunLimit),
             9 => Some(Self::TaskRunRecordUnreadable),
+            10 => Some(Self::TaskRunBeginRefused),
             _ => None,
         }
     }
@@ -1917,7 +1932,8 @@ impl AttemptEndedBy {
             | Self::StoppedByWorkflowCode
             | Self::TaskRunCancelByRun
             | Self::RefusedByRunLimit
-            | Self::TaskRunRecordUnreadable => EndedBy::Recovery,
+            | Self::TaskRunRecordUnreadable
+            | Self::TaskRunBeginRefused => EndedBy::Recovery,
         }
     }
 }
@@ -3687,7 +3703,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 38);
+        assert_eq!(BuiltInCode::ALL.len(), 39);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3699,7 +3715,7 @@ mod tests {
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
-        assert_eq!(AttemptEndedBy::ALL.len(), 9);
+        assert_eq!(AttemptEndedBy::ALL.len(), 10);
         assert_eq!(SeatEndCode::ALL.len(), 30);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
@@ -3867,6 +3883,7 @@ mod tests {
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::TaskRunBeginRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnValueNotStorable.is_retryable_by_policy());
@@ -3975,13 +3992,13 @@ mod tests {
         assert_eq!(RunEndKind::from_db_code(0), None);
         assert_eq!(RunEndKind::from_db_code(5), None);
 
-        // AttemptEndedBy: 1..=9
-        for code in 1..=9_i16 {
-            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=9");
+        // AttemptEndedBy: 1..=10
+        for code in 1..=10_i16 {
+            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=10");
             assert_eq!(ended_by.to_db_code(), code);
         }
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
-        assert_eq!(AttemptEndedBy::from_db_code(10), None);
+        assert_eq!(AttemptEndedBy::from_db_code(11), None);
 
         // SeatEndCode: 1..=30
         let mut attempt_codes = Vec::new();

@@ -1408,6 +1408,36 @@
       ]
     },
     {
+      "name": "form_HeldCallReasonNotice_RUN_DROPPED_OUTSIDE_RETENTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_DROPPED_OUTSIDE_RETENTION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "form_HeldCallReasonNotice_RUN_ID_TAKEN",
       "wire": [
         "FeedNotice",
@@ -2931,6 +2961,24 @@
             [
               "BuiltIn",
               "TASK_CANCELLED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_RUN_BEGIN_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "TASK_RUN_BEGIN_REFUSED"
             ]
           ]
         ]

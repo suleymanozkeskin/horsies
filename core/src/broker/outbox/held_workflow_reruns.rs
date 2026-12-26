@@ -30,7 +30,7 @@ use super::{
     classify_absent_partition_ranges, read_u8_detail, read_uuid_detail, wait_for_replication_on,
     write_opt_i16, write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallerCommandAnswerCode, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
-    DeferredRunEntry, HeldCallOrigin, OutboxError, ANSWER_DETAIL_VERSION,
+    DeferredRunEntry, HeldCallOrigin, OutboxError, RecordOfCall, ANSWER_DETAIL_VERSION,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::contract_breach::ContractBreach;
@@ -64,9 +64,13 @@ static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
          u.item_index, \
          u.retention_class_id, \
          rc.kind AS class_kind, \
+         rc.family AS class_family, \
+         u.workflow_run_id AS item_run_id, \
          p.range_id, \
+         p.lower_id AS range_lower_id, \
          p.state AS range_state, \
-         p.purged_at \
+         p.purged_at, \
+         p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
      LEFT JOIN horsies.horsies_workflow_runs w \
@@ -300,7 +304,16 @@ pub(super) async fn call_answer_inline_workflow_rerun(
     };
     let found: bool = column(row, probe, "found").map_err(BrokerError::from)?;
     if !found {
-        return classify_absent_partition_ranges(&rows, probe, None);
+        return classify_absent_partition_ranges(
+            &mut conn,
+            log,
+            &rows,
+            probe,
+            RecordOfCall::RunRow,
+            None,
+            deadline,
+        )
+        .await;
     }
     let source: Option<Uuid> =
         column(row, probe, "rerun_of_workflow_run_id").map_err(BrokerError::from)?;

@@ -83,6 +83,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         Kind::InvalidCall { code, .. } => invalid_call_answer(*code),
         Kind::RunNotFound => (NOT_FOUND, ApiCode::RunNotFound),
         Kind::RunDroppedByRetention => (NOT_FOUND, ApiCode::RunDroppedByRetention),
+        Kind::RunDroppedOutsideRetention => (NOT_FOUND, ApiCode::RunDroppedOutsideRetention),
         Kind::RunNotFoundMayStillCommit => (NOT_FOUND, ApiCode::RunNotFoundMayStillCommit),
         Kind::WorkerNotFound => (NOT_FOUND, ApiCode::WorkerNotFound),
         Kind::RunAlreadyEnded { .. } => (CONFLICT, ApiCode::RunAlreadyEnded),

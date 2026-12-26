@@ -6,7 +6,7 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::events::{HeldCallReasonNotice, HeldCallRefusalNotice};
 
 /// The reasons, each with its public text.
-pub(crate) const REASON_CODES: [(HeldCallReasonNotice, &str); 20] = [
+pub(crate) const REASON_CODES: [(HeldCallReasonNotice, &str); 21] = [
     (HeldCallReasonNotice::KeyConflict, "KEY_CONFLICT"),
     (HeldCallReasonNotice::RunLimitFull, "RUN_LIMIT_FULL"),
     (HeldCallReasonNotice::IdRangeClosed, "ID_RANGE_CLOSED"),
@@ -27,6 +27,10 @@ pub(crate) const REASON_CODES: [(HeldCallReasonNotice, &str); 20] = [
     (
         HeldCallReasonNotice::RunDroppedByRetention,
         "RUN_DROPPED_BY_RETENTION",
+    ),
+    (
+        HeldCallReasonNotice::RunDroppedOutsideRetention,
+        "RUN_DROPPED_OUTSIDE_RETENTION",
     ),
     (
         HeldCallReasonNotice::RunNotFoundMayStillCommit,

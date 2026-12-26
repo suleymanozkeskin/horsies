@@ -572,6 +572,12 @@ fn absence_refusal(
                 detail: "the run was dropped by retention".to_owned(),
             })
         }
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            AnyRefusal::RunDroppedOutsideRetention(RunDroppedOutsideRetention {
+                subject,
+                detail: "the partition of the run was dropped outside retention".to_owned(),
+            })
+        }
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
             AnyRefusal::RunNotFoundMayStillCommit(RunNotFoundMayStillCommit {
                 subject,
@@ -601,6 +607,11 @@ fn read_refusal_any(
         RecordedReadRefusal::RunDroppedByRetention => {
             absence_refusal(call, subject, WorkflowAbsenceReason::RunDroppedByRetention)
         }
+        RecordedReadRefusal::RunDroppedOutsideRetention => absence_refusal(
+            call,
+            subject,
+            WorkflowAbsenceReason::RunDroppedOutsideRetention,
+        ),
         RecordedReadRefusal::RunOfAnotherDefinition { found } => {
             run_of_another_definition(read_kind, &found, subject, call)
         }

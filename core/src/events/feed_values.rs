@@ -362,6 +362,7 @@ pub enum HeldCallReasonNotice {
     RerunSourceIsChild,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
