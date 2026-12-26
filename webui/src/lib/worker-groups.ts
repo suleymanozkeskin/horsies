@@ -93,7 +93,7 @@ export function servedBy(workers: readonly Worker[], queue: string, modes: Reado
  * takes no new work. */
 const outOfService = ({ snapshot }: Worker, { execution, split }: ModeSeats): number =>
   (snapshot?.children ?? [])
-    .filter(child => child.mode === execution && child.state !== 'SERVING')
+    .filter(child => child.execution === execution && child.state !== 'SERVING')
     .reduce((sum, child) => sum + Math.max((split?.each ?? 1) - child.occupants, 0), 0);
 
 /** The seats of `execution` that can take work now, over the workers that claim.
