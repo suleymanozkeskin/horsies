@@ -80,6 +80,9 @@ __all__ = [
     'encode_ctx_new_segment',
     'decode_ctx_new_segment_answer',
     'decode_ctx_unanswered',
+    'CtxRunStepReqPlainInputJson',
+    'CtxRunStepReqPlainInputAboveStoredMaximum',
+    'CtxRunStepReqPlainInput',
     'CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline',
     'CtxRunStepReqEndHooksItemTaskDeadline',
@@ -95,6 +98,9 @@ __all__ = [
     'CtxRunStepAnsCancelled',
     'CtxRunStepAnsReleased',
     'CtxRunStepAns',
+    'CtxStartStepReqPlainInputJson',
+    'CtxStartStepReqPlainInputAboveStoredMaximum',
+    'CtxStartStepReqPlainInput',
     'CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline',
     'CtxStartStepReqEndHooksItemTaskDeadline',
@@ -106,6 +112,9 @@ __all__ = [
     'CtxStartStepReqDeadline',
     'CtxStartStepReq',
     'CtxStartStepAns',
+    'CtxStartStepsReqItemsItemPlainInputJson',
+    'CtxStartStepsReqItemsItemPlainInputAboveStoredMaximum',
+    'CtxStartStepsReqItemsItemPlainInput',
     'CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd',
     'CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline',
     'CtxStartStepsReqItemsItemEndHooksItemTaskDeadline',
@@ -125,6 +134,9 @@ __all__ = [
     'CtxAwaitStepAnsCancelled',
     'CtxAwaitStepAnsReleased',
     'CtxAwaitStepAns',
+    'CtxRunInlineStepReqPlainInputJson',
+    'CtxRunInlineStepReqPlainInputAboveStoredMaximum',
+    'CtxRunInlineStepReqPlainInput',
     'CtxRunInlineStepReqConfigRetryNoRetry',
     'CtxRunInlineStepReqConfigRetryByTaskOptions',
     'CtxRunInlineStepReqConfigRetry',
@@ -141,6 +153,9 @@ __all__ = [
     'CtxRunInlineStepAnsCancelled',
     'CtxRunInlineStepAnsReleased',
     'CtxRunInlineStepAns',
+    'CtxRunDatabaseStepReqPlainInputJson',
+    'CtxRunDatabaseStepReqPlainInputAboveStoredMaximum',
+    'CtxRunDatabaseStepReqPlainInput',
     'CtxRunDatabaseStepReqConfigRetryNoRetry',
     'CtxRunDatabaseStepReqConfigRetryByTaskOptions',
     'CtxRunDatabaseStepReqConfigRetry',
@@ -194,6 +209,9 @@ __all__ = [
     'CtxStepStatementAnsRefusedRefusal',
     'CtxStepStatementAnsRefused',
     'CtxStepStatementAns',
+    'CtxRunChildReqPlainInputJson',
+    'CtxRunChildReqPlainInputAboveStoredMaximum',
+    'CtxRunChildReqPlainInput',
     'CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline',
     'CtxRunChildReqEndHooksItemTaskDeadline',
@@ -210,6 +228,9 @@ __all__ = [
     'CtxRunChildAnsCancelled',
     'CtxRunChildAnsReleased',
     'CtxRunChildAns',
+    'CtxStartChildReqPlainInputJson',
+    'CtxStartChildReqPlainInputAboveStoredMaximum',
+    'CtxStartChildReqPlainInput',
     'CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd',
     'CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline',
     'CtxStartChildReqEndHooksItemTaskDeadline',
@@ -1020,6 +1041,9 @@ __all__ = [
     'CtxWaitAllAnsTimeReached',
     'CtxWaitAllAns',
     'CtxSegmentStepsLeftReq',
+    'CtxNewSegmentReqCarryJson',
+    'CtxNewSegmentReqCarryAboveStoredMaximum',
+    'CtxNewSegmentReqCarry',
     'CtxNewSegmentReq',
     'CtxNewSegmentAnsCompleted',
     'CtxNewSegmentAnsFailed',
@@ -1033,6 +1057,7 @@ __all__ = [
     'CtxUnansweredReplyFailedErrorQuarantine',
     'CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps',
     'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge',
+    'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum',
     'CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec',
     'CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker',
     'CtxUnansweredReplyFailedErrorNewSegmentRefusal',
@@ -1062,6 +1087,17 @@ __all__ = [
     'CtxUnansweredReplyDefect',
     'CtxUnansweredReply',
 ]
+
+
+class CtxRunStepReqPlainInputJson(WireRecord):
+    value: bytes
+
+
+class CtxRunStepReqPlainInputAboveStoredMaximum(WireRecord):
+    pass
+
+
+type CtxRunStepReqPlainInput = CtxRunStepReqPlainInputJson | CtxRunStepReqPlainInputAboveStoredMaximum
 
 
 class CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd(WireRecord):
@@ -1103,7 +1139,7 @@ type CtxRunStepReqDeadline = CtxRunStepReqDeadlineAt | CtxRunStepReqDeadlineAfte
 
 class CtxRunStepReq(WireRecord):
     task_name: str
-    plain_input: bytes
+    plain_input: CtxRunStepReqPlainInput
     queue_override: str | None = None
     priority_override: int | None = None
     limit_key: bytes | None = None
@@ -1146,7 +1182,7 @@ class CtxStartStepAns(WireRecord):
 
 
 class CtxStartStepsReqItemsItem(WireRecord):
-    plain_input: bytes
+    plain_input: CtxRunStepReqPlainInput
     priority_override: int | None = None
     limit_key: bytes | None = None
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
@@ -1192,12 +1228,11 @@ type CtxRunInlineStepReqConfigRetry = CtxRunInlineStepReqConfigRetryNoRetry | Ct
 class CtxRunInlineStepReqConfig(WireRecord):
     retry: CtxRunInlineStepReqConfigRetry
     attempt_timeout: timedelta | None = None
-    stored_value_limit: int
 
 
 class CtxRunInlineStepReq(WireRecord):
     task_name: str
-    plain_input: bytes
+    plain_input: CtxRunStepReqPlainInput
     config: CtxRunInlineStepReqConfig
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
     among: Sequence[str] | None = None
@@ -1206,12 +1241,11 @@ class CtxRunInlineStepReq(WireRecord):
 class CtxRunDatabaseStepReqConfig(WireRecord):
     retry: CtxRunInlineStepReqConfigRetry
     step_timeout: timedelta | None = None
-    stored_value_limit: int
 
 
 class CtxRunDatabaseStepReq(WireRecord):
     task_name: str
-    plain_input: bytes
+    plain_input: CtxRunStepReqPlainInput
     config: CtxRunDatabaseStepReqConfig
     end_hooks: Sequence[CtxRunStepReqEndHooksItem]
     among: Sequence[str] | None = None
@@ -1378,7 +1412,7 @@ type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDe
 class CtxRunChildReq(WireRecord):
     workflow_name: str
     version: int | None = None
-    plain_input: bytes
+    plain_input: CtxRunStepReqPlainInput
     priority_override: int | None = None
     when_parent_ends: Literal['CANCEL', 'KEEP_RUNNING']
     limit_key: bytes | None = None
@@ -2905,8 +2939,19 @@ class CtxWaitAllAnsEarlyEndRequest(WireRecord):
 type CtxWaitAllAns = CtxWaitAllAnsAllEnded | CtxWaitAllAnsEarlySignal | CtxWaitAllAnsEarlyEndRequest | CtxWaitFirstAnsTimeReached
 
 
+class CtxNewSegmentReqCarryJson(WireRecord):
+    value: bytes
+
+
+class CtxNewSegmentReqCarryAboveStoredMaximum(WireRecord):
+    pass
+
+
+type CtxNewSegmentReqCarry = CtxNewSegmentReqCarryJson | CtxNewSegmentReqCarryAboveStoredMaximum
+
+
 class CtxNewSegmentReq(WireRecord):
-    carry: bytes
+    carry: CtxNewSegmentReqCarry
     target_workflow: str
     target_version: int | None = None
 
@@ -2967,6 +3012,10 @@ class CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(WireRecor
     limit_bytes: int
 
 
+class CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum(WireRecord):
+    pass
+
+
 class CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(WireRecord):
     detail: str
 
@@ -2975,7 +3024,7 @@ class CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker(WireRecord):
     detail: str
 
 
-type CtxUnansweredReplyFailedErrorNewSegmentRefusal = CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps | CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge | CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec | CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker
+type CtxUnansweredReplyFailedErrorNewSegmentRefusal = CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps | CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge | CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum | CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec | CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker
 
 
 class CtxUnansweredReplyFailedErrorNewSegment(WireRecord):
@@ -3087,6 +3136,9 @@ class CtxUnansweredReplyDefect(WireRecord):
 type CtxUnansweredReply = CtxUnansweredReplySuspended | CtxUnansweredReplyStopped | CtxUnansweredReplyFailed | CtxUnansweredReplyDefect
 
 
+CtxStartStepReqPlainInputJson = CtxRunStepReqPlainInputJson
+CtxStartStepReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxStartStepReqPlainInput = CtxRunStepReqPlainInput
 CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
 CtxStartStepReqEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
@@ -3097,6 +3149,9 @@ CtxStartStepReqDeadlineAt = CtxRunStepReqDeadlineAt
 CtxStartStepReqDeadlineAfterDue = CtxRunStepReqDeadlineAfterDue
 CtxStartStepReqDeadline = CtxRunStepReqDeadline
 CtxStartStepReq = CtxRunStepReq
+CtxStartStepsReqItemsItemPlainInputJson = CtxRunStepReqPlainInputJson
+CtxStartStepsReqItemsItemPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxStartStepsReqItemsItemPlainInput = CtxRunStepReqPlainInput
 CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
 CtxStartStepsReqItemsItemEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
@@ -3111,6 +3166,9 @@ CtxAwaitStepAnsFailed = CtxRunStepAnsFailed
 CtxAwaitStepAnsCancelled = CtxRunStepAnsCancelled
 CtxAwaitStepAnsReleased = CtxRunStepAnsReleased
 CtxAwaitStepAns = CtxRunStepAns
+CtxRunInlineStepReqPlainInputJson = CtxRunStepReqPlainInputJson
+CtxRunInlineStepReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxRunInlineStepReqPlainInput = CtxRunStepReqPlainInput
 CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxRunInlineStepReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
 CtxRunInlineStepReqEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
@@ -3122,6 +3180,9 @@ CtxRunInlineStepAnsFailed = CtxRunStepAnsFailed
 CtxRunInlineStepAnsCancelled = CtxRunStepAnsCancelled
 CtxRunInlineStepAnsReleased = CtxRunStepAnsReleased
 CtxRunInlineStepAns = CtxRunStepAns
+CtxRunDatabaseStepReqPlainInputJson = CtxRunStepReqPlainInputJson
+CtxRunDatabaseStepReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxRunDatabaseStepReqPlainInput = CtxRunStepReqPlainInput
 CtxRunDatabaseStepReqConfigRetryNoRetry = CtxRunInlineStepReqConfigRetryNoRetry
 CtxRunDatabaseStepReqConfigRetryByTaskOptions = CtxRunInlineStepReqConfigRetryByTaskOptions
 CtxRunDatabaseStepReqConfigRetry = CtxRunInlineStepReqConfigRetry
@@ -3136,6 +3197,9 @@ CtxRunDatabaseStepAnsFailed = CtxRunStepAnsFailed
 CtxRunDatabaseStepAnsCancelled = CtxRunStepAnsCancelled
 CtxRunDatabaseStepAnsReleased = CtxRunStepAnsReleased
 CtxRunDatabaseStepAns = CtxRunStepAns
+CtxRunChildReqPlainInputJson = CtxRunStepReqPlainInputJson
+CtxRunChildReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxRunChildReqPlainInput = CtxRunStepReqPlainInput
 CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
 CtxRunChildReqEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
@@ -3148,6 +3212,9 @@ CtxRunChildAnsFailed = CtxRunStepAnsFailed
 CtxRunChildAnsCancelled = CtxRunStepAnsCancelled
 CtxRunChildAnsReleased = CtxRunStepAnsReleased
 CtxRunChildAns = CtxRunStepAns
+CtxStartChildReqPlainInputJson = CtxRunStepReqPlainInputJson
+CtxStartChildReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
+CtxStartChildReqPlainInput = CtxRunStepReqPlainInput
 CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd = CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd
 CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline
 CtxStartChildReqEndHooksItemTaskDeadline = CtxRunStepReqEndHooksItemTaskDeadline
@@ -3637,6 +3704,31 @@ CtxWaitAllAnsTimeReached = CtxWaitFirstAnsTimeReached
 CtxSegmentStepsLeftReq = CtxRecordBeginReq
 
 
+def _enc_CtxRunStepReqPlainInputJson(val: CtxRunStepReqPlainInputJson, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['value'] = enc.slot(val.value)
+    return obj
+
+
+def _enc_CtxRunStepReqPlainInputAboveStoredMaximum(val: CtxRunStepReqPlainInputAboveStoredMaximum, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxRunStepReqPlainInput(val: CtxRunStepReqPlainInput, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxRunStepReqPlainInputJson():
+            obj = _enc_CtxRunStepReqPlainInputJson(val, enc)
+            obj['kind'] = 'json'
+            return obj
+        case CtxRunStepReqPlainInputAboveStoredMaximum():
+            obj = _enc_CtxRunStepReqPlainInputAboveStoredMaximum(val, enc)
+            obj['kind'] = 'above_stored_maximum'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxRunStepReqPlainInput: {type(val).__name__}')
+
+
 def _enc_CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd(val: CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['length'] = enc.micros(val.length)
@@ -3721,7 +3813,7 @@ def _enc_CtxRunStepReqDeadline(val: CtxRunStepReqDeadline, enc: WireEncoder) -> 
 def _enc_CtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['task_name'] = val.task_name
-    obj['plain_input'] = enc.slot(val.plain_input)
+    obj['plain_input'] = _enc_CtxRunStepReqPlainInput(val.plain_input, enc)
     if (v := val.queue_override) is not None:
         obj['queue_override'] = v
     if (v := val.priority_override) is not None:
@@ -3839,7 +3931,7 @@ def _dec_CtxStartStepAns(raw: object, dec: WireDecoder) -> CtxStartStepAns:
 
 def _enc_CtxStartStepsReqItemsItem(val: CtxStartStepsReqItemsItem, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['plain_input'] = enc.slot(val.plain_input)
+    obj['plain_input'] = _enc_CtxRunStepReqPlainInput(val.plain_input, enc)
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
     if (v := val.limit_key) is not None:
@@ -3929,14 +4021,13 @@ def _enc_CtxRunInlineStepReqConfig(val: CtxRunInlineStepReqConfig, enc: WireEnco
     obj['retry'] = _enc_CtxRunInlineStepReqConfigRetry(val.retry, enc)
     if (v := val.attempt_timeout) is not None:
         obj['attempt_timeout'] = enc.micros(v)
-    obj['stored_value_limit'] = val.stored_value_limit
     return obj
 
 
 def _enc_CtxRunInlineStepReq(val: CtxRunInlineStepReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['task_name'] = val.task_name
-    obj['plain_input'] = enc.slot(val.plain_input)
+    obj['plain_input'] = _enc_CtxRunStepReqPlainInput(val.plain_input, enc)
     obj['config'] = _enc_CtxRunInlineStepReqConfig(val.config, enc)
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
     if (v := val.among) is not None:
@@ -3949,14 +4040,13 @@ def _enc_CtxRunDatabaseStepReqConfig(val: CtxRunDatabaseStepReqConfig, enc: Wire
     obj['retry'] = _enc_CtxRunInlineStepReqConfigRetry(val.retry, enc)
     if (v := val.step_timeout) is not None:
         obj['step_timeout'] = enc.micros(v)
-    obj['stored_value_limit'] = val.stored_value_limit
     return obj
 
 
 def _enc_CtxRunDatabaseStepReq(val: CtxRunDatabaseStepReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['task_name'] = val.task_name
-    obj['plain_input'] = enc.slot(val.plain_input)
+    obj['plain_input'] = _enc_CtxRunStepReqPlainInput(val.plain_input, enc)
     obj['config'] = _enc_CtxRunDatabaseStepReqConfig(val.config, enc)
     obj['end_hooks'] = [_enc_CtxRunStepReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
     if (v := val.among) is not None:
@@ -4394,7 +4484,7 @@ def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, obje
     obj['workflow_name'] = val.workflow_name
     if (v := val.version) is not None:
         obj['version'] = v
-    obj['plain_input'] = enc.slot(val.plain_input)
+    obj['plain_input'] = _enc_CtxRunStepReqPlainInput(val.plain_input, enc)
     if (v := val.priority_override) is not None:
         obj['priority_override'] = v
     obj['when_parent_ends'] = val.when_parent_ends
@@ -8602,9 +8692,34 @@ def _dec_CtxWaitAllAns(raw: object, dec: WireDecoder) -> CtxWaitAllAns:
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxWaitAllAns'))
 
 
+def _enc_CtxNewSegmentReqCarryJson(val: CtxNewSegmentReqCarryJson, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['value'] = enc.slot(val.value)
+    return obj
+
+
+def _enc_CtxNewSegmentReqCarryAboveStoredMaximum(val: CtxNewSegmentReqCarryAboveStoredMaximum, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxNewSegmentReqCarry(val: CtxNewSegmentReqCarry, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxNewSegmentReqCarryJson():
+            obj = _enc_CtxNewSegmentReqCarryJson(val, enc)
+            obj['kind'] = 'json'
+            return obj
+        case CtxNewSegmentReqCarryAboveStoredMaximum():
+            obj = _enc_CtxNewSegmentReqCarryAboveStoredMaximum(val, enc)
+            obj['kind'] = 'above_stored_maximum'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxNewSegmentReqCarry: {type(val).__name__}')
+
+
 def _enc_CtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['carry'] = enc.slot(val.carry)
+    obj['carry'] = _enc_CtxNewSegmentReqCarry(val.carry, enc)
     obj['target_workflow'] = val.target_workflow
     if (v := val.target_version) is not None:
         obj['target_version'] = v
@@ -8767,6 +8882,11 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(raw: o
     )
 
 
+def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum:
+    _ = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum')
+    return CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum()
+
+
 def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec')
     if 'detail' not in obj:
@@ -8796,6 +8916,8 @@ def _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusal(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(obj, dec)
     elif tag_val == 'carry_value_too_large':
         return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge(obj, dec)
+    elif tag_val == 'carry_value_above_stored_maximum':
+        return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum(obj, dec)
     elif tag_val == 'codec':
         return _dec_CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec(obj, dec)
     elif tag_val == 'broker':

@@ -411,7 +411,7 @@ fn write_flow() -> Arc<dyn DurableBody> {
             let reply = handle
                 .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
                     task_name: WRITE_STEP.to_owned(),
-                    plain_input: b"1".to_vec(),
+                    plain_input: b"1".to_vec().into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 }))
@@ -440,7 +440,7 @@ fn inline_flow() -> Arc<dyn DurableBody> {
             let outcome = handle
                 .run_inline_step(InlineStepCall {
                     task_name: ECHO.to_owned(),
-                    plain_input: b"1".to_vec(),
+                    plain_input: b"1".to_vec().into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 })
@@ -468,7 +468,7 @@ fn foreign_write_flow() -> Arc<dyn DurableBody> {
                 handle
                     .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
                         task_name: WRITE_STEP.to_owned(),
-                        plain_input: b"1".to_vec(),
+                        plain_input: b"1".to_vec().into(),
                         config: DatabaseStepConfig::default(),
                         end_hooks: Vec::new(),
                     }))

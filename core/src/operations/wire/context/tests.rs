@@ -189,7 +189,7 @@ fn a_task_step_call_has_no_max_attempts_member_and_the_old_form_is_refused_at_it
     let input = out.slot(b"1");
     let members = json!({
         "task_name": "t",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "max_attempts": 1,
         "end_hooks": [],
     });
@@ -210,7 +210,7 @@ fn a_name_over_its_bound_is_a_value_refusal_and_not_a_shape_failure() {
     let input = out.slot(b"1");
     let members = json!({
         "task_name": "t".repeat(256),
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "end_hooks": [],
     });
     let failure = read_record::<TaskStepCall>(&members, &out.into_values())
@@ -395,7 +395,7 @@ fn a_limit_key_that_is_not_a_canonical_key_text_is_refused_as_input_refused() {
         let key = out.slot(raw);
         let members = json!({
             "task_name": "t",
-            "plain_input": input,
+            "plain_input": {"kind": "json", "value": input},
             "max_attempts": 1,
             "limit_key": key,
             "end_hooks": [],
@@ -411,7 +411,7 @@ fn a_limit_key_that_is_not_a_canonical_key_text_is_refused_as_input_refused() {
     let key = out.slot(b"null");
     let members = json!({
         "workflow_name": "w",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "when_parent_ends": "CANCEL",
         "limit_key": key,
         "end_hooks": [],
@@ -461,7 +461,7 @@ fn a_priority_outside_one_to_one_hundred_of_a_task_step_is_refused_and_never_cla
         let input = out.slot(b"1");
         let members = json!({
             "task_name": "t",
-            "plain_input": input,
+            "plain_input": {"kind": "json", "value": input},
             "priority_override": priority,
             "end_hooks": [],
         });
@@ -475,7 +475,7 @@ fn a_priority_outside_one_to_one_hundred_of_a_task_step_is_refused_and_never_cla
     let input = out.slot(b"1");
     let members = json!({
         "task_name": "t",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "priority_override": 100,
         "end_hooks": [],
     });
@@ -491,7 +491,7 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
     let members = json!({
         "workflow_name": "w",
         "version": null,
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "priority_override": 0,
         "when_parent_ends": "CANCEL",
         "limit_key": null,
@@ -535,7 +535,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let input = out.slot(b"{}");
     let members = json!({
         "workflow_name": "child.flow",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "when_parent_ends": "CANCEL",
         "end_hooks": [],
         "deadline": {"kind": "after_due", "duration": 45_000_000},
@@ -551,7 +551,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let input = out.slot(b"{}");
     let members_none = json!({
         "workflow_name": "child.flow",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "when_parent_ends": "CANCEL",
         "end_hooks": [],
         "deadline": {"kind": "no_deadline"},
@@ -565,7 +565,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let input = out.slot(b"{}");
     let members_default = json!({
         "workflow_name": "child.flow",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "when_parent_ends": "CANCEL",
         "end_hooks": [],
     });
@@ -579,7 +579,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let input = out.slot(b"{}");
     let members_at = json!({
         "workflow_name": "child.flow",
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "when_parent_ends": "CANCEL",
         "end_hooks": [],
         "deadline": {"kind": "at", "instant": 1_000_000},
@@ -1109,8 +1109,8 @@ fn a_start_of_many_steps_reads_into_one_batch_with_an_item_for_each() {
     let members = json!({
         "task_name": "t",
         "items": [
-            {"plain_input": first, "end_hooks": []},
-            {"plain_input": second, "priority_override": 7, "end_hooks": []},
+            {"plain_input": {"kind": "json", "value": first}, "end_hooks": []},
+            {"plain_input": {"kind": "json", "value": second}, "priority_override": 7, "end_hooks": []},
         ],
         "items_after": 9,
     });
@@ -1121,7 +1121,7 @@ fn a_start_of_many_steps_reads_into_one_batch_with_an_item_for_each() {
     let items: Vec<(&[u8], Option<i16>)> = batch
         .items
         .iter()
-        .map(|item| (item.plain_input.as_slice(), item.priority_override))
+        .map(|item| (item.plain_input.replay_bytes(), item.priority_override))
         .collect();
     let expected: [(&[u8], Option<i16>); 2] = [(b"1", None), (b"2", Some(7))];
     assert_eq!(items, expected);
