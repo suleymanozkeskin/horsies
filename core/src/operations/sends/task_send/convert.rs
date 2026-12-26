@@ -17,7 +17,10 @@
 
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::history_reads::TaskReadError;
-use crate::broker::repeat::{RepeatOutcome, RepeatSendError, UnsettledFirstCopy};
+use crate::broker::repeat::{
+    NotCommittedCause, RepeatOutcome, RepeatSendError, UnsettledFirstCopy,
+    NOT_COMMITTED_AND_OPTIONS_DIFFER,
+};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::history::enqueue::SendValidationError;
 use crate::core::history::reads::TaskAbsenceReason;
@@ -259,6 +262,9 @@ impl RefusalOf for SendTaskError {
             SendTaskError::RunLimitOfDefinitionDiffers { .. } => {
                 deploy(DeployCode::RunLimitOfDefinitionDiffers, &detail)
             }
+            SendTaskError::OptionsOfDefinitionDiffer { .. } => {
+                deploy(DeployCode::OptionsOfDefinitionDiffer, &detail)
+            }
             SendTaskError::KeyConflict {
                 item_index,
                 existing_task_run_id,
@@ -474,7 +480,8 @@ pub(crate) fn rerun_refusal_failure(
 
 /// The answer of a repeat and whether the first call had committed, or the
 /// failure that the repeat answers when it found no first copy: the first
-/// call did not commit and its id window is closed, or the record is gone.
+/// call did not commit and its id window is closed or the options of its
+/// definition differ now, or the record is gone.
 pub(crate) fn repeated_answer<T>(
     outcome: RepeatOutcome<T>,
     run_ids: &[RunId],
@@ -484,9 +491,14 @@ pub(crate) fn repeated_answer<T>(
             answer,
             first_call_committed,
         } => Ok((answer, first_call_committed)),
-        RepeatOutcome::RefusedFirstCallNotCommitted { .. } => Err(Failure::refused(
+        RepeatOutcome::RefusedFirstCallNotCommitted { cause } => Err(Failure::refused(
             RefusalKind::RepeatRefusedFirstCallNotCommitted,
-            "the first call did not commit and the id window of its runs is closed",
+            match cause {
+                NotCommittedCause::RangeClosed { .. } => {
+                    "the first call did not commit and the id window of its runs is closed"
+                }
+                NotCommittedCause::OptionsOfDefinitionDiffer => NOT_COMMITTED_AND_OPTIONS_DIFFER,
+            },
         )),
         RepeatOutcome::OutcomeUnknowable { .. } => match NonEmptyRunIds::new(run_ids.to_vec()) {
             Ok(run_ids) => Err(Failure::refused(

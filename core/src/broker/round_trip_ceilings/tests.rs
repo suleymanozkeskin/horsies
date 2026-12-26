@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,8 +22,9 @@ use uuid::Uuid;
 use super::{
     RoundTrips, Written, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED,
     END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, ONE_SEND_WRITES,
-    PUBLISHED_WORKFLOW_VALUE_READ, SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED,
-    SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
+    PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY, SEND_BY_TRANSACTION_KEYED,
+    SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT, SEND_ONE_KEYED, SEND_ONE_UNKEYED,
+    SEND_WHOSE_KEY_EXISTS, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
     TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
 };
 use crate::broker::claims::{
@@ -338,6 +340,167 @@ async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
     .await;
     assert!(count >= SENDS, "{count} statements for {SENDS} sends");
     within("sends of a client with their drains", count, 2 * SENDS + 2);
+}
+
+/// One send of `plain_task` by `client` that names no priority and no retention.
+async fn send_with_left_out_options(client: &crate::client::ClientCore) {
+    let args = json!({
+        "task": wire::task("plain_task"),
+        "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+    });
+    match wire::call(client, "send_task", args, b"1").await {
+        WireReply::Answered { .. } => {}
+        WireReply::Refused { meta } => {
+            panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+        }
+    }
+}
+
+/// The statement that drains the owed notices of a pool, by its name. The drain of a
+/// send runs in a task of its own beside the sends: one counted send can show its own
+/// drain and the one of the send before it. So the statements of a send leave it out.
+const NOTICE_DRAIN_STATEMENT: &str = "send_owed_notices";
+
+/// Runs `work`, the send `path`, and gives the statements that `pool` sent meanwhile,
+/// each with its count, without the drains of owed notices ([`NOTICE_DRAIN_STATEMENT`]),
+/// and the answer of `work`. Prints the statements for the report.
+async fn statements_of_a_send<T, F: Future<Output = T>>(
+    path: &str,
+    pool: &CorePool,
+    work: F,
+) -> (BTreeMap<&'static str, RoundTrips>, T) {
+    let before = pool.sent_by_name().so_far();
+    let answer = work.await;
+    let mut sent = pool.sent_by_name().since(&before);
+    let _drains: Option<RoundTrips> = sent.remove(NOTICE_DRAIN_STATEMENT);
+    eprintln!("STATEMENTS_BY_NAME {path} = {sent:?}");
+    (sent, answer)
+}
+
+/// A deploy changes an option that the pool of a client remembers. The first send after
+/// it asks the statement, which writes nothing. A read of the registry shows the other
+/// option, so the call builds the send again with a read of the registry, and the
+/// statement writes that send. No statement of a transaction goes. The next send takes
+/// one statement: the pool remembers the options of the registry again.
+#[tokio::test]
+async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_takes_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let deployed = crate::test_support::sql::query(
+        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("the deploy of the priority");
+    assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_left_out_options(&client);
+
+    let (after_the_deploy, ()) =
+        statements_of_a_send("first send after a deploy", pools.main(), send()).await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(SEND_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
+/// A deploy that gives the plain task other stored options with the same attempts: a copy
+/// of its options row with another id. The priority of its queue and its retention class
+/// stay.
+const OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK: &str = "\
+    WITH copy AS ( \
+        INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+        SELECT (SELECT max(options_id) + 1 FROM horsies.horsies_task_options), \
+               gen_random_uuid(), o.options \
+        FROM horsies.horsies_task_options o \
+        JOIN horsies.horsies_task_names t ON t.options_id = o.options_id \
+        WHERE t.name = 'plain_task' \
+        RETURNING options_id \
+    ) \
+    UPDATE horsies.horsies_task_names t SET options_id = copy.options_id \
+    FROM copy WHERE t.name = 'plain_task'";
+
+/// The first send of a client after a deploy gave the task other stored options, with the
+/// same attempts, priority and class. The statement compares the id of the stored options
+/// and writes nothing. The read shows another id, so the call builds its send again and
+/// one statement writes it: the statements of [`SEND_AFTER_A_DEPLOY`], and no transaction.
+/// The next send takes one statement.
+#[tokio::test]
+async fn the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let deployed = crate::test_support::sql::query(OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK)
+        .execute(&fx.pool)
+        .await
+        .expect("the deploy of the stored options");
+    assert_eq!(
+        deployed.rows_affected(),
+        1,
+        "the deploy gave the task other stored options"
+    );
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_left_out_options(&client);
+
+    let (after_the_deploy, ()) = statements_of_a_send(
+        "first send after a deploy of other stored options",
+        pools.main(),
+        send(),
+    )
+    .await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(SEND_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
+/// A send of a client whose key exists. The statement writes nothing. A read of the
+/// registry shows that it still gives the remembered options, so the transaction of the
+/// same send answers with the run of the key. The call builds no second send: the
+/// statement of the send and the read of the defaults go once each, and every statement
+/// of the send is in the pinned list.
+#[tokio::test]
+async fn a_send_of_a_client_whose_key_exists_takes_one_statement_before_its_transaction() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let keyed = || async {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": {
+                "input": wire::whole(b"1"),
+                "due": { "kind": "now" },
+                "key": wire::key("order-1"),
+            },
+        });
+        match wire::call(&client, "send_task", args, b"1").await {
+            WireReply::Answered { meta, .. } => {
+                let document: serde_json::Value =
+                    serde_json::from_slice(&meta).expect("the answer is JSON");
+                document["answer"]["item"]["kind"].clone()
+            }
+            WireReply::Refused { meta } => {
+                panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+            }
+        }
+    };
+    assert_eq!(keyed().await, json!("sent"));
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let (sent, kind) = statements_of_a_send("send whose key exists", pools.main(), keyed()).await;
+
+    assert_eq!(kind, json!("replayed"));
+    assert_eq!(sent, BTreeMap::from(SEND_WHOSE_KEY_EXISTS));
 }
 
 #[tokio::test]

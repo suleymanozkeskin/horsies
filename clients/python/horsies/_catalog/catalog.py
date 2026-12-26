@@ -388,6 +388,9 @@ class RefusalCode(Enum):
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1694,6 +1697,8 @@ class DeployCode(Enum):
     RUN_LIMIT_NOT_REGISTERED = 'RUN_LIMIT_NOT_REGISTERED'
 
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
 
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
 

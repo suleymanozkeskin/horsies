@@ -384,20 +384,35 @@ pub(crate) async fn task_send_defaults(
     Ok(defaults)
 }
 
-/// As [`task_send_defaults`], from what the pool remembers when it remembers all of it.
-/// Only for a send that compares them with the registry before it writes
-/// ([`crate::broker::send_in_one_statement`]).
+/// Where the defaults of one send came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultsOrigin {
+    /// A read of the registry for this call. The call writes what it read.
+    ReadForThisCall,
+    /// The memory of the pool. Nothing compared them with the registry yet: the first
+    /// statement of the send does, or a read when that statement writes nothing, and a
+    /// repeat that must write does.
+    Remembered,
+}
+
+/// As [`task_send_defaults`], from what the pool remembers when it remembers all of it,
+/// and whether the pool remembered them. Only for a send that compares remembered
+/// defaults with the registry before it writes ([`crate::broker::send_in_one_statement`]).
+///
+/// Errors: as [`task_send_defaults`].
 pub(crate) async fn remembered_task_send_defaults(
     on: &Connected,
     call: CallName,
     task_name: &str,
     queues: &[&str],
-) -> Result<TaskSendDefaults, Failure> {
+) -> Result<(TaskSendDefaults, DefaultsOrigin), Failure> {
     let site = build_site(call);
     let pools = on.open_pools().map_err(|error| error.failure(&site))?;
     match pools.main().send_defaults().find(task_name, queues) {
-        Some(defaults) => Ok(defaults),
-        None => task_send_defaults(on, call, task_name, queues).await,
+        Some(defaults) => Ok((defaults, DefaultsOrigin::Remembered)),
+        None => task_send_defaults(on, call, task_name, queues)
+            .await
+            .map(|defaults| (defaults, DefaultsOrigin::ReadForThisCall)),
     }
 }
 

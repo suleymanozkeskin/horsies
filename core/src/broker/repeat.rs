@@ -45,8 +45,9 @@ use crate::core::defaults::{
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PreparedOnceKey, PreparedTaskSend, PreparedTaskSendBatch,
-    RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
+    DeclaredRunLimitBinding, OptionSource, PreparedOnceKey, PreparedTaskSend,
+    PreparedTaskSendBatch, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
+    TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
@@ -70,9 +71,10 @@ pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
 
 /// Current binary envelope version for lost-call (`ou_`, `OutcomeUnknown`)
 /// text forms. Older versions (e.g. version 1, which stored `Once` keep in
-/// whole seconds, and version 2, which named no workflow form) are refused as
-/// malformed.
-pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 3;
+/// whole seconds, version 2, which named no workflow form, and version 3,
+/// which did not say whether the options of a send were compared) are refused
+/// as malformed.
+pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 4;
 
 const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
@@ -773,26 +775,181 @@ impl DeferredCallText {
     }
 }
 
+/// Which options of one item of a send the definition filled, because the caller left them out.
+/// The attempts of a task always come from the definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilledByDefinition {
+    pub priority: OptionSource,
+    pub retention: OptionSource,
+}
+
+/// The bit of the text byte of [`FilledByDefinition`]: the definition filled the priority.
+const FILLED_PRIORITY_BIT: u8 = 0b01;
+/// The bit of the text byte of [`FilledByDefinition`]: the definition filled the retention.
+const FILLED_RETENTION_BIT: u8 = 0b10;
+
+impl FilledByDefinition {
+    /// The byte of the lost-call text. Pure.
+    fn to_byte(self) -> u8 {
+        let bit_of = |source: OptionSource, bit: u8| match source {
+            OptionSource::Caller => 0,
+            OptionSource::Definition => bit,
+        };
+        bit_of(self.priority, FILLED_PRIORITY_BIT) | bit_of(self.retention, FILLED_RETENTION_BIT)
+    }
+
+    /// The value of a byte that [`Self::to_byte`] gives. Pure.
+    ///
+    /// Errors: `Malformed` for a set bit that has no meaning.
+    fn of_byte(byte: u8) -> Result<Self, TextFormError> {
+        if byte & !(FILLED_PRIORITY_BIT | FILLED_RETENTION_BIT) != 0 {
+            return Err(malformed("unknown bit in the filled options of an item"));
+        }
+        let source_of = |bit: u8| match byte & bit == 0 {
+            true => OptionSource::Caller,
+            false => OptionSource::Definition,
+        };
+        Ok(Self {
+            priority: source_of(FILLED_PRIORITY_BIT),
+            retention: source_of(FILLED_RETENTION_BIT),
+        })
+    }
+}
+
+/// Whether a repeat may write the options of a lost send as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionsOfLostSend {
+    /// The call read its left-out options from the registry, or its caller gave them all.
+    /// A repeat writes them.
+    AsTheCallReadThem,
+    /// The process remembered the left-out options, and no statement compared them with the
+    /// registry. One entry for each item of the call, in item order. A repeat that must
+    /// write compares them with the registry first.
+    RememberedNotCompared(Vec<FilledByDefinition>),
+}
+
+/// The tag byte of [`OptionsOfLostSend`] in a lost-call text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionsTag {
+    AsTheCallReadThem,
+    RememberedNotCompared,
+}
+
+impl OptionsTag {
+    const fn byte(self) -> u8 {
+        match self {
+            Self::AsTheCallReadThem => 0,
+            Self::RememberedNotCompared => 1,
+        }
+    }
+
+    /// Errors: `Malformed` for a byte that names no variant.
+    fn read(reader: &mut BinaryReader<'_>) -> Result<Self, TextFormError> {
+        match reader.read_u8()? {
+            0 => Ok(Self::AsTheCallReadThem),
+            1 => Ok(Self::RememberedNotCompared),
+            _ => Err(malformed("invalid tag of the options of a lost send")),
+        }
+    }
+}
+
+impl OptionsOfLostSend {
+    fn tag(&self) -> OptionsTag {
+        match self {
+            Self::AsTheCallReadThem => OptionsTag::AsTheCallReadThem,
+            Self::RememberedNotCompared(_) => OptionsTag::RememberedNotCompared,
+        }
+    }
+}
+
+/// Writes the items of a lost send. Remembered options follow the bytes of their item.
+///
+/// Errors: a length that its form cannot hold. `buf` holds a part of the items after an
+/// error.
+///
+/// Panics when `options` does not hold one entry for each item. The maker of a send takes
+/// the entries from its items, and the reader of a text reads one entry after each item,
+/// so another count is a defect of the core and not a fault of the request.
+fn write_items_of_lost_send(
+    buf: &mut Vec<u8>,
+    items: &[PreparedTaskSend],
+    options: &OptionsOfLostSend,
+) -> Result<(), TextFormError> {
+    match options {
+        OptionsOfLostSend::AsTheCallReadThem => {
+            for item in items {
+                write_prepared_task_send(buf, item)?;
+            }
+        }
+        OptionsOfLostSend::RememberedNotCompared(filled) => {
+            assert_eq!(
+                filled.len(),
+                items.len(),
+                "the filled options of a lost send are one for each item"
+            );
+            for (item, filled) in items.iter().zip(filled) {
+                write_prepared_task_send(buf, item)?;
+                buf.push(filled.to_byte());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads `count` items that [`write_items_of_lost_send`] wrote with options of `tag`.
+///
+/// Errors: `Malformed` for bytes that hold no item, or no entry after an item.
+fn read_items_of_lost_send(
+    reader: &mut BinaryReader<'_>,
+    tag: OptionsTag,
+    count: usize,
+) -> Result<(Vec<PreparedTaskSend>, OptionsOfLostSend), TextFormError> {
+    let mut items = Vec::with_capacity(count);
+    match tag {
+        OptionsTag::AsTheCallReadThem => {
+            for _ in 0..count {
+                items.push(read_prepared_task_send(reader)?);
+            }
+            Ok((items, OptionsOfLostSend::AsTheCallReadThem))
+        }
+        OptionsTag::RememberedNotCompared => {
+            let mut filled = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(read_prepared_task_send(reader)?);
+                filled.push(FilledByDefinition::of_byte(reader.read_u8()?)?);
+            }
+            Ok((items, OptionsOfLostSend::RememberedNotCompared(filled)))
+        }
+    }
+}
+
 /// Opaque `OutcomeUnknown` token carrying a lost single task send for `app.repeat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeUnknownTaskSend {
     pub send: PreparedTaskSend,
+    pub options: OptionsOfLostSend,
 }
 
 impl OutcomeUnknownTaskSend {
+    /// Errors: as [`Self::checked_text_of`].
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        Self::checked_text_of(&self.send).map(|text| text.to_text())
+        Self::checked_text_of(&self.send, &self.options).map(|text| text.to_text())
     }
 
-    /// The text for a lost send of `send`, with its length checked.
+    /// The text for a lost send of `send` with `options`, with its length checked.
     ///
-    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot
+    /// hold.
+    ///
+    /// Panics when remembered options are not one entry: a defect of the maker of `options`.
     pub(crate) fn checked_text_of(
         send: &PreparedTaskSend,
+        options: &OptionsOfLostSend,
     ) -> Result<CheckedTextForm, TextFormError> {
         let mut buf = Vec::with_capacity(send.encoded_input.len() + 128);
         buf.push(OUTCOME_SUBTAG_TASK_SEND);
-        write_prepared_task_send(&mut buf, send)?;
+        buf.push(options.tag().byte());
+        write_items_of_lost_send(&mut buf, std::slice::from_ref(send), options)?;
         CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
@@ -806,9 +963,14 @@ impl OutcomeUnknownTaskSend {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
-        let send = read_prepared_task_send(&mut reader)?;
+        let tag = OptionsTag::read(&mut reader)?;
+        let (items, options) = read_items_of_lost_send(&mut reader, tag, 1)?;
         reader.finish()?;
-        Ok(Self { send })
+        let send = items
+            .into_iter()
+            .next()
+            .ok_or(malformed("a lost task send text holds no item"))?;
+        Ok(Self { send, options })
     }
 }
 
@@ -816,29 +978,35 @@ impl OutcomeUnknownTaskSend {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeUnknownTaskSendBatch {
     pub batch: PreparedTaskSendBatch,
+    pub options: OptionsOfLostSend,
 }
 
 impl OutcomeUnknownTaskSendBatch {
+    /// Errors: as [`Self::checked_text_of`].
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        Self::checked_text_of(&self.batch).map(|text| text.to_text())
+        Self::checked_text_of(&self.batch, &self.options).map(|text| text.to_text())
     }
 
-    /// The text for a lost call of `batch`, with its length checked.
+    /// The text for a lost call of `batch` with `options`, with its length checked.
     ///
-    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot
+    /// hold.
+    ///
+    /// Panics when remembered options are not one entry for each item: a defect of the maker
+    /// of `options`.
     pub(crate) fn checked_text_of(
         batch: &PreparedTaskSendBatch,
+        options: &OptionsOfLostSend,
     ) -> Result<CheckedTextForm, TextFormError> {
         let mut buf = Vec::with_capacity(batch.total_stored_bytes + batch.items.len() * 128);
         buf.push(OUTCOME_SUBTAG_TASK_SEND_BATCH);
+        buf.push(options.tag().byte());
         let count = u32::try_from(batch.items.len()).map_err(|_| TextFormError::Malformed {
             expected: TextFormKind::OutcomeUnknown,
             reason: "batch count overflow",
         })?;
         buf.extend_from_slice(&count.to_be_bytes());
-        for item in &batch.items {
-            write_prepared_task_send(&mut buf, item)?;
-        }
+        write_items_of_lost_send(&mut buf, &batch.items, options)?;
         CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 
@@ -852,6 +1020,7 @@ impl OutcomeUnknownTaskSendBatch {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
+        let tag = OptionsTag::read(&mut reader)?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| TextFormError::Malformed {
             expected: TextFormKind::OutcomeUnknown,
             reason: "batch count overflow",
@@ -862,19 +1031,17 @@ impl OutcomeUnknownTaskSendBatch {
                 reason: "batch item count out of range",
             });
         }
-        let mut items = Vec::with_capacity(count);
-        let mut total_stored_bytes: usize = 0;
-        for _ in 0..count {
-            let item = read_prepared_task_send(&mut reader)?;
-            total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
-            items.push(item);
-        }
+        let (items, options) = read_items_of_lost_send(&mut reader, tag, count)?;
         reader.finish()?;
+        let total_stored_bytes = items.iter().fold(0_usize, |total, item| {
+            total.saturating_add(item.stored_bytes())
+        });
         Ok(Self {
             batch: PreparedTaskSendBatch {
                 items,
                 total_stored_bytes,
             },
+            options,
         })
     }
 }
@@ -1716,15 +1883,42 @@ pub enum RepeatOutcome<T> {
         first_call_committed: bool,
         answer: T,
     },
-    /// First call definitely did not commit because its partition range is
-    /// closed with no purged rows and the record is absent.
-    RefusedFirstCallNotCommitted {
-        retention_class_id: i16,
-        range_id: i32,
-    },
+    /// First call definitely did not commit, and this repeat wrote nothing.
+    RefusedFirstCallNotCommitted { cause: NotCommittedCause },
     /// Retention removed a record that the repeat needs: it can no longer
     /// know whether the first call committed, or what it answered.
     OutcomeUnknowable { removed: RemovedRecord },
+}
+
+/// Why a repeat of a call whose first copy did not commit wrote nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotCommittedCause {
+    /// The partition range of a run is closed with no purged rows, and the
+    /// record is absent.
+    RangeClosed {
+        retention_class_id: i16,
+        range_id: i32,
+    },
+    /// The process remembered options of the definition, and the registry has
+    /// other ones now. No first copy can commit any more. Only a send has this
+    /// cause.
+    OptionsOfDefinitionDiffer,
+}
+
+/// The refusal text of [`NotCommittedCause::OptionsOfDefinitionDiffer`].
+pub(crate) const NOT_COMMITTED_AND_OPTIONS_DIFFER: &str =
+    "the first call did not commit, and the definition has other options now than when the \
+     call was made";
+
+/// Whether a repeat may write its call when it finds no first copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatWrite {
+    /// The options are the ones that the call read from the registry, or the registry still
+    /// has the remembered ones.
+    Allowed,
+    /// The process remembered options of the definition, and the registry has other ones
+    /// now. The repeat writes nothing.
+    OptionsOfDefinitionDiffer,
 }
 
 /// The record that retention removed, or started to remove.
@@ -1796,29 +1990,50 @@ enum ClassMeta {
 }
 
 /// Repeats a single prepared task send after an `OutcomeUnknown` failure.
+/// `write` and the answers are as in [`repeat_task_send_batch`].
 pub async fn repeat_task_send(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
+    write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
-    repeat_task_send_with_lineage(pool, log, drain, item, None).await
+    repeat_task_send_with_lineage(pool, log, drain, item, None, write).await
 }
 
 /// Repeats a single prepared task send with explicit lineage after an
-/// `OutcomeUnknown` failure.
+/// `OutcomeUnknown` failure. `write` and the answers are as in
+/// [`repeat_task_send_batch`].
 pub async fn repeat_task_send_with_lineage(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
     lineage: Option<SendTaskLineage>,
+    write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
-    let batch = PreparedTaskSendBatch {
+    let batch = batch_of_one_send(item);
+    let outcome =
+        repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage, write).await?;
+    outcome_of_one_send(outcome)
+}
+
+/// The batch that repeats the single send of `item`. Pure.
+pub fn batch_of_one_send(item: &PreparedTaskSend) -> PreparedTaskSendBatch {
+    PreparedTaskSendBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
-    };
-    match repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
+    }
+}
+
+/// The outcome of the repeat of one send, from the outcome of its batch of one item
+/// ([`batch_of_one_send`]). Pure.
+///
+/// Errors: a row decode error for a repaired answer that holds no item.
+pub fn outcome_of_one_send(
+    outcome: RepeatOutcome<SendTaskBatchAnswer>,
+) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
+    match outcome {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -1834,13 +2049,9 @@ pub async fn repeat_task_send_with_lineage(
                 answer: SendTaskAnswer { item: outcome },
             })
         }
-        RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
-        } => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
-        }),
+        RepeatOutcome::RefusedFirstCallNotCommitted { cause } => {
+            Ok(RepeatOutcome::RefusedFirstCallNotCommitted { cause })
+        }
         RepeatOutcome::OutcomeUnknowable { removed } => {
             Ok(RepeatOutcome::OutcomeUnknowable { removed })
         }
@@ -1867,6 +2078,15 @@ pub async fn repeat_task_send_with_lineage(
 ///    send that is refused looks for the runs once more, so the refusal of a
 ///    limit that the first copy filled, or of a run id that it took, answers
 ///    `first_call_committed = true`.
+/// 5. With [`RepeatWrite::OptionsOfDefinitionDiffer`] it does not send. It goes
+///    on as after a send that was refused with
+///    [`SendTaskError::OptionsOfDefinitionDiffer`]: the runs of the first copy
+///    answer the call; with no run and a first copy that can still commit it
+///    answers [`RepeatSendError::RefusedWhileFirstCanCommit`]; else it answers
+///    `RefusedFirstCallNotCommitted`.
+///
+/// This function does not read the options of the definition: the caller
+/// compares them and gives `write`.
 ///
 /// Limit: a deadline that passed refuses the send before it waits, so a first
 /// copy with no run limit can commit after that refusal. Its run ends at the
@@ -1876,19 +2096,55 @@ pub async fn repeat_task_send_batch(
     log: StatementLog,
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
+    write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
-    repeat_task_send_batch_with_lineage(pool, log, drain, batch, None).await
+    repeat_task_send_batch_with_lineage(pool, log, drain, batch, None, write).await
 }
 
 /// Repeats a prepared task send batch with explicit lineage after an
-/// `OutcomeUnknown` failure.
+/// `OutcomeUnknown` failure, as [`repeat_task_send_batch`].
 pub async fn repeat_task_send_batch_with_lineage(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
     lineage: Option<SendTaskLineage>,
+    write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
+    match look_for_first_copy_of_sends(pool, log, batch).await? {
+        FirstCopyLook::Answered(outcome) => Ok(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            write_of_repeated_sends(pool, log, drain, batch, lineage, (absent, write)).await
+        }
+    }
+}
+
+/// What a repeat of a send found when it looked for the first copy of its call.
+pub enum FirstCopyLook<A> {
+    /// The call has its answer with no write of the repeat: from the runs of the
+    /// first copy, or from the state of the id ranges of its runs.
+    Answered(RepeatOutcome<A>),
+    /// No leaf holds a run of the call, and each id range is open: the repeat must
+    /// write ([`write_of_repeated_sends`]).
+    MustWrite(AbsentFirstCopy),
+}
+
+/// What the look of a repeat keeps for its write: the retention classes of the items.
+pub struct AbsentFirstCopy {
+    class_meta: HashMap<i16, ClassMeta>,
+}
+
+/// Looks for the first copy of the send of `batch`: the steps 1 to 3 of
+/// [`repeat_task_send_batch`]. It writes nothing and reads no option of the
+/// definition, so a caller that must compare options with the registry does that
+/// only after [`FirstCopyLook::MustWrite`].
+///
+/// Errors: a batch with no item or with too many; the failure of the look.
+pub async fn look_for_first_copy_of_sends(
+    pool: &CorePool,
+    log: StatementLog,
+    batch: &PreparedTaskSendBatch,
+) -> Result<FirstCopyLook<SendTaskBatchAnswer>, RepeatSendError> {
     if batch.items.is_empty() {
         return Err(SendTaskError::from(SendValidationError::BatchEmpty).into());
     }
@@ -1906,24 +2162,46 @@ pub async fn repeat_task_send_batch_with_lineage(
     let class_meta = load_repeat_classes(&mut conn, log, &batch.items, deadline).await?;
     let found = first_copy_of_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
-        return Ok(outcome);
+        return Ok(FirstCopyLook::Answered(outcome));
     }
     let absent =
         answer_of_absent_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
-    if let Some(outcome) = absent {
-        return Ok(outcome);
+    match absent {
+        Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
+        None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
     }
+}
 
-    // Release our probe connection before invoking send_task_batch so we do
-    // not hold two connections from a tight pool.
-    drop(conn);
-
-    match send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await {
+/// The write of a repeat whose look found no first copy (`absent`): the steps 4
+/// and 5 of [`repeat_task_send_batch`]. The look gave its connection back, so
+/// the write does not hold two connections of a tight pool.
+///
+/// Errors: as [`repeat_task_send_batch`].
+pub async fn write_of_repeated_sends(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
+    let Some(first_item) = batch.items.first() else {
+        return Err(SendTaskError::from(SendValidationError::BatchEmpty).into());
+    };
+    let written = match write {
+        RepeatWrite::Allowed => {
+            send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: first_item.task_name.clone(),
+        }),
+    };
+    match written {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
         }),
-        Err(ended) => after_ended_sends(pool, log, &batch.items, &class_meta, ended).await,
+        Err(ended) => after_ended_sends(pool, log, &batch.items, &absent.class_meta, ended).await,
     }
 }
 
@@ -1984,6 +2262,7 @@ pub(crate) fn end_of_send(ended: &SendTaskError) -> EndOfRepeat {
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::KeyConflict { .. }
         | SendTaskError::RunLimitFull { .. }
         | SendTaskError::TaskRunIdConflict { .. } => EndOfRepeat::Refused,
@@ -2010,9 +2289,9 @@ fn is_claim_lost(error: &BrokerError) -> bool {
 /// The answer of a repeat whose own send ended with `ended`: a refusal looks
 /// for the runs of the first copy once more, and they answer the call.
 ///
-/// Errors: `ended`, when no leaf holds a run of the call, each id range is open and no
-/// first copy can commit any more; [`RepeatSendError::RefusedWhileFirstCanCommit`] when one
-/// can; the failure of the second look.
+/// Errors: [`RepeatSendError::RefusedWhileFirstCanCommit`], when no leaf holds a run of the
+/// call, each id range is open and a first copy can still commit; the error of
+/// [`answer_of_final_refusal`] when none can; the failure of the second look.
 async fn after_ended_sends(
     pool: &CorePool,
     log: StatementLog,
@@ -2040,11 +2319,27 @@ async fn after_ended_sends(
         }
     }
     match first {
-        FirstCopy::CannotCommit => Err(ended.into()),
+        FirstCopy::CannotCommit => answer_of_final_refusal(ended),
         FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
             refusal: ended,
             first,
         }),
+    }
+}
+
+/// The answer of a repeat that `refusal` stopped, when the call has no run and no first copy
+/// can commit any more. Options that differ stopped the repeat before its send, so the answer
+/// is that the first call did not commit. Pure.
+///
+/// Errors: every other `refusal`.
+fn answer_of_final_refusal(
+    refusal: SendTaskError,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
+    match matches!(refusal, SendTaskError::OptionsOfDefinitionDiffer { .. }) {
+        true => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        }),
+        false => Err(refusal.into()),
     }
 }
 
@@ -2740,8 +3035,10 @@ async fn classify_absent_batch_ranges(
 
     if let Some((retention_class_id, range_id)) = first_closed {
         return Ok(Some(RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
+            cause: NotCommittedCause::RangeClosed {
+                retention_class_id,
+                range_id,
+            },
         }));
     }
 
@@ -2817,13 +3114,9 @@ pub async fn repeat_workflow_start_with_lineage(
                 answer: StartWorkflowAnswer { item: outcome },
             })
         }
-        RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
-        } => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
-        }),
+        RepeatOutcome::RefusedFirstCallNotCommitted { cause } => {
+            Ok(RepeatOutcome::RefusedFirstCallNotCommitted { cause })
+        }
         RepeatOutcome::OutcomeUnknowable { removed } => {
             Ok(RepeatOutcome::OutcomeUnknowable { removed })
         }
@@ -3434,8 +3727,10 @@ async fn classify_absent_workflow_batch_ranges(
 
     if let Some((retention_class_id, range_id)) = first_closed {
         return Ok(Some(RepeatOutcome::RefusedFirstCallNotCommitted {
-            retention_class_id,
-            range_id,
+            cause: NotCommittedCause::RangeClosed {
+                retention_class_id,
+                range_id,
+            },
         }));
     }
 
@@ -3483,9 +3778,12 @@ mod tests {
             br#""acme""#,
         ));
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let text = OutcomeUnknownTaskSend { send: prep.clone() }
-            .to_text()
-            .unwrap();
+        let text = OutcomeUnknownTaskSend {
+            send: prep.clone(),
+            options: OptionsOfLostSend::AsTheCallReadThem,
+        }
+        .to_text()
+        .unwrap();
         let parsed = OutcomeUnknownTaskSend::parse(&text).unwrap();
         assert_eq!(
             parsed
@@ -3498,6 +3796,181 @@ mod tests {
             })
         );
         assert_eq!(parsed.send, prep);
+    }
+
+    const BY_CALLER: FilledByDefinition = FilledByDefinition {
+        priority: OptionSource::Caller,
+        retention: OptionSource::Caller,
+    };
+    const PRIORITY_FILLED: FilledByDefinition = FilledByDefinition {
+        priority: OptionSource::Definition,
+        retention: OptionSource::Caller,
+    };
+    const RETENTION_FILLED: FilledByDefinition = FilledByDefinition {
+        priority: OptionSource::Caller,
+        retention: OptionSource::Definition,
+    };
+    const BOTH_FILLED: FilledByDefinition = FilledByDefinition {
+        priority: OptionSource::Definition,
+        retention: OptionSource::Definition,
+    };
+
+    fn lost_send(options: OptionsOfLostSend) -> OutcomeUnknownTaskSend {
+        let item = TaskSendItem::new("plain_task", 1, b"one".to_vec());
+        OutcomeUnknownTaskSend {
+            send: prepare_task_send(&item, &PrepareSendConfig::default()).unwrap(),
+            options,
+        }
+    }
+
+    fn lost_batch_of_three(options: OptionsOfLostSend) -> OutcomeUnknownTaskSendBatch {
+        let items = [b"one".as_slice(), b"two", b"three"]
+            .map(|input| TaskSendItem::new("plain_task", 1, input.to_vec()));
+        OutcomeUnknownTaskSendBatch {
+            batch: prepare_task_send_batch(
+                &TaskSendBatch::new(Vec::from(items)),
+                &PrepareSendConfig::default(),
+            )
+            .unwrap(),
+            options,
+        }
+    }
+
+    /// The text of `text` after `change` changed its payload. Its checksum is correct.
+    fn with_changed_payload(text: &str, change: impl FnOnce(&mut Vec<u8>)) -> String {
+        let mut payload = decode_text_form(TextFormKind::OutcomeUnknown, text).unwrap();
+        change(&mut payload);
+        encode_text_form(TextFormKind::OutcomeUnknown, &payload).unwrap()
+    }
+
+    #[test]
+    fn the_text_of_a_lost_send_reads_back_with_the_same_options() {
+        for options in [
+            OptionsOfLostSend::AsTheCallReadThem,
+            OptionsOfLostSend::RememberedNotCompared(vec![BY_CALLER]),
+            OptionsOfLostSend::RememberedNotCompared(vec![PRIORITY_FILLED]),
+            OptionsOfLostSend::RememberedNotCompared(vec![RETENTION_FILLED]),
+            OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED]),
+        ] {
+            let lost = lost_send(options);
+            let text = lost.to_text().unwrap();
+            assert_eq!(OutcomeUnknownTaskSend::parse(&text), Ok(lost));
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_lost_batch_reads_back_with_the_options_of_each_item() {
+        for options in [
+            OptionsOfLostSend::AsTheCallReadThem,
+            OptionsOfLostSend::RememberedNotCompared(vec![
+                PRIORITY_FILLED,
+                BOTH_FILLED,
+                RETENTION_FILLED,
+            ]),
+        ] {
+            let lost = lost_batch_of_three(options);
+            let text = lost.to_text().unwrap();
+            assert_eq!(OutcomeUnknownTaskSendBatch::parse(&text), Ok(lost));
+        }
+    }
+
+    #[test]
+    fn a_lost_send_text_with_an_unknown_options_tag_is_malformed() {
+        let options = OptionsOfLostSend::AsTheCallReadThem;
+        let refused = malformed("invalid tag of the options of a lost send");
+        let send = lost_send(options.clone()).to_text().unwrap();
+        let send = with_changed_payload(&send, |payload| payload[1] = 2);
+        assert_eq!(OutcomeUnknownTaskSend::parse(&send), Err(refused.clone()));
+        let batch = lost_batch_of_three(options).to_text().unwrap();
+        let batch = with_changed_payload(&batch, |payload| payload[1] = 2);
+        assert_eq!(OutcomeUnknownTaskSendBatch::parse(&batch), Err(refused));
+    }
+
+    /// The last byte of a text with remembered options is the entry of the last item.
+    #[test]
+    fn a_lost_send_text_with_an_unknown_bit_in_an_entry_is_malformed() {
+        let refused = malformed("unknown bit in the filled options of an item");
+        let set_third_bit = |payload: &mut Vec<u8>| {
+            let last = payload.last_mut().expect("the entry of the last item");
+            *last |= 0b100;
+        };
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED]);
+        let send = lost_send(options).to_text().unwrap();
+        let send = with_changed_payload(&send, set_third_bit);
+        assert_eq!(OutcomeUnknownTaskSend::parse(&send), Err(refused.clone()));
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BY_CALLER; 3]);
+        let batch = lost_batch_of_three(options).to_text().unwrap();
+        let batch = with_changed_payload(&batch, set_third_bit);
+        assert_eq!(OutcomeUnknownTaskSendBatch::parse(&batch), Err(refused));
+    }
+
+    #[test]
+    fn a_lost_send_text_with_an_entry_too_few_or_too_many_is_malformed() {
+        let too_few = malformed("unexpected end of payload");
+        let too_many = malformed("trailing bytes in payload");
+        let remove_entry = |payload: &mut Vec<u8>| {
+            let entry = payload.pop();
+            assert_eq!(entry, Some(BOTH_FILLED.to_byte()));
+        };
+        let add_entry = |payload: &mut Vec<u8>| payload.push(BOTH_FILLED.to_byte());
+
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED]);
+        let send = lost_send(options).to_text().unwrap();
+        for (text, refused) in [
+            (with_changed_payload(&send, remove_entry), &too_few),
+            (with_changed_payload(&send, add_entry), &too_many),
+        ] {
+            assert_eq!(OutcomeUnknownTaskSend::parse(&text).as_ref(), Err(refused));
+        }
+
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED; 3]);
+        let batch = lost_batch_of_three(options).to_text().unwrap();
+        for (text, refused) in [
+            (with_changed_payload(&batch, remove_entry), &too_few),
+            (with_changed_payload(&batch, add_entry), &too_many),
+        ] {
+            assert_eq!(
+                OutcomeUnknownTaskSendBatch::parse(&text).as_ref(),
+                Err(refused)
+            );
+        }
+    }
+
+    /// A send whose options are more entries than its items is a defect of its maker: the
+    /// writer stops the process and gives no refusal of the request.
+    #[test]
+    #[should_panic(expected = "the filled options of a lost send are one for each item")]
+    fn the_text_of_a_send_with_more_filled_options_than_items_is_a_defect() {
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED; 2]);
+        let _never: Result<String, TextFormError> = lost_send(options).to_text();
+    }
+
+    /// The same for a batch whose options are fewer entries than its items.
+    #[test]
+    #[should_panic(expected = "the filled options of a lost send are one for each item")]
+    fn the_text_of_a_batch_with_fewer_filled_options_than_items_is_a_defect() {
+        let options = OptionsOfLostSend::RememberedNotCompared(vec![BOTH_FILLED; 2]);
+        let _never: Result<String, TextFormError> = lost_batch_of_three(options).to_text();
+    }
+
+    /// A text of version 3 has no options tag. The version refuses it, before the payload
+    /// is read.
+    #[test]
+    fn a_lost_send_text_of_version_three_is_refused_as_an_older_version() {
+        let lost = lost_send(OptionsOfLostSend::AsTheCallReadThem);
+        let mut raw = vec![
+            3_u8,
+            TextFormKind::OutcomeUnknown.kind_byte(),
+            OUTCOME_SUBTAG_TASK_SEND,
+        ];
+        write_prepared_task_send(&mut raw, &lost.send).unwrap();
+        let checksum = compute_text_form_checksum(&raw);
+        raw.extend_from_slice(&checksum);
+        let text = format!("ou_{}", encode_base64url_nopad(&raw));
+        assert_eq!(
+            OutcomeUnknownTaskSend::parse(&text),
+            Err(malformed("unsupported older format version"))
+        );
     }
 
     /// A checked form refuses exactly what the encoding refuses, with the same error, and
@@ -3601,7 +4074,10 @@ mod tests {
         });
 
         let prep = prepare_task_send(&rich, &PrepareSendConfig::default()).unwrap();
-        let ou_single = OutcomeUnknownTaskSend { send: prep.clone() };
+        let ou_single = OutcomeUnknownTaskSend {
+            send: prep.clone(),
+            options: OptionsOfLostSend::AsTheCallReadThem,
+        };
         let ou_single_text = ou_single.to_text().unwrap();
         assert!(ou_single_text.starts_with("ou_"));
         assert_eq!(
@@ -3627,7 +4103,10 @@ mod tests {
             &PrepareSendConfig::default(),
         )
         .unwrap();
-        let ou_batch = OutcomeUnknownTaskSendBatch { batch };
+        let ou_batch = OutcomeUnknownTaskSendBatch {
+            batch,
+            options: OptionsOfLostSend::AsTheCallReadThem,
+        };
         let ou_batch_text = ou_batch.to_text().unwrap();
         let parsed_batch = OutcomeUnknownTaskSendBatch::parse(&ou_batch_text).unwrap();
         assert_eq!(parsed_batch, ou_batch);
@@ -3787,6 +4266,7 @@ mod tests {
 
         let token_a = OutcomeUnknownTaskSend {
             send: prep_a.clone(),
+            options: OptionsOfLostSend::AsTheCallReadThem,
         }
         .to_text()
         .unwrap();
@@ -3796,6 +4276,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &parsed_a.send,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat committed item A");
@@ -3854,6 +4335,7 @@ mod tests {
         // Repeat skips skew check and commits item B (first_call_committed = false).
         let token_b = OutcomeUnknownTaskSend {
             send: prep_b.clone(),
+            options: OptionsOfLostSend::AsTheCallReadThem,
         }
         .to_text()
         .unwrap();
@@ -3863,6 +4345,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &parsed_b.send,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat uncommitted item B in open range");
@@ -3882,6 +4365,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &parsed_b.send,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("second repeat finds committed item B");
@@ -3896,6 +4380,7 @@ mod tests {
         // Batch repeat: first commits (false), second finds committed (true).
         let token_batch = OutcomeUnknownTaskSendBatch {
             batch: prep_batch.clone(),
+            options: OptionsOfLostSend::AsTheCallReadThem,
         }
         .to_text()
         .unwrap();
@@ -3905,6 +4390,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &parsed_batch.batch,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("first batch repeat commits");
@@ -3920,6 +4406,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &parsed_batch.batch,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("second batch repeat sees committed");
@@ -3955,6 +4442,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &prep_a,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat committed item A in closed range");
@@ -3972,13 +4460,17 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &prep_closed,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat uncommitted item in closed range");
         let closed_range_id = match rep_closed {
             RepeatOutcome::RefusedFirstCallNotCommitted {
-                retention_class_id,
-                range_id,
+                cause:
+                    NotCommittedCause::RangeClosed {
+                        retention_class_id,
+                        range_id,
+                    },
             } => {
                 assert_eq!(retention_class_id, fx.period_14d_class);
                 range_id
@@ -3997,6 +4489,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &prep_closed,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat in detaching range");
@@ -4050,6 +4543,7 @@ mod tests {
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &prep_closed,
+            RepeatWrite::Allowed,
         )
         .await
         .expect("repeat after leaf drop handles 42P01 cleanly");

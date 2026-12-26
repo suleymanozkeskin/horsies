@@ -598,6 +598,7 @@ fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerun
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::OutcomeUnknown { .. }
         | SendTaskError::Broker(_)) => Err(TaskRerunError::Send(other)),
     }

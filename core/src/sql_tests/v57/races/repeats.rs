@@ -32,6 +32,7 @@ use crate::broker::registries::{
 };
 use crate::broker::repeat::{
     repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
+    RepeatWrite,
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::core::history::ddl::classes::class_partition_name;
@@ -111,7 +112,8 @@ async fn repeated_sends(
         .await
         .expect("the locks of the first copy");
     let commit = async { tx.commit(deadline).await.expect("the first copy commits") };
-    let repeat = repeat_task_send_batch(&fx.core, log, NoticeDrain::LeaveInOutbox, batch);
+    let drain = NoticeDrain::LeaveInOutbox;
+    let repeat = repeat_task_send_batch(&fx.core, log, drain, batch, RepeatWrite::Allowed);
     beside_open_transaction(&observer, first_copy, commit, repeat).await
 }
 

@@ -52,7 +52,7 @@ use crate::operations::wire::operation::{
 };
 use crate::operations::{CallName, CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, SubjectTarget};
-use build::{CallContract, DefaultsFrom};
+use build::CallContract;
 use requests::{
     CallAnswerRequest, DedupedSignalOrStartRequest, RerunTaskRunRequest, RerunWorkflowRunRequest,
     SendTaskBatchRequest, SendTaskRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
@@ -108,12 +108,11 @@ impl WireOperation for SendTask {
         request.subject_target()
     }
 
+    /// The host of the call says where the left-out options come from
+    /// ([`BuildContext::defaults`]): the memory of the pool only when it can build
+    /// the send again.
     fn build<'a>(request: SendTaskRequest, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        Box::pin(build::task_send(
-            request,
-            context,
-            DefaultsFrom::TheMemoryOfThePool,
-        ))
+        Box::pin(build::task_send(request, context, context.defaults))
     }
 }
 
@@ -131,11 +130,7 @@ impl WireOperation for SendTaskBatch {
         request: SendTaskBatchRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        Box::pin(build::task_send_batch(
-            request,
-            context,
-            DefaultsFrom::TheMemoryOfThePool,
-        ))
+        Box::pin(build::task_send_batch(request, context, context.defaults))
     }
 }
 
