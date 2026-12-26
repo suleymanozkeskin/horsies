@@ -32,7 +32,7 @@ class HostProblem(TypedDict):
     site: BridgeDict | None
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class HostSubject:
     """What a client problem is about. The core renders the subject text, so the three clients print the same one."""
 
