@@ -375,7 +375,10 @@ fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallActio
         | QuarantineDetail::SentRunNotInDefinitions { .. }
         | QuarantineDetail::DatabaseStatementRefused { .. }
         | QuarantineDetail::NewSegmentDropsBufferedSignal { .. }
-        | QuarantineDetail::NewSegmentChangesRunLimit { .. } => BodyCallAction::Defect {
+        | QuarantineDetail::NewSegmentChangesRunLimit { .. }
+        | QuarantineDetail::ReturnTypeMismatch { .. }
+        | QuarantineDetail::ReturnNotATaskResult { .. }
+        | QuarantineDetail::ReturnValueNotStorable { .. } => BodyCallAction::Defect {
             subject: format!("ctx.{}", call.wire_text()),
             cause: format!(
                 "the run is quarantined ({}): {}",

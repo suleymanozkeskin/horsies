@@ -28,7 +28,7 @@ use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
 use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
 use crate::core::codec::{check_json_text, JsonText};
-use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::error::{ContractCode, OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
@@ -283,7 +283,7 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
         Err(error) => error_end(
             task_name,
             TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
+                ContractCode::ReturnValueNotStorable,
                 output_refused_message(&error),
             ),
         ),

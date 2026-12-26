@@ -21,7 +21,9 @@ use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
     InvalidDurableCall, MoveDifference,
 };
-use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::quarantine::{
+    CodePlace, NextCall, QuarantineDetail, ReturnFault, UnreadableRecord,
+};
 
 /// The private token of a blocking body's suspend. A client library unwinds
 /// with it (`resume_unwind`); the core recognizes the type and ends the body
@@ -41,6 +43,11 @@ pub enum HostBodyEnd {
     /// The body raised an error that is not the suspend token.
     Raised {
         error_type: BoundedText,
+        message: BoundedText,
+    },
+    /// The body returned something that the run cannot end with.
+    ReturnRefused {
+        fault: ReturnFault,
         message: BoundedText,
     },
     /// A recorded value did not decode into its declared type. The core
@@ -249,13 +256,16 @@ pub fn settle_by_seal(
         ))),
         (HostBodyEnd::Returned(result), BodySeal::Open) => Ok(result),
         (
-            HostBodyEnd::Returned(_) | HostBodyEnd::Raised { .. },
+            HostBodyEnd::Returned(_)
+            | HostBodyEnd::Raised { .. }
+            | HostBodyEnd::ReturnRefused { .. },
             BodySeal::Suspended { signal, .. },
         ) => Err(swallowed_by_return(&signal)),
         (
             HostBodyEnd::Returned(_)
             | HostBodyEnd::Suspended
             | HostBodyEnd::Raised { .. }
+            | HostBodyEnd::ReturnRefused { .. }
             | HostBodyEnd::RecordUnreadable { .. },
             BodySeal::Stopped { step_seq },
         ) => Err(DurableBodyError::WakeUpTimeLimit { step_seq }),
@@ -278,6 +288,11 @@ pub fn settle_by_seal(
             CodePlace::DurableFunctionBody,
             &format!("{}: {}", error_type.as_str(), message.as_str()),
         ))),
+        (HostBodyEnd::ReturnRefused { fault, message }, BodySeal::Open) => {
+            Err(DurableBodyError::Quarantine(
+                QuarantineDetail::return_refused(fault, message.as_str()),
+            ))
+        }
     }
 }
 

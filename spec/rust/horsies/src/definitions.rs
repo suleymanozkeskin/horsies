@@ -244,6 +244,9 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks
+    /// a rule of a stored value, such as a float that is not finite.
+    ReturnValueNotStorable,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at its last claim, so no attempt began.
     TaskRunRecordUnreadable,

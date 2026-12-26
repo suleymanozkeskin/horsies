@@ -960,6 +960,9 @@ pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
         | QuarantineDetail::DatabaseStatementRefused { .. }
         | QuarantineDetail::NewSegmentDropsBufferedSignal { .. }
         | QuarantineDetail::NewSegmentChangesRunLimit { .. }
+        | QuarantineDetail::ReturnTypeMismatch { .. }
+        | QuarantineDetail::ReturnNotATaskResult { .. }
+        | QuarantineDetail::ReturnValueNotStorable { .. }
         | QuarantineDetail::GraphBuildRefused { .. } => None,
     }
 }

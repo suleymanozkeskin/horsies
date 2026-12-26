@@ -273,6 +273,8 @@ export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT"
+  /** The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite. */
+  | "RETURN_VALUE_NOT_STORABLE"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
   | "RESULT_TOO_LARGE"
@@ -1224,7 +1226,13 @@ export type QuarantineReason =
    * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
-  | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
+  | "NEW_SEGMENT_CHANGES_RUN_LIMIT"
+  /** The function returned a value that is not of its declared type. A corrected build and `unblock` complete the run. */
+  | "RETURN_TYPE_MISMATCH"
+  /** The function returned something that is no result of a workflow. */
+  | "RETURN_NOT_A_TASK_RESULT"
+  /** The function returned a value, or the data of a declared error, of the declared type that has no stored form. */
+  | "RETURN_VALUE_NOT_STORABLE";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {

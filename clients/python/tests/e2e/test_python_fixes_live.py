@@ -232,7 +232,7 @@ RETURNS_THAT_DO_NOT_FIT = [
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('task', 'detail'), RETURNS_THAT_DO_NOT_FIT)
-async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
+async def test_a_return_of_another_type_and_one_with_no_stored_form_end_with_their_codes_on_a_live_worker(
     db_url: str,
     task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never],
     detail: str | None,
@@ -247,7 +247,9 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
             assert isinstance(neighbour, horsies.Sent), neighbour
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    assert ended.reason.code is (
+        horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE if detail is None else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    ), ended
     if detail is not None:
         # guarantee: K14
         assert ended.reason.detail == detail, f'detail of the wrong return type: {ended.reason.detail}'

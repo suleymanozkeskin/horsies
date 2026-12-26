@@ -62,22 +62,26 @@ describe("a value with a text that UTF-8 cannot encode", () => {
 const Refused = defineError("NOTE_REFUSED", h.object({ note: h.string() }));
 
 describe("a body that returns a text that UTF-8 cannot encode", () => {
-  test("a task ends with RETURN_TYPE_MISMATCH and stores no value", () => {
+  test("a task ends with RETURN_VALUE_NOT_STORABLE and stores no value", () => {
     const ends = {
       "the return value": encodeTaskResultToNativeAnswer(ok(LONE), h.string(), [], new OutcomeLedger()),
       "the data of a declared error": encodeTaskResultToNativeAnswer(err(Refused({ note: LONE })), h.string(), [Refused], new OutcomeLedger()),
     };
 
     for (const [what, end] of Object.entries(ends)) {
-      assert.deepEqual([what, end.kind, end.errorCode, end.output, end.errorData ?? null], [what, "DECLARED_ERROR", "RETURN_TYPE_MISMATCH", undefined, null]);
+      assert.deepEqual([what, end.kind, end.errorCode, end.output, end.errorData ?? null], [what, "DECLARED_ERROR", "RETURN_VALUE_NOT_STORABLE", undefined, null]);
     }
   });
 
-  test("a durable function raises, so its run is held and does not complete", () => {
+  test("a durable function ends with a refused return, so its run is held with that reason and does not complete", () => {
     const ledger = scriptedContext("flow").ctx.ledger;
 
-    assert.throws(() => encodeDurableResultToNativeAnswer(ok(LONE), h.string(), [], ledger), /UTF-8 can encode/u);
-    assert.throws(() => encodeDurableResultToNativeAnswer(err(Refused({ note: LONE })), h.string(), [Refused], ledger), /UTF-8 can encode/u);
+    for (const returned of [ok(LONE), err(Refused({ note: LONE }))]) {
+      const end = encodeDurableResultToNativeAnswer(returned, h.string(), [Refused], ledger);
+
+      assert.deepEqual([end.kind, end.errorCode], ["RETURN_REFUSED", "RETURN_VALUE_NOT_STORABLE"]);
+      assert.match(end.message ?? "", /UTF-8 can encode/u);
+    }
   });
 });
 

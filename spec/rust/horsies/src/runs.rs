@@ -779,6 +779,13 @@ pub enum QuarantineReason {
     DatabaseStatementRefused,
     NewSegmentDropsBufferedSignal,
     NewSegmentChangesRunLimit,
+    /// The function returned a value that is not of its declared type. The types of this client rule it out.
+    ReturnTypeMismatch,
+    /// The function returned something that is no result of a workflow. The types of this client rule it out.
+    ReturnNotATaskResult,
+    /// The function returned a value, or the data of a declared error, that has no stored form. A corrected build and
+    /// `unblock` complete the run.
+    ReturnValueNotStorable,
 }
 
 code_text!(QuarantineReason);

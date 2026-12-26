@@ -293,6 +293,18 @@ impl DetailProblem {
     }
 }
 
+/// What is wrong with what a durable function returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnFault {
+    /// A value that is not of the declared type.
+    TypeMismatch,
+    /// No result of a workflow.
+    NotAResult,
+    /// A value, or the data of a declared error, of the declared type that has
+    /// no stored form.
+    ValueNotStorable,
+}
+
 /// The detail of a quarantine: one variant per reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -383,6 +395,12 @@ pub enum QuarantineDetail {
     /// 19: a new segment names a version with another run limit than the version
     /// of the run.
     NewSegmentChangesRunLimit { requested_version: i16 },
+    /// 20: the function returned a value of another type.
+    ReturnTypeMismatch { message: DetailText },
+    /// 21: the function returned no result of a workflow.
+    ReturnNotATaskResult { message: DetailText },
+    /// 22: the function returned a value that has no stored form.
+    ReturnValueNotStorable { message: DetailText },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -424,6 +442,9 @@ impl QuarantineDetail {
                 QuarantineReason::NewSegmentDropsBufferedSignal
             }
             Self::NewSegmentChangesRunLimit { .. } => QuarantineReason::NewSegmentChangesRunLimit,
+            Self::ReturnTypeMismatch { .. } => QuarantineReason::ReturnTypeMismatch,
+            Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
+            Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
         }
     }
 
@@ -432,6 +453,17 @@ impl QuarantineDetail {
         Self::WorkflowCodeRaised {
             place,
             message: DetailText::cut(message),
+        }
+    }
+
+    /// The detail of a function whose return the run cannot end with (reasons
+    /// 20 to 22). Pure.
+    pub fn return_refused(fault: ReturnFault, message: &str) -> Self {
+        let message = DetailText::cut(message);
+        match fault {
+            ReturnFault::TypeMismatch => Self::ReturnTypeMismatch { message },
+            ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
+            ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
         }
     }
 
@@ -572,6 +604,10 @@ impl QuarantineDetail {
                 data.step(*step_seq).code(sent_call_code(*call))
             }
             Self::DatabaseStatementRefused { sqlstate, .. } => data.sql_state(*sqlstate),
+            // The reason says all that is no text.
+            Self::ReturnTypeMismatch { .. }
+            | Self::ReturnNotATaskResult { .. }
+            | Self::ReturnValueNotStorable { .. } => &mut data,
         };
         data.bytes
     }
@@ -767,6 +803,9 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             *requested_version,
             "has another run limit than the version of the run",
         ),
+        D::ReturnTypeMismatch { message }
+        | D::ReturnNotATaskResult { message }
+        | D::ReturnValueNotStorable { message } => message.as_str().to_owned(),
     }
 }
 

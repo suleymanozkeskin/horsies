@@ -273,3 +273,10 @@ def stored_bytes(value: object) -> bytes:
     import json
 
     return b'\x00' + json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+
+
+OF_THE_TYPE_WITH_NO_STORED_FORM: Final = frozenset(
+    {'integer-of-4301-digits', 'nan', 'infinity', 'lone-surrogate', 'naive-datetime', 'list-that-holds-itself'}
+)
+"""The labels of the unencodable samples that have the declared type and break a rule of a stored value. The other ones are of
+another type than the wire takes."""

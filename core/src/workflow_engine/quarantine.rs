@@ -61,7 +61,7 @@ pub(crate) use commit::{commit_quarantine, commit_quarantine_at_crash_limit, Las
 pub use detail::{
     render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
     QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
-    UnreadableRecord,
+    ReturnFault, UnreadableRecord,
 };
 
 static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
@@ -200,6 +200,9 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
         | QuarantineReason::NewSegmentVersionNotRegistered
         | QuarantineReason::NewSegmentDropsBufferedSignal
         | QuarantineReason::NewSegmentChangesRunLimit
+        | QuarantineReason::ReturnTypeMismatch
+        | QuarantineReason::ReturnNotATaskResult
+        | QuarantineReason::ReturnValueNotStorable
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::StepStartDeploymentProblem => QuarantineReach::ActiveRunOnly,
     }

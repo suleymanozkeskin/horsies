@@ -53,6 +53,7 @@ function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
     case "ERROR_CODE_NOT_DECLARED":
       return "RUN_ERROR_CODE_UNKNOWN";
     case "VALUE_DOES_NOT_FIT":
+    case "VALUE_NOT_STORABLE":
     case "MEMBER_MISSING":
     case "BYTES_NOT_JSON":
     case "HOOK_INPUT_MALFORMED":

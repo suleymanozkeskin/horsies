@@ -32,7 +32,7 @@ use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, Fault
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::task::result_blocks::result_over_bound_error;
 use crate::core::task::{
-    OperationalCode, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode,
+    ContractCode, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode,
 };
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
@@ -360,7 +360,7 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
         RawTaskResult::Ok(blocks) => match blocks.check_output() {
             Ok(()) => Ok(blocks.into_vec()),
             Err(refused) => Err(failed_end_of(TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
+                ContractCode::ReturnValueNotStorable,
                 output_refused_message(&refused),
             ))),
         },

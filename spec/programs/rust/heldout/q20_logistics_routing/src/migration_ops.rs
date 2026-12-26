@@ -40,6 +40,9 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
         QuarantineReason::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
         QuarantineReason::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
+        QuarantineReason::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
+        QuarantineReason::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+        QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
     }
 }
 

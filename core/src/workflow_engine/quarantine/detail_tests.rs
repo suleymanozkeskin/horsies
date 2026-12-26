@@ -54,7 +54,10 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::SentRunNotInDefinitions
         | QuarantineReason::DatabaseStatementRefused
         | QuarantineReason::NewSegmentDropsBufferedSignal
-        | QuarantineReason::NewSegmentChangesRunLimit => later_sample_detail(reason),
+        | QuarantineReason::NewSegmentChangesRunLimit
+        | QuarantineReason::ReturnTypeMismatch
+        | QuarantineReason::ReturnNotATaskResult
+        | QuarantineReason::ReturnValueNotStorable => later_sample_detail(reason),
     }
 }
 
@@ -113,6 +116,15 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
             QuarantineDetail::NewSegmentChangesRunLimit {
                 requested_version: 9,
             }
+        }
+        QuarantineReason::ReturnTypeMismatch => {
+            QuarantineDetail::return_refused(ReturnFault::TypeMismatch, "expected int, got str")
+        }
+        QuarantineReason::ReturnNotATaskResult => {
+            QuarantineDetail::return_refused(ReturnFault::NotAResult, "the body returned int")
+        }
+        QuarantineReason::ReturnValueNotStorable => {
+            QuarantineDetail::return_refused(ReturnFault::ValueNotStorable, "price is not finite")
         }
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
@@ -336,6 +348,17 @@ fn reasons_18_and_19_store_the_requested_version_and_their_events_hold_it() {
         &[0, 9],
         "a new segment names version 9, which has another run limit than the version of the run",
     );
+}
+
+#[test]
+fn reasons_20_to_22_store_the_text_of_the_return_and_their_events_hold_none() {
+    for (reason, text) in [
+        (QuarantineReason::ReturnTypeMismatch, "expected int, got str"),
+        (QuarantineReason::ReturnNotATaskResult, "the body returned int"),
+        (QuarantineReason::ReturnValueNotStorable, "price is not finite"),
+    ] {
+        assert_three_forms(&sample_detail(reason), &[], text);
+    }
 }
 
 #[test]

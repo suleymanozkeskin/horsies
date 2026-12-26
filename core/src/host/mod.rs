@@ -64,7 +64,7 @@ pub use hosted_steps::{
     DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
     StepConnectionOpened, StepTxHandle, StepTxToken,
 };
-pub use returned_output::{returned_step_output, returned_workflow_output};
+pub use returned_output::{refused_return, returned_step_output, returned_workflow_output};
 pub use step_statements::{
     answer_step_statement, transaction_control_word, StepParam, StepRow, StepStatement,
     StepStatementFailure, StepStatementOutcome, StepStatementRefusal, StepValue,
@@ -190,8 +190,8 @@ pub use crate::workflow_engine::lifecycle::{
 };
 pub use crate::workflow_engine::quarantine::{
     render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
-    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
-    UnreadableRecord,
+    QuarantineDetail, QuarantineDetailUnreadable, ReturnFault, SentCall, StepCallKind,
+    StepDefinitionMiss, UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
     EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, MatchKeyRule, SignalDedup,

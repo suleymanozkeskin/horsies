@@ -29,7 +29,7 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, current_run, returned_step_output, returned_workflow_output,
+    current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
     ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
@@ -1764,6 +1764,13 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
             )),
             message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
+        "RETURN_REFUSED" => {
+            let subject = "durable body result RETURN_REFUSED";
+            refused_return(
+                &required_text(d, "error_code", subject),
+                &required_text(d, "message", subject),
+            )
+        }
         "RECORD_UNREADABLE" => {
             let record_text = required_text(d, "record", "durable body result RECORD_UNREADABLE");
             let Some(record) = UnreadableRecord::from_name(&record_text) else {

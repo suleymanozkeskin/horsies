@@ -221,6 +221,9 @@ export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
 /** A value or a stored text that does not fit a schema. One variant per state; `message` is the text for a refusal. */
 export type SchemaFailure =
   | { readonly kind: "VALUE_DOES_NOT_FIT"; readonly path: string; readonly expected: string; readonly message: string }
+  /** A value of the kind that the schema takes, which breaks a rule of a stored value: a number that is not finite, a text
+   * with a lone surrogate. */
+  | { readonly kind: "VALUE_NOT_STORABLE"; readonly path: string; readonly expected: string; readonly message: string }
   | { readonly kind: "MEMBER_MISSING"; readonly path: string; readonly member: string; readonly message: string }
   | { readonly kind: "BYTES_NOT_JSON"; readonly message: string }
   | { readonly kind: "HOOK_INPUT_MALFORMED"; readonly message: string }
@@ -248,12 +251,16 @@ function doesNotFit<T = never>(path: string, expected: string): SchemaResult<T> 
   return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path, expected, message: `${path}: expected ${expected}` });
 }
 
+function notStorable<T = never>(path: string, expected: string): SchemaResult<T> {
+  return schemaFailed({ kind: "VALUE_NOT_STORABLE", path, expected, message: `${path}: expected ${expected}` });
+}
+
 /** What each text and each key of a value must be. A stored value is UTF-8 text, and UTF-8 has no bytes for a surrogate with
  * no pair. JSON can write one as an escape, but no reader takes that escape. */
 const WIRE_TEXT = "text that UTF-8 can encode (no lone surrogate)";
 
 function textToWire(value: string, path: string): SchemaResult<string> {
-  return hasLoneSurrogate(value) ? doesNotFit(path, WIRE_TEXT) : schemaOk(value);
+  return hasLoneSurrogate(value) ? notStorable(path, WIRE_TEXT) : schemaOk(value);
 }
 
 /** The place of an entry of a mapping, or of a member that the schema does not name: its position, counted from 0 in the order
@@ -308,7 +315,7 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
 
     if (typeof value === "string") {
       if (hasLoneSurrogate(value)) {
-        return doesNotFit(path, WIRE_TEXT);
+        return notStorable(path, WIRE_TEXT);
       }
 
       continue;
@@ -316,7 +323,7 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
 
     if (typeof value === "number") {
       if (!Number.isFinite(value)) {
-        return doesNotFit(path, "finite number");
+        return notStorable(path, "finite number");
       }
 
       continue;
@@ -352,7 +359,7 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
 
     for (const [position, key] of [...keysInTextOrder(members).entries()].reverse()) {
       if (hasLoneSurrogate(key)) {
-        return doesNotFit(path, `object whose keys are ${WIRE_TEXT}`);
+        return notStorable(path, `object whose keys are ${WIRE_TEXT}`);
       }
 
       stack.push({ value: members[key], path: entryPlace(path, position), leaving: false });
@@ -428,7 +435,7 @@ function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: s
     }
 
     if (hasLoneSurrogate(key)) {
-      return doesNotFit(path, `Map whose keys are ${WIRE_TEXT}`);
+      return notStorable(path, `Map whose keys are ${WIRE_TEXT}`);
     }
 
     const normalized = toWireJsonValue(valueSchema, member, entryPlace(path, keys.length));
@@ -512,7 +519,11 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     case "int":
       return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
     case "float":
-      return typeof value === "number" && Number.isFinite(value) ? schemaOk(value) : doesNotFit(path, "finite number");
+      if (typeof value !== "number") {
+        return doesNotFit(path, "finite number");
+      }
+
+      return Number.isFinite(value) ? schemaOk(value) : notStorable(path, "finite number");
     case "bool":
       return typeof value === "boolean" ? schemaOk(value) : doesNotFit(path, "boolean");
     case "int64":

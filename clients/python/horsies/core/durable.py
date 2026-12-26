@@ -104,6 +104,7 @@ from horsies._reasons import (
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     WaitTargetRunsInsideWakeUp,
+    QuarantineReason,
 )
 from horsies._runs import (
     AnyWorkflowRunRef,
@@ -121,7 +122,7 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import DecodeFailure
+from horsies.core.codec_failures import DecodeFailure, EncodeFailure, has_no_stored_form
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
@@ -2890,31 +2891,46 @@ def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) 
             return encode_durable_return_dict(result, ok_type)
 
 
+def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> BridgeDict:
+    """The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
+    recorded steps stay: a corrected build completes it after an unblock."""
+    reason = (
+        QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
+    )
+    return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
+
+
 # SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
 def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
-    value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise."""
+    value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A return that the
+    run cannot end with is `RETURN_REFUSED` with its reason."""
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
         # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encoded_or_defect` checks that it fits `ok_type`.
         val = cast('Ok[object]', result).value
-        return {'kind': 'COMPLETED', 'output': encoded_or_defect(val, 'durable body', 'the return value', declared=ok_type)}
+        encoded = encode_as_declared(val, ok_type)
+        if isinstance(encoded, Err):
+            return _refused_return(encoded.error, f'the return value cannot be stored: {encoded.error.message}')
+        return {'kind': 'COMPLETED', 'output': encoded.value}
     if isinstance(result, Err):
         # SAFETY: `isinstance(result, Err)` above holds; the payload has any type, and `extract_declared_error_payload` checks that it is a declared error.
         err_val = cast('Err[object]', result).error
         payload = extract_declared_error_payload(err_val)
         if isinstance(payload, Err):
-            raise HorsiesDefect('durable body', f'the data of the declared error cannot be encoded: {payload.error.message}')
+            return _refused_return(payload.error, f'the data of the declared error cannot be stored: {payload.error.message}')
         code, message, data_bytes = payload.value
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
     if isinstance(result, EndRunCancelled):
         return {'kind': 'CANCELLED_BY_END_REQUEST', 'command_id': str(result._command_id)}
-    raise HorsiesDefect(
-        'durable body', f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}'
-    )
+    return {
+        'kind': 'RETURN_REFUSED',
+        'error_code': QuarantineReason.RETURN_NOT_A_TASK_RESULT.value,
+        'message': f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}',
+    }
 
 
 def _unreadable_record_end(unreadable: _UnreadableRecord) -> BridgeDict:

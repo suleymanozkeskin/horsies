@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (33 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (34 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -56,6 +56,10 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The body returned a value, or the data of a declared error, of the
+    /// declared type that has no stored form: it breaks a rule of a stored
+    /// value.
+    ReturnValueNotStorable,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at any of its last
     /// claims: the run ended before an attempt began.
@@ -121,10 +125,11 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
+        Self::ReturnValueNotStorable,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
         Self::ResultTooLarge,
@@ -162,6 +167,7 @@ impl BuiltInCode {
             Self::UnhandledException => "UNHANDLED_EXCEPTION",
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
@@ -202,6 +208,7 @@ impl BuiltInCode {
             "UNHANDLED_EXCEPTION" => Some(Self::UnhandledException),
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
+            "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
@@ -519,7 +526,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (18 variants, explicit DB smallint 1..=19 bijection; 8 is unused)
+// 5. QuarantineReason (21 variants, explicit DB smallint 1..=22 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -560,10 +567,18 @@ pub enum QuarantineReason {
     /// `new_segment` names a version with another run limit than the version of
     /// the run: the limit place of a run cannot change.
     NewSegmentChangesRunLimit,
+    /// The function returned a value that is not of its declared type.
+    ReturnTypeMismatch,
+    /// The function returned something that is no result of a workflow.
+    ReturnNotATaskResult,
+    /// The function returned a value, or the data of a declared error, of the
+    /// declared type that has no stored form: it breaks a rule of a stored
+    /// value.
+    ReturnValueNotStorable,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -582,6 +597,9 @@ impl QuarantineReason {
         Self::DatabaseStatementRefused,
         Self::NewSegmentDropsBufferedSignal,
         Self::NewSegmentChangesRunLimit,
+        Self::ReturnTypeMismatch,
+        Self::ReturnNotATaskResult,
+        Self::ReturnValueNotStorable,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -604,6 +622,9 @@ impl QuarantineReason {
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
             Self::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
             Self::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
+            Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
+            Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
         }
     }
 
@@ -627,11 +648,14 @@ impl QuarantineReason {
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" => Some(Self::NewSegmentDropsBufferedSignal),
             "NEW_SEGMENT_CHANGES_RUN_LIMIT" => Some(Self::NewSegmentChangesRunLimit),
+            "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
+            "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
+            "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=19`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=22`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -652,10 +676,13 @@ impl QuarantineReason {
             Self::DatabaseStatementRefused => 17,
             Self::NewSegmentDropsBufferedSignal => 18,
             Self::NewSegmentChangesRunLimit => 19,
+            Self::ReturnTypeMismatch => 20,
+            Self::ReturnNotATaskResult => 21,
+            Self::ReturnValueNotStorable => 22,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=19`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=22`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -676,6 +703,9 @@ impl QuarantineReason {
             17 => Some(Self::DatabaseStatementRefused),
             18 => Some(Self::NewSegmentDropsBufferedSignal),
             19 => Some(Self::NewSegmentChangesRunLimit),
+            20 => Some(Self::ReturnTypeMismatch),
+            21 => Some(Self::ReturnNotATaskResult),
+            22 => Some(Self::ReturnValueNotStorable),
             _ => None,
         }
     }
@@ -3722,9 +3752,9 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=19 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=19_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=19 but 8");
+        // QuarantineReason: 1..=22 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=22_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=22 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);

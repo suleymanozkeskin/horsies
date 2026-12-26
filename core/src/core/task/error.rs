@@ -52,10 +52,11 @@ impl OperationalCode {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ContractCode {
     ReturnTypeMismatch,
+    ReturnValueNotStorable,
 }
 
 impl ContractCode {
-    pub const ALL: [Self; 1] = [Self::ReturnTypeMismatch];
+    pub const ALL: [Self; 2] = [Self::ReturnTypeMismatch, Self::ReturnValueNotStorable];
 }
 
 /// A non-bug execution outcome or control-flow result.

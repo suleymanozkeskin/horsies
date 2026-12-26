@@ -288,6 +288,8 @@ class BuiltInCode(StrEnum):
     UNHANDLED_EXCEPTION = "UNHANDLED_EXCEPTION"
     RETURN_TYPE_MISMATCH = "RETURN_TYPE_MISMATCH"
     RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
+    RETURN_VALUE_NOT_STORABLE = "RETURN_VALUE_NOT_STORABLE"
+    """The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite."""
     STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
     TASK_RUN_RECORD_UNREADABLE = "TASK_RUN_RECORD_UNREADABLE"
     RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
@@ -376,6 +378,12 @@ class QuarantineReason(StrEnum):
     """The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server."""
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
     NEW_SEGMENT_CHANGES_RUN_LIMIT = "NEW_SEGMENT_CHANGES_RUN_LIMIT"
+    RETURN_TYPE_MISMATCH = "RETURN_TYPE_MISMATCH"
+    """The function returned a value that is not of its declared type. A corrected build and `unblock` complete the run."""
+    RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
+    """The function returned something that is no result of a workflow."""
+    RETURN_VALUE_NOT_STORABLE = "RETURN_VALUE_NOT_STORABLE"
+    """The function returned a value, or the data of a declared error, of the declared type that has no stored form."""
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
     `check` names `CREATE` or `CHECK`."""
