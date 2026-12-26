@@ -2973,13 +2973,12 @@ def durable_end_in_pieces(
 def _refused_return(failure: EncodeFailure | DecodeFailure | ReadsBackAsAnother, message: str) -> BridgeDict:
     """The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
     recorded steps stay: a corrected build completes it after an unblock."""
-    match failure:
-        case ReadsBackAsAnother():
-            reason = QuarantineReason.RESULT_DOES_NOT_READ_BACK
-        case _ if has_no_stored_form(failure):
-            reason = QuarantineReason.RETURN_VALUE_NOT_STORABLE
-        case _:
-            reason = QuarantineReason.RETURN_TYPE_MISMATCH
+    if isinstance(failure, ReadsBackAsAnother):
+        reason = QuarantineReason.RESULT_DOES_NOT_READ_BACK
+    else:
+        reason = (
+            QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
+        )
     return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
 
 
