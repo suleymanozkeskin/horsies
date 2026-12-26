@@ -1299,6 +1299,7 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
     case "NEW_SEGMENT":
     case "QUARANTINED_WORKFLOW_RUN":
     case "RECORD_UNREADABLE":
+    case "RESULT_REFUSED_BY_VALUE_CODEC":
     case "RE_ARMED":
     case "SEAT_DEFECT":
     case "SEAT_OCCUPANT_LEASE_EXPIRED":

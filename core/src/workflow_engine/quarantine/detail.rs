@@ -34,6 +34,7 @@ use super::live_call::CodeAtStep;
 use crate::catalog::{DeployCode, QuarantineReason};
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::core::history::rerun::SqlStateCode;
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::value_codec::ValueCodecError;
 
 /// The most bytes of the stored form of one text of a detail (8 KiB).
@@ -410,6 +411,8 @@ pub enum QuarantineDetail {
     ReturnTextNotJson { message: DetailText },
     /// 24: the returned value reads back from its stored form as another value.
     ResultDoesNotReadBack { message: DetailText },
+    /// 25: the value codec of the app failed on the value that ends the run.
+    ResultRefusedByValueCodec { message: DetailText },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -456,6 +459,7 @@ impl QuarantineDetail {
             Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
             Self::ReturnTextNotJson { .. } => QuarantineReason::ReturnTextNotJson,
             Self::ResultDoesNotReadBack { .. } => QuarantineReason::ResultDoesNotReadBack,
+            Self::ResultRefusedByValueCodec { .. } => QuarantineReason::ResultRefusedByValueCodec,
         }
     }
 
@@ -477,6 +481,14 @@ impl QuarantineDetail {
             ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
             ReturnFault::TextNotJson => Self::ReturnTextNotJson { message },
             ReturnFault::ReadsBackAsAnother => Self::ResultDoesNotReadBack { message },
+        }
+    }
+
+    /// The detail of a run whose last value the value codec of the app did not
+    /// encode for `cause` (reason 25). Pure.
+    pub(crate) fn end_not_encoded(cause: &ValueCodecError) -> Self {
+        Self::ResultRefusedByValueCodec {
+            message: DetailText::cut(&StorageRefusedBy::ValueCodec.message(cause)),
         }
     }
 
@@ -622,7 +634,8 @@ impl QuarantineDetail {
             | Self::ReturnNotATaskResult { .. }
             | Self::ReturnValueNotStorable { .. }
             | Self::ReturnTextNotJson { .. }
-            | Self::ResultDoesNotReadBack { .. } => &mut data,
+            | Self::ResultDoesNotReadBack { .. }
+            | Self::ResultRefusedByValueCodec { .. } => &mut data,
         };
         data.bytes
     }
@@ -816,7 +829,8 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message }
         | D::ReturnTextNotJson { message }
-        | D::ResultDoesNotReadBack { message } => message.as_str().to_owned(),
+        | D::ResultDoesNotReadBack { message }
+        | D::ResultRefusedByValueCodec { message } => message.as_str().to_owned(),
     }
 }
 

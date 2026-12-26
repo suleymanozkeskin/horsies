@@ -25,12 +25,13 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::claim_fence_tests::steal_the_claim;
-use super::step_attempt_tests::turn;
+use super::engine_failure_tests::release_as;
+use super::step_attempt_tests::{turn, turn_of};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{
-    EndingTaskPolicy, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
+    EndingTaskPolicy, SeatEndCode, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
@@ -41,7 +42,7 @@ use crate::workflow_engine::lifecycle::{
     WorkflowRunCommandAction,
 };
 use crate::workflow_engine::quarantine::UnreadableRecord;
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// The output that the body returns after the command.
 const BODY_OUTPUT: &[u8] = b"\"the output of the body\"";
@@ -548,6 +549,14 @@ async fn after_the_release_delay(fx: &DurableFixture) {
         .expect("advance the test clock");
 }
 
+/// Asserts that `outcome` is the error of an engine whose codec failed on the end of the run.
+fn assert_end_not_encoded(outcome: &Result<DurableTurnOutcome, BrokerError>) {
+    assert!(
+        matches!(outcome, Err(BrokerError::EndNotEncoded(_))),
+        "{outcome:?}"
+    );
+}
+
 /// A result, or the data of a declared failure, that the codec fails on: the run is due
 /// again and is not quarantined. The next wake-up replays the body, and with a codec that
 /// works the run ends with the value.
@@ -557,12 +566,14 @@ async fn a_run_whose_returned_value_the_codec_fails_on_is_due_again_and_then_end
         // Each case moves the clock of its database, so it has its own.
         let fx = DurableFixture::new().await;
         let run = fx.start_parent(b"{}").await;
-        let refused = turn(&fx, &refusing(&fx, value.role()), move |_ctx| {
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let refused = turn_of(&fx, &begun, &refusing(&fx, value.role()), move |_ctx| {
             Box::pin(async move { value.end_of_body() })
         })
-        .await
-        .expect("the turn that the codec fails in runs");
-        assert_due_again(&refused, 0);
+        .await;
+        assert_end_not_encoded(&refused);
+        let released = release_as(&fx, &begun, SeatEndCode::ResultRefusedByValueCodec).await;
+        assert_eq!(released, WakeUpReleaseOutcome::Released, "{value:?}");
         assert_eq!(
             end_of(&fx, run).await,
             (WorkflowRunState::Active.to_db_code(), None, None),
@@ -674,10 +685,9 @@ async fn a_refused_result_beside_an_open_step_leaves_the_step_in_the_queue() {
             Ok(DurableBodyResult::Completed(BODY_OUTPUT.to_vec()))
         })
     })
-    .await
-    .expect("the turn runs");
+    .await;
 
-    assert_due_again(&outcome, 1);
+    assert_end_not_encoded(&outcome);
     assert_eq!(
         end_of(&fx, run).await,
         (WorkflowRunState::Active.to_db_code(), None, None)

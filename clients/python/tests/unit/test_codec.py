@@ -481,6 +481,49 @@ def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in
     assert refused.error.limit == CORE_MAX_VALUE_LEVELS
 
 
+def _lists_around(leaf: int | _Color, levels: int) -> object:
+    nested: object = leaf
+    for _ in range(levels):
+        nested = [nested]
+    return nested
+
+
+def test_codec_encode_counts_no_level_for_an_enum_value() -> None:
+    """The core counts arrays and objects only: an enum member at the bottom of 200 levels is written."""
+    result = encode_value(_lists_around(next(iter(_Color)), CORE_MAX_VALUE_LEVELS))
+    assert isinstance(result, Ok), result
+
+
+class _DeepData(horsies.Error, code='DEEP_DATA'):
+    items: object
+
+
+def test_declared_error_data_takes_one_level_less_than_a_value() -> None:
+    """The core stores the data of an error inside the error object, so the data has at most 199 levels."""
+    at_maximum = _DeepData(items=_lists_around(1, CORE_MAX_VALUE_LEVELS - 2))
+    assert isinstance(extract_declared_error_payload(at_maximum), Ok)
+    refused = extract_declared_error_payload(_DeepData(items=_lists_around(1, CORE_MAX_VALUE_LEVELS - 1)))
+    assert isinstance(refused, Err) and isinstance(refused.error, NestingTooDeep), refused
+
+
+# SAFETY: `value` is a test value of any type that the parametrized test gives to `encode_value`, which checks it.
+def _in_an_input_object(value: object) -> object:
+    return {'items': value}
+
+
+@pytest.mark.parametrize(
+    'holder',
+    [
+        pytest.param(_in_an_input_object, id='input_object'),
+        pytest.param(Completed, id='node_outcome'),
+    ],
+)
+def test_codec_encode_counts_the_object_around_a_value_as_one_level(holder: Callable[[object], object]) -> None:
+    assert isinstance(encode_value(holder(_lists_around(1, CORE_MAX_VALUE_LEVELS - 1))), Ok)
+    refused = encode_value(holder(_lists_around(1, CORE_MAX_VALUE_LEVELS)))
+    assert isinstance(refused, Err) and isinstance(refused.error, NestingTooDeep), refused
+
+
 @pytest.mark.parametrize(
     ('raw', 'tp'),
     [

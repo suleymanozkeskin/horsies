@@ -125,6 +125,19 @@ uses = [
 ]
 
 [[bound]]
+name = "STORED_INTEGER_DIGITS_MAXIMUM"
+value = 4300
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The most digits of an integer of a stored JSON text, the sign not counted: the default of Python's `sys.get_int_max_str_digits()`, which the core takes."
+reason_source = "core/src/core/codec/strict_read.rs (MAX_INT_DIGITS)"
+uses = [
+  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_INT_DIGITS", expr = "4300" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/json_text.ts", name = "MAX_STORED_INTEGER_DIGITS", expr = "4300" },
+]
+
+[[bound]]
 name = "STORED_JSON_NESTING_MAXIMUM"
 value = 300
 unit = "levels"
@@ -1483,6 +1496,13 @@ reason = "The arguments of a program start at position 2 of `process.argv`: the 
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["schemaTextInPieces"]
+values = [3]
+reason = "Unit factor: one UTF-16 code unit is at most 3 bytes of UTF-8. A text of at most a third of the byte limit needs no count of its bytes."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/engine/app.ts"
 scopes = ["createHostCallbacks"]
 values = [2, 3]
@@ -1714,10 +1734,24 @@ reason = "Unit factor: microseconds per second; the fraction of a second has 6 d
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/check/record_unions.ts"
-scopes = ["walkSchema"]
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["union"]
 values = [2]
-reason = "The smallest count of record variants that makes a union of records: two."
+reason = "The smallest count of members of a union: two."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["endReasonToWire"]
+values = [3]
+reason = "The levels of the stored outcome of an unmet end join: the outcome, its data, and the list of node ids."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["firstIntegerTooLong"]
+values = ["10n"]
+reason = "The base of the decimal digits that the bound of an integer counts."
 
 [[structural]]
 language = "typescript"

@@ -967,6 +967,7 @@ pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
         | QuarantineDetail::ReturnValueNotStorable { .. }
         | QuarantineDetail::ReturnTextNotJson { .. }
         | QuarantineDetail::ResultDoesNotReadBack { .. }
+        | QuarantineDetail::ResultRefusedByValueCodec { .. }
         | QuarantineDetail::GraphBuildRefused { .. } => None,
     }
 }

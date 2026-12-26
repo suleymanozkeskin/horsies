@@ -794,6 +794,9 @@ pub enum QuarantineReason {
     /// The function returned a value, or the data of a declared error, that reads back from its stored form as another
     /// value. Only the Python client gives it. A corrected build and `unblock` complete the run.
     ResultDoesNotReadBack,
+    /// The value codec of the app failed on the value that ends the run, in the wake-up that reached
+    /// `wake_up_crash_limit`. The detail names what the codec did. `unblock` completes the run when the codec works again.
+    ResultRefusedByValueCodec,
 }
 
 code_text!(QuarantineReason);
@@ -1863,6 +1866,10 @@ pub enum WakeUpEndCode {
     /// met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
     /// toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
+    /// due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with
+    /// this reason.
+    ResultRefusedByValueCodec,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.

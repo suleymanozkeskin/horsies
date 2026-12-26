@@ -239,6 +239,7 @@ import {
   decodeEncodedValue,
   decodeInPieces,
   decodeSchemaBytes,
+  ERROR_DATA_LEVELS_AROUND,
   encodeInPieces,
   encodeSchemaBytes,
   endReason,
@@ -971,12 +972,15 @@ function* declaredErrorInPieces(
   let errorData: Uint8Array | null = null;
 
   if (matched._dataSchema !== undefined) {
-    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes), ERROR_DATA_LEVELS_AROUND);
 
     if (!encoded.ok) {
       return isTooLarge(encoded.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`, returnFaultOf(encoded.error));
+        : wireFailure(
+            `the data of the declared error ${code} does not fit its schema (the error object is one of the JSON levels): ${encoded.error.message}`,
+            returnFaultOf(encoded.error),
+          );
     }
 
     errorData = encoded.value;

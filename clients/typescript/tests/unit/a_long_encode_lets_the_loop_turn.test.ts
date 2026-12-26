@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 
 import { inTurns, WalkWork } from "../../horsies/src/engine/pieces.ts";
 import { parseJsonTextInPieces, writeJsonTextInPieces } from "../../horsies/src/engine/json_text.ts";
-import { decodeInPieces, encodeInPieces, readInPieces, wireInPieces } from "../../horsies/src/engine/schema.ts";
+import { decodeInPieces, encodeInPieces, readInPieces } from "../../horsies/src/engine/schema.ts";
 import { h } from "../../horsies/src/index.ts";
 
 const ROW_MS = 1;
@@ -123,13 +123,15 @@ describe("a long walk over a value", () => {
     let walked = 0;
     let read = 0;
 
-    const wire = await inTurns(wireInPieces(h.json(), rows, new WalkWork(undefined)), () => {
+    const written = await inTurns(encodeInPieces(h.json(), rows, new WalkWork(undefined)), () => {
       walked += 1;
     });
 
-    assert.ok(wire.ok);
+    assert.ok(written.ok);
 
-    const back = await inTurns(readInPieces(h.json(), wire.value, new WalkWork(undefined)), () => {
+    const wire: unknown = JSON.parse(new TextDecoder().decode(written.value));
+
+    const back = await inTurns(readInPieces(h.json(), wire, new WalkWork(undefined)), () => {
       read += 1;
     });
 

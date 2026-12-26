@@ -391,6 +391,7 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
         | BrokerError::EndingCauseMissing { .. }
         | BrokerError::PoolSettings(_)
         | BrokerError::RowDecode(_)
+        | BrokerError::EndNotEncoded(_)
         | BrokerError::ProcessRuntime(_) => WakeUpCommitError::Broker(err),
     }
 }
@@ -422,6 +423,10 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                 }
                 SeatEndCode::RecordUnreadable => {
                     self.release_after_a_stop(request, EngineStopCause::RecordUnreadable)
+                        .await
+                }
+                SeatEndCode::ResultRefusedByValueCodec => {
+                    self.release_after_a_stop(request, EngineStopCause::ResultRefusedByValueCodec)
                         .await
                 }
                 SeatEndCode::Suspended => {

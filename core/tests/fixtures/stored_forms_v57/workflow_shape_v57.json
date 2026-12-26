@@ -170,6 +170,10 @@
     {
       "code": 24,
       "name": "RESULT_DOES_NOT_READ_BACK"
+    },
+    {
+      "code": 25,
+      "name": "RESULT_REFUSED_BY_VALUE_CODEC"
     }
   ],
   "run_states": [
