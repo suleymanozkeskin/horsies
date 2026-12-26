@@ -28,7 +28,7 @@ This page lists the 71 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 43 worker metrics whose labels are all closed sets hold at most 731 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 43 worker metrics whose labels are all closed sets hold at most 741 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -235,11 +235,11 @@ Begins of claimed attempts that the database refused with nothing counted for th
 | Prometheus name | `horsies_task_begins_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 24 |
+| Series | At most 29 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `23503`, `23505`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
+| `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `22001`, `22003`, `22P02`, `23502`, `23503`, `23505`, `23514`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
 
 ### horsies.end_path.retries
 
@@ -377,11 +377,11 @@ Begins of claimed wake-ups that the database refused for a cause that stays, by 
 | Prometheus name | `horsies_workflow_wake_up_begins_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 24 |
+| Series | At most 29 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `23503`, `23505`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
+| `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `22001`, `22003`, `22P02`, `23502`, `23503`, `23505`, `23514`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
 
 ### horsies.workflow.wake_up.duration
 

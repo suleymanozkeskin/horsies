@@ -3562,7 +3562,7 @@ mod tests {
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
-        assert_eq!(AttemptEndedBy::ALL.len(), 9);
+        assert_eq!(AttemptEndedBy::ALL.len(), 10);
         assert_eq!(SeatEndCode::ALL.len(), 29);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);

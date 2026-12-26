@@ -565,15 +565,20 @@ closed_label! {
     /// `horsies.task.begins.refused`). The set is closed, so the metric has a fixed
     /// number of series: a state that it does not list is [`RefusedBeginState::Other`],
     /// and the log line of the pass names it.
-    RefusedBeginState, 24 {
+    RefusedBeginState, 29 {
         PermissionDenied => "42501",
         TableMissing => "42P01",
         ColumnMissing => "42703",
         FunctionMissing => "42883",
         SchemaMissing => "3F000",
         ReadOnly => "25006",
+        StringTooLong => "22001",
+        NumberOutOfRange => "22003",
+        InvalidTextForm => "22P02",
+        NotNullViolation => "23502",
         ForeignKeyViolation => "23503",
         UniqueViolation => "23505",
+        CheckViolation => "23514",
         ExclusionViolation => "23P01",
         SerializationFailure => "40001",
         Deadlock => "40P01",

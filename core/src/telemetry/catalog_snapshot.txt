@@ -74,7 +74,7 @@ horsies.task.begins.refused
   unit: 1
   recorder: worker
   help: Begins of claimed attempts that the database refused with nothing counted for their run, by SQLSTATE: the cause is not of the run, or no begin of the same claim pass showed that it is. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.
-  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "23503" "23505" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
+  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "22001" "22003" "22P02" "23502" "23503" "23505" "23514" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
 horsies.end_path.retries
   prometheus: horsies_end_path_retries_total
   kind: counter
@@ -141,7 +141,7 @@ horsies.workflow.wake_up.begins.refused
   unit: 1
   recorder: worker
   help: Begins of claimed wake-ups that the database refused for a cause that stays, by SQLSTATE. The wake-up waits again after a delay that grows. In a pass that began another wake-up the refusal also counts toward the quarantine of its run, so a count that keeps rising needs an operator.
-  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "23503" "23505" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
+  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "22001" "22003" "22P02" "23502" "23503" "23505" "23514" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
 horsies.workflow.wake_up.duration
   prometheus: horsies_workflow_wake_up_duration_seconds
   kind: histogram
