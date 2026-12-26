@@ -15,6 +15,7 @@ import {
   Duration,
   Horsies,
   Retry,
+  defineDurableFunction,
   defineTask,
   h,
   implement,
@@ -30,8 +31,12 @@ const HOLD_INPUT = "h.object({ seconds: h.float(), path: h.string() })";
 const HOLD_OUTPUT = "h.object({ pid: h.int(), thread: h.int() })";
 const TASK_TIMEOUT = Duration.seconds(2);
 
-/** The worker script of a mixed child profile: isolated, shared async and shared thread seats. */
-function workerScript(): string {
+/** The time that the program needs to load in a seat of the slow case. It is longer than `TASK_TIMEOUT`. */
+const SLOW_SEAT_LOAD_MS = 3_000;
+
+/** The worker script of a mixed child profile: isolated, shared async and shared thread seats. The program needs
+ * `seatLoadMs` to load in the worker thread of a seat. */
+function workerScript(seatLoadMs: number): string {
   const profile = [
     "{",
     `  name: "thread-seats-worker",`,
@@ -46,12 +51,13 @@ function workerScript(): string {
 
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { threadId } from "node:worker_threads";`,
-    `import { Definitions, Duration, Horsies, Queue, Retention, Retry, TaskRunId, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { isMainThread, threadId } from "node:worker_threads";`,
+    `import { Definitions, Duration, Horsies, Queue, Retention, Retry, TaskRunId, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     ``,
     `const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, Math.floor(seconds * 1000)));`,
     `const append = (file, text) => appendFileSync(file, text + "\\n");`,
     `const waitCell = new Int32Array(new SharedArrayBuffer(4));`,
+    `if (!isMainThread) Atomics.wait(waitCell, 0, 0, ${String(seatLoadMs)});`,
     `const options = { execution: "SHARED_THREAD", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) };`,
     `const holdInput = ${HOLD_INPUT};`,
     `const holdOutput = ${HOLD_OUTPUT};`,
@@ -61,6 +67,7 @@ function workerScript(): string {
     `const threadStopAware = defineTask({ name: "ts_thread_stop_aware", input: stopInput, output: h.none(), ...options, timeout: Duration.seconds(2) });`,
     `const threadValue = defineTask({ name: "ts_thread_value", input: h.int(), output: h.int(), ...options });`,
     `const threadSends = defineTask({ name: "ts_thread_sends", input: h.int(), output: h.string(), ...options });`,
+    `const inlineHold = defineDurableFunction({ name: "ts_inline_hold", version: 1, input: holdInput, output: h.bool(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });`,
     `const isolatedPid = defineTask({ name: "ts_isolated_pid", input: h.none(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     ``,
     `const definitions = Definitions({`,
@@ -100,6 +107,7 @@ function workerScript(): string {
     `    }),`,
     `    implement(isolatedPid, async () => ok(process.pid)),`,
     `  ],`,
+    `  workflows: [implement(inlineHold, async (ctx, input) => ok((await ctx.runInlineStep(threadHold, input)).kind === "COMPLETED"))],`,
     `});`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
@@ -122,6 +130,15 @@ const THREAD_STOP_AWARE = defineTask({ name: "ts_thread_stop_aware", input: h.ob
 const THREAD_VALUE = defineTask({ name: "ts_thread_value", input: h.int(), output: h.int(), ...THREAD_OPTIONS });
 const THREAD_SENDS = defineTask({ name: "ts_thread_sends", input: h.int(), output: h.string(), ...THREAD_OPTIONS });
 
+const INLINE_HOLD = defineDurableFunction({
+  name: "ts_inline_hold",
+  version: 1,
+  input: HOLD_INPUT_TYPE,
+  output: h.bool(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+});
+
 const ISOLATED_PID = defineTask({
   name: "ts_isolated_pid",
   input: h.none(),
@@ -141,6 +158,7 @@ const SENDER_DEFINITIONS = Definitions({
     implement(THREAD_SENDS, async () => ok("")),
     implement(ISOLATED_PID, async () => ok(0)),
   ],
+  workflows: [implement(INLINE_HOLD, async () => ok(false))],
 });
 
 const NODE_PATH = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
@@ -185,6 +203,7 @@ async function withThreadWorker(
   label: string,
   runtimePath: string,
   body: (client: Horsies, directory: string) => Promise<void>,
+  seatLoadMs = 0,
 ): Promise<void> {
   const directory = mkdtempSync(path.join(tmpdir(), "horsies-thread-seats-"));
 
@@ -192,7 +211,7 @@ async function withThreadWorker(
     await withTempDatabase(label, async (databaseUrl) => {
       const scriptPath = path.join(directory, "worker_script.ts");
 
-      writeFileSync(scriptPath, workerScript(), "utf8");
+      writeFileSync(scriptPath, workerScript(seatLoadMs), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
       const created = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
@@ -221,6 +240,42 @@ async function withThreadWorker(
 }
 
 describe("thread seats of a shared child, on a live worker", () => {
+  test("a seat that needs longer to start than the timeout of its task costs the run no time", async () => {
+    const body = async (client: Horsies, directory: string): Promise<void> => {
+      const input = { seconds: 0.5, path: path.join(directory, "slow_seat") };
+      const queued = await sendAndWait(client, THREAD_HOLD, input);
+
+      assert.equal(queued["kind"], "COMPLETED", JSON.stringify(queued));
+
+      const tooLong = await sendAndWait(client, THREAD_HOLD, { ...input, seconds: 2.5 });
+
+      assert.equal(tooLong["kind"], "NOT_COMPLETED", JSON.stringify(tooLong));
+
+      const reason = tooLong["reason"] as { readonly code: string };
+
+      assert.ok(reason.code === "TASK_TIMEOUT" || reason.code === "TASK_STUCK", JSON.stringify(tooLong));
+    };
+
+    await withThreadWorker("thread_slow_seat", WORKER_RUNTIME, body, SLOW_SEAT_LOAD_MS);
+  }, TIMEOUT_MS);
+
+  test("a seat that needs longer to start than the timeout of an inline step costs the step no time", async () => {
+    const body = async (client: Horsies, directory: string): Promise<void> => {
+      const started = await client.start(INLINE_HOLD, { seconds: 0.5, path: path.join(directory, "slow_inline") });
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind === "STARTED") {
+        const ended = await client.wait(started.run, { maxWait: Duration.seconds(40) });
+
+        assert.equal(ended.kind, "COMPLETED", JSON.stringify(ended));
+        assert.equal(ended.kind === "COMPLETED" && ended.value, true, "the inline step completed");
+      }
+    };
+
+    await withThreadWorker("thread_slow_inline", WORKER_RUNTIME, body, SLOW_SEAT_LOAD_MS);
+  }, TIMEOUT_MS);
+
   test("thread tasks run concurrently in one child, and a timeout leaves its neighbour finished", async () => {
     await withThreadWorker("thread_concurrent", WORKER_RUNTIME, async (client, directory) => {
       const isolated = await sendAndWait(client, ISOLATED_PID, null);

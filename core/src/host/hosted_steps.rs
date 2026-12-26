@@ -43,7 +43,9 @@ use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
 use crate::refusal::ids::{TaskRunId, WorkflowRunId};
 use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::{current_run, HostWork, RunHandleRefused};
+use crate::worker::executor::child_host::{
+    current_run, run_on_host_seat, HostWork, RunCancelSignal, RunHandleRefused,
+};
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
@@ -304,17 +306,22 @@ async fn run_task_body(
             let joined = tokio::task::spawn_blocking(move || {
                 // Ends with the body, also when the body panics.
                 let _held = held;
-                let run = move || with_blocking_attempt(attempt, runtime, || task.execute(&input));
-                match (scope_attempt, scope_cancel) {
-                    (Some(run_attempt), Some(cancel)) => {
-                        crate::worker::executor::child_host::with_blocking_inline_step_scope(
-                            run_attempt,
-                            cancel,
-                            run,
-                        )
+                let signal = scope_cancel.clone().unwrap_or_else(RunCancelSignal::new);
+                let on = runtime.clone();
+                let tell = |report| signal.note_host_seat(report);
+                let run = || with_blocking_attempt(attempt, runtime, || task.execute(&input));
+                run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
+                    match (scope_attempt, scope_cancel) {
+                        (Some(run_attempt), Some(cancel)) => {
+                            crate::worker::executor::child_host::with_blocking_inline_step_scope(
+                                run_attempt,
+                                cancel,
+                                run,
+                            )
+                        }
+                        _ => run(),
                     }
-                    _ => run(),
-                }
+                })
             })
             .await;
             match joined {
