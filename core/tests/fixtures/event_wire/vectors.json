@@ -2535,6 +2535,42 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_SEAT_START_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_SEAT_START_FAILED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
       "wire": [
         "FeedNotice",

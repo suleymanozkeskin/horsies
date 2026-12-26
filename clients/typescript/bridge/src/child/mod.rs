@@ -4,6 +4,7 @@
 
 pub mod boot_failure;
 pub mod exit;
+pub mod host_seats;
 pub mod loop_watch;
 pub mod memory_limit;
 pub mod seat_end;

@@ -290,7 +290,7 @@ describe("generated catalog, defaults, and package metadata", () => {
     const builtInValues = new Set<string>(Object.values(catalog.BuiltInCode));
 
     assert.ok(Object.isFrozen(catalog.PROCESS_LOSS_CODES));
-    assert.equal(catalog.PROCESS_LOSS_CODES.length, 8);
+    assert.equal(catalog.PROCESS_LOSS_CODES.length, 10);
     assert.deepEqual(horsies.PROCESS_LOSS_CODES, catalog.PROCESS_LOSS_CODES);
 
     for (const code of catalog.PROCESS_LOSS_CODES) {

@@ -266,7 +266,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
     assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 6
     assert isinstance(horsies.PROCESS_LOSS_CODES, tuple)
-    assert len(horsies.PROCESS_LOSS_CODES) == 8
+    assert len(horsies.PROCESS_LOSS_CODES) == 10
     assert all(isinstance(code, horsies.BuiltInCode) for code in horsies.PROCESS_LOSS_CODES)
     assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES

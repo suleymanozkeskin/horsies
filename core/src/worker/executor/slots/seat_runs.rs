@@ -32,6 +32,10 @@
 //! | not a leftover report, no cancel report | `shared_result` timed out | the run ends at its timeout | async, thread |
 //! | a cancel report | `shared_result` cancelled | the run ends cancelled | async, thread |
 //!
+//! Besides its report, a thread run has a clock ([`BodyClock`]): the frame
+//! `host_seat` stops it while the seat of the run starts, and starts it again
+//! when the seat is ready. Both frames move the first backstop later.
+//!
 //! `EndPathReported` means that the body of the run returned before its
 //! deadline and its end path works: its deadline no longer applies. Three
 //! frames move the first backstop later, never earlier: `end_progress`
@@ -68,9 +72,9 @@ use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
-    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
-    STUCK_REPORT_DELAY,
+    HostSeatReport, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    RssReading, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros,
+    HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
 
@@ -320,15 +324,24 @@ impl RunStopReport {
     }
 }
 
+/// From when the timeout of a run on a shared child counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyClock {
+    /// The body begins no earlier than this: the send of the run frame, or the
+    /// word that the seat of the run is ready.
+    From(Instant),
+    /// The seat of the run starts. No body runs, so no timeout can have passed.
+    HostSeatStarting,
+}
+
 /// One run in flight on a shared child. `attached` is what the slot keeps
 /// with it (its answer and its runner beat hold); tests attach `()`.
 #[derive(Debug)]
 pub struct SeatRun<P> {
     pub run: RunRef,
     pub work: RunWork,
-    /// When the run frame was sent. The child starts the run later, so its
-    /// deadline is not earlier than `sent_at + timeout`.
-    pub sent_at: Instant,
+    /// From when the timeout of the run counts, as far as the worker knows.
+    pub clock: BodyClock,
     pub report: RunStopReport,
     pub attached: P,
 }
@@ -731,6 +744,56 @@ impl<P> SeatRuns<P> {
         }
     }
 
+    /// Record how the start of the seat of a thread run stands at `now`
+    /// (`host_seat`), and give the move of its first backstop. `Starting` comes
+    /// once and before `Ready`. A frame that crossed the stop of the parent
+    /// (`CancelRequested`) counts too. Any other report says that the body ran
+    /// already, so the frame is out of turn.
+    pub fn note_host_seat(
+        &mut self,
+        run: RunRef,
+        report: HostSeatReport,
+        now: Instant,
+    ) -> Result<FirstRearm, FrameOutOfTurn> {
+        let seat = self.checked(run)?;
+        match seat.work {
+            RunWork::ThreadTask { .. } => {}
+            RunWork::AsyncTask { .. } | RunWork::Refusal => {
+                return Err(out_of_turn(run, OutOfTurn::NoSuchStep))
+            }
+        }
+        match &seat.report {
+            RunStopReport::NotReported | RunStopReport::CancelRequested { .. } => {}
+            RunStopReport::DeadlineReported
+            | RunStopReport::SecondCancelReported
+            | RunStopReport::StuckReported
+            | RunStopReport::LeftoverCancelReported { .. }
+            | RunStopReport::LeftoverStuckReported { .. }
+            | RunStopReport::EndPathReported { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. }
+            | RunStopReport::CancelDeadlineReported { .. } => {
+                return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
+            }
+        }
+        let whole_run = first_backstop(seat.work);
+        match (seat.clock, report) {
+            (BodyClock::From(_), HostSeatReport::Starting) => {
+                seat.clock = BodyClock::HostSeatStarting;
+                Ok(FirstRearm::NoEarlierThan(HOST_SEAT_START_BOUND + whole_run))
+            }
+            (BodyClock::HostSeatStarting, HostSeatReport::Ready) => {
+                seat.clock = BodyClock::From(now);
+                Ok(FirstRearm::NoEarlierThan(whole_run))
+            }
+            (BodyClock::From(_), HostSeatReport::Ready)
+            | (BodyClock::HostSeatStarting, HostSeatReport::Starting) => {
+                Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
+            }
+        }
+    }
+
     /// Record a step of the stop of an async run (Python
     /// `_note_stop_report`).
     pub fn note_stop_report(
@@ -986,7 +1049,8 @@ impl LossSight {
 }
 
 /// Whether the deadline of a run had passed (Python `_deadline_state`):
-/// the child reported it, or `timeout` passed since the send. The run that
+/// the child reported it, or `timeout` passed since the send, or since the seat
+/// of the run was ready. The run that
 /// closed its child at its deadline and a run reported stuck are the
 /// culprit.
 pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) -> DeadlineState {
@@ -1016,9 +1080,11 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
             | RunStopReport::CancelSecondReported { .. }
             | RunStopReport::CancelStuckReported { .. },
             RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
-        ) => match now >= seat.sent_at + Duration::from_micros(timeout.get()) {
-            true => DeadlineState::Passed,
-            false => DeadlineState::Pending,
+        ) => match seat.clock {
+            BodyClock::From(begin) if now >= begin + Duration::from_micros(timeout.get()) => {
+                DeadlineState::Passed
+            }
+            BodyClock::From(_) | BodyClock::HostSeatStarting => DeadlineState::Pending,
         },
         (
             RunStopReport::NotReported
