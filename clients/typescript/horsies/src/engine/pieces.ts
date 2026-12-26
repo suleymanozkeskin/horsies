@@ -27,7 +27,7 @@ export class WalkWork {
   /** A lower bound of the UTF-8 bytes of the text of the parts that an encode went over, each one with its separator. */
   textAtLeast = 0;
   #parts = 0;
-  #pieceBegan = performance.now();
+  #pieceBegan = -1;
 
   constructor(limitBytes: number | undefined, onObject?: (value: object) => void) {
     this.limitBytes = limitBytes;
@@ -38,7 +38,19 @@ export class WalkWork {
   pausesAfterPart(): boolean {
     this.#parts += 1;
 
-    return this.#parts % WALK_LOOKS_EVERY === 0 && performance.now() - this.#pieceBegan >= WALK_PAUSES_AFTER_MS;
+    if (this.#parts % WALK_LOOKS_EVERY !== 0) {
+      return false;
+    }
+
+    const now = performance.now();
+
+    if (this.#pieceBegan < 0) {
+      this.#pieceBegan = now;
+
+      return false;
+    }
+
+    return now - this.#pieceBegan >= WALK_PAUSES_AFTER_MS;
   }
 
   /** A new piece begins: the caller took the walk up again. */

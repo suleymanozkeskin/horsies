@@ -96,7 +96,11 @@ interface Instruments {
 
 let cached: Instruments | undefined;
 
-function instruments(): Instruments | undefined {
+function isNoopMeterProvider(provider: object): boolean {
+  return provider.constructor?.name === "NoopMeterProvider";
+}
+
+function activeMeterProvider(): { readonly api: OtelMetricsApi; readonly provider: object } | undefined {
   const api = otelMetrics();
 
   if (api === undefined) {
@@ -106,6 +110,22 @@ function instruments(): Instruments | undefined {
   try {
     const provider = api.metrics.getMeterProvider();
 
+    return isNoopMeterProvider(provider) ? undefined : { api, provider };
+  } catch {
+    return undefined;
+  }
+}
+
+function instruments(): Instruments | undefined {
+  const active = activeMeterProvider();
+
+  if (active === undefined) {
+    return undefined;
+  }
+
+  const { api, provider } = active;
+
+  try {
     if (cached !== undefined && cached.provider === provider) {
       return cached;
     }
@@ -218,11 +238,11 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
 }
 
 export function producerMetricsActive(): boolean {
-  return otelMetrics() !== undefined;
+  return activeMeterProvider() !== undefined;
 }
 
 export function startProducerTimer(): number {
-  return performance.now();
+  return producerMetricsActive() ? performance.now() : 0;
 }
 
 export function recordTaskSend(taskName: string, queueName: string, outcome: object, startedAtMs: number): void {

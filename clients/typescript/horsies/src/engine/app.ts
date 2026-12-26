@@ -3432,33 +3432,35 @@ export function createHorsiesApp(
 
     const subject = key === undefined ? "app.send" : "app.sendKeyed";
 
-    const refs: WriteRefs = {
-      task: (id) => task.ref(taskIdOf(id)),
-      workflow: () => failWrite("a send names a workflow run"),
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: (id) => task.ref(taskIdOf(id)),
+        workflow: () => failWrite("a send names a workflow run"),
+      };
+
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_SENT", maybe: "MAYBE_SENT" },
+          keyed: key !== undefined,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
+          keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs),
+      );
     };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_SENT", maybe: "MAYBE_SENT" },
-        keyed: key !== undefined,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
-        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs),
-    );
+    const keyText = onceKeyText(key);
 
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
-
-    if (notUtf8 !== undefined) {
-      return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
+    if (keyText !== undefined && hasLoneSurrogate(keyText)) {
+      return record(notWritten(buildSpec(), "TEXT_NOT_UTF8", "SEND", "key has a character that UTF-8 cannot encode (a lone surrogate)", "key"));
     }
 
     const optionRefusal = firstSendOptionRefusal(sendOptions, key === undefined ? SEND_KEYS : KEYED_SEND_KEYS);
 
     if (optionRefusal !== undefined) {
-      return record(notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
+      return record(notWritten(buildSpec(), optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3467,18 +3469,18 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
+        return record(notWritten(buildSpec(), encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
     } catch (err) {
-      return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "SEND", err, "input"));
     }
 
     const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
 
     if (!runLimit.ok) {
-      return record(notWritten(spec, "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3499,7 +3501,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
+      return record(notWritten(buildSpec(), "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3507,12 +3509,12 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
-    return record(sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed"));
+    return record(sentOutcome(task.ref(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed"));
   };
 
   /** Starts one workflow run (`start`, `startKeyed`). */
@@ -3534,33 +3536,35 @@ export function createHorsiesApp(
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = key === undefined ? "app.start" : "app.startKeyed";
 
-    const refs: WriteRefs = {
-      task: () => failWrite("a start names a task run"),
-      workflow: (id) => workflow.ref(workflowIdOf(id)),
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: () => failWrite("a start names a task run"),
+        workflow: (id) => workflow.ref(workflowIdOf(id)),
+      };
+
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_STARTED", maybe: "MAYBE_STARTED" },
+          keyed: key !== undefined,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
+          keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs),
+      );
     };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_STARTED", maybe: "MAYBE_STARTED" },
-        keyed: key !== undefined,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
-        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs),
-    );
+    const keyText = onceKeyText(key);
 
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
-
-    if (notUtf8 !== undefined) {
-      return record(notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
+    if (keyText !== undefined && hasLoneSurrogate(keyText)) {
+      return record(notWritten(buildSpec(), "TEXT_NOT_UTF8", "START", "key has a character that UTF-8 cannot encode (a lone surrogate)", "key"));
     }
 
     const startOptionRefusal = firstSendOptionRefusal(startOptions, key === undefined ? START_KEYS : KEYED_START_KEYS);
 
     if (startOptionRefusal !== undefined) {
-      return record(notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
+      return record(notWritten(buildSpec(), startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3569,18 +3573,18 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
+        return record(notWritten(buildSpec(), encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
     } catch (err) {
-      return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "START", err, "input"));
     }
 
     const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
 
     if (!runLimit.ok) {
-      return record(notWritten(spec, "INPUT_REFUSED", "START", runLimit.error.message, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "START", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3600,7 +3604,7 @@ export function createHorsiesApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
+      return record(notWritten(buildSpec(), "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3608,7 +3612,7 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
@@ -3617,7 +3621,7 @@ export function createHorsiesApp(
     return record(
       makeOutcome(
         "STARTED",
-        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
+        { run: workflow.ref(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
         undefined,
         subject,
       ),
@@ -3668,21 +3672,23 @@ export function createHorsiesApp(
 
     const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
 
-    const refs: WriteRefs = {
-      task: (id) => task.ref(taskIdOf(id)),
-      workflow: () => failWrite("a send batch names a workflow run"),
-    };
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: (id) => task.ref(taskIdOf(id)),
+        workflow: () => failWrite("a send batch names a workflow run"),
+      };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_SENT", maybe: "MAYBE_BATCH_SENT" },
-        keyed,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs),
-    );
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_SENT", maybe: "MAYBE_BATCH_SENT" },
+          keyed,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs),
+      );
+    };
 
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
@@ -3690,7 +3696,7 @@ export function createHorsiesApp(
       const refused = firstItemRefusal(item, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
       if (refused !== undefined) {
-        return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
+        return record(itemNotWritten(buildSpec(), index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
       const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
@@ -3699,11 +3705,11 @@ export function createHorsiesApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(buildSpec(), index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         if (!runLimit.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
+          return record(itemNotWritten(buildSpec(), index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3719,7 +3725,7 @@ export function createHorsiesApp(
           runLimit: runLimit.value,
         });
       } catch (err) {
-        return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
+        return record(itemNotWritten(buildSpec(), index, refusedByEncoder("SEND_BATCH", err)));
       }
     }
 
@@ -3727,14 +3733,14 @@ export function createHorsiesApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
 
     return record(
       batchSentOutcome(
-        ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+        ans.items.map((it) => sentOutcome(task.ref(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
       ),
     );
   };
