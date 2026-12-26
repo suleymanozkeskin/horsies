@@ -22,7 +22,8 @@ from horsies.core.client_checks.names import dotted_name, names_bound_in, names_
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err, Ok
 from horsies.core.bridge_dict import BridgeDict
-from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
+from horsies.core.codec import WalkWork, _safe_type_hints, check_native_in_pieces, encode_value, unwrap_type
+from horsies.core.pieces import at_once
 from horsies.core.codec_failures import EncodeFailure, MemberNotInType, entry_place
 from horsies.core.exception_text import exception_end_text
 from horsies.core.graph import GraphBuildState, NodeTarget
@@ -200,26 +201,21 @@ def first_misfit_of_a_node_input(node_targets: Sequence[NodeTarget]) -> str | No
     return None
 
 
-# SAFETY: `target.static_json` is the JSON text that the builder encoded for the node; `decode_bytes` and `decode_parsed` check the value against the target's declared input type.
+# SAFETY: `target.static_native` is the JSON-native value that the builder built for the node; `check_native_in_pieces` validates it without decoding bytes or constructing user dataclasses.
 def _static_input_mismatch(target: NodeTarget) -> str | None:
     if target.static_json is None:
         return None
-    raw = target.static_json.encode('utf-8')
     if not target.has_bindings:
-        decoded = decode_bytes(raw, target.input_type)
-        return None if isinstance(decoded, Ok) else decoded.error.message
-    return _partial_static_mismatch(raw, target.input_type)
+        checked = at_once(check_native_in_pieces(target.static_native, target.input_type, WalkWork(limit=None)), None)
+        return None if isinstance(checked, Ok) else checked.error.message
+    return _partial_static_mismatch(target.static_native, target.input_type)
 
 
-# SAFETY: `raw` is JSON text that the builder encoded for the static members of a node; its parsed value is checked against the declared input type.
-def _partial_static_mismatch(raw: bytes, declared: object) -> str | None:
-    parsed = parse_json_bytes(raw)
-    if isinstance(parsed, Err):
-        return parsed.error.message
-    value = parsed.value
+# SAFETY: `value` is the already JSON-native static members of a node; checked against the declared input type without JSON re-parsing.
+def _partial_static_mismatch(value: object, declared: object) -> str | None:
     if not isinstance(value, dict):
-        decoded = decode_parsed(value, declared)
-        return None if isinstance(decoded, Ok) else decoded.error.message
+        checked = at_once(check_native_in_pieces(value, declared, WalkWork(limit=None)), None)
+        return None if isinstance(checked, Ok) else checked.error.message
     tp = unwrap_type(declared)
     origin = get_origin(tp)
     args = get_args(tp)
@@ -227,20 +223,20 @@ def _partial_static_mismatch(raw: bytes, declared: object) -> str | None:
     static = cast('dict[str, object]', value)
     if origin in (dict, Mapping, typing.Mapping):
         value_type = args[1] if len(args) > 1 else object
-        for value in static.values():
-            decoded = decode_parsed(value, value_type)
-            if isinstance(decoded, Err):
-                return decoded.error.message
+        for member_val in static.values():
+            checked = at_once(check_native_in_pieces(member_val, value_type, WalkWork(limit=None)), None)
+            if isinstance(checked, Err):
+                return checked.error.message
         return None
     member_types = _record_member_types(tp, origin)
     if member_types is None:
         return None
-    for position, (key, value) in enumerate(static.items()):
+    for position, (key, member_val) in enumerate(static.items()):
         if key not in member_types:
             return MemberNotInType(entry_place(position)).message
-        decoded = decode_parsed(value, member_types[key])
-        if isinstance(decoded, Err):
-            return decoded.error.message
+        checked = at_once(check_native_in_pieces(member_val, member_types[key], WalkWork(limit=None)), None)
+        if isinstance(checked, Err):
+            return checked.error.message
     return None
 
 

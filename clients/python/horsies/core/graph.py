@@ -23,10 +23,12 @@ from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     NodeBindingPlaceholder,
-    encode_value,
-    to_json_native,
+    WalkWork,
+    encode_native_bytes,
+    native_in_pieces,
     undeclared_member,
 )
+from horsies.core.pieces import at_once
 from horsies.core.codec_failures import MemberNotInType
 
 if TYPE_CHECKING:
@@ -53,19 +55,19 @@ def _timedelta_to_micros(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
-# SAFETY: `value` is a field of a user value of any type; `to_json_native` accepts any value and returns an error for one that cannot cross the wire.
+# SAFETY: `value` is a field of a user value of any type; `native_in_pieces` accepts any value and returns an error for one that cannot cross the wire.
 def _native_or_defect(value: object, field: str) -> object:
     """The JSON-native form of an input field of a node. A value that cannot cross the wire is a graph builder mistake."""
-    native = to_json_native(value)
+    native = at_once(native_in_pieces(value, WalkWork(limit=None), for_encode=True), None)
     if isinstance(native, Err):
         raise HorsiesDefect('GraphBuilder', f'the input field {field!r} of a node cannot be encoded: {native.error.message}')
     return native.value
 
 
-# SAFETY: `value` is the input of a node, a user value of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.
-def _encoded_or_defect(value: object, what: str) -> bytes:
-    """The wire bytes of the input of a node. A value that cannot cross the wire is a graph builder mistake."""
-    encoded = encode_value(value)
+# SAFETY: `native` is already JSON-native (may hold `_core._RawJson`/`_core._UnsortedSet`), and `original` is the source value for UTF-8 error paths.
+def _encoded_native_or_defect(native: object, original: object, what: str) -> bytes:
+    """The wire bytes of already-native node input without re-walking `native_in_pieces`."""
+    encoded = encode_native_bytes(native, original)
     if isinstance(encoded, Err):
         raise HorsiesDefect('GraphBuilder', f'{what} of a node cannot be encoded: {encoded.error.message}')
     return encoded.value
@@ -181,6 +183,7 @@ class NodeTarget:
     has_waits: bool
     has_bindings: bool
     static_json: str | None
+    static_native: object
     input_value: object
     input_type: object
     end_hooks: tuple[EndHook, ...]
@@ -263,11 +266,11 @@ class GraphBuildState:
 
     def _compile_input_and_bindings(
         self,
-        # SAFETY: the input of a node is a user value of any type; `_compile_input_and_bindings` reads fields only from a mapping, a dataclass or a pydantic instance, and `encode_value` refuses a value that cannot cross the wire.
+        # SAFETY: the input of a node is a user value of any type; `_compile_input_and_bindings` reads fields only from a mapping, a dataclass or a pydantic instance, and `encode_native_bytes` refuses a value that cannot cross the wire.
         input_val: object,
         run_limit: RunLimit | KeyedRunLimit | None,
-    ) -> tuple[str | None, list[BridgeDict], str | None, str | None]:
-        """The static input JSON and the bindings of a node, and, for a target whose run limit is keyed by an input
+    ) -> tuple[str | None, object, list[BridgeDict], str | None, str | None]:
+        """The static input JSON, its JSON-native form, and the bindings of a node, and, for a target whose run limit is keyed by an input
         field, the key field and the plain canonical JSON of that field of the node's input (the bytes that a send of the
         input carries). The core refuses a key field that a node binds
         (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`): such a node gives no key value."""
@@ -284,6 +287,7 @@ class GraphBuildState:
         fields = top_level_fields(input_val)
         bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
+        static_native: object = None
         if fields is not None:
             static_dict: BridgeDict = {}
             for name, val in fields.items():
@@ -295,9 +299,11 @@ class GraphBuildState:
                         bound_field_names.add(name)
                 else:
                     static_dict[name] = _native_or_defect(val, name)
-            static_json: str | None = (
-                None if (not static_dict and bindings) else _encoded_or_defect(static_dict, 'the input').decode('utf-8')
-            )
+            if not static_dict and bindings:
+                static_json: str | None = None
+            else:
+                static_native = static_dict
+                static_json = _encoded_native_or_defect(static_dict, input_val, 'the input').decode('utf-8')
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
                 if input_val.kind != 'NODE_VALUE':
@@ -310,7 +316,11 @@ class GraphBuildState:
                 bound_field_names.add('')
                 static_json = None
             else:
-                static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
+                native = at_once(native_in_pieces(input_val, WalkWork(limit=None), for_encode=True), None)
+                if isinstance(native, Err):
+                    raise HorsiesDefect('GraphBuilder', f'the input of a node cannot be encoded: {native.error.message}')
+                static_native = native.value
+                static_json = _encoded_native_or_defect(static_native, input_val, 'the input').decode('utf-8')
 
         whole_value_input = is_whole_value_input(static_json, bindings)
         key_json: str | None = None
@@ -321,7 +331,7 @@ class GraphBuildState:
                     'GraphBuilder', f'the run limit key of a node cannot be encoded: {encoded_key.error.message}'
                 )
             key_json = encoded_key.value.decode('utf-8')
-        return static_json, bindings, key_field, key_json
+        return static_json, static_native, bindings, key_field, key_json
 
     def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> BridgeDict:
         if ph.builder_id != self.builder_id:
@@ -362,7 +372,7 @@ class GraphBuildState:
         among: Sequence[Task[Any, Any, Any]] | None,
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
-        static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
+        static_json, static_native, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, task._run_limit
         )
         seq = self._next_step_seq()
@@ -402,6 +412,7 @@ class GraphBuildState:
                 has_waits=join_tree is not None,
                 has_bindings=bool(bindings),
                 static_json=static_json,
+                static_native=static_native,
                 input_value=input_val,
                 input_type=task._input_type,
                 end_hooks=tuple(end_hooks),
@@ -424,7 +435,7 @@ class GraphBuildState:
         among: Sequence[WorkflowDefinition] | None,
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
-        static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
+        static_json, static_native, bindings, key_field, key_json = self._compile_input_and_bindings(
             input_val, workflow._run_limit
         )
         seq = self._next_step_seq()
@@ -465,6 +476,7 @@ class GraphBuildState:
                 has_waits=join_tree is not None,
                 has_bindings=bool(bindings),
                 static_json=static_json,
+                static_native=static_native,
                 input_value=input_val,
                 input_type=workflow._input_type,
                 end_hooks=tuple(end_hooks),
