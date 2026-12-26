@@ -13,6 +13,11 @@
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
+use crate::broker::error::BrokerError;
+use crate::db::CorePool;
+use crate::workflow_engine::leaf_answer::READ_LEAVES_NOW;
+
 /// The table of the run rows.
 pub(crate) const RUNS: &str = "horsies_workflow_runs";
 
@@ -41,6 +46,57 @@ async fn is_there(client: &Client, leaf: &str) -> bool {
         .await
         .expect("look for the leaf")
         .get(0)
+}
+
+/// Renames the table of the feed groups, which each event write names beside the events
+/// leaf of its run. The database of `client` belongs to one test, so no other test misses
+/// the table.
+pub(crate) async fn take_the_feed_table_away(client: &Client) {
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_feed_pending RENAME TO horsies_feed_pending_gone",
+        )
+        .await
+        .expect("rename the table of the feed groups");
+}
+
+/// Whether `error` is the refusal of the event of a step change
+/// (`step_events_record_step_changes`) because a table that it names is missing.
+pub(crate) fn is_of_a_step_change_with_no_table(error: &BrokerError) -> bool {
+    matches!(
+        error,
+        BrokerError::Statement(failure)
+            if is_undefined_table(failure)
+                && failure.statement() == "step_events_record_step_changes"
+    )
+}
+
+/// Checks that no wake-up on `pool` read whether the leaves of its run are there: the
+/// statement that met the missing leaf gave the answer itself.
+pub(crate) fn assert_no_read_of_the_leaves(pool: &CorePool) {
+    let sent = pool.sent_by_name().so_far();
+    let read = READ_LEAVES_NOW.name();
+    assert!(!sent.contains_key(read), "{read} was sent: {sent:?}");
+}
+
+/// Adds a second end of the step `step_seq` of `run`, whose task succeeded, to the inbox
+/// of the run: the first one is there and is not taken yet.
+pub(crate) async fn repeat_the_end_of_a_step(client: &Client, run: Uuid, step_seq: i32) {
+    let written = client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                 workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+                 kind, outcome_kind, command, fact_kind, ending_task_policy \
+             ) SELECT i.workflow_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), \
+                 i.other_run_id, i.signal_seq, i.step_seq, \
+                 i.kind, i.outcome_kind, i.command, i.fact_kind, i.ending_task_policy \
+             FROM horsies.horsies_workflow_run_inbox i \
+             WHERE i.workflow_run_id = $1 AND i.kind = 1 AND i.step_seq = $2",
+            &[&run, &step_seq],
+        )
+        .await
+        .expect("repeat the item of the end");
+    assert_eq!(written, 1, "one end of step {step_seq} is in the inbox");
 }
 
 /// Drops the leaf of `table` that belongs to `run`: the one with the class and
