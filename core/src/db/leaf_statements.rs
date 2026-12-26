@@ -67,6 +67,8 @@ const HELD_LEAF_STATEMENT_TEXTS: &[&str] = &[
     // The read of the run row, without the row lock and with it: two texts.
     "durable_load_run_row",
     "durable_load_run_row",
+    // The fence read of the control columns of the run row (FOR UPDATE).
+    "durable_load_run_fence",
     // The read of the open wait.
     "durable_waits_load_open_wait",
     // The read of the steps of the active segment.
@@ -362,9 +364,9 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 27 texts, 2 leaves of a class, 4 classes. The docs page
+        // 28 texts, 2 leaves of a class, 4 classes. The docs page
         // `internals/performance.md` states the three numbers and the bound.
-        assert_eq!(TEXTS_OF_ONE_LEAF, 27);
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 216);
+        assert_eq!(TEXTS_OF_ONE_LEAF, 28);
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 224);
     }
 }

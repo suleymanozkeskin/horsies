@@ -248,7 +248,6 @@ import {
   schemaTypeText,
 } from "./schema.ts";
 import { encodeRefusalCode, h, schemaFailed, schemaOk } from "./schema.ts";
-import type { JsonValue } from "../api/types.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -906,20 +905,8 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
-/** The bytes of error data that has no schema. `JSON.stringify` gives a `RangeError` for a text past the longest string of the
- * runtime, and for a value that is nested too deep. The walk of a JSON value then tells which of the two it is. */
-function undeclaredErrorData(fields: Record<string, unknown>): SchemaResult<Uint8Array> {
-  try {
-    return { ok: true, value: UTF8_ENCODER.encode(JSON.stringify(fields)) };
-  } catch (error) {
-    if (error instanceof RangeError) {
-      // SAFETY: `encodeInPieces` checks that each part of the fields is a JSON value, and refuses another one.
-      return atOnce(encodeInPieces(h.json(), fields as JsonValue, new WalkWork(STORED_VALUE_MAXIMUM)));
-    }
-
-    throw error;
-  }
-}
+/** Schema for a declared error that has no data schema: refuses any extra member via the same rule as `h.object({})`. */
+const NO_ERROR_DATA_SCHEMA: Schema<Record<string, never>> = h.object({});
 
 /** The JSON kind of a return value, for a failed declared-type check. */
 function returnValueKind(value: unknown): string {
@@ -939,6 +926,7 @@ function* declaredErrorInPieces(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
   textLimitBytes: number,
+  bodyKind: "task" | "workflow",
 ): Pieces<
   | {
       readonly ok: true;
@@ -966,6 +954,10 @@ function* declaredErrorInPieces(
     | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
     | undefined;
 
+  if (matched === undefined) {
+    return wireFailure(`the ${bodyKind} does not declare the error code ${code}`);
+  }
+
   const payloadFields: Record<string, unknown> = {};
   let hasExtraFields = false;
 
@@ -978,7 +970,7 @@ function* declaredErrorInPieces(
 
   let errorData: Uint8Array | null = null;
 
-  if (matched?._dataSchema !== undefined) {
+  if (matched._dataSchema !== undefined) {
     const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
 
     if (!encoded.ok) {
@@ -989,15 +981,16 @@ function* declaredErrorInPieces(
 
     errorData = encoded.value;
   } else if (hasExtraFields) {
-    const data = undeclaredErrorData(payloadFields);
+    const encoded = yield* encodeInPieces(NO_ERROR_DATA_SCHEMA, payloadFields, new WalkWork(textLimitBytes));
 
-    if (!data.ok) {
-      return isTooLarge(data.error)
-        ? errorDataTooLarge(code)
-        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`, returnFaultOf(data.error));
+    if (!encoded.ok) {
+      return wireFailure(
+        `the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`,
+        returnFaultOf(encoded.error),
+      );
     }
 
-    errorData = data.value;
+    throw new HorsiesDefect("declaredErrorInPieces", `empty error schema accepted extra fields for ${code}`);
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -1060,7 +1053,7 @@ export function* taskResultInPieces(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes, "task");
 
     if (!declared.ok) {
       return declared.kind === "DATA_TOO_LARGE"
@@ -1069,10 +1062,6 @@ export function* taskResultInPieces(
     }
 
     const { errorCode, errorMessage, errorData } = declared;
-
-    if (!declaredErrors.some((definition) => definition.code === errorCode)) {
-      return refusedReturnAnswer("RETURN_TYPE_MISMATCH", `the task does not declare the error code ${errorCode}`);
-    }
 
     return {
       kind: "DECLARED_ERROR",
@@ -1190,7 +1179,7 @@ export function* durableResultInPieces(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes, "workflow");
 
     if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
       return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
