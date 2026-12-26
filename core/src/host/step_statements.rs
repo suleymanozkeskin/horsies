@@ -274,7 +274,7 @@ impl<'a> FromSql<'a> for JsonColumnText {
 
 /// The value of column `column` of `row`. Pure.
 fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepStatementRefusal> {
-    let kind = row.columns()[column].type_().clone();
+    let kind = row.columns()[column].type_();
     let unsupported = |_| StepStatementRefusal::ColumnTypeNotSupported {
         column,
         type_name: kind.name().to_owned(),
@@ -286,7 +286,7 @@ fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepS
                 .map_err(unsupported)
         };
     }
-    match kind {
+    match *kind {
         Type::BOOL => read!(bool, Bool),
         Type::INT2 => row
             .try_get::<_, Option<i16>>(column)
@@ -313,7 +313,7 @@ fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepS
             .try_get::<_, Option<JsonColumnText>>(column)
             .map(|value| value.map_or(StepValue::Null, |json| StepValue::Json(json.0)))
             .map_err(unsupported),
-        other => Err(StepStatementRefusal::ColumnTypeNotSupported {
+        ref other => Err(StepStatementRefusal::ColumnTypeNotSupported {
             column,
             type_name: other.name().to_owned(),
         }),
@@ -498,5 +498,41 @@ mod tests {
     fn a_jsonb_column_of_an_unknown_version_is_refused() {
         assert!(JsonColumnText::from_sql(&Type::JSONB, &[2, b'1']).is_err());
         assert!(JsonColumnText::from_sql(&Type::JSONB, &[]).is_err());
+    }
+
+    /// WK-07 exact-count test: reading fixed-width and null columns in
+    /// `value_of` matches `&Type` by reference without cloning `Type` or
+    /// allocating on the heap.
+    #[tokio::test]
+    async fn wk07_value_of_matches_column_type_by_reference_with_zero_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::test_support::TestDatabase;
+
+        let database = TestDatabase::create_empty().await;
+        let row = database
+            .client()
+            .query_one(
+                "SELECT true, 7::int2, 42::int4, 99::int8, 1.5::float4, 2.5::float8, \
+                 '0190a000-0000-7000-8000-000000000009'::uuid, \
+                 '2026-01-02T03:04:05Z'::timestamptz, NULL::text",
+                &[],
+            )
+            .await
+            .expect("query scalar row");
+
+        let before = alloc_count_of_this_thread();
+        for _ in 0..100 {
+            for column in 0..row.len() {
+                let value = value_of(&row, column).expect("supported scalar column");
+                assert!(!matches!(value, StepValue::Text(_) | StepValue::Bytes(_)));
+            }
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "value_of over 900 scalar columns must make 0 heap allocations, got {allocs}"
+        );
+
+        database.drop().await;
     }
 }
