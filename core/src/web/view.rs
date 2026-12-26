@@ -845,7 +845,7 @@ impl StepTurnView {
 
     fn of_indexed(
         step: &StepFacts,
-        by_span: &std::collections::HashMap<Uuid, i64>,
+        by_span: &std::collections::HashMap<i64, i64>,
         newest_ended_at: Option<DateTime<Utc>>,
     ) -> Self {
         match (by_span.get(&step.wake_up_span_id), newest_ended_at) {
@@ -1356,8 +1356,8 @@ mod tests {
 
     #[test]
     fn a_variant_name_becomes_screaming_snake_text() {
-        assert_eq!(variant_text("QueuedTask"), "QUEUED_TASK");
-        assert_eq!(variant_text("Pending"), "PENDING");
+        assert_eq!(step_kind_text(WorkflowStepKind::QueuedTask), "QUEUED_TASK");
+        assert_eq!(step_state_text(WorkflowStepState::Pending), "PENDING");
     }
 
     /// A node with no wait tree has no edge; a node with a tree lists each
