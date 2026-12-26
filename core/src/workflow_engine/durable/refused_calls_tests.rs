@@ -1192,12 +1192,16 @@ async fn a_durable_cancel_of_a_task_run_with_an_uncovered_lost_end_leaf_quaranti
         )
     );
     let detail = fx.quarantine_text(run).await;
-    assert!(
-        detail.contains(DeployCode::DatabasePartitionMissing.as_str()),
-        "quarantine detail must name DATABASE_PARTITION_MISSING: {detail}"
+    let stored: serde_json::Value = serde_json::from_str(&detail).expect("detail is JSON");
+    assert_eq!(
+        stored["reason"], "STEP_START_DEPLOYMENT_PROBLEM",
+        "{detail}"
     );
-    assert!(
-        detail.contains("cancel_task_run"),
-        "quarantine detail must name cancel_task_run: {detail}"
+    assert_eq!(stored["step_seq"], 1, "{detail}");
+    assert_eq!(stored["call"], "CANCEL_TASK_RUN", "{detail}");
+    assert_eq!(
+        stored["deploy_code"],
+        DeployCode::DatabasePartitionMissing.as_str(),
+        "{detail}"
     );
 }

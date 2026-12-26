@@ -753,10 +753,30 @@ async fn end_cancelled_in(
             "its batch answered no item",
         )
     })?;
+    finish_cancelled_end_in(
+        tx,
+        log,
+        cancel,
+        (prior_state, retention_class_id),
+        (item_out, batch.emitted_notices),
+        deadline,
+    )
+    .await
+}
+
+/// Completes a non-running cancel after `end_task_run_batch_in_tx` answered.
+async fn finish_cancelled_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    cancel: &TaskRunCancel,
+    (prior_state, retention_class_id): (AttemptQueueState, i16),
+    (item_out, emitted_notices): (EndTaskRunItemOutcome, bool),
+    deadline: WorkDeadline,
+) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     match item_out {
         EndTaskRunItemOutcome::Applied { ended_at, .. } => {
             record_cancel_in(tx, log, cancel, StoredAnswer::Applied, ended_at, deadline).await?;
-            let writes = match batch.emitted_notices {
+            let writes = match emitted_notices {
                 true => CancelWrites::WrittenWithNotice,
                 false => CancelWrites::Written,
             };

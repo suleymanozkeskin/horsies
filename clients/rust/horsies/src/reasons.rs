@@ -1683,7 +1683,7 @@ impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_sets::{exact_code_sets, SendTransient, REASON_SET_USES};
+    use crate::code_sets::{REASON_SET_USES, SendTransient, exact_code_sets};
 
     fn subject() -> ReasonSubject {
         ReasonSubject {
@@ -1814,9 +1814,11 @@ mod tests {
             assert!(names.insert(*name), "{name} twice");
             assert!(!uses.is_empty());
         }
-        assert!(REASON_SET_USES
-            .iter()
-            .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
+        assert!(
+            REASON_SET_USES
+                .iter()
+                .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent"))
+        );
     }
 
     // --- the wire form of a subject and of a reason

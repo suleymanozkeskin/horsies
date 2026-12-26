@@ -573,25 +573,14 @@ impl DurableContext {
                     .await?
             }
         };
-        let recorded = match record {
-            TaskCancelRecord::Record(recorded) => recorded,
-            TaskCancelRecord::RowGone => RecordedTaskRunCancel::Absent(
-                self.absence_of_a_gone_run_in(&mut tx, target_id, deadline)
-                    .await?,
-            ),
-            TaskCancelRecord::Defer(cause) => {
+        let recorded = match self
+            .resolve_task_cancel_record_in(&mut tx, step_seq, target_id, record, deadline)
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
                 tx.roll_back(deadline).await?;
-                return Err(DurableBodyError::CallDeferred { step_seq, cause });
-            }
-            TaskCancelRecord::Quarantine(deploy_code) => {
-                tx.roll_back(deadline).await?;
-                return Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::StepStartDeploymentProblem {
-                        step_seq,
-                        call: StepCallKind::CancelTaskRun,
-                        deploy_code,
-                    },
-                ));
+                return Err(error);
             }
         };
         let write = RecordedStepWrite {
@@ -607,6 +596,35 @@ impl DurableContext {
         self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
             .await?;
         Ok(recorded)
+    }
+
+    /// Resolves a task cancel's record into the value to record, or the defer /
+    /// quarantine body error before rolling back `tx`.
+    async fn resolve_task_cancel_record_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        target_id: Uuid,
+        record: TaskCancelRecord,
+        deadline: WorkDeadline,
+    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        match record {
+            TaskCancelRecord::Record(recorded) => Ok(recorded),
+            TaskCancelRecord::RowGone => Ok(RecordedTaskRunCancel::Absent(
+                self.absence_of_a_gone_run_in(tx, target_id, deadline)
+                    .await?,
+            )),
+            TaskCancelRecord::Defer(cause) => {
+                Err(DurableBodyError::CallDeferred { step_seq, cause })
+            }
+            TaskCancelRecord::Quarantine(deploy_code) => Err(DurableBodyError::Quarantine(
+                QuarantineDetail::StepStartDeploymentProblem {
+                    step_seq,
+                    call: StepCallKind::CancelTaskRun,
+                    deploy_code,
+                },
+            )),
+        }
     }
 
     /// Why the task run `target_id` is absent, whose row went away between its look
