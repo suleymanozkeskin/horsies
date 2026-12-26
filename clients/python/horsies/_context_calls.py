@@ -1189,6 +1189,8 @@ class AsyncWorkflowContext:
         )
         if isinstance(fin, Err):
             return fin
+        if isinstance(fin, wc.CtxRecordFinishAnsSucceeded) and isinstance(encoded, Ok):
+            return Ok(val)
         # SAFETY: the recorded value decoded with the return type of `compute`.
         return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 
@@ -2202,6 +2204,8 @@ class WorkflowContext:
         )
         if isinstance(fin, Err):
             return fin
+        if isinstance(fin, wc.CtxRecordFinishAnsSucceeded) and isinstance(encoded, Ok):
+            return Ok(val)
         # SAFETY: the recorded value decoded with the return type of `compute`.
         return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 
