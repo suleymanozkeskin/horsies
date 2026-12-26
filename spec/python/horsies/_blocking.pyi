@@ -25,33 +25,35 @@ from ._definitions import (
 )
 from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
-    ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
-    DurableStepsReadOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
-    FeedRegisterOutcome, FeedUnregisterOutcome, First, FirstOfList, GraphChildOutcome,
-    GraphStepEndHooksReadOutcome, GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
-    HeldBatchSend, HeldBatchStart, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
-    HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart, HistoryReadOutcome,
-    InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
-    KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitReadOutcome, LimitRunsReadOutcome,
-    LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun,
-    MaybeSent, MaybeSignaled, MaybeStarted, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    ChildOutcome, DatabaseTimeOutcome, DedupSignalOrStartOutcome, DedupSignalOutcome,
+    DurableStepEndHooksReadOutcome, DurableStepReadOutcome, DurableStepsReadOutcome, DurableWaitOutcome,
+    EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome,
+    First, FirstOfList, GraphChildOutcome, GraphStepEndHooksReadOutcome, GraphStepReadOutcome,
+    GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome, HeldBatchSend, HeldBatchStart, HeldKeyedBatchSend,
+    HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, HeldRerun, HeldSend, HeldSignal,
+    HeldSignalOrStart, HeldStart, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
+    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
+    LimitReadOutcome, LimitRunsReadOutcome, LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome,
+    MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
+    NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOrStartOutcome,
     NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
     NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
-    NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
-    NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
-    NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome,
-    OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome,
-    RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
-    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
-    RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome,
-    RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome,
-    RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
-    ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
-    ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
-    ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome,
-    StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome,
-    TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome,
-    WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
+    NoWaitRepeatSignalOrStartOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome,
+    NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome,
+    NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok,
+    OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome,
+    QueueReadOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome,
+    RecordedRequestEndOutcome, RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome,
+    RecordedStartOutcome, RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome,
+    RecordedVersionMoveOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
+    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOrStartOutcome, RepeatSignalOutcome,
+    RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome,
+    RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome,
+    ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome,
+    SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome, StepOutcome, StopRequested,
+    TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
+    UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome,
+    WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -539,20 +541,36 @@ class NoWaitApp:
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
-        match_key: str | None = None, dedup_key: str,
+        match_key: str | None = None, dedup_key: None = None,
     ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
+    @overload
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
+        match_key: str | None = None, dedup_key: str,
+    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`."""
+    @overload
+    def signal_or_start[In, T](
+        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
+        dedup_key: None = None,
+    ) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: str,
-    ) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> NoWaitDedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T, E, R](
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
+        match_key: str | None = None, dedup_key: None = None,
+    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]
@@ -575,6 +593,10 @@ class NoWaitApp:
     def repeat[S](
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatSignalOutcome[S]: ...
+    @overload
+    def repeat[R, S](
+        self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
+    ) -> NoWaitRepeatSignalOrStartOutcome[R, S]: ...
     @overload
     def state(self, run: AnyTaskRunRef) -> StateReadOutcome[TaskRunFacts]: ...
     @overload
@@ -725,20 +747,36 @@ class Horsies(NoWaitApp):
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
-        match_key: str | None = None, dedup_key: str,
+        match_key: str | None = None, dedup_key: None = None,
     ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
+    @overload
+    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
+        match_key: str | None = None, dedup_key: str,
+    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`."""
+    @overload
+    def signal_or_start[In, T](
+        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
+        dedup_key: None = None,
+    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: str,
-    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    @overload
+    def signal_or_start[In, T, E, R](
+        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
+        match_key: str | None = None, dedup_key: None = None,
+    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -786,6 +824,10 @@ class Horsies(NoWaitApp):
     def repeat[S](
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
     ) -> RepeatSignalOutcome[S]: ...
+    @overload
+    def repeat[R, S](
+        self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
+    ) -> RepeatSignalOrStartOutcome[R, S]: ...
     @overload
     def repeat[In, T, E](
         self, maybe: MaybeRerun[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]

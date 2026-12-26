@@ -61,6 +61,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::db::{Transaction, WorkDeadline};
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, classify_found_signal, lock_run_exclusive_in,
     prepare_held_signal_or_start, prepare_match_key, signal_or_start_in_tx, HeldSignalParts,
@@ -258,7 +259,7 @@ fn plain_signal(
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
     (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
-    expected_workflow_name: Option<String>,
+    expected: ExpectedWorkflowRun,
     values: HeldSignalValues,
     origin: crate::broker::outbox::HeldCallOrigin,
 ) -> Result<PreparedSignal, ValueFailure> {
@@ -267,7 +268,7 @@ fn plain_signal(
         HeldSignalParts {
             target,
             target_knowledge,
-            expected_workflow_name,
+            expected,
             signal_name: values.signal_name,
             payload_plain,
             match_key,
@@ -290,13 +291,13 @@ fn plain_call(
         HeldSignalCommand::Signal {
             target,
             target_knowledge,
-            expected_workflow_name,
+            expected,
             values,
         } => plain_signal(
             codec,
             command_id,
             (target, target_knowledge),
-            expected_workflow_name,
+            expected,
             values,
             origin,
         )
@@ -309,7 +310,7 @@ fn plain_call(
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             };
-            let expected = Some(start.workflow_name.clone());
+            let expected = ExpectedWorkflowRun::named(start.workflow_name.clone());
             let signal = plain_signal(
                 codec,
                 command_id,
@@ -609,6 +610,17 @@ fn signal_or_start_answer(
                 retention_class_id: *retention_class_id,
             };
             encode_signaled_open_run_answer(run, signal)?
+        }
+        // The slot of the command and its apply commit together, so a command
+        // that is applied here has no earlier copy.
+        SignalOrStartAnswer::StartedByEarlierCopy {
+            workflow_run_id, ..
+        } => {
+            let breach = ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
+                "an earlier copy of a held call started it, and its command is not applied",
+            );
+            return Err(RelayError::Broker(breach.into()));
         }
     };
     Ok(encoded)

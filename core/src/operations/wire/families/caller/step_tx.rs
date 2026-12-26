@@ -87,6 +87,7 @@ use crate::refusal::{
     SubjectTarget, TaskRunId, WorkflowRunId,
 };
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
 };
@@ -766,11 +767,7 @@ pub(crate) async fn run_signal(
     let (match_key, dedup) = signal_keys(&request.call.signal);
     let signal = SignalSendRequest {
         target: location,
-        expected_workflow_name: request
-            .call
-            .workflow
-            .as_ref()
-            .map(|name| name.as_str().to_owned()),
+        expected: ExpectedWorkflowRun::of_ref(request.call.workflow.as_ref(), request.call.form),
         signal_name: request.call.signal.name.0,
         payload: request.call.signal.payload.0,
         match_key,

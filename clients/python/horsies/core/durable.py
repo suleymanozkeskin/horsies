@@ -7,7 +7,8 @@ import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_never, cast, overload
+from functools import wraps
+from typing import TYPE_CHECKING, Any, Concatenate, Final, Literal, Never, Protocol, assert_never, cast, overload
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
@@ -149,7 +150,7 @@ from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
-from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, send_times_refused, start_times_refused
+from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, form_of_ref, send_times_refused, start_times_refused
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -346,7 +347,7 @@ class _SignalRequestParts:
     inputs of the call pass validation."""
 
     target: wc.CtxSignalReqTarget
-    expected_workflow_name: str | None
+    expected: wc.CtxSignalReqExpected
     signal_name: str
     payload: bytes
     match_key: wc.CtxSignalReqMatchKey
@@ -356,7 +357,7 @@ class _SignalRequestParts:
         return wc.encode_ctx_signal(
             wc.CtxSignalReq(
                 target=self.target,
-                expected_workflow_name=self.expected_workflow_name,
+                expected=self.expected,
                 signal_name=self.signal_name,
                 payload=self.payload,
                 match_key=self.match_key,
@@ -1020,9 +1021,8 @@ def _decode_workflow_ended_fact(fact: _WorkflowEndedFact, cm: _ChangeMember[Any]
     root = WorkflowRunId._from_uuid(fact.codec_root)
     if fact.state == 'COMPLETED':
         if fact.stored_result is None:
-            plain: bytes | ValueErased = b'null'
-        else:
-            plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+            raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a completed run carries no value')
+        plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         return _completed_change(plain, cm)
@@ -1046,9 +1046,8 @@ def _decode_task_ended_fact(fact: _TaskEndedFact, cm: _ChangeMember[Any], value_
     root = _codec_root_of_task(fact.codec_root, CallName.WAIT)
     if fact.outcome == 'COMPLETED':
         if fact.stored_result is None:
-            plain: bytes | ValueErased = b'null'
-        else:
-            plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+            raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a completed run carries no value')
+        plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         return _completed_change(plain, cm)
@@ -1474,21 +1473,39 @@ def _time_reached(ans: wc.CtxWaitFirstAnsTimeReached) -> TimeReached:
     return TimeReached(reached_at=ans.reached_at)
 
 
+def _keeps_refusal[**Arguments, Made](
+    method: Callable[Concatenate[DurableContextEngine, Arguments], Made],
+) -> Callable[Concatenate[DurableContextEngine, Arguments], Made]:
+    """`method`, a part of a call that runs before the core gets the call: a defect that it raises is the end of the
+    wake-up (`DurableContextEngine.keep_refusal`)."""
+
+    @wraps(method)
+    def kept(engine: DurableContextEngine, /, *args: Arguments.args, **kwargs: Arguments.kwargs) -> Made:
+        try:
+            return method(engine, *args, **kwargs)
+        except HorsiesDefect as refused:
+            engine.keep_refusal(refused)
+            raise
+
+    return kept
+
+
 class DurableContextEngine:
     """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`.
 
-    A record of the run that does not read is the end of the wake-up. Code of the app can take its signal (a helper that
-    handles every exception, `asyncio.wait`), so the engine keeps the first one: each later call raises it again, and the
-    end of the body answers it, whatever the body returned."""
+    A record of the run that does not read is the end of the wake-up, and so is a call that this library refuses before
+    the core gets it (a step input that does not fit its declared type). Code of the app can take the exception (a helper
+    that handles every exception, `asyncio.wait`), so the engine keeps the first one: each later call raises it again, and
+    the end of the body answers it, whatever the body returned."""
 
-    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit', '_unreadable')
+    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit', '_ended_by')
     _core: _core.CoreDurableContext
     _wf_name: str
     _origin: Origin
     _root_origin: Origin
     _value_codec: ValueCodec | None
     _stored_value_limit: int
-    _unreadable: _UnreadableRecord | None
+    _ended_by: _UnreadableRecord | HorsiesDefect | None
 
     def __init__(
         self,
@@ -1506,25 +1523,41 @@ class DurableContextEngine:
         self._root_origin = decode_origin_dict(core_ctx.root_origin)
         self._value_codec = value_codec
         self._stored_value_limit = stored_value_limit
-        self._unreadable = None
+        self._ended_by = None
 
     @property
-    def unreadable(self) -> _UnreadableRecord | None:
-        """The first record of this wake-up that did not read, or `None` while every record read."""
-        return self._unreadable
+    def ended_by(self) -> _UnreadableRecord | HorsiesDefect | None:
+        """What ended this wake-up first: a record that did not read, or the refusal of a call. `None` while neither came."""
+        return self._ended_by
 
-    def _require_readable_records(self) -> None:
-        """The first step of each call. After a record that did not read, no call reaches the core."""
-        if self._unreadable is not None:
-            raise self._unreadable
+    def _require_open_wake_up(self) -> None:
+        """The first step of each call. After the end of the wake-up, no call reaches the core."""
+        if self._ended_by is not None:
+            raise self._ended_by
 
     def reading[Read](self, read: Callable[[], Read]) -> Read:
         """What `read` gives. Keeps the first record that it cannot read, and raises its signal."""
         try:
             return read()
         except _UnreadableRecord as unreadable:
-            self._unreadable = self._unreadable or unreadable
+            self._ended_by = self._ended_by or unreadable
             raise
+
+    def keep_refusal(self, refused: HorsiesDefect) -> None:
+        """Keeps the defect of a call that the core did not get, when nothing ended the wake-up before it."""
+        self._ended_by = self._ended_by or refused
+
+    @_keeps_refusal
+    # SAFETY: `value` is the caller's value of any type; `encoded_or_defect` refuses one that does not fit the declared type of `published`.
+    def published_value(self, published: PublishedValue[Any], value: object) -> bytes:
+        """The wire bytes of a value that the run publishes."""
+        return encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
+
+    @_keeps_refusal
+    # SAFETY: `value` is the caller's value of any type; `encode_reply_value` refuses one that does not fit the reply type of the signal.
+    def reply_value(self, received: SignalReceived[Any], value: object) -> bytes:
+        """The wire bytes of a reply to `received`."""
+        return encode_reply_value(received, value)
 
     async def _call_async[Answer](
         self,
@@ -1538,7 +1571,7 @@ class DurableContextEngine:
     ) -> Answer:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
-        self._require_readable_records()
+        self._require_open_wake_up()
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1552,7 +1585,7 @@ class DurableContextEngine:
         invalid_as: Callable[[InvalidCall], AnyOutcome] | None = None,
         named_as: str | None = None,
     ) -> Answer:
-        self._require_readable_records()
+        self._require_open_wake_up()
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1579,6 +1612,7 @@ class DurableContextEngine:
         # SAFETY: the call's `invalid_as` gives the outcome of the same call whose answer `Answer` is; the core refuses only the InvalidCall of that call.
         return cast('Answer', track_if_failed(invalid_as(refused), tracked_name))
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_step(
         self,
@@ -1607,6 +1641,7 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_step(req)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_step(
         self,
@@ -1636,6 +1671,7 @@ class DurableContextEngine:
         return wc.encode_ctx_start_step(req)
 
     # SAFETY: the items hold inputs of any type; `encoded_or_defect` refuses one that does not fit the input type of `task`.
+    @_keeps_refusal
     def encode_start_steps(
         self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]], among: Sequence[Task[Any, Any, Any]] | None
     ) -> list[tuple[bytes, bytes]]:
@@ -1673,6 +1709,7 @@ class DurableContextEngine:
             for start in starts
         ]
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_inline_step(
         self,
@@ -1700,6 +1737,7 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_inline_step(req)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_database_step(
         self,
@@ -1727,6 +1765,7 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_database_step(req)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_child(
         self,
@@ -1761,6 +1800,7 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_child(req)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_child(
         self,
@@ -1796,6 +1836,7 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_start_child(req)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_send(
         self,
@@ -1926,6 +1967,7 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start(
         self,
@@ -2051,13 +2093,21 @@ class DurableContextEngine:
                 workflow_run_id=run.id._uuid,
                 retention=wc.CtxSignalReqTargetRetentionNotKnown(),
             ),
-            expected_workflow_name=run._workflow_name or None,
+            expected=wc.CtxSignalReqExpected(
+                definition=(
+                    wc.CtxSignalReqExpectedDefinitionNamed(name=run._workflow_name)
+                    if run._workflow_name
+                    else wc.CtxSignalReqExpectedDefinitionNotKnown()
+                ),
+                form=form_of_ref(run),
+            ),
             signal_name=sig_name,
             payload=raw_payload,
             match_key=wc.CtxSignalReqMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
             dedup=dk,
         )
 
+    @_keeps_refusal
     def encode_signal(
         self,
         run: AnyWorkflowRunRef,
@@ -2099,6 +2149,7 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_signal_or_start(
         self,
@@ -2544,12 +2595,13 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def segment_steps_left(self) -> int:
-        self._require_readable_records()
+        self._require_open_wake_up()
         answered, ans_meta, ans_values = self._core.segment_steps_left()
         if not answered:
             _handle_unanswered(ans_meta, ans_values, call=CallName.START)
         return wc.decode_ctx_segment_steps_left_answer(ans_meta, ans_values)
 
+    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
@@ -2565,7 +2617,7 @@ class DurableContextEngine:
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
-        self._require_readable_records()
+        self._require_open_wake_up()
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
@@ -2583,8 +2635,9 @@ class DurableContextEngine:
                 | wc.CtxNewSegmentAnsYield()
                 | wc.CtxNewSegmentAnsCancelledByEndRequest()
             ):
-                # The core answers this call with a new segment only.
-                return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
+                raise HorsiesDefect(
+                    'ctx.new_segment', f'core contract broken: new_segment got the answer {type(ans).__name__}, which is no new segment'
+                )
             case _:
                 assert_never(ans)
 
@@ -2932,6 +2985,30 @@ def _unreadable_record_end(unreadable: _UnreadableRecord) -> BridgeDict:
     }
 
 
+def _raised_end(error: BaseException) -> BridgeDict:
+    """The end of a wake-up whose body raised `error`. Pure."""
+    return {'kind': 'RAISED', 'error_type': type(error).__name__, 'message': exception_message(error)}
+
+
+def _end_of_wake_up(
+    name: str,
+    core_ctx: _core.CoreDurableContext,
+    ended_by: _UnreadableRecord | HorsiesDefect | None,
+    end_of_body: BridgeDict,
+) -> BridgeDict:
+    """The end of the wake-up: what ended it before the body did, else the end of the body. Effects: the log record of a
+    refusal that the body took."""
+    match ended_by:
+        case None:
+            return end_of_body
+        case _UnreadableRecord():
+            return _unreadable_record_end(ended_by)
+        case HorsiesDefect():
+            if end_of_body.get('kind') != 'RAISED':
+                _log_raised_body(name, core_ctx, ended_by)
+            return _raised_end(ended_by)
+
+
 def _log_raised_body(name: str, core_ctx: _core.CoreDurableContext, error: BaseException) -> None:
     """Writes the record of a durable body that raised. The body of a replay test writes none: the test changes nothing,
     and its report holds the type and the text of the exception. Effects: the log only."""
@@ -2961,10 +3038,10 @@ def wrap_async_durable_body(
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             _log_raised_body(wf.name, core_ctx, exc)
-            end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
+            end = _raised_end(exc)
         finally:
             end_ledger(token)
-        return end if engine.unreadable is None else _unreadable_record_end(engine.unreadable)
+        return _end_of_wake_up(wf.name, core_ctx, engine.ended_by, end)
 
     return _runner
 
@@ -2991,9 +3068,9 @@ def wrap_blocking_durable_body(
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             _log_raised_body(wf.name, core_ctx, exc)
-            end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
+            end = _raised_end(exc)
         finally:
             end_ledger(token)
-        return end if engine.unreadable is None else _unreadable_record_end(engine.unreadable)
+        return _end_of_wake_up(wf.name, core_ctx, engine.ended_by, end)
 
     return _runner

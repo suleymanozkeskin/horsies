@@ -570,6 +570,18 @@ pub enum StartWorkflowError {
         id_time: DateTime<Utc>,
         db_now: DateTime<Utc>,
     },
+    #[error("item {item_index} due_at {due_at} is later than {latest}, the latest time that every client reads")]
+    DueTimeOverMaximum {
+        item_index: usize,
+        due_at: DateTime<Utc>,
+        latest: DateTime<Utc>,
+    },
+    #[error("item {item_index} deadline {deadline} is later than {latest}, the latest time that every client reads")]
+    DeadlineOverMaximum {
+        item_index: usize,
+        deadline: DateTime<Utc>,
+        latest: DateTime<Utc>,
+    },
     #[error("item {item_index} deadline {deadline} must be strictly after due_at {due_at}")]
     DeadlineNotAfterDueTime {
         item_index: usize,
