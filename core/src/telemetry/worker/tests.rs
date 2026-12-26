@@ -437,7 +437,7 @@ fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
     let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
     let ends = [
         ReadEnd::Completed {
-            result_bytes: b"1".to_vec(),
+            value: crate::core::value_codec::PlainStoredValue::of_plain(b"1"),
         },
         failed_end(SeatEndCode::BodyEnded, "RATE_LIMITED"),
         failed_end(SeatEndCode::BodyEnded, "NOT_DECLARED"),

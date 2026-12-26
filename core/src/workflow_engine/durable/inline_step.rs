@@ -104,6 +104,7 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
     RootOrigin, TaskAttempt, TaskRunOrigin,
@@ -288,8 +289,6 @@ pub struct InlineStepConfig {
     pub retry: StepRetry,
     /// Optional per-attempt timeout (independent of the enclosing wake-up limit).
     pub attempt_timeout: Option<Duration>,
-    /// Cluster `stored_value_limit` in bytes.
-    pub stored_value_limit: usize,
     /// The definitions that the call can start.
     pub candidates: crate::workflow_engine::durable::CallCandidates,
 }
@@ -299,7 +298,6 @@ impl Default for InlineStepConfig {
         Self {
             retry: StepRetry::NoRetry,
             attempt_timeout: None,
-            stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
             candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
         }
     }
@@ -324,6 +322,8 @@ pub struct InlineStepRequest {
     pub(crate) encoded_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: InlineStepConfig,
+    /// The stored value limit that the cluster registered, in bytes: it judges the output.
+    pub(crate) stored_value_limit: usize,
     /// The trace of the run's start; the step's task run copies it.
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
@@ -1015,7 +1015,7 @@ fn attempt_end_of(
 ) -> Result<InlineAttemptEnd, DurableBodyError> {
     let retry = &req.config.retry;
     let failure = match run {
-        BodyRunOutcome::Ok(plain) => return Ok(end_of_returned_body(codec, req, plain)),
+        BodyRunOutcome::Ok(plain) => return Ok(end_of_returned_body(codec, req, attempt, plain)),
         BodyRunOutcome::Err(InlineStepBodyError::Declared {
             error_code,
             error_message,
@@ -1085,19 +1085,22 @@ fn attempt_end_of(
 
 /// The end of an inline attempt whose body returned `plain`: its result, or
 /// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
-/// limit, or the failure `WORKER_SERIALIZATION_ERROR` for an output that the
-/// codec refuses for another cause. Neither failure starts another attempt.
+/// limit, or the failure `RESULT_REFUSED_BY_STORAGE` for an output that the
+/// codec refuses for another cause. Another attempt follows only the second
+/// failure, when the retry policy names its code: `attempt` is the attempt that
+/// ended.
 /// Calls the codec; writes nothing.
 fn end_of_returned_body(
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
+    attempt: i16,
     plain: Vec<u8>,
 ) -> InlineAttemptEnd {
     let context = CodecContext {
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::Output,
     };
-    let limit = Some(req.config.stored_value_limit);
+    let limit = Some(req.stored_value_limit);
     let refusal = match encode_stored_bytes(Some(codec), &plain, &context, limit) {
         Ok(stored) => return InlineAttemptEnd::Succeeded(InlineResult { plain, stored }),
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
@@ -1108,14 +1111,12 @@ fn end_of_returned_body(
                 AfterFailure::EndStep,
             )
         }
-        // The body ran, so its effects are done: the attempt has an end, and no
-        // retry repeats them.
-        Err(refused) => InlineFailure::of_built_in(
-            InlineFailureCause::BodyEnded,
-            BuiltInCode::WorkerSerializationError,
-            format!("the output of the inline step is not stored: {refused}"),
-            AfterFailure::EndStep,
-        ),
+        Err(refused) => {
+            let code = BuiltInCode::ResultRefusedByStorage;
+            let message = StorageRefusedBy::ValueCodec.message(refused);
+            let after = req.config.retry.after_failure(attempt, code.as_str());
+            InlineFailure::of_built_in(InlineFailureCause::BodyEnded, code, message, after)
+        }
     };
     InlineAttemptEnd::Failed(refusal)
 }
@@ -1139,7 +1140,7 @@ fn failure_with_data(
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
-    let limit = Some(req.config.stored_value_limit);
+    let limit = Some(req.stored_value_limit);
     match encode_stored_bytes(Some(codec), &plain, &context, limit) {
         Ok(stored) => InlineFailure {
             error_data: Some(RecordedErrorData { plain, stored }),

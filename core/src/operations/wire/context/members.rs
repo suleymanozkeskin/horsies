@@ -423,7 +423,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
     fn from(outcome: DurableStepOutcome) -> Self {
         match outcome {
             DurableStepOutcome::Succeeded(output) => Self::Succeeded {
-                output: UserJson(output),
+                output: UserJson(output.into()),
             },
             DurableStepOutcome::Failed {
                 error_code,
@@ -434,7 +434,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
             } => Self::Failed {
                 error_code: Text(error_code),
                 error_message: error_message.map(MessageText),
-                error_data: error_data.map(UserJson),
+                error_data: error_data.map(|data| UserJson(data.into())),
                 ended_at,
                 deadline_cause: deadline_cause.map(Code),
             },
@@ -470,7 +470,7 @@ impl From<ReceivedSignal> for ReceivedSignalWire {
     fn from(signal: ReceivedSignal) -> Self {
         Self {
             signal_seq: Decimal(signal.signal_seq),
-            payload: UserJson(signal.payload),
+            payload: UserJson(signal.payload.into()),
             match_key: signal.match_key.map(Text),
             sent_at: signal.sent_at,
             dedup_digest: signal.dedup_digest,
@@ -482,7 +482,7 @@ impl From<ReceivedSignalWire> for ReceivedSignal {
     fn from(wire: ReceivedSignalWire) -> Self {
         Self {
             signal_seq: wire.signal_seq.0,
-            payload: wire.payload.0,
+            payload: wire.payload.into_bytes(),
             match_key: wire.match_key.map(String::from),
             sent_at: wire.sent_at,
             dedup_digest: wire.dedup_digest,

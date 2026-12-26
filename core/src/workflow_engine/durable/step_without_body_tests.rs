@@ -26,11 +26,11 @@ use super::hosted_step_tests::{
 use super::step_without_body::InProcessStep;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::{
-    CallCandidates, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableStepOutcome,
-    DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, DurableTurnOutcome,
-    DurableWakeUpReport, InlineStepConfig, StepRetry,
+    CallCandidates, CallInput, DurableBodyError, DurableBodyResult, DurableChildRequest,
+    DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport, InlineStepConfig, StepRetry,
 };
-use crate::catalog::QuarantineReason;
+use crate::catalog::{BuiltInCode, QuarantineReason};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
@@ -142,7 +142,7 @@ async fn call_step(
             context
                 .run_inline_step(InlineStepCall {
                     task_name,
-                    plain_input,
+                    plain_input: plain_input.into(),
                     config: InlineStepConfig {
                         retry,
                         ..InlineStepConfig::default()
@@ -155,7 +155,7 @@ async fn call_step(
             context
                 .run_database_step(DatabaseStepCall {
                     task_name,
-                    plain_input,
+                    plain_input: plain_input.into(),
                     config: DatabaseStepConfig {
                         retry,
                         ..DatabaseStepConfig::default()
@@ -180,6 +180,80 @@ fn body_of(form: InProcessStep, task: &'static str) -> impl DurableBody {
                 .await?;
             Ok(DurableBodyResult::Completed(STEP_OUTPUT.to_vec()))
         })
+    }
+}
+
+/// Calls the step of the listed task of `form` with an input above the stored
+/// maximum.
+async fn call_step_above_the_maximum(
+    context: &DurableContextHandle,
+    form: InProcessStep,
+) -> Result<DurableStepOutcome, DurableBodyError> {
+    let task_name = listed_task_of(form).to_owned();
+    let plain_input = CallInput::AboveStoredMaximum;
+    let end_hooks = Vec::new();
+    match form {
+        InProcessStep::Inline => {
+            let config = InlineStepConfig::default();
+            context
+                .run_inline_step(InlineStepCall {
+                    task_name,
+                    plain_input,
+                    config,
+                    end_hooks,
+                })
+                .await
+        }
+        InProcessStep::Database => {
+            let config = DatabaseStepConfig::default();
+            context
+                .run_database_step(DatabaseStepCall {
+                    task_name,
+                    plain_input,
+                    config,
+                    end_hooks,
+                })
+                .await
+        }
+    }
+}
+
+/// An inline and a database step with an input above the stored maximum run no
+/// body: they end failed, and the replay reads that end.
+#[tokio::test]
+async fn a_step_with_an_input_above_the_stored_maximum_runs_no_body_and_ends_failed() {
+    let fx = DurableFixture::new().await;
+    let code = code_with_bodies(FirstAttempt::Succeeds);
+    for form in FORMS {
+        let _run = fx.start_parent(b"{}").await;
+        let body = move |context: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                let end = call_step_above_the_maximum(&context, form).await?;
+                assert!(
+                    matches!(
+                        &end,
+                        DurableStepOutcome::Failed { error_code, .. }
+                            if error_code == BuiltInCode::StepInputRefused.as_str()
+                    ),
+                    "{form:?}: {end:?}"
+                );
+                let _echoed = context
+                    .run_step(DurableTaskRequest::new(SENT_TASK, b"\"after\"".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(STEP_OUTPUT.to_vec()))
+            })
+        };
+        for wake_up in ["the first wake-up", "the replay"] {
+            let report = next_wake_up(&fx, &code, &body).await;
+            assert!(
+                !matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+                "{form:?} in {wake_up}: {:?}",
+                report.outcome
+            );
+            if wake_up == "the first wake-up" {
+                let _step_run = fx.complete_one_queued_task(b"\"echoed\"").await;
+            }
+        }
     }
 }
 
@@ -445,7 +519,7 @@ impl StartingCall {
                 .start_steps(DurableTaskBatch {
                     task_name: self.picked().to_owned(),
                     items: vec![DurableTaskBatchItem {
-                        plain_input: input,
+                        plain_input: input.into(),
                         priority_override: None,
                         limit_key_json: None,
                         end_hooks: Vec::new(),
@@ -459,7 +533,7 @@ impl StartingCall {
             Self::RunInlineStep => context
                 .run_inline_step(InlineStepCall {
                     task_name: self.picked().to_owned(),
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: InlineStepConfig {
                         candidates,
                         ..InlineStepConfig::default()
@@ -471,7 +545,7 @@ impl StartingCall {
             Self::RunDatabaseStep => context
                 .run_database_step(DatabaseStepCall {
                     task_name: self.picked().to_owned(),
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: DatabaseStepConfig {
                         candidates,
                         ..DatabaseStepConfig::default()

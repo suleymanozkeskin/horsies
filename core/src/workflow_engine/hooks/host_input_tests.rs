@@ -33,7 +33,7 @@ use crate::broker::registries::{ExecutionMode, HookTargetSpec, RegistrationError
 use crate::catalog::QuarantineReason;
 use crate::core::value_codec::ValueCodec;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, BeginRoom, ClaimPassScope, PreparedBegunAttempt, RegisteredTaskBodies,
+    run_claim_and_begin_pass, BeginRoom, BegunForChild, ClaimPassScope, RegisteredTaskBodies,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
@@ -51,7 +51,7 @@ pub(super) type Inputs = Arc<Mutex<Vec<Vec<u8>>>>;
 pub(super) async fn begin_hook_attempts(
     h: &GraphTestHarness,
     codec: Option<&dyn ValueCodec>,
-) -> Vec<PreparedBegunAttempt> {
+) -> Vec<BegunForChild> {
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
@@ -129,13 +129,8 @@ async fn the_begin_of_a_run_hook_task_run_gives_its_host_the_run_end_as_the_end_
     .expect("wake-up");
     let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
-    assert_eq!(begun_attempts[0].origin, 6);
-    let text = parsed(
-        begun_attempts[0]
-            .decoded_input
-            .as_deref()
-            .expect("an input"),
-    );
+    assert_eq!(begun_attempts[0].attempt.origin, 6);
+    let text = parsed(&begun_attempts[0].input);
     assert_eq!(text["end_hook_input"], 2);
     assert_eq!(text["subject"], "RUN_END");
     assert_eq!(text["run_id"], run.to_string());
@@ -172,14 +167,9 @@ async fn the_begin_of_a_step_hook_task_run_gives_its_host_the_step_end_as_the_en
     let _ended = h.pump_one_wake_up(None).await.expect("step end wake-up");
     let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
-    assert_eq!(begun_attempts[0].origin, 5);
+    assert_eq!(begun_attempts[0].attempt.origin, 5);
     let step_task = running.claimed.task_run_id;
-    let text = parsed(
-        begun_attempts[0]
-            .decoded_input
-            .as_deref()
-            .expect("an input"),
-    );
+    let text = parsed(&begun_attempts[0].input);
     assert_eq!(text["subject"], "STEP_END");
     assert_eq!(text["run_id"], run.to_string());
     assert_eq!(text["step_seq"], 1);
@@ -564,12 +554,7 @@ async fn a_new_segment_of_a_hook_workflow_run_gives_its_carry_to_the_body_and_to
 
     let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
-    let task_text = parsed(
-        begun_attempts[0]
-            .decoded_input
-            .as_deref()
-            .expect("an input"),
-    );
+    let task_text = parsed(&begun_attempts[0].input);
     assert_eq!(task_text["run_id"], audit.to_string());
     assert_eq!(task_text["input"], serde_json::json!({"round": 2}));
     h.teardown().await;
@@ -602,12 +587,7 @@ async fn a_run_hook_of_a_hook_run_gives_its_task_and_workflow_targets_the_hook_r
 
     let begun_attempts = begin_hook_attempts(&h, None).await;
     assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
-    let task_text = parsed(
-        begun_attempts[0]
-            .decoded_input
-            .as_deref()
-            .expect("an input"),
-    );
+    let task_text = parsed(&begun_attempts[0].input);
     assert_eq!(task_text["subject"], "RUN_END");
     assert_eq!(task_text["run_id"], middle.to_string());
     assert_eq!(task_text["workflow_name"], "dur.chain_middle");

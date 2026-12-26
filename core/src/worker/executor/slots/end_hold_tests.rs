@@ -242,7 +242,7 @@ async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write()
     assert_eq!(ends.in_transit(), 0);
 
     answer.send(AttemptEnd::Result {
-        envelope: ok_envelope(3),
+        result: ok_envelope(3),
         start: AttemptStart::Reported {
             started_at: DateTime::<Utc>::UNIX_EPOCH,
         },

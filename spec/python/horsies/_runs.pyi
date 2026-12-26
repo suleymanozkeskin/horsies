@@ -408,13 +408,20 @@ class WorkerId:
     def parse(text: str) -> Ok[WorkerId] | Err[InvalidCall[ParseInvalid]]: ...
 
 @final
+class ChildProcessIncidentId:
+    """Opaque id of one incident of a shared child process that died without a known culprit."""
+    def to_text(self) -> str: ...
+    @staticmethod
+    def parse(text: str) -> Ok[ChildProcessIncidentId] | Err[InvalidCall[ParseInvalid]]: ...
+
+@final
 @dataclass(frozen=True)
 class RanOnTestRuntime:
     """The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`."""
 
 @final
 class FeedPosition:
-    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. Positions order the events of the feed, one position per event. `to_text()` serializes it."""
+    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. It marks the place to resume from, one position per event. `to_text()` serializes it."""
     def to_text(self) -> str: ...
     @staticmethod
     def parse(text: str) -> Ok[FeedPosition] | Err[InvalidCall[ParseInvalid]]: ...
@@ -1278,7 +1285,7 @@ class ChildProcessIncidentEvent:
     """A shared child process died without a known culprit. Each suspect attempt ended
     `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
     policy lists that code. `suspects` is `DroppedByRetention` after the incident record window."""
-    incident_id: int
+    incident_id: ChildProcessIncidentId
     worker: WorkerId
     execution: ExecutionKind
     exit_kind: ChildProcessExitKind

@@ -34,6 +34,7 @@ use crate::core::task::result_blocks::result_over_bound_error;
 use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
+use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
@@ -46,12 +47,13 @@ use crate::worker::executor::child_host::{current_run, HostWork, RunHandleRefuse
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
+use crate::workflow_engine::durable::frontier::refused_input::StepAboveStoredMaximum;
 use crate::workflow_engine::durable::step_without_body::{
     BodyNotRun, InProcessStep, StepWithoutBody,
 };
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts, InlineStepBodyError,
-    InlineStepConfig,
+    CallInput, DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts,
+    InlineStepBodyError, InlineStepConfig,
 };
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, WakeUpFence};
 
@@ -210,10 +212,23 @@ pub(crate) async fn run_hosted_inline_step(
             let call = StepWithoutBody {
                 form: InProcessStep::Inline,
                 task_name: &step.task_name,
-                plain_input: &step.plain_input,
+                plain_input: step.plain_input.replay_bytes(),
                 not_run,
             };
             return context.step_without_body(call).await;
+        }
+    };
+    let input = match step.plain_input {
+        CallInput::Json(text) => text,
+        CallInput::AboveStoredMaximum => {
+            let refused = StepAboveStoredMaximum {
+                task_name: &step.task_name,
+                candidates: &step.config.candidates,
+                end_hooks: &step.end_hooks,
+            };
+            return context
+                .step_above_stored_maximum(InProcessStep::Inline, refused)
+                .await;
         }
     };
     let connected = Arc::new(Connected::new(
@@ -242,13 +257,7 @@ pub(crate) async fn run_hosted_inline_step(
         run_task_body(task_name.clone(), task.clone(), attempt, input)
     };
     context
-        .inline_step_attempt(
-            &step.task_name,
-            step.plain_input,
-            step.config,
-            &step.end_hooks,
-            body,
-        )
+        .inline_step_attempt(&step.task_name, input, step.config, &step.end_hooks, body)
         .await
 }
 
@@ -256,7 +265,7 @@ pub(crate) async fn run_hosted_inline_step(
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineStepCall {
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub config: InlineStepConfig,
     pub end_hooks: Vec<HookTargetSpec>,
 }
@@ -265,7 +274,7 @@ pub struct InlineStepCall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatabaseStepCall {
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub config: DatabaseStepConfig,
     pub end_hooks: Vec<HookTargetSpec>,
 }
@@ -354,7 +363,13 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
         || failed_end_of(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match raw {
         RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => Err(above_the_bound()),
-        RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
+        RawTaskResult::Ok(blocks) => match blocks.check_output() {
+            Ok(()) => Ok(blocks.into_vec()),
+            Err(refused) => Err(failed_end_of(TaskError::from_built_in_code(
+                code_of_fault(refused.fault()),
+                output_refused_message(refused.fault(), &refused),
+            ))),
+        },
         RawTaskResult::OverBound(_) => Err(above_the_bound()),
         RawTaskResult::StopRequested => Err(InlineStepBodyError::StopRequested),
         RawTaskResult::Err(error) => Err(failed_end_of(error)),
@@ -421,7 +436,7 @@ mod end_of_a_task_body_tests {
             else {
                 panic!("the step ends with a built-in code: {failed:?}")
             };
-            assert_eq!(error_code.as_str(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error_code.as_str(), "RESULT_TOO_LARGE");
             assert_eq!(
                 error_message,
                 Some(format!(
@@ -461,10 +476,23 @@ pub(crate) async fn run_hosted_database_step(
             let call = StepWithoutBody {
                 form: InProcessStep::Database,
                 task_name: &step.task_name,
-                plain_input: &step.plain_input,
+                plain_input: step.plain_input.replay_bytes(),
                 not_run,
             };
             return context.step_without_body(call).await;
+        }
+    };
+    let input = match step.plain_input {
+        CallInput::Json(text) => text,
+        CallInput::AboveStoredMaximum => {
+            let refused = StepAboveStoredMaximum {
+                task_name: &step.task_name,
+                candidates: &step.config.candidates,
+                end_hooks: &step.end_hooks,
+            };
+            return context
+                .step_above_stored_maximum(InProcessStep::Database, refused)
+                .await;
         }
     };
     let target = DatabaseStepTarget {
@@ -473,16 +501,16 @@ pub(crate) async fn run_hosted_database_step(
         ids: hosted.app_facts.build_facts().ids,
     };
     let slot = Arc::clone(&services.open_step);
-    let input = step.plain_input.clone();
+    let body_input = input.clone();
     context
         .database_step(
             &target,
             &step.task_name,
-            step.plain_input,
+            input,
             step.config,
             &step.end_hooks,
             move |tx| {
-                let run = body.run(tx, input.clone());
+                let run = body.run(tx, body_input.clone());
                 let slot = Arc::clone(&slot);
                 Box::pin(with_step_session(slot, run))
             },

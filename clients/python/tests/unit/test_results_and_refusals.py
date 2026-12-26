@@ -46,6 +46,7 @@ from horsies import (
     Ok,
     OutcomeUnknowable,
     PageCursor,
+    ChildProcessIncidentId,
     QuarantineId,
     QuarantineNotCurrent,
     QuarantineReason,
@@ -408,13 +409,14 @@ def test_decode_refusal_corrupt_wire_raises_horsies_defect(bad_meta: bytes) -> N
         pytest.param(WorkflowRunId, WorkflowRunId(_UID), id='workflow_run_id'),
         pytest.param(QuarantineId, QuarantineId(7, _UID), id='quarantine_id'),
         pytest.param(WorkerId, WorkerId(42), id='worker_id'),
+        pytest.param(ChildProcessIncidentId, ChildProcessIncidentId(42), id='child_process_incident_id'),
         # SAFETY: `parse` answers `Ok` for the text that the core just formatted, so `.value` exists; the extension stub types `_core` loosely
         pytest.param(FeedPosition, FeedPosition.parse(horsies._core.format_feed_position('EVENT', 1, 9)).value, id='feed_position'),  # type: ignore[union-attr]
     ],
 )
 def test_typed_ids_and_tokens_round_trip(
-    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition],
-    obj: TaskRunId | WorkflowRunId | QuarantineId | WorkerId | FeedPosition,
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[ChildProcessIncidentId] | type[FeedPosition],
+    obj: TaskRunId | WorkflowRunId | QuarantineId | WorkerId | ChildProcessIncidentId | FeedPosition,
 ) -> None:
     """Typed v9 IDs and positions round-trip cleanly through `to_text()` and `parse()`."""
     text = obj.to_text()
@@ -430,6 +432,7 @@ def test_typed_ids_and_tokens_round_trip(
         pytest.param(WorkflowRunId, 'tr_wrong_prefix', id='workflow_run_id_wrong_prefix'),
         pytest.param(QuarantineId, 'bad-quarantine', id='quarantine_id_malformed'),
         pytest.param(WorkerId, 'wk_invalid', id='worker_id_malformed'),
+        pytest.param(ChildProcessIncidentId, 'ci_invalid', id='child_process_incident_id_malformed'),
         pytest.param(FeedPosition, 'fp_invalid', id='feed_position_malformed'),
         pytest.param(ChangeToken, 'ct_invalid', id='change_token_malformed'),
         pytest.param(PageCursor, 'pc_invalid', id='page_cursor_malformed'),
@@ -437,7 +440,7 @@ def test_typed_ids_and_tokens_round_trip(
     ],
 )
 def test_typed_ids_and_tokens_reject_malformed_text(
-    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[HeldCall],
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[ChildProcessIncidentId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[HeldCall],
     bad_text: str,
 ) -> None:
     """Every typed ID / token / cursor returns `InvalidCall` on malformed text."""

@@ -81,7 +81,7 @@ pub(crate) fn task_error_of(
         },
     };
     let data = data_value.map(|value| {
-        crate::core::codec::JsonText::of(value)
+        crate::core::codec::JsonText::of(value, crate::core::codec::TextRule::Stored)
             .unwrap_or_else(|refused| panic!("{name}: the data does not write: {refused}"))
     });
     let exception = match &notation["exception"] {

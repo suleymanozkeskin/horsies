@@ -42,17 +42,6 @@ macro_rules! opaque_id {
             pub(crate) fn of_text_form(core: $core) -> $name {
                 $name { text: crate::link::text_of(core.to_text()) }
             }
-            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
-            /// back is a defect of this client.
-            pub(crate) fn to_text_form(&self) -> $core {
-                match <$core>::parse(&self.text) {
-                    Ok(core) => core,
-                    Err(error) => crate::link::defect(
-                        stringify!($name).to_owned(),
-                        format!("a valid id did not parse back: {error}"),
-                    ),
-                }
-            }
         }
         impl FromStr for $name {
             type Err = InvalidCall<ParseInvalid>;
@@ -83,9 +72,28 @@ macro_rules! opaque_id {
     )*};
 }
 
+/// The way back from an id to its core text form, for each id that a call takes.
+macro_rules! id_that_a_call_takes {
+    ($($name:ident: $core:ty;)*) => {$(
+        impl $name {
+            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
+            /// back is a defect of this client.
+            pub(crate) fn to_text_form(&self) -> $core {
+                match <$core>::parse(&self.text) {
+                    Ok(core) => core,
+                    Err(error) => crate::link::defect(
+                        stringify!($name).to_owned(),
+                        format!("a valid id did not parse back: {error}"),
+                    ),
+                }
+            }
+        }
+    )*};
+}
+
 use horsies_core::text_forms::{
-    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
-    WorkerIdText, WorkflowRunIdText,
+    ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText, PageCursorText,
+    QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 
 // An id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
@@ -98,12 +106,24 @@ opaque_id! {
     QuarantineId: QuarantineIdText;
     /// The id of a worker.
     WorkerId: WorkerIdText;
+    /// The id of one incident of a shared child process that died without a known culprit.
+    ChildProcessIncidentId: ChildProcessIncidentIdText;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
     ChangeToken: ChangeTokenText;
     /// The cursor of the next page of a list.
     PageCursor: PageCursorText;
     /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it
-    /// back. Positions order the events of the feed, one position per event.
+    /// back. It marks the place to resume from, one position per event.
+    FeedPosition: FeedPositionText;
+}
+
+id_that_a_call_takes! {
+    TaskRunId: TaskRunIdText;
+    WorkflowRunId: WorkflowRunIdText;
+    QuarantineId: QuarantineIdText;
+    WorkerId: WorkerIdText;
+    ChangeToken: ChangeTokenText;
+    PageCursor: PageCursorText;
     FeedPosition: FeedPositionText;
 }
 
@@ -193,6 +213,12 @@ impl WorkerId {
     }
 }
 
+impl ChildProcessIncidentId {
+    pub(crate) fn of_core(core: ChildProcessIncidentIdText) -> ChildProcessIncidentId {
+        ChildProcessIncidentId::of_text_form(core)
+    }
+}
+
 impl ChangeToken {
     pub(crate) fn of_core(core: ChangeTokenText) -> ChangeToken {
         ChangeToken::of_text_form(core)
@@ -222,19 +248,6 @@ impl FeedPosition {
     }
     pub(crate) fn to_core(&self) -> FeedPositionText {
         self.to_text_form()
-    }
-}
-
-impl PartialOrd for FeedPosition {
-    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for FeedPosition {
-    fn cmp(&self, other: &FeedPosition) -> std::cmp::Ordering {
-        let (left, right) = (self.to_text_form(), other.to_text_form());
-        (left.group, left.within).cmp(&(right.group, right.within))
     }
 }
 
@@ -1418,6 +1431,16 @@ pub enum QuarantineReason {
     DatabaseStatementRefused,
     NewSegmentDropsBufferedSignal,
     NewSegmentChangesRunLimit,
+    /// The function returned a value that is not of its declared type. The types of this client rule it out.
+    ReturnTypeMismatch,
+    /// The function returned something that is no result of a workflow. The types of this client rule it out.
+    ReturnNotATaskResult,
+    /// The function returned a value, or the data of a declared error, that has no stored form. A corrected build and
+    /// `unblock` complete the run.
+    ReturnValueNotStorable,
+    /// The text of the returned value is no JSON, so no row can hold it. The detail names the fault of the text. A corrected
+    /// build and `unblock` complete the run.
+    ResultRefusedByStorage,
 }
 
 /// The current quarantine of a run.
@@ -2717,7 +2740,7 @@ pub enum FeedEvent {
     /// `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
     /// policy lists that code.
     ChildProcessIncident {
-        incident_id: i64,
+        incident_id: ChildProcessIncidentId,
         worker: WorkerId,
         execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,
@@ -2816,13 +2839,6 @@ mod id_tests {
         let json = serde_json::to_string(&id).expect("serializes");
         assert_eq!(json, format!("\"{id}\""));
         assert_eq!(serde_json::from_str::<TaskRunId>(&json).expect("reads"), id);
-    }
-
-    #[test]
-    fn feed_positions_order_by_group_then_within_and_not_by_text() {
-        let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
-        let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
-        assert!(low < high);
     }
 
     /// The data text of an encoded error stays the stored JSON text through

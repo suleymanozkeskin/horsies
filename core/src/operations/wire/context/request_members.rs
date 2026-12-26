@@ -41,7 +41,7 @@ use crate::telemetry::trace_carrier::log_carrier_above_bound;
 use crate::workflow_engine::change_waiters::SeenToken;
 use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
 use crate::workflow_engine::durable::waits::{AfterOfMember, SignalArrival, WaitUntil};
-use crate::workflow_engine::durable::{RecordComputed, StepRetry};
+use crate::workflow_engine::durable::{CallInput, RecordComputed, StepRetry};
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::signals::{SignalDedup, SIGNAL_NAME_MAXIMUM};
 pub use crate::workflow_engine::start::ChildRunDeadline;
@@ -60,6 +60,25 @@ context_choice! {
     pub enum DeadlineScopeWire mirrors DeadlineScope {
         BeforeFirstAttempt = "BEFORE_FIRST_ATTEMPT",
         BeforeEveryAttempt = "BEFORE_EVERY_ATTEMPT",
+    }
+}
+
+context_union! {
+    /// The plain input of a step, a child or the next segment. A client that finds
+    /// the JSON text above `STORED_VALUE_MAXIMUM` names that fact, with no size: it
+    /// does not write such a text to its end.
+    pub enum CallInputWire, tag "kind" {
+        Json = "json" { value: UserJson },
+        AboveStoredMaximum = "above_stored_maximum" {},
+    }
+}
+
+impl From<CallInputWire> for CallInput {
+    fn from(wire: CallInputWire) -> Self {
+        match wire {
+            CallInputWire::Json { value } => Self::Json(value.into_bytes()),
+            CallInputWire::AboveStoredMaximum {} => Self::AboveStoredMaximum,
+        }
     }
 }
 
@@ -219,7 +238,7 @@ context_union! {
 impl From<ComputedWire> for RecordComputed {
     fn from(wire: ComputedWire) -> Self {
         match wire {
-            ComputedWire::Value { value } => Self::Value(value.0),
+            ComputedWire::Value { value } => Self::Value(value.into_bytes()),
             ComputedWire::AboveStoredMaximum {} => Self::AboveStoredMaximum,
             ComputedWire::Raised {
                 error_type,
