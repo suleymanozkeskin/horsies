@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Final, Literal, TypedDict, cast
 
 from horsies._class_markers import error_code_mark_of
 from horsies._reasons import CheckProblemCode, HorsiesDefect
