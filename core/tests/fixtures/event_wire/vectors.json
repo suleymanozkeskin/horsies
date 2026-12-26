@@ -2685,6 +2685,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RESULT_REFUSED_BY_STORAGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_REFUSED_BY_STORAGE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RESULT_TOO_LARGE",
       "wire": [
         "FeedNotice",
@@ -7341,6 +7359,22 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESULT_DOES_NOT_READ_BACK",
             1700000000123456789
           ]
         ]
