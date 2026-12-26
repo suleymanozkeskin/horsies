@@ -11,7 +11,12 @@
 //! - the same with the lease expiry pass of a second worker in the place of the
 //!   give-back;
 //! - the lease expiry pass locks the stripes of the claims that it gives back
-//!   in ascending order, whatever the order of the claims.
+//!   in ascending order, whatever the order of the claims;
+//! - a transaction of several statements that owes its permits does not wait for
+//!   the lease expiry pass or for the release of a begun step, and they do not
+//!   wait for it: a late begin that releases two claims, and a turn that stops
+//!   the steps of its run. A test session sends the statements of these two, in
+//!   the begin and the commit command of the core.
 //!
 //! What the worker does with a claim whose give-back failed is in
 //! `worker/worker/wake_up_ends/kept_claim_tests.rs`.
@@ -32,10 +37,18 @@ use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, ClaimedWakeUp};
+use super::permit_return_tests::{
+    claim_one_attempt, each_of, locked_stripes, use_of_each_pool, with_two_due_steps,
+};
+use crate::broker::claims::{
+    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimLimit, ClaimWakeUpsRequest,
+    ClaimedAttempt, ClaimedWakeUp, SkippedTaskNameIds,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
 use crate::broker::registries::WorkflowForm;
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use crate::test_support::partitions::covered_workflow_range;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -181,6 +194,26 @@ pub(super) async fn claim_one_wake_up(h: &GraphTestHarness) -> ClaimedWakeUp {
         .into_iter()
         .next()
         .expect("one wake-up is due")
+}
+
+/// Claims waiting attempts up to `limit` as one claim pass does, with a lease
+/// of 60 s, and does not begin them.
+pub(super) async fn claim_waiting_attempts(
+    h: &GraphTestHarness,
+    limit: ClaimLimit,
+) -> Vec<ClaimedAttempt> {
+    let request = ClaimAttemptsRequest {
+        worker_id: h.ids.worker_id,
+        routes: h.all_attempt_routes(),
+        limit,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    claim_attempts(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("the claim of the attempts")
+        .claimed
 }
 
 /// Holds, in an open transaction of `blocker`, the outcome row that the end of
@@ -425,4 +458,233 @@ async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_
     h.teardown().await;
     assert!(matches!(expired, Ok(1)), "{report}");
     assert_eq!(entry, (1, None, None), "{report}");
+}
+
+/// Begins a transaction on `session` that owes its permits, with the text that
+/// the core sends.
+async fn begin_owing(session: &Client) {
+    let begin = TransactionCommand::Begin(
+        IsolationLevel::ReadCommitted,
+        PermitReturns::OwedUntilCommit,
+    );
+    session.batch_execute(begin.sql()).await.expect("begin");
+}
+
+/// Commits the transaction of [`begin_owing`] on `session`, with the text that
+/// the core sends: it returns the permits and commits.
+async fn commit_owing(session: &Client) -> Result<(), tokio_postgres::Error> {
+    let commit = TransactionCommand::Commit(PermitReturns::OwedUntilCommit);
+    session.batch_execute(commit.sql()).await
+}
+
+/// Releases the claim `claimed` of the worker of `h` on `session`. Gives the
+/// status that the release answered.
+async fn release_on(
+    session: &Client,
+    h: &GraphTestHarness,
+    claimed: &ClaimedAttempt,
+) -> Result<String, tokio_postgres::Error> {
+    let row = session
+        .query_one(
+            "SELECT horsies.horsies_release_attempt($1, $2, $3)",
+            &[
+                &claimed.task_run_id,
+                &h.ids.worker_id,
+                &claimed.claim_generation,
+            ],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Runs `work`, and runs `next` when `work` ended, or beside it when it waits
+/// for a lock in a statement that names `needle`. Gives both answers.
+async fn beside_or_after<A, B>(
+    watcher: &Client,
+    needle: &str,
+    work: impl Future<Output = A>,
+    next: impl Future<Output = B>,
+) -> (A, B) {
+    tokio::pin!(work);
+    let ended = tokio::select! {
+        answer = &mut work => Some(answer),
+        () = wait_for_a_lock_wait_in(watcher, needle) => None,
+    };
+    match ended {
+        Some(answer) => (answer, next.await),
+        None => tokio::join!(work, next),
+    }
+}
+
+/// A stalled worker begins two claims after their lease ended. Its begin gives
+/// each claim back in turn, in one transaction: one `horsies_release_attempt`
+/// for each item (`classify_unbegun` in `broker/claims.rs`). The lease expiry
+/// pass of a second worker runs between the two. A release that returned its
+/// permit at once would hold the stripe that the pass waits for, while the pass
+/// holds the entry that the second release waits for. Each must end with no
+/// help.
+#[tokio::test]
+async fn a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other() {
+    let h = with_two_due_steps(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    let claimed = claim_waiting_attempts(&h, ClaimLimit::from_constant(2)).await;
+    let [first, second] = claimed.as_slice() else {
+        panic!("two claims: {claimed:?}");
+    };
+    h.advance_clock(PAST_THE_LEASE).await;
+
+    let (watcher, late) = (h.db.connect().await, h.db.connect().await);
+    begin_owing(&late).await;
+    let first_status = release_on(&late, &h, first)
+        .await
+        .expect("the release of the first claim");
+    assert_eq!(first_status, "RELEASED");
+    let pass = run_lease_expiry_pass(&h.pool, StatementLog::Off, PASS_BATCH);
+    let rest_of_the_begin = async {
+        let released = release_on(&late, &h, second).await;
+        (released, commit_owing(&late).await)
+    };
+    let needle = "horsies_lease_expiry_pass";
+    let sessions = beside_or_after(&watcher, needle, pass, rest_of_the_begin);
+    let (expired, (released, committed)) = both_end(sessions).await;
+
+    let report = format!(
+        "the lease expiry pass: {expired:?}; the release of the second claim: {:?}; the commit of \
+         the begin: {:?}",
+        released.as_ref().map_err(told),
+        committed.as_ref().map_err(told),
+    );
+    assert!(
+        matches!(expired, Ok(1)) && released.is_ok() && committed.is_ok(),
+        "{report}"
+    );
+    assert_eq!(use_of_each_pool(&h).await, each_of(1, 0), "{report}");
+    h.teardown().await;
+}
+
+/// Opens on `session` the turn of `run` that stops its steps, up to its first
+/// write: it takes the run and ends the step task `not_begun`, whose claim holds
+/// a permit.
+async fn begin_the_stop_of_steps(
+    session: &Client,
+    run: Uuid,
+    not_begun: &ClaimedAttempt,
+) -> String {
+    session
+        .batch_execute(
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+             VALUES (8900, 'CANCELLED_BY_WORKFLOW_ENDING') ON CONFLICT (code) DO NOTHING",
+        )
+        .await
+        .expect("the code of the stop");
+    begin_owing(session).await;
+    let _run_lock = session
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            &[&LOCK_NS_WORKFLOW_RUN, &run],
+        )
+        .await
+        .expect("the turn holds the run");
+    session
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 4::smallint, \
+                 p_outcome => 3::smallint, p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING')",
+            &[&not_begun.task_run_id, &not_begun.retention_class_id],
+        )
+        .await
+        .expect("the end of the step that has not begun")
+        .get(0)
+}
+
+/// A turn of a run stops its steps (`stop_in` in
+/// `workflow_engine/durable/frontier/task_stops.rs`): it ends the step that has
+/// not begun, whose claim holds a permit, and then asks the begun step to stop.
+/// A worker releases the begun attempt at its drain between the two
+/// (`horsies_release_begun_attempt`): it locks the entry of the begun step and
+/// then the stripe. Each must end with no help.
+#[tokio::test]
+async fn the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other()
+{
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    h.register_builder(GRAPH, 1, |_| Ok(two_steps_side_by_side()));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let not_begun = claim_one_attempt(&h).await;
+    let begun = h.claim_and_begin_one_task().await.expect("the begun step");
+    let (watcher, stopper, releaser) = (
+        h.db.connect().await,
+        h.db.connect().await,
+        h.db.connect().await,
+    );
+    let ended = begin_the_stop_of_steps(&stopper, run, &not_begun).await;
+    assert_eq!(ended, "APPLIED");
+
+    let release = async {
+        releaser
+            .query_one(
+                "SELECT horsies.horsies_release_begun_attempt($1, $2, $3)",
+                &[
+                    &begun.claimed.task_run_id,
+                    &h.ids.worker_id,
+                    &begun.claimed.claim_generation,
+                ],
+            )
+            .await
+    };
+    let rest_of_the_turn = async {
+        let asked = stopper
+            .execute(
+                "UPDATE horsies.horsies_attempt_queue \
+                 SET state = 5::smallint, stop_cause = 4::smallint, \
+                     stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+                 WHERE task_run_id = $1 AND state = 3",
+                &[&begun.claimed.task_run_id],
+            )
+            .await;
+        (asked, commit_owing(&stopper).await)
+    };
+    let needle = "horsies_release_begun_attempt";
+    let sessions = beside_or_after(&watcher, needle, release, rest_of_the_turn);
+    let (released, (asked, committed)) = both_end(sessions).await;
+
+    let released = released.map(|row| row.get::<_, String>(0));
+    let report = format!(
+        "the release of the begun step: {:?}; the stop request of the turn: {:?}; the commit of \
+         the turn: {:?}",
+        released.as_ref().map_err(told),
+        asked.as_ref().map_err(told),
+        committed.as_ref().map_err(told),
+    );
+    assert!(
+        matches!(released.as_deref(), Ok("RELEASED")) && asked.is_ok() && committed.is_ok(),
+        "{report}"
+    );
+    assert_eq!(use_of_each_pool(&h).await, each_of(1, 0), "{report}");
+    h.teardown().await;
+}
+
+/// The default of the database: a transaction with no setting, as a statement in
+/// autocommit has none, returns a permit in the statement that releases the
+/// claim. It can never lose one.
+#[tokio::test]
+async fn a_bare_transaction_returns_a_permit_at_once_and_an_owing_one_at_its_commit() {
+    let h = with_two_due_steps(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    let claimed = claim_one_attempt(&h).await;
+    let (watcher, session) = (h.db.connect().await, h.db.connect().await);
+
+    session.batch_execute("BEGIN").await.expect("a bare begin");
+    let _released = release_on(&session, &h, &claimed)
+        .await
+        .expect("the release in a bare transaction");
+    assert_eq!(locked_stripes(&watcher).await, 1, "the return was made");
+    session.batch_execute("ROLLBACK").await.expect("rollback");
+
+    begin_owing(&session).await;
+    let _released = release_on(&session, &h, &claimed)
+        .await
+        .expect("the release in an owing transaction");
+    assert_eq!(locked_stripes(&watcher).await, 0, "the return is owed");
+    commit_owing(&session).await.expect("commit");
+    assert_eq!(use_of_each_pool(&h).await, each_of(1, 0));
+    h.teardown().await;
 }

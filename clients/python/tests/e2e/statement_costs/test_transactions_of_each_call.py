@@ -66,7 +66,8 @@ class Kind(Enum):
             case Kind.WAKE_UP_BEGIN:
                 return process == 'parent' and first.startswith('SELECT begin_status, began_at, run_state')
             case Kind.ENGINE_COMMIT:
-                return engine and last == 'COMMIT'
+                # The commit of a transaction that owes permits is one message: the return of the permits, and COMMIT.
+                return engine and (last == 'COMMIT' or last.endswith('; COMMIT'))
             case Kind.STOP_CHECK:
                 return engine and last == 'ROLLBACK'
             case Kind.SIGNAL_READ:

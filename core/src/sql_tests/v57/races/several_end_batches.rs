@@ -4,7 +4,7 @@
 //! attempt locks its entry before its permit row. With the entries of a later
 //! batch locked after the permit rows of an earlier one, the two could wait
 //! for each other; so the transaction takes every entry before the first
-//! permit row.
+//! permit row, and the commit command returns the permits of every batch.
 
 #![deny(
     clippy::too_many_lines,
@@ -93,6 +93,17 @@ async fn free_permit_rows(observer: &Client) -> i64 {
     .await
 }
 
+/// The permits that the stripes count as taken.
+async fn permits_in_use(observer: &Client) -> i64 {
+    count(
+        observer,
+        "SELECT coalesce(sum(capacity - free), 0)::int8 \
+         FROM horsies.horsies_queue_permit_stripes",
+        &[],
+    )
+    .await
+}
+
 /// The second batch ends the run with the highest id, whose entry another
 /// session holds, as the release of its claimed attempt does before it takes
 /// the permit row. While the ends wait for that entry they hold no permit
@@ -124,7 +135,7 @@ async fn the_ends_of_two_batches_take_every_entry_before_a_permit_row() {
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
 
@@ -139,7 +150,21 @@ async fn the_ends_of_two_batches_take_every_entry_before_a_permit_row() {
         }
     );
     let ended = ended.expect("the ends of two batches");
+    assert_eq!(
+        free_permit_rows(&observer).await,
+        permit_rows,
+        "a permit row is held before the commit"
+    );
+    assert!(
+        permits_in_use(&observer).await >= 2,
+        "the claims hold permits"
+    );
     tx.commit(deadline).await.expect("commit the ends");
+    assert_eq!(
+        permits_in_use(&observer).await,
+        0,
+        "the commit returned the permits of both batches"
+    );
 
     assert_eq!(
         free_while_waiting, permit_rows,

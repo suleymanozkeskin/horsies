@@ -15,7 +15,8 @@
 --   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
 --   - Advisory lock order: limit key lock (1213354828) before any in-flight row
 --     write or lock; queue permit stripes updated in ascending `(pool_id, stripe)`
---     order, in one return that is the last lock of its function.
+--     order, in one return that is the last lock of its function. A transaction of
+--     several statements owes its returns up to its commit (`horsies_return_permits`).
 --   - Every `INSERT` into `horsies_task_run_ends` and
 --     `horsies_task_run_superseded_attempts` writes its matching
 --     `horsies_feed_pending` group atomically in the same statement.
@@ -52,7 +53,10 @@ $horsies$;
 --
 -- Every return of a permit goes through here, so here is the one place that tells the workers: one notice for each pool
 -- in which a returned permit stayed free. The caller tells its notice pump after the commit.
-CREATE FUNCTION horsies_return_permits(
+--
+-- Only horsies_return_permits and horsies_return_owed_permits call it: every other function returns its permits with
+-- horsies_return_permits, so that a transaction can owe them.
+CREATE FUNCTION horsies_return_permits_now(
     p_pool_ids smallint[],
     p_stripes smallint[],
     p_counts integer[]
@@ -140,6 +144,91 @@ BEGIN
             PERFORM horsies_owe_permit_notice(v_pool.kind, v_pool.queue_id);
         END IF;
     END LOOP;
+END;
+$horsies$;
+
+-- The entries of the list p_owed of owed permit returns, summed by stripe: each (pool, stripe) is named once. An empty
+-- list has no entry.
+--
+-- The list is text, 'pool:stripe:count,' for each entry. Only this function reads that form, and only
+-- horsies_return_permits writes it.
+CREATE FUNCTION horsies_owed_permit_returns_of(p_owed text)
+RETURNS TABLE (pool_id smallint, stripe smallint, returned integer)
+LANGUAGE sql IMMUTABLE STRICT
+SET search_path = horsies, pg_temp
+AS $horsies$
+    SELECT split_part(e.entry, ':', 1)::smallint,
+           split_part(e.entry, ':', 2)::smallint,
+           sum(split_part(e.entry, ':', 3)::integer)::integer
+    FROM unnest(string_to_array(rtrim(p_owed, ','), ',')) AS e(entry)
+    GROUP BY 1, 2;
+$horsies$;
+
+-- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once. It is the
+-- entry of every permit return, and the transaction says when the return is made:
+--   - with no setting, at once (horsies_return_permits_now);
+--   - with the transaction-local setting 'horsies.permit_returns' = 'owed', at the commit. The function writes no row
+--     and locks nothing: it adds its entries to the transaction-local setting 'horsies.permit_returns_owed', and
+--     horsies_return_owed_permits returns the whole list as the last lock of the transaction. So no lock of the
+--     transaction that waits comes after a permit stripe, however many statements it has.
+--
+-- The core sets 'owed' in the command that begins the transaction, and the command that commits it returns the list. A
+-- session that sets it by hand must call horsies_return_owed_permits before its COMMIT, or the permits stay in use.
+--
+-- A rollback, also to a savepoint, restores the list with the rows. When the text is longer than c_fold_above_chars
+-- characters, the function sums it by stripe and writes it again. So the count of the stripes bounds the list, and no
+-- entry is dropped.
+CREATE FUNCTION horsies_return_permits(
+    p_pool_ids smallint[],
+    p_stripes smallint[],
+    p_counts integer[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    -- Engine tuning. A larger value sums the list less often and copies a longer text at each return. The answer does
+    -- not change: the return sums the entries of each stripe, whether they were summed before or not.
+    c_fold_above_chars CONSTANT integer := 8192;
+    v_owed text;
+BEGIN
+    IF coalesce(current_setting('horsies.permit_returns', true), '') <> 'owed' THEN
+        PERFORM horsies_return_permits_now(p_pool_ids, p_stripes, p_counts);
+        RETURN;
+    END IF;
+
+    SELECT coalesce(current_setting('horsies.permit_returns_owed', true), '')
+           || coalesce(string_agg(format('%s:%s:%s,', r.pool_id, r.stripe, r.returned), ''), '')
+    INTO v_owed
+    FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned);
+
+    IF length(v_owed) > c_fold_above_chars THEN
+        SELECT string_agg(format('%s:%s:%s,', f.pool_id, f.stripe, f.returned), '')
+        INTO v_owed
+        FROM horsies_owed_permit_returns_of(v_owed) f;
+    END IF;
+    PERFORM set_config('horsies.permit_returns_owed', v_owed, true);
+END;
+$horsies$;
+
+-- Returns every permit that the transaction owes (horsies_return_permits), in one call and summed by stripe. The list is
+-- empty after it, so a second call in the transaction finds nothing. Answers whether the transaction owed a return.
+--
+-- Locks: those of horsies_return_permits_now. It is the last lock of its transaction: only the COMMIT comes after it.
+CREATE FUNCTION horsies_return_owed_permits() RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_owed text := coalesce(current_setting('horsies.permit_returns_owed', true), '');
+BEGIN
+    IF v_owed = '' THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('horsies.permit_returns_owed', '', true);
+    PERFORM horsies_return_permits_now(array_agg(f.pool_id), array_agg(f.stripe), array_agg(f.returned))
+    FROM horsies_owed_permit_returns_of(v_owed) f;
+    RETURN true;
 END;
 $horsies$;
 

@@ -126,7 +126,7 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_statement_settings, server_statement_settings};
+use crate::db::{core_statement_settings, owe_permit_returns, server_statement_settings};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -256,12 +256,16 @@ static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
 );
 
 /// The role, the bounds and the planner settings of the engine's own statements,
-/// after the body: a `SET LOCAL` of the body would hold until the commit.
+/// after the body: a `SET LOCAL` of the body would hold until the commit. A
+/// `RESET ALL` of the body also ends the setting that makes the permit returns
+/// of the transaction owed, so the script sets it again.
 static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_restore_engine_session",
     concat!(
         "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'; ",
-        core_statement_settings!("SET LOCAL")
+        core_statement_settings!("SET LOCAL"),
+        "; ",
+        owe_permit_returns!()
     ),
 );
 
@@ -1077,7 +1081,7 @@ where
     let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let opened = open_attempt_in(&mut tx, call, step, deadline).await;
@@ -2767,7 +2771,7 @@ async fn apply_body_limits(
 }
 
 /// Puts the role, the bounds and the planner settings of the engine's own
-/// statements back.
+/// statements back, and makes the permit returns of the transaction owed again.
 async fn restore_engine_session(
     tx: &mut Transaction<'_>,
     log: StatementLog,
