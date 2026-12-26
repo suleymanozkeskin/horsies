@@ -31,7 +31,7 @@ pub fn install_notice_handler(app: &Client) {
   durable delivery.
 - The handler never blocks the worker: keep it short. For slow work, hand the event to a channel or write it to your
   own store.
-- `FeedEvent` is the same event union that `app.feed().read(..)` returns: task run events, workflow run events,
+- `FeedEvent` is the same event union that `app.feed().acknowledge_and_read(..)` returns: task run events, workflow run events,
   schedule fire refusals, refused held calls and child process incidents. The signals and the step records of a run
   are workflow run events. The shared
   [Event Handlers](/horsies/workers/event-handlers/) page states the meaning of each event.
@@ -52,7 +52,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
         FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
-    match app.feed().read("audit", &current, Duration::from_secs(1)).await {
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
                 if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
@@ -68,9 +68,10 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 }
 ```
 
-- A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after`
-  acknowledges the events before it.
-- `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next
+- A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as
+  `acknowledge_to` acknowledges every event up to it. Retention may drop those events: pass only the position of the
+  last event that you processed.
+- `acknowledge_and_read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next
   event.
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`:
   register first.

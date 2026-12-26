@@ -255,7 +255,11 @@ before you upgrade a 0.8 deployment.
   `Definitions(cluster=Cluster(...))` (8 MiB by default, 1 KiB to 256 MiB) replaces `PayloadPolicy`,
   which had no limit by default. A call with a larger value is refused with
   `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with
-  `RESULT_TOO_LARGE`. Migration: set the limit when a stored value is larger
+  `RESULT_TOO_LARGE`.
+  In Python and TypeScript a large result is encoded in short pieces, so the
+  event loop of a shared child process goes on meanwhile. Do not change a
+  value after the body has returned it: a part of the change can be stored.
+  Migration: set the limit when a stored value is larger
   than 8 MiB.
 - **TypeScript: values are declared with `h` only.** The entry `horsies/zod`
   is removed. `h.none`, `h.bool`, `h.int64`, `h.enumOf`, `h.map`,
@@ -351,7 +355,12 @@ before you upgrade a 0.8 deployment.
 - **Notices and the event feed.** `app.ops.on_notice(handler)` replaces
   `@app.on_event(EventType)`: one handler for the events of this worker, best
   effort. `app.feed` reads every event of the database in order, with a
-  position that a reader can save. The event types are new. The events of
+  position that a reader can save.
+  `app.feed.acknowledge_and_read(name, acknowledge_to=, max_wait=)`
+  (TypeScript `acknowledgeAndRead`) acknowledges the events up to
+  `acknowledge_to` and gives the events after it. Retention may drop every
+  event up to `acknowledge_to`: pass only the position of the last event
+  that you processed. The event types are new. The events of
   claims, child processes and slots (`TaskClaimed`, `ChildStarted`,
   `SlotDown`, ...) are removed. Migration: match the event types in one
   handler, use the feed for events that must not be lost, and read the worker

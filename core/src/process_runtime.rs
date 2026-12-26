@@ -57,17 +57,16 @@ pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 ///
 /// Measured need, debug build, Linux x86_64, smallest size that passes:
 /// - the wake-up of a graph with three levels of nested joins, run by the
-///   test runtime: 2,048 KiB overflows, 2,112 KiB passes (measured before
-///   item 112; not re-measured on base `04ca2cf37` because
-///   `test_runtime::tests::definitions()` fails check with 20 problems after
-///   `0f979bd3b`);
+///   test runtime: 2,048 KiB overflows, 2,112 KiB passes, measured with
+///   the large futures of the core inline;
 /// - the apply of a held signal-or-start, from the relay down to the first
-///   statement (after item 112 boxing): 640 KiB overflows, 704 KiB passes
-///   (down from 896 KiB / 960 KiB before boxing; margin 11.6 times at 8 MiB);
+///   statement, with the large futures of the relay and the held call boxed:
+///   640 KiB overflows, 704 KiB passes (with those futures inline: 896 KiB and
+///   960 KiB; margin 11.6 times at 8 MiB);
 /// - the whole chain of a worker for a held signal-or-start, from its serve
-///   to the first statement: 2,108,928 bytes before item 112 (read from the
-///   frame prologues of the debug build); `run_services`, `boot_worker`, and
-///   the relay/held-call/wake-up boundaries are now boxed and guarded by
+///   to the first statement: 2,108,928 bytes with the futures inline (read from
+///   the frame prologues of the debug build); `run_services`, `boot_worker`, and
+///   the relay/held-call/wake-up boundaries are boxed and guarded by
 ///   `deny(clippy::large_futures)` (`future-size-threshold = 16384`);
 /// - the TypeScript graph integration test with nested joins
 ///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,

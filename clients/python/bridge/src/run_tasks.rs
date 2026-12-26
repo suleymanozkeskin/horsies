@@ -62,7 +62,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use horsies_core::host::{
-    current_run, EndPathEntry, HostStopState, HostWork, HostWorkRefused, RunHandle,
+    current_run, EndPathEntry, EndPathStep, HostStopState, HostWork, HostWorkRefused, RunHandle,
 };
 use pyo3::prelude::*;
 use tokio::sync::oneshot;
@@ -116,6 +116,11 @@ impl RunTasks {
     /// The latch of the end path of the run ([`RunHandle::enter_end_path`]).
     pub(crate) fn enter_end_path(&self) -> EndPathEntry {
         self.handle.enter_end_path()
+    }
+
+    /// Count a block of the end path of the run ([`RunHandle::end_path_step`]).
+    pub(crate) fn end_path_step(&self, work: u64) -> EndPathStep {
+        self.handle.end_path_step(work)
     }
 
     /// Hold `call`, the `concurrent.futures.Future` of a call that the run

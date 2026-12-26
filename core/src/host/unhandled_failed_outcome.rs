@@ -51,11 +51,6 @@ pub enum UnhandledFailedOutcomeRefused {
     /// The returned outcome's error data is not strict JSON.
     #[error("the error data of a returned failed outcome is not strict JSON ({reason}); it has {bytes} bytes")]
     ErrorDataNotJson { bytes: usize, reason: String },
-    /// The returned outcome's error data is over the stored value maximum.
-    #[error(
-        "the error data of a returned failed outcome has {bytes} bytes; the most is {maximum}"
-    )]
-    ErrorDataTooLarge { bytes: usize, maximum: usize },
 }
 
 /// A failed outcome that the code of an attempt or a durable body never looked
@@ -117,14 +112,27 @@ impl UnhandledFailedOutcome {
     }
 }
 
+/// The encoded cause of a returned failed outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReturnedCause {
+    /// The client gave none.
+    NotGiven,
+    /// UTF-8 text of strict JSON, at most [`STORED_VALUE_MAXIMUM`] bytes.
+    Given(Vec<u8>),
+    /// Above [`STORED_VALUE_MAXIMUM`] bytes: horsies does not store it.
+    AboveStoredMaximum,
+}
+
 /// A failed outcome that the code of an attempt or a durable body returned:
-/// the call that gave it, the kind of the outcome and its reason code.
+/// the call that gave it, the kind of the outcome and its reason code. It ends
+/// the attempt or the run with [`BuiltInCode::FailedOutcomeReturned`], or with
+/// [`BuiltInCode::ResultTooLarge`] when its encoded cause is too large.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturnedFailedOutcome {
     call: String,
     kind: String,
     reason_code: String,
-    error_data: Option<Vec<u8>>,
+    cause: ReturnedCause,
 }
 
 impl ReturnedFailedOutcome {
@@ -142,25 +150,22 @@ impl ReturnedFailedOutcome {
             call: checked_name(call, UnhandledFailedOutcomeName::Call)?,
             kind: checked_name(kind, UnhandledFailedOutcomeName::Outcome)?,
             reason_code: checked_name(reason_code, UnhandledFailedOutcomeName::Outcome)?,
-            error_data: None,
+            cause: ReturnedCause::NotGiven,
         })
     }
 
     /// This outcome with its encoded error data, as the client encoded the
-    /// returned failed outcome. Pure.
+    /// returned failed outcome. Data over [`STORED_VALUE_MAXIMUM`] bytes is
+    /// dropped, as [`Self::with_cause_above_stored_maximum`]. Pure.
     ///
-    /// Errors: [`UnhandledFailedOutcomeRefused`] when the data is over
-    /// [`STORED_VALUE_MAXIMUM`] bytes, is not UTF-8, or is not strict JSON.
+    /// Errors: [`UnhandledFailedOutcomeRefused`] when the data is not UTF-8 or
+    /// is not strict JSON.
     pub fn with_error_data(
-        mut self,
+        self,
         error_data: Vec<u8>,
     ) -> Result<Self, UnhandledFailedOutcomeRefused> {
-        let maximum = STORED_VALUE_MAXIMUM;
-        if error_data.len() > maximum {
-            return Err(UnhandledFailedOutcomeRefused::ErrorDataTooLarge {
-                bytes: error_data.len(),
-                maximum,
-            });
+        if error_data.len() > STORED_VALUE_MAXIMUM {
+            return Ok(self.with_cause_above_stored_maximum());
         }
         let text = std::str::from_utf8(&error_data).map_err(|_| {
             UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 {
@@ -173,34 +178,63 @@ impl ReturnedFailedOutcome {
                 reason: error.to_string(),
             });
         }
-        self.error_data = Some(error_data);
-        Ok(self)
+        Ok(Self {
+            cause: ReturnedCause::Given(error_data),
+            ..self
+        })
     }
 
-    /// The encoded error data of the returned outcome, when the client gave it.
+    /// This outcome with a cause above [`STORED_VALUE_MAXIMUM`] bytes, which
+    /// the client did not send. Pure.
+    pub fn with_cause_above_stored_maximum(self) -> Self {
+        Self {
+            cause: ReturnedCause::AboveStoredMaximum,
+            ..self
+        }
+    }
+
+    /// The code of the end. Pure.
+    pub fn code(&self) -> BuiltInCode {
+        match &self.cause {
+            ReturnedCause::NotGiven | ReturnedCause::Given(_) => BuiltInCode::FailedOutcomeReturned,
+            ReturnedCause::AboveStoredMaximum => BuiltInCode::ResultTooLarge,
+        }
+    }
+
+    /// The encoded error data of the returned outcome: `None` when the client
+    /// gave none, or when it is not stored.
     pub fn error_data(&self) -> Option<&[u8]> {
-        self.error_data.as_deref()
+        match &self.cause {
+            ReturnedCause::Given(data) => Some(data),
+            ReturnedCause::NotGiven | ReturnedCause::AboveStoredMaximum => None,
+        }
     }
 
     /// The message of the failure: it names the call, the kind and the reason
-    /// code. Pure.
+    /// code, and it says when the cause was too large. Pure.
     pub fn message(&self) -> String {
-        format!(
+        let returned = format!(
             "the code returned the failed outcome {} ({}) of the call {}",
             self.kind, self.reason_code, self.call
-        )
+        );
+        match &self.cause {
+            ReturnedCause::NotGiven | ReturnedCause::Given(_) => returned,
+            ReturnedCause::AboveStoredMaximum => {
+                format!("{returned}; its data is above the stored value limit")
+            }
+        }
     }
 
     /// The error that ends a task attempt with this outcome. Pure.
     pub fn into_task_error(self) -> TaskError {
         let message = self.message();
-        let data = self.error_data.as_deref().map(|bytes| {
+        let data = self.error_data().map(|bytes| {
             let text = std::str::from_utf8(bytes)
                 .expect("a returned failed outcome's error data is UTF-8 after validation");
             JsonText::parse(text)
                 .expect("a returned failed outcome's error data is strict JSON after validation")
         });
-        let mut error = TaskError::from_built_in_code(BuiltInCode::FailedOutcomeReturned, message);
+        let mut error = TaskError::from_built_in_code(self.code(), message);
         error.data = data;
         error
     }
@@ -208,9 +242,12 @@ impl ReturnedFailedOutcome {
     /// The end of a durable body with this outcome. Pure.
     pub fn into_body_result(self) -> DurableBodyResult {
         DurableBodyResult::Failed {
-            error_code: BuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
+            error_code: self.code().as_str().to_owned(),
             error_message: Some(self.message()),
-            error_data: self.error_data,
+            error_data: match self.cause {
+                ReturnedCause::Given(data) => Some(data),
+                ReturnedCause::NotGiven | ReturnedCause::AboveStoredMaximum => None,
+            },
         }
     }
 }
@@ -376,6 +413,32 @@ mod tests {
             returned().with_error_data(vec![0xff, 0xfe]),
             Err(UnhandledFailedOutcomeRefused::ErrorDataNotUtf8 { .. })
         ));
+    }
+
+    #[test]
+    fn a_returned_outcome_whose_cause_is_above_the_maximum_ends_result_too_large_with_no_data() {
+        let sent = returned()
+            .with_error_data(vec![b'1'; STORED_VALUE_MAXIMUM + 1])
+            .expect("a size is no refusal");
+        for outcome in [sent, returned().with_cause_above_stored_maximum()] {
+            let message = outcome.message();
+            assert!(message.starts_with(&returned().message()), "{message}");
+            assert!(
+                message.contains("above the stored value limit"),
+                "{message}"
+            );
+            let error = outcome.clone().into_task_error();
+            assert_eq!(error.built_in_code(), Some(BuiltInCode::ResultTooLarge));
+            assert_eq!(error.data, None);
+            assert_eq!(
+                outcome.into_body_result(),
+                DurableBodyResult::Failed {
+                    error_code: "RESULT_TOO_LARGE".to_owned(),
+                    error_message: Some(message),
+                    error_data: None,
+                }
+            );
+        }
     }
 
     #[test]

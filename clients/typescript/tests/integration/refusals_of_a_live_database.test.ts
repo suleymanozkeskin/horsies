@@ -603,7 +603,7 @@ describe("the arguments of a read or a wait", () => {
       });
 
       const after = assertOk(FeedPosition.parse(past));
-      const { reason } = assertKind(await feed.read("reader", { after, maxWait: AT_ONCE }), "NOT_READ");
+      const { reason } = assertKind(await feed.acknowledgeAndRead("reader", { acknowledgeTo: after, maxWait: AT_ONCE }), "NOT_READ");
 
       assert.equal(reason.kind, "FEED_POSITION_AHEAD_OF_READER", JSON.stringify(reason));
     });

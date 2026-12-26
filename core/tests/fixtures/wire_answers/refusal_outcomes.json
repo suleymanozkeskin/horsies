@@ -404,7 +404,7 @@
 "limits.list_runs":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"],"InvalidCall":["NOT_READ","INVALID_CALL"]},
 "feed.register":{"Transient":["READER_NOT_REGISTERED","TRANSIENT_ERROR"],"Deploy":["READER_NOT_REGISTERED","DEPLOY_ERROR"],"InvalidCall":["READER_NOT_REGISTERED","INVALID_CALL"],"OutcomeUnknownCallAgain":["MAYBE_READER_REGISTERED","LOST_REPLY"]},
 "feed.unregister":{"Transient":["READER_NOT_REMOVED","TRANSIENT_ERROR"],"Deploy":["READER_NOT_REMOVED","DEPLOY_ERROR"],"InvalidCall":["READER_NOT_REMOVED","INVALID_CALL"],"OutcomeUnknownCallAgain":["MAYBE_READER_REMOVED","LOST_REPLY"]},
-"feed.read":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"],"InvalidCall":["NOT_READ","INVALID_CALL"],"FeedPositionAheadOfReader":["NOT_READ","FEED_POSITION_AHEAD_OF_READER"],"FeedGap":["NOT_READ","FEED_GAP"],"FeedReaderNotRegistered":["NOT_READ","FEED_READER_NOT_REGISTERED"],"OutcomeUnknownCallAgain":["MAYBE_ACKNOWLEDGED","LOST_REPLY"]},
+"feed.acknowledge_and_read":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"],"InvalidCall":["NOT_READ","INVALID_CALL"],"FeedPositionAheadOfReader":["NOT_READ","FEED_POSITION_AHEAD_OF_READER"],"FeedGap":["NOT_READ","FEED_GAP"],"FeedReaderNotRegistered":["NOT_READ","FEED_READER_NOT_REGISTERED"],"OutcomeUnknownCallAgain":["MAYBE_ACKNOWLEDGED","LOST_REPLY"]},
 "feed.current_position":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"]},
 "ops.list_runs":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"],"InvalidCall":["NOT_READ","INVALID_CALL"]},
 "ops.health":{"Transient":["NOT_READ","TRANSIENT_ERROR"],"Deploy":["NOT_READ","DEPLOY_ERROR"]},

@@ -1497,6 +1497,57 @@ mod tests {
         .expect("the turn has an outcome")
     }
 
+    /// A host that stops its body, at a cancel of the worker or at the time limit,
+    /// takes no control signal more: a signal that comes in the cancel grace finds the
+    /// channel closed, and no queue that fills up.
+    #[tokio::test]
+    async fn a_wake_up_that_stops_its_body_takes_no_signal_more() {
+        for by in [StoppedBy::Worker, StoppedBy::TimeLimit] {
+            let time_limit_ms = match by {
+                StoppedBy::Worker => 30_000,
+                StoppedBy::TimeLimit => 40,
+            };
+            let hosted = test_hosted(WakeUpSeatKind::Alone, time_limit_ms, 0, 5_000);
+            let body_dropped = Arc::new(AtomicBool::new(false));
+            let committer = MockCommitter {
+                body_dropped_flag: Arc::clone(&body_dropped),
+                observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+                commit_calls: Arc::new(AtomicUsize::new(0)),
+                reconcile_calls: Arc::new(AtomicUsize::new(0)),
+                fail_first_with_outcome_unknown: false,
+                reconcile_resolution: LostReplyResolution::RunAbsent,
+            };
+            let (worker, mut control) = mpsc::channel(1);
+            let (seen, mut after_the_stop) = mpsc::unbounded_channel();
+            let _outcome = WakeUpHost::run_turn(&hosted, &committer, &mut control, move |ctx| {
+                let recorder = DropRecorder(Arc::clone(&body_dropped));
+                let (worker, seen) = (worker.clone(), seen.clone());
+                async move {
+                    let _recorder = recorder;
+                    if let StoppedBy::Worker = by {
+                        worker
+                            .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+                            .await
+                            .expect("the host reads its control channel");
+                    }
+                    ctx.cancel.cancelled().await;
+                    seen.send(worker.try_send(WakeUpControlSignal::SuspendLingerNow))
+                        .expect("the test reads");
+                    WakeUpBodyDecision::Yield { steps_recorded: 0 }
+                }
+            })
+            .await
+            .expect("the turn has an outcome");
+            assert!(
+                matches!(
+                    after_the_stop.try_recv(),
+                    Ok(Err(mpsc::error::TrySendError::Closed(_)))
+                ),
+                "a signal in the cancel grace"
+            );
+        }
+    }
+
     /// A body goes on for longer than its cancel grace after the cancel of a
     /// worker that stops: the host reports nothing stuck, and the wake-up ends
     /// as a clean yield when the body ended.
