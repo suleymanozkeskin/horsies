@@ -72,6 +72,7 @@ mod host;
 mod host_core;
 mod host_link;
 mod host_link_queue;
+mod host_seat;
 mod in_process_child;
 mod link;
 mod panic;
@@ -162,6 +163,7 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
+pub(crate) use host_seat::run_on_host_seat;
 pub(in crate::worker::executor) use in_process_child::{
     ChildRuntime, FromChild, InProcessChild, StoppedChild,
 };

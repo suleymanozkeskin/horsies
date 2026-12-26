@@ -20,8 +20,8 @@ use super::scripted::{
     until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    due_step_reported, stuck_step_reported, CloseCulprit, LossSight, OutOfTurn, RunStopReport,
-    RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
+    due_step_reported, stuck_step_reported, BodyClock, CloseCulprit, LossSight, OutOfTurn,
+    RunStopReport, RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
 };
 use super::RetryPlacement;
 use super::*;
@@ -121,7 +121,7 @@ fn seat(dispatch: u64, work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
         run: run_ref(&shared_task(u128::from(dispatch)), dispatch),
         work,
-        sent_at: tokio::time::Instant::now(),
+        clock: BodyClock::From(tokio::time::Instant::now()),
         report,
         attached: (),
     }
