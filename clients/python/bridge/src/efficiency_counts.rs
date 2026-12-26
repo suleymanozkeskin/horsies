@@ -156,8 +156,8 @@ fn f_c10_bridge_log_sites_check_enabled_before_format() {
     for rel in bridge_files {
         let text = std::fs::read_to_string(root.join(rel)).expect("read bridge source");
         let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
-        for window in prod.split("log_bridge(").skip(1) {
-            let call_head = &window[..window.len().min(160)];
+        for window in prod.split("push_bridge_record(").skip(1) {
+            let call_head = &window[..window.len().min(200)];
             if call_head.contains("format!(") {
                 eager_formats += 1;
             }
@@ -176,9 +176,9 @@ fn f_v04_new_segment_borrows_without_to_vec() {
     )
     .expect("read durable_context.rs");
     let fn_body = text
-        .split("fn new_segment(")
+        .split("fn new_segment")
         .nth(1)
-        .and_then(|rest| rest.split("\n    #[getter]").next())
+        .and_then(|rest| rest.split("\n}\n").next())
         .expect("new_segment body");
     let copies = fn_body.matches(".to_vec()").count();
     assert_eq!(

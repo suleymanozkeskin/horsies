@@ -199,8 +199,8 @@ mod tests {
     #[test]
     fn f_v06_push_float_allocates_zero_heap_memory() {
         let mut out = OutputBlocks::new(usize::MAX);
-        // Warm up the first OutputBlocks chunk so block growth is excluded.
-        out.push(&[b' '; 64]).expect("warmup push");
+        // Warm up the first OutputBlocks chunk past its 64-byte initial capacity so block growth is excluded.
+        out.push(&[b' '; 65]).expect("warmup push");
         let (res, stats) =
             crate::efficiency_counts::measure_allocs(|| push_float(&mut out, 123.456_789));
         assert_eq!(res, Ok(()));

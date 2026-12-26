@@ -1973,7 +1973,7 @@ mod tests {
     fn f_v04_decode_durable_returned_avoids_payload_copy() {
         Python::initialize();
         Python::attach(|py| {
-            let payload = vec![b'b'; 65_536];
+            let payload = format!("\"{}\"", "b".repeat(65_536)).into_bytes();
             let dict = PyDict::new(py);
             dict.set_item("kind", "COMPLETED").expect("set kind");
             dict.set_item("output", PyBytes::new(py, &payload))
@@ -1995,7 +1995,7 @@ mod tests {
     fn f_v04_decode_db_step_result_avoids_payload_copy() {
         Python::initialize();
         Python::attach(|py| {
-            let payload = vec![b'c'; 65_536];
+            let payload = format!("\"{}\"", "c".repeat(65_536)).into_bytes();
             let dict = PyDict::new(py);
             dict.set_item("kind", "OK").expect("set kind");
             dict.set_item("output", PyBytes::new(py, &payload))

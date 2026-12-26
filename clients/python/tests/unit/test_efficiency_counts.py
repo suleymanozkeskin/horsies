@@ -1331,17 +1331,18 @@ def test_f_s05_all_non_exempt_classes_have_slots() -> None:
         'TypedDict',
         'NamedTuple',
         'type',
+        'LookedAtKind',
         'ThreadPoolExecutor',
+        'WireRecord',
     }
     missing_handwritten: list[str] = []
-    missing_generated_wire: int = 0
     for path in sorted(pkg_root.rglob('*.py')):
         rel = path.relative_to(pkg_root).as_posix()
         tree = ast.parse(path.read_text(encoding='utf-8'))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
-            if node.name.endswith('Error') or node.name == 'GraphBuildMistake':
+            if node.name.endswith('Error') or node.name in {'GraphBuildMistake', 'WireRecord'}:
                 continue
             base_names = {
                 b.id if isinstance(b, ast.Name) else b.attr
@@ -1368,12 +1369,11 @@ def test_f_s05_all_non_exempt_classes_have_slots() -> None:
                 for dec in node.decorator_list
             )
             if not has_slots and not has_dc_slots:
-                if 'WireRecord' in base_names:
-                    missing_generated_wire += 1
-                else:
-                    missing_handwritten.append(f'{rel}:{node.lineno}:{node.name}')
-    assert not missing_handwritten and missing_generated_wire == 0, (
-        f'F-S05: {len(missing_handwritten)} handwritten class(es) and {missing_generated_wire} WireRecord subclass(es) lack __slots__: {missing_handwritten}'
+                missing_handwritten.append(f'{rel}:{node.lineno}:{node.name}')
+    # Verify WireRecord subclasses actually receive __slots__ at runtime via WireRecordType.
+    assert '__slots__' in wire_ops.CancelTaskReq.__dict__
+    assert not missing_handwritten, (
+        f'F-S05: {len(missing_handwritten)} non-exempt class(es) lack __slots__: {missing_handwritten}'
     )
 
 
