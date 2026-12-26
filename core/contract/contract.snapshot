@@ -1065,7 +1065,7 @@ constraint horsies_workflow_run_wait_answers.horsies_workflow_run_wait_answers_m
 constraint horsies_workflow_run_wait_answers.horsies_workflow_run_wait_answers_pkey PRIMARY KEY (workflow_run_id, step_seq, member)
 constraint horsies_workflow_run_wait_answers.horsies_workflow_run_wait_answers_row_rules CHECK (horsies_workflow_run_wait_answers_row_rules(member))
 constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25))))
-constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26))
+constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29))
 constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id)
 constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_row_rules CHECK (horsies_workflow_run_wake_ups_row_rules(began_at, ended_at, steps_recorded, exit_value, ended_how, exit_kind, span_id))
 constraint horsies_workflow_run_wake_ups.horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0)
@@ -1093,7 +1093,7 @@ constraint horsies_workflow_runs.horsies_workflow_runs_parent_shape CHECK ((pare
 constraint horsies_workflow_runs.horsies_workflow_runs_pause_by_state CHECK ((state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL))
 constraint horsies_workflow_runs.horsies_workflow_runs_pending_move CHECK (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6)))
 constraint horsies_workflow_runs.horsies_workflow_runs_pkey PRIMARY KEY (id, retention_class_id)
-constraint horsies_workflow_runs.horsies_workflow_runs_placement CHECK (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4)))
+constraint horsies_workflow_runs.horsies_workflow_runs_placement CHECK (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4)))
 constraint horsies_workflow_runs.horsies_workflow_runs_quarantine_by_state CHECK (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 19) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL))
 constraint horsies_workflow_runs.horsies_workflow_runs_quarantine_detail_length CHECK (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536)
 constraint horsies_workflow_runs.horsies_workflow_runs_result_or_error_length CHECK (octet_length(result_or_error) <= 269484032)
@@ -1185,8 +1185,9 @@ function horsies_operator_commands_row_rules(subject_id uuid, issued_by_run_id u
 function horsies_owe_notice(p_channel text, p_payload text) -> void
 function horsies_owe_permit_notice(p_kind smallint, p_queue_id smallint) -> void
 function horsies_owe_run_change(p_run_id uuid) -> void
+function horsies_owed_permit_returns_of(p_owed text) -> TABLE(pool_id smallint, stripe smallint, returned integer)
 function horsies_partition_ranges_row_rules(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
-function horsies_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
+function horsies_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea, p_crash_limit smallint DEFAULT NULL::smallint) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
 function horsies_queue_permit_pools_row_rules(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
 function horsies_queue_permit_stripes_row_rules(capacity integer, free integer) -> boolean
 function horsies_queues_row_rules(priority smallint, permit_cap_kind smallint, name text) -> boolean
@@ -1200,7 +1201,10 @@ function horsies_renew_attempt_leases(p_worker_id integer, p_task_run_ids uuid[]
 function horsies_reset_installation(p_current uuid) -> TABLE(outcome text, installation_id uuid)
 function horsies_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function horsies_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
+function horsies_return_owed_permits() -> boolean
 function horsies_return_permits(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
+function horsies_return_permits_now(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
+function horsies_return_permits_of_entries(p_route_ids integer[], p_queue_stripes smallint[], p_cluster_stripes smallint[]) -> void
 function horsies_return_wake_up_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function horsies_route_priorities_row_rules(priority smallint) -> boolean
 function horsies_run_change_notices_row_rules(value_name_id integer, target_kind smallint, fact_kind smallint) -> boolean
@@ -1285,7 +1289,7 @@ protocol stored_form GRAPH_BLUEPRINT_DATA_VERSION 6
 protocol stored_form IDEMPOTENCY_SCOPE_VERSION 1
 protocol stored_form INPUT_ENVELOPE_VERSION 1
 protocol stored_form OUTBOX_PAYLOAD_VERSION 4
-protocol stored_form OUTCOME_UNKNOWN_FORMAT_VERSION 3
+protocol stored_form OUTCOME_UNKNOWN_FORMAT_VERSION 4
 protocol stored_form RERUN_OPERATOR_DETAIL_VERSION 1
 protocol stored_form TEXT_FORM_FORMAT_VERSION 1
 unique_index horsies_claim_routes.horsies_claim_routes_attempt_identity CREATE UNIQUE INDEX horsies_claim_routes_attempt_identity ON horsies.horsies_claim_routes USING btree (queue_id, execution_mode) WHERE (kind = 1)

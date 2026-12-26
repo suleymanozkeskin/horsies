@@ -1072,7 +1072,7 @@ class SignalNotConsumedAtEndEvent:
     signal: str
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (22 codes)."""
+    """How a workflow wake-up ended."""
     SUSPENDED = "SUSPENDED"
     """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
     RE_ARMED = "RE_ARMED"
@@ -1117,6 +1117,10 @@ class WakeUpEndCode(Enum):
     """The seat failed with a defect."""
     DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
     """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
+    DATABASE_STATEMENT_REFUSED = "DATABASE_STATEMENT_REFUSED"
+    """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+    RECORD_UNREADABLE = "RECORD_UNREADABLE"
+    """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 @final
 @dataclass(frozen=True)

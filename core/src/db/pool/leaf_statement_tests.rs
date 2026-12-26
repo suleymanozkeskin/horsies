@@ -28,10 +28,16 @@ const COUNT_OF_THE_TABLE: &str = "SELECT count(*) + $1::int8 FROM gone_leaf";
 /// A pool of two connections on `database`, with no idle ping and no age
 /// limit, that sends its statements with `protocol`. A test holds one
 /// checkout for all its statements, so they run on one connection.
-fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
+pub(super) fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
+    pool_on_url(database.url(), protocol)
+}
+
+/// The pool of [`pool_on`] on the database of `url`: the URL of a test
+/// database, or the same URL through a relay.
+pub(super) fn pool_on_url(url: &str, protocol: StatementProtocol) -> CorePool {
     let environment = ConnectionEnvironment::isolated();
-    let settings = parse_connection_url(database.url(), &environment)
-        .expect("the statement layer accepts a test URL");
+    let settings =
+        parse_connection_url(url, &environment).expect("the statement layer accepts a test URL");
     let connect = ConnectPlan::load(
         &settings,
         &environment,
@@ -53,7 +59,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
     )
 }
 
-async fn checkout(pool: &CorePool) -> PooledConnection {
+pub(super) async fn checkout(pool: &CorePool) -> PooledConnection {
     pool.checkout(CheckoutClass::Batch)
         .await
         .expect("a checkout of a test pool")
@@ -115,7 +121,7 @@ async fn held_on_the_server(
 }
 
 /// Runs the command `sql`, which has no parameter and no row.
-async fn command(connection: &mut PooledConnection, pool: &CorePool, sql: &str) {
+pub(super) async fn command(connection: &mut PooledConnection, pool: &CorePool, sql: &str) {
     let _rows = connection
         .execute_unnamed("test_command", sql, &[], &[], pool.caller_work_deadline())
         .await
