@@ -133,14 +133,14 @@ fn decode_row(row: &crate::db::Row) -> Result<RefusedRow, RefusedCallsError> {
     let statement = &READ_REFUSED_CALLS;
     let shape = |cause: RowDecodeError| RefusedCallsError::Broker(BrokerError::from(cause));
     let kind_code: i16 = column(row, statement, "kind").map_err(shape)?;
-    let detail: Option<Vec<u8>> = column(row, statement, "answer_detail").map_err(shape)?;
+    let detail: Option<&[u8]> = column(row, statement, "answer_detail").map_err(shape)?;
     let kind = CallerCommandKind::from_db_code(kind_code).ok_or_else(|| {
         RefusedCallsError::StoredRefusal {
             cause: format!("unknown caller command kind {kind_code}"),
         }
     })?;
     let answer = CallerCommandAnswerCode::Refused.to_db_code();
-    let refusal = match decode_command_answer(kind, answer, detail.as_deref())? {
+    let refusal = match decode_command_answer(kind, answer, detail)? {
         CallAnswerOutcome::RefusedAtApply(refusal) => notice_of(&refusal),
         other @ (CallAnswerOutcome::Applied(_)
         | CallAnswerOutcome::NotYetApplied

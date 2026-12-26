@@ -699,12 +699,12 @@ pub async fn read_output_chunks(
         let bytes_through: i64 = decode_col(row, "output_chunks_read_leaf", "bytes_through")?;
         let kind_raw: i16 = decode_col(row, "output_chunks_read_leaf", "kind")?;
         let kind = parse_kind(kind_raw, "output_chunks_read_leaf")?;
-        let raw_data: Option<Vec<u8>> = decode_col(row, "output_chunks_read_leaf", "data")?;
+        let raw_data: Option<&[u8]> = decode_col(row, "output_chunks_read_leaf", "data")?;
 
         let (data, chunk_len) = match (kind, raw_data) {
             (OutputChunkKind::Chunk, Some(stored)) => {
                 let len = stored.len();
-                match decode_stored_bytes(codec, &stored, &ctx) {
+                match decode_stored_bytes(codec, stored, &ctx) {
                     Ok(plain) => (OutputChunkData::Decoded(plain), len),
                     Err(ValueCodecError::Erased(erased)) => (OutputChunkData::Erased(erased), len),
                     Err(err) => return Err(OutputChunkError::Codec(err)),

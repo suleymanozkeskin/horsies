@@ -211,14 +211,14 @@ fn decode_quarantine(
     }
     let event_seq: Option<i64> = column(row, statement, "q_event_seq")?;
     let at: Option<DateTime<Utc>> = column(row, statement, "q_at")?;
-    let stored: Option<Vec<u8>> = column(row, statement, "q_detail")?;
+    let stored: Option<&[u8]> = column(row, statement, "q_detail")?;
     let (Some(event_seq), Some(since), Some(stored)) = (event_seq, at, stored) else {
         return Err(shape(
             statement,
             format!("run {run_id}: a quarantine reason with no event, time or detail"),
         ));
     };
-    let detail = QuarantineDetail::decode(&stored)
+    let detail = QuarantineDetail::decode(stored)
         .map_err(|cause| shape(statement, format!("run {run_id}: {cause}")))?;
     Ok(Some(ListedQuarantine {
         id: QuarantineId::from_event_seq(event_seq),

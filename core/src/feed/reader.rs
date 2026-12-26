@@ -885,8 +885,8 @@ pub(crate) fn decode_groups(
             continue;
         };
         let event_count: i16 = column(row, statement, "event_count")?;
-        let bytes: Vec<u8> = column(row, statement, "events")?;
-        let events = decode_group(&bytes, event_count)
+        let bytes: &[u8] = column(row, statement, "events")?;
+        let events = decode_group(bytes, event_count)
             .map_err(|source| FeedReadError::GroupUndecodable { position, source })?;
         groups.push(StoredGroup {
             group: position,

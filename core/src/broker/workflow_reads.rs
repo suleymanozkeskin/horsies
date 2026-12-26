@@ -1853,13 +1853,13 @@ async fn run_input_in(
         segment: row_col(row, STATEMENT, "segment")?,
         schedule_name: schedule_name.as_deref(),
     };
-    let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
+    let stored: &[u8] = row_col(row, STATEMENT, "input")?;
     match owner.input_form().map_err(BrokerError::from)? {
-        StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
+        StoredInputForm::Value(context) => decode_value_with_erasure(codec, stored, &context),
         StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Workflow(workflow_run_id),
-                stored: &stored,
+                stored,
             };
             match resolve_end_hook_input_text_in(tx, log, input, codec, deadline).await? {
                 Ok(text) => Ok(DecodedValue::Decoded(text)),
@@ -3252,7 +3252,7 @@ fn decode_workflow_step_row(
     let outcome_kind: Option<i16> = row_col(row, stmt, "outcome_kind")?;
     let error_code_id: Option<i32> = row_col(row, stmt, "error_code_id")?;
     let signal_seq: Option<i64> = row_col(row, stmt, "signal_seq")?;
-    let envelope: Option<Vec<u8>> = row_col(row, stmt, "envelope")?;
+    let envelope: Option<&[u8]> = row_col(row, stmt, "envelope")?;
     let error_code_col: Option<String> = row_col(row, stmt, "error_code")?;
 
     let outcome = match outcome_kind {
@@ -3285,7 +3285,7 @@ fn decode_workflow_step_row(
                     SucceededEnvelope::StoredValue(role) => {
                         let ctx =
                             CodecContext::new(role, CodecRoot::workflow_run(root_workflow_run_id));
-                        let value = decode_value_with_erasure(codec, &raw, &ctx)?;
+                        let value = decode_value_with_erasure(codec, raw, &ctx)?;
                         Some(WorkflowStepOutcomeRead::Succeeded { value })
                     }
                     SucceededEnvelope::RecordedAnswer => None,
@@ -3305,8 +3305,8 @@ fn decode_workflow_step_row(
                     reason: "failed step outcome missing envelope".to_owned(),
                 })
             })?;
-            if is_step_error_envelope(&raw) {
-                let env = decode_step_error_envelope(&raw).map_err(|err| {
+            if is_step_error_envelope(raw) {
+                let env = decode_step_error_envelope(raw).map_err(|err| {
                     BrokerError::RowDecode(RowDecodeError::Shape {
                         statement: stmt,
                         reason: format!("malformed step error envelope: {err}"),
@@ -3333,7 +3333,7 @@ fn decode_workflow_step_row(
                     CodecRole::ErrorData,
                     CodecRoot::workflow_run(root_workflow_run_id),
                 );
-                let data = Some(decode_value_with_erasure(codec, &raw, &ctx)?);
+                let data = Some(decode_value_with_erasure(codec, raw, &ctx)?);
                 let code = required_column(stmt, "error_code", error_code_col)
                     .map_err(BrokerError::RowDecode)?;
                 Some(WorkflowStepOutcomeRead::Failed {
@@ -3917,7 +3917,7 @@ fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowRead
     let reason: Option<i16> = row_col(row, STMT, "quarantine_reason")?;
     let event_seq: Option<i64> = row_col(row, STMT, "quarantine_event_seq")?;
     let since: Option<DateTime<Utc>> = row_col(row, STMT, "quarantined_at")?;
-    let stored: Option<Vec<u8>> = row_col(row, STMT, "quarantine_detail")?;
+    let stored: Option<&[u8]> = row_col(row, STMT, "quarantine_detail")?;
     let shape = |reason: String| -> WorkflowReadError {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: STMT,
@@ -3928,7 +3928,7 @@ fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowRead
     match (reason, event_seq, since, stored) {
         (None, None, None, None) => Ok(None),
         (Some(_), Some(event_seq), Some(since), Some(bytes)) => {
-            let detail = QuarantineDetail::decode(&bytes)
+            let detail = QuarantineDetail::decode(bytes)
                 .map_err(|cause| shape(format!("the quarantine detail does not decode: {cause}")))?;
             Ok(Some(ListedQuarantine {
                 id: QuarantineId::from_event_seq(event_seq),
