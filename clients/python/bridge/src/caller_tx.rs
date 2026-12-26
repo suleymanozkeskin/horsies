@@ -523,34 +523,56 @@ fn decode_driver_answer(
     }
 }
 
+fn decode_one_row(
+    row_obj: &Bound<'_, PyAny>,
+    columns: &[CallerColumn],
+) -> Result<CallerRow, PyDriverError> {
+    let mut values = Vec::with_capacity(columns.len());
+    let mut iter = row_obj
+        .try_iter()
+        .map_err(|_| driver_err("each row must be iterable"))?;
+    let mut count = 0usize;
+    for col in columns {
+        let Some(cell) = iter.next() else {
+            return Err(driver_err(&format!(
+                "expected {} columns, got {count}",
+                columns.len()
+            )));
+        };
+        let cell = cell.map_err(|e| driver_err(&e.to_string()))?;
+        values.push(decode_cell(&cell, col.value_type)?);
+        count += 1;
+    }
+    if iter.next().is_some() {
+        let extra = 1 + iter.count();
+        return Err(driver_err(&format!(
+            "expected {} columns, got {}",
+            columns.len(),
+            count + extra
+        )));
+    }
+    Ok(CallerRow::new(values))
+}
+
 fn decode_rows(
     rows_val: &Bound<'_, PyAny>,
     columns: &[CallerColumn],
 ) -> Result<Vec<CallerRow>, PyDriverError> {
-    let rows_list = rows_val
-        .cast::<PyList>()
-        .map_err(|_| driver_err("'rows' must be a list"))?;
-    let mut out = Vec::with_capacity(rows_list.len());
-    for row_obj in rows_list.iter() {
-        let cells: Vec<Bound<'_, PyAny>> = row_obj
-            .try_iter()
-            .map_err(|_| driver_err("each row must be iterable"))?
-            .collect::<PyResult<Vec<_>>>()
-            .map_err(|e| driver_err(&e.to_string()))?;
-        if cells.len() != columns.len() {
-            return Err(driver_err(&format!(
-                "expected {} columns, got {}",
-                columns.len(),
-                cells.len()
-            )));
+    if let Ok(rows_list) = rows_val.cast::<PyList>() {
+        let mut out = Vec::with_capacity(rows_list.len());
+        for row_obj in rows_list.iter() {
+            out.push(decode_one_row(&row_obj, columns)?);
         }
-        let mut values = Vec::with_capacity(columns.len());
-        for (cell, col) in cells.iter().zip(columns.iter()) {
-            values.push(decode_cell(cell, col.value_type)?);
-        }
-        out.push(CallerRow::new(values));
+        return Ok(out);
     }
-    Ok(out)
+    if let Ok(rows_tuple) = rows_val.cast::<PyTuple>() {
+        let mut out = Vec::with_capacity(rows_tuple.len());
+        for row_obj in rows_tuple.iter() {
+            out.push(decode_one_row(&row_obj, columns)?);
+        }
+        return Ok(out);
+    }
+    Err(driver_err("'rows' must be a list or tuple"))
 }
 
 fn decode_cell(cell: &Bound<'_, PyAny>, ty: CallerType) -> Result<StatementValue, PyDriverError> {
