@@ -16,6 +16,7 @@ use crate::db::statement_sites::{
     WatchWork,
 };
 use crate::db::CorePool;
+use crate::test_support::classes_database::database_with_classes;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
@@ -283,7 +284,7 @@ impl Served {
         worker_work: WatchWork,
         child_work: WatchWork,
     ) -> Self {
-        let database = TestDatabase::create().await;
+        let database = database_with_classes().await;
         let pids = TestDir::new();
         plan_for_children(pids.path(), database.name(), child_work);
         let command = core_test_child_command(pids.path());

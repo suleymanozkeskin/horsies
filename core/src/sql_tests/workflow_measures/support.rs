@@ -53,10 +53,15 @@ pub(super) async fn install_window_reads(observer: &Client) {
         .expect("install bench_wal_work");
 }
 
-/// The current WAL position as text.
+/// A WAL position as text: every record written before the call is flushed, and
+/// the window between two positions is never empty (`bench_wal_mark`).
 pub(super) async fn wal_position(observer: &Client) -> String {
     observer
-        .query_one("SELECT pg_current_wal_lsn()::text", &[])
+        .query_one("SELECT bench_wal_mark()", &[])
+        .await
+        .expect("mark the WAL position");
+    observer
+        .query_one("SELECT pg_current_wal_flush_lsn()::text", &[])
         .await
         .expect("read the WAL position")
         .get(0)
