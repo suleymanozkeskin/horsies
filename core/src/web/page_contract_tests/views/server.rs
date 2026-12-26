@@ -106,10 +106,10 @@ fn refused_calls(kind: &'static str, code: &'static str, calls: u64) -> RefusedC
     RefusedCallCountView { kind, code, calls }
 }
 
-fn child(pid: i32, mode: ExecutionMode, state: ChildState, drain: ChildDrain) -> ChildFacts {
+fn child(pid: i32, execution: ExecutionMode, state: ChildState, drain: ChildDrain) -> ChildFacts {
     ChildFacts {
         pid,
-        mode,
+        execution,
         state,
         occupants: 1,
         stuck: 0,
