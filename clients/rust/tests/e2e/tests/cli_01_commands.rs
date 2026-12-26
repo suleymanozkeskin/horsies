@@ -114,11 +114,12 @@ fn run(label: &str, url: &str, worker: &str, arguments: &[impl AsRef<OsStr>]) ->
     finish(child, &folder, STOP_BOUND)
 }
 
-const ALL_DEFAULTS: [&str; 4] = [
+const ALL_DEFAULTS: [&str; 5] = [
     "[DEFAULT] queue (task cli_e2e_ping): default (priority 50)",
     "[DEFAULT] retry (task cli_e2e_ping): none (at most one attempt)",
     "[DEFAULT] retention (task cli_e2e_ping): 7 days",
     "[DEFAULT] cancel_grace (task cli_e2e_ping): 5 s",
+    "[DEFAULT] output_limit (task cli_e2e_ping): 1 GiB",
 ];
 
 /// The worker of the program has short times: beat 1 s, self-stop 3 s, margin 1 s.

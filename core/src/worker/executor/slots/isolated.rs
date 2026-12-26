@@ -102,6 +102,7 @@ use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationCh
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use crate::broker::registries::ExecutionMode;
+use crate::core::task::OutputLimit;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
@@ -877,6 +878,7 @@ async fn serve_attempt(
         work,
         deadline,
         cancel_stop,
+        output_limit,
         waits_for: _,
         answer,
         log,
@@ -894,6 +896,7 @@ async fn serve_attempt(
         RunBounds {
             deadline,
             cancel_stop,
+            output_limit,
         },
         &mut answer,
     ))
@@ -1234,11 +1237,12 @@ impl RunClock {
 }
 
 /// The bounds that the parent holds for one isolated run: its deadline, and
-/// the stop of an operator cancel.
+/// the stop of an operator cancel and the output limit of its task.
 #[derive(Debug, Clone, Copy)]
 struct RunBounds {
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
+    output_limit: OutputLimit,
 }
 
 /// Run one task on the child and answer it. A fresh-process confirmation is
@@ -1276,6 +1280,7 @@ async fn run_one(
             worker_id: frame.worker_id,
             attempt: frame.attempt,
             tree_root: frame.codec_root(),
+            output_limit: bounds.output_limit,
             step: log.step,
         },
     );

@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::catalog::BuiltInCode;
+use crate::core::task::options::TaskOptions;
+use crate::core::task::TaskOutputLimit;
 
 /// A stored options text with this retry policy object.
 fn options_with_policy(policy: &str) -> String {
@@ -39,6 +41,7 @@ fn no_options_read_as_no_timeout_and_no_policy() {
             timeout: StoredTimeout::NoTimeout,
             cancel_grace: StoredCancelGrace::NotStored,
             retry: StoredRetry::NoPolicy,
+            output_limit: OutputLimit::OF_NO_DECLARATION,
         }
     );
 }
@@ -153,6 +156,7 @@ fn a_timeout_outside_its_rule_refuses_the_run() {
                 timeout: StoredTimeout::Invalid(refusal),
                 cancel_grace: StoredCancelGrace::NotStored,
                 retry: StoredRetry::NoPolicy,
+                output_limit: OutputLimit::OF_NO_DECLARATION,
             },
             "{text}"
         );
@@ -1015,5 +1019,61 @@ fn a_stored_options_text_with_a_millisecond_key_is_unreadable() {
             ),
             other => panic!("{text} must be unreadable, got {other:?}"),
         }
+    }
+}
+
+// --- output limit ----------------------------------------------------------
+
+/// The worker reads back what the declaration of a task stores.
+#[test]
+fn a_declared_output_limit_reads_back_as_it_was_stored() {
+    let five = NonZeroU64::new(5).expect("above zero");
+    let cases = [
+        (TaskOutputLimit::NotDeclared, OutputLimit::OF_NO_DECLARATION),
+        (
+            TaskOutputLimit::Declared(OutputLimit::AtMost(five)),
+            OutputLimit::AtMost(five),
+        ),
+        (
+            TaskOutputLimit::Declared(OutputLimit::Unlimited),
+            OutputLimit::Unlimited,
+        ),
+    ];
+    for (declared, read) in cases {
+        let options: TaskOptions =
+            serde_json::from_str(r#"{"task_name": "t"}"#).expect("the options of a task");
+        let options = TaskOptions {
+            output_limit: declared,
+            ..options
+        };
+        let text = options.stored_options_text();
+        assert_eq!(
+            text.contains("output_limit"),
+            declared != TaskOutputLimit::NotDeclared,
+            "{text}"
+        );
+        assert_eq!(read_stored_options(Some(&text)).output_limit(), read);
+    }
+}
+
+/// A stored limit that no declaration can have refuses the run, as unreadable options do.
+#[test]
+fn a_stored_output_limit_that_no_declaration_has_is_unreadable() {
+    for value in [
+        "0",
+        "-1",
+        "1.5",
+        "true",
+        "\"NONE\"",
+        "[]",
+        "{}",
+        "9223372036854775808",
+    ] {
+        let text = format!(r#"{{"output_limit": {value}}}"#);
+        let options = read_stored_options(Some(&text));
+        assert!(
+            matches!(options, StoredOptions::Unreadable { .. }),
+            "{text}: {options:?}"
+        );
     }
 }

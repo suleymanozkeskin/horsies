@@ -46,6 +46,7 @@ import { getAddon, unwrapSync } from "./bridge.ts";
 import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
+  OutputLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
@@ -256,6 +257,15 @@ function serializeCap(cap: CapInternal): unknown {
   return cap._limit === null
     ? { kind: "UNLIMITED" }
     : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
+}
+
+/** The output limit of a task as declared, or `null` for none: the core applies its default. Pure. */
+function serializeOutputLimit(limit: OutputLimitInternal | undefined): unknown {
+  if (limit === undefined) {
+    return null;
+  }
+
+  return limit._limit === null ? { kind: "UNLIMITED" } : { kind: "AT_MOST", bytes: limit._limit };
 }
 
 /** The cancel grace of a task as declared, in microseconds, or `null` for none. An isolated task whose body decides at
@@ -816,6 +826,7 @@ export function serializeDefinitions(
           run_limit: serializeRunLimitBinding(def._runLimit),
           cancel_grace_micros: cancelGraceMicros,
           on_stop_request: onStopRequest,
+          output_limit: serializeOutputLimit(def._outputLimit),
           retention: def._retention !== undefined ? serializeRetention(def._retention) : null,
         },
         timeout_micros: declaredMicros(def._timeout, "timeout"),

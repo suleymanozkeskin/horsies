@@ -211,16 +211,20 @@ check passed: 4 definitions, 0 builders
 [DEFAULT] queue (task flaky): default (priority 50)
 [DEFAULT] retention (task flaky): 7 days
 [DEFAULT] cancel_grace (task flaky): 5 s
+[DEFAULT] output_limit (task flaky): 1 GiB
 [DEFAULT] queue (task hopeless): default (priority 50)
 [DEFAULT] retention (task hopeless): 7 days
 [DEFAULT] cancel_grace (task hopeless): 5 s
+[DEFAULT] output_limit (task hopeless): 1 GiB
 [DEFAULT] queue (task crashy): default (priority 50)
 [DEFAULT] retention (task crashy): 7 days
 [DEFAULT] cancel_grace (task crashy): 5 s
+[DEFAULT] output_limit (task crashy): 1 GiB
 [DEFAULT] queue (task no_retry): default (priority 50)
 [DEFAULT] retry (task no_retry): none (at most one attempt)
 [DEFAULT] retention (task no_retry): 7 days
 [DEFAULT] cancel_grace (task no_retry): 5 s
+[DEFAULT] output_limit (task no_retry): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 flaky: job on attempt 3 | attempts: 3
 hopeless: UNAVAILABLE from attempt 3 | attempts: 3

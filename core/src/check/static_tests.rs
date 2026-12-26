@@ -3298,6 +3298,7 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
             retry_for: vec!["UNHANDLED_EXCEPTION".to_owned()],
         },
         retry_codes: RetryCodeScope::Declared(Vec::new()),
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     })
     .expect("the expected options build");
     let stored = &checked.definitions().tasks[0].options;
@@ -3340,6 +3341,7 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
                 cancel_grace_micros: grace,
                 retry: DeclaredRetry::NoRetry,
                 retry_codes: RetryCodeScope::Declared(Vec::new()),
+                output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
             })
             .expect("the expected options build")
         };
