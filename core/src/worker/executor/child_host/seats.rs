@@ -112,12 +112,15 @@ use super::host_core::{
     end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
     TaskSeatPanic,
 };
+use super::host_seat::{
+    run_on_host_seat, take_host_seat, tell_the_worker, HostSeatStage, TakenHostSeat,
+};
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, checked_stop_return, kind_mismatch_end, prepare, refusal_end, result_end,
-    run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
+    async_body_in, checked_stop_return, error_envelope, kind_mismatch_end, prepare, refusal_end,
+    result_end, run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -128,7 +131,9 @@ use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::client::AttemptHandle;
 use crate::core::length::micros_of_millis;
 use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
+use crate::core::task::fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
+};
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     AttemptOccupant, BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
@@ -137,7 +142,7 @@ use crate::worker::executor::protocol::{
     LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
     ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
     SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
-    TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
+    TaskTimeoutMicros, HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
@@ -569,12 +574,13 @@ pub(super) async fn run_isolated(
                             workflow,
                         },
                     );
-                    let mut reports =
-                        IsolatedReports::to(&context.writer, facts.log(workflow), scope);
-                    let calls = context.relay.attempt_of(AttemptOccupant::Isolated {
+                    let occupant = AttemptOccupant::Isolated {
                         task_id,
                         claim_generation,
-                    });
+                    };
+                    let mut reports =
+                        IsolatedReports::to(&context.writer, facts.log(workflow), scope, occupant);
+                    let calls = context.relay.attempt_of(occupant);
                     let result = isolated_body(
                         scope,
                         &facts.task_name,
@@ -655,19 +661,23 @@ pub(super) async fn isolated_body(
             let attempt = scope.task_attempt();
             let cancel = scope.cancel_signal();
             let runtime = tokio::runtime::Handle::current();
+            let tell = reports.of_the_host_seat();
+            let (on, signal) = (runtime.clone(), cancel.clone());
             let thread = tokio::task::spawn_blocking(move || {
-                run_blocking_body(
-                    &task,
-                    &input,
-                    &name,
-                    metadata.module,
-                    &span,
-                    attempt,
-                    cancel,
-                    BlockingLatch::Signal,
-                    calls,
-                    runtime,
-                )
+                run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
+                    run_blocking_body(
+                        &task,
+                        &input,
+                        &name,
+                        metadata.module,
+                        &span,
+                        attempt,
+                        cancel,
+                        BlockingLatch::Signal,
+                        calls,
+                        runtime,
+                    )
+                })
             });
             match reports.until(thread).await {
                 Ok(result) => result,
@@ -2599,6 +2609,48 @@ async fn report_deadline(
     }
 }
 
+/// Takes the seat of the host that the body of `task` needs, and begins the
+/// body. The deadline of the run counts from here on.
+///
+/// Errors: the end of a run whose body does not start: a cancel came first, or
+/// the seat did not start.
+fn begin_on_host_seat<'a>(
+    seat: &ThreadSeat,
+    run_ref: RunRef,
+    task: &'a dyn BlockingTaskFn,
+) -> Result<Option<TakenHostSeat<'a>>, (SeatEnd, PostBodyCheck)> {
+    let ThreadSeat {
+        context,
+        runtime,
+        cancel,
+        ..
+    } = seat;
+    let occupant = AttemptOccupant::Shared {
+        dispatch: run_ref.dispatch,
+        task_id: run_ref.task_id,
+    };
+    let stage = take_host_seat(
+        runtime,
+        task,
+        &cancel.signal,
+        HOST_SEAT_START_BOUND,
+        |report| tell_the_worker(&context.writer, occupant, report),
+    );
+    let taken = match stage {
+        HostSeatStage::Taken(taken) => Some(taken),
+        // The gate holds the cancel, so the body does not begin below.
+        HostSeatStage::CancelCameFirst => None,
+        HostSeatStage::NotStarted(error) => {
+            let end = error_envelope(error);
+            return Err(end_without_body(context, run_ref, &cancel.gate, end));
+        }
+    };
+    match cancel.gate.begin_body() {
+        BodyStart::Start => Ok(taken),
+        BodyStart::CancelledBeforeBody => Err(cancelled_before_body_blocking(context, run_ref)),
+    }
+}
+
 /// The facts of a thread body: its run, its input, its span source, and
 /// its deadline.
 struct ThreadBody<'a> {
@@ -2641,10 +2693,10 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
             }
         },
     };
-    match cancel.gate.begin_body() {
-        BodyStart::Start => {}
-        BodyStart::CancelledBeforeBody => return cancelled_before_body_blocking(context, run_ref),
-    }
+    let _held_until_the_body_ended = match begin_on_host_seat(seat, run_ref, task.as_ref()) {
+        Ok(taken) => taken,
+        Err(end) => return end,
+    };
     let timer = runtime.spawn(report_deadline(
         context.writer.clone(),
         cancel.clone(),

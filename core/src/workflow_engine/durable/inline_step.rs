@@ -836,7 +836,8 @@ struct EndedInlineBody {
 /// after `run_asks_to_stop` ended. A body that did not end is dropped: work of the attempt can still be alive
 /// then ([`InlineAttemptScope::all_ended`]).
 ///
-/// The timeout acts as the one of a task run. The body sees the stop request
+/// The timeout acts as the one of a task run, and counts no start of a seat of
+/// the host. The body sees the stop request
 /// and has its cancel grace to end, and the attempt ends timed out whatever the
 /// body returns then. A body that returned before its timeout, and whose value
 /// is still encoded, keeps its result.
@@ -858,11 +859,11 @@ where
 {
     // Both clocks start before the first poll of the body.
     let limit_at = tokio::time::Instant::now() + time.left();
-    let timeout = bounds.timeout.map(tokio::time::sleep);
+    let begun_at = tokio::time::Instant::now();
     let limit_passes = tokio::time::sleep_until(limit_at);
     let attempt_times_out = async {
-        match timeout {
-            Some(timeout) => timeout.await,
+        match bounds.timeout {
+            Some(timeout) => work.timeout_of_the_body(timeout, begun_at).await,
             None => std::future::pending().await,
         }
     };
@@ -4427,7 +4428,7 @@ mod attempt_timeout_tests {
         enter_end_path, run_cancel_signal, CancelCause, EndPathEntry, InlineAttemptScope,
         RunStopRequest,
     };
-    use crate::worker::executor::protocol::STUCK_REPORT_DELAY;
+    use crate::worker::executor::protocol::{HostSeatReport, STUCK_REPORT_DELAY};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
     const GRACE: Duration = Duration::from_secs(5);
@@ -4539,6 +4540,31 @@ mod attempt_timeout_tests {
         let run = run_to_its_end(std::future::pending(), GRACE, &stop);
         let (ended, ()) = tokio::join!(run, stops);
         assert_timed_out(&ended, TIMEOUT + GRACE, Duration::ZERO);
+    }
+
+    /// The start of a seat of the host counts no time of the attempt. The timeout
+    /// counts from the word that the seat is ready.
+    #[tokio::test(start_paused = true)]
+    async fn the_start_of_a_host_seat_does_not_count_against_the_timeout() {
+        let seat_start = TIMEOUT * 5;
+        let body_for = |runs: Duration| async move {
+            let signal = run_cancel_signal().expect("the body runs in its attempt");
+            signal.note_host_seat(HostSeatReport::Starting);
+            tokio::time::sleep(seat_start).await;
+            signal.note_host_seat(HostSeatReport::Ready);
+            tokio::time::sleep(runs).await;
+            Ok::<_, InlineStepBodyError>(b"1".to_vec())
+        };
+        let stop = CancellationToken::new();
+        let (end, _came_after) = run_to_its_end(body_for(TIMEOUT / 2), GRACE, &stop).await;
+        assert!(matches!(end.outcome, BodyRunOutcome::Ok(_)), "{end:?}");
+
+        let too_long = TIMEOUT + PART_OF_THE_GRACE;
+        let (end, _came_after) = run_to_its_end(body_for(too_long), GRACE, &stop).await;
+        assert!(
+            matches!(end.outcome, BodyRunOutcome::StepTimedOut),
+            "{end:?}"
+        );
     }
 
     /// The body reads the stop of the worker as a stop request, goes on, and its

@@ -30,7 +30,10 @@ pub use fencing::{
     AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
     TestRunPlace,
 };
-pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
+pub use fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
+    RegisteredTask,
+};
 pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,

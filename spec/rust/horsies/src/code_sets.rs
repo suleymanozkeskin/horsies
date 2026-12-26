@@ -255,6 +255,8 @@ pub enum ReasonCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -320,6 +322,8 @@ pub enum FailureCause {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -487,10 +491,10 @@ code_parts!(BuiltInCode => FailureCause {
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
-    ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
+    ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -3352,6 +3356,8 @@ pub enum NodeEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -3377,10 +3383,11 @@ code_set!(NodeEndFailure => FailureCause {
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
-    ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
+    ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator,
+    FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -6755,6 +6762,8 @@ pub enum StepEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -6776,9 +6785,10 @@ code_set!(StepEndFailure => FailureCause {
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
-    ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
+    ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `task_rerun`.
@@ -6947,6 +6957,8 @@ pub enum TaskRunEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -6966,9 +6978,10 @@ code_set!(TaskRunEndFailure => FailureCause {
     TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
-    ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
