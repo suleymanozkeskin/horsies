@@ -157,7 +157,7 @@ async fn invoke_start_steps(ctx: &mut DurableContext) -> Result<(), DurableBodyE
     let batch = DurableTaskBatch {
         task_name: "work.echo".to_owned(),
         items: vec![DurableTaskBatchItem {
-            plain_input: b"\"x\"".to_vec(),
+            plain_input: b"\"x\"".to_vec().into(),
             priority_override: None,
             limit_key_json: None,
             end_hooks: Vec::new(),

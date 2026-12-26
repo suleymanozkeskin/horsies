@@ -19,8 +19,9 @@
 use super::*;
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::workflow_engine::durable::invalid_call::{
-    step_input_not_encoded, StepInputNotStored, StepInputTooLarge,
+    step_input_not_encoded, InputNotEncoded, StepInputNotStored, StepInputTooLarge,
 };
+use crate::workflow_engine::durable::step_without_body::InProcessStep;
 
 /// What the refusal of an input still has to check: a step of a target that the
 /// version does not list holds the run, also when its input is too large.
@@ -30,6 +31,14 @@ pub(super) enum RefusedTarget<'a> {
     Child(&'a DurableChildRequest),
     /// The call looked at the registry before it encoded the input.
     CheckedBefore,
+}
+
+/// The call of an inline or a database step whose input is above the stored
+/// maximum.
+pub(crate) struct StepAboveStoredMaximum<'a> {
+    pub(crate) task_name: &'a str,
+    pub(crate) candidates: &'a CallCandidates,
+    pub(crate) end_hooks: &'a [HookTargetSpec],
 }
 
 /// A new step whose input has no stored form.
@@ -53,20 +62,78 @@ impl DurableContext {
         plain_input: &[u8],
         step: StepAtCall,
         limit_of_a_new_step: usize,
-    ) -> Result<Vec<u8>, ValueCodecError> {
+    ) -> Result<Vec<u8>, InputNotEncoded> {
         let limit = match step {
             StepAtCall::New => limit_of_a_new_step,
             StepAtCall::OpenBefore => STORED_VALUE_MAXIMUM,
         };
+        self.encoded_input(plain_input, limit)
+    }
+
+    /// The stored form of `input`, the input of a queued step or of a child, under
+    /// the stored value limit. Pure but for the codec.
+    pub(super) fn stored_call_input(&self, input: &CallInput) -> Result<Vec<u8>, InputNotEncoded> {
+        match input {
+            CallInput::Json(text) => self.encoded_input(text, self.stored_value_limit),
+            CallInput::AboveStoredMaximum => Err(InputNotEncoded::AboveStoredMaximum),
+        }
+    }
+
+    fn encoded_input(&self, plain: &[u8], limit: usize) -> Result<Vec<u8>, InputNotEncoded> {
         encode_stored_bytes(
             Some(self.codec.as_ref()),
-            plain_input,
+            plain,
             &CodecContext {
                 root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(limit),
         )
+        .map_err(InputNotEncoded::Codec)
+    }
+
+    /// The outcome of an inline or a database step whose input is above the stored
+    /// maximum. No body runs: a new step ends failed with `STEP_INPUT_REFUSED`.
+    ///
+    /// Errors: as [`Self::inline_step`] before its body runs.
+    pub(crate) async fn step_above_stored_maximum(
+        &mut self,
+        form: InProcessStep,
+        step: StepAboveStoredMaximum<'_>,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        let mark = CallInput::AboveStoredMaximum;
+        let op = form.replay_op(step.task_name, mark.replay_bytes());
+        let advanced = self.advance_with_input(&op, mark.replay_bytes()).await?;
+        let step_seq = match advanced {
+            // The start of such a step is its end: it has no other record.
+            ReplayDecision::Replayed(row) => return self.recorded_step_outcome(row.step_seq),
+            ReplayDecision::NewStep { step_seq } => step_seq,
+        };
+        let stop = StopCheck::BeforeTheCall;
+        self.fence_before_hook_targets(step.end_hooks, stop).await?;
+        let target = DetailTarget::task(step.task_name);
+        if let Err(refused) = step.candidates.require(step_seq, step.task_name, target) {
+            return Err(self.refusal_on_an_active_run(refused, stop).await);
+        }
+        let _listed = self.listed_step_task(step_seq, step.task_name).await?;
+        let (kind, call) = match form {
+            InProcessStep::Inline => (DurableStepKind::InlineTask, StepCallKind::RunInlineStep),
+            InProcessStep::Database => {
+                (DurableStepKind::DatabaseTask, StepCallKind::RunDatabaseStep)
+            }
+        };
+        let refused = RefusedInput {
+            step_seq,
+            kind,
+            call,
+            target: RefusedTarget::CheckedBefore,
+            input_digest: compute_durable_input_digest(kind, step.task_name, mark.replay_bytes()),
+            metadata: DurableStepMetadata::for_target(step.task_name),
+            end_hooks: step.end_hooks,
+        };
+        let cause = InputNotEncoded::AboveStoredMaximum;
+        Box::pin(self.end_step_without_stored_input(refused, &cause, stop)).await?;
+        self.recorded_step_outcome(step_seq)
     }
 
     /// Ends the call of the inline or database step `refused`, as
@@ -76,13 +143,13 @@ impl DurableContext {
     pub(super) async fn end_wake_up_step_without_stored_input(
         &mut self,
         refused: RefusedInput<'_>,
-        error: &ValueCodecError,
+        cause: &InputNotEncoded,
         step: StepAtCall,
     ) -> Result<(), DurableBodyError> {
         let stop = StopCheck::BeforeTheCall;
         match step {
             StepAtCall::New => {
-                self.end_step_without_stored_input(refused, error, stop)
+                self.end_step_without_stored_input(refused, cause, stop)
                     .await
             }
             StepAtCall::OpenBefore => {
@@ -95,7 +162,8 @@ impl DurableContext {
         }
     }
 
-    /// Ends the start of the new step `refused`, whose encode gave `error`.
+    /// Ends the start of the new step `refused`, whose input was not encoded because of
+    /// `cause`.
     ///
     /// Writes, for an input above the limit: the failed step with its outcome and
     /// its end hooks, in one transaction. Then `Ok`: the step is in the record.
@@ -106,10 +174,10 @@ impl DurableContext {
     pub(super) async fn end_step_without_stored_input(
         &mut self,
         refused: RefusedInput<'_>,
-        error: &ValueCodecError,
+        cause: &InputNotEncoded,
         stop: StopCheck,
     ) -> Result<(), DurableBodyError> {
-        let too_large = match step_input_not_encoded(refused.step_seq, error) {
+        let too_large = match step_input_not_encoded(refused.step_seq, cause) {
             StepInputNotStored::TooLarge(too_large) => too_large,
             StepInputNotStored::CallEnds(end) => {
                 let end = self.refusal_on_an_active_run(end, stop).await;

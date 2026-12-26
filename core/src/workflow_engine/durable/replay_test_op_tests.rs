@@ -469,7 +469,7 @@ async fn run_step_in_wake_up(
         StepInWakeUp::Inline => {
             ctx.run_inline_step(InlineStepCall {
                 task_name: INLINE_TASK.to_owned(),
-                plain_input: b"{}".to_vec(),
+                plain_input: b"{}".to_vec().into(),
                 config: InlineStepConfig {
                     retry,
                     ..InlineStepConfig::default()
@@ -481,7 +481,7 @@ async fn run_step_in_wake_up(
         StepInWakeUp::Database => {
             ctx.run_database_step(DatabaseStepCall {
                 task_name: DATABASE_TASK.to_owned(),
-                plain_input: b"{}".to_vec(),
+                plain_input: b"{}".to_vec().into(),
                 config: DatabaseStepConfig {
                     retry,
                     ..DatabaseStepConfig::default()

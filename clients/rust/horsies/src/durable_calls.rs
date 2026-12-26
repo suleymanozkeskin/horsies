@@ -670,7 +670,7 @@ fn build_task_step_request<In: Value, T, E>(
     )?;
     Ok(DurableTaskRequest {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         queue_override: None,
         priority_override: options.priority.map(i16::from),
         limit_key_json,
@@ -742,7 +742,7 @@ fn step_batch_items<In: Value, T, E>(
                 ..invalid
             })?;
         items.push(DurableTaskBatchItem {
-            plain_input: request.plain_input,
+            plain_input: request.plain_input.into(),
             priority_override: request.priority_override,
             limit_key_json: request.limit_key_json,
             end_hooks: request.end_hooks,
@@ -812,7 +812,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     };
     let step = CoreInlineStepCall {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         config,
         end_hooks,
     };
@@ -845,7 +845,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     };
     let step = CoreDatabaseStepCall {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         config,
         end_hooks,
     };
@@ -880,7 +880,7 @@ fn build_child_request<S: crate::definitions::ChildCall>(
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),
-        plain_input,
+        plain_input: plain_input.into(),
         priority_override: parts.priority.map(i16::from),
         when_parent_ends: match when_parent_ends {
             ChildAtParentEnd::Cancel => CoreChildAtParentEnd::Cancel,
@@ -1168,7 +1168,8 @@ pub(crate) fn new_segment<In: Value>(
             },
         )),
         Err(DurableBodyError::NewSegment(
-            too_large @ NewSegmentError::CarryValueTooLarge { .. },
+            too_large @ (NewSegmentError::CarryValueTooLarge { .. }
+            | NewSegmentError::CarryValueAboveStoredMaximum),
         )) => Err(NewSegmentReason::InvalidCall(InvalidCall {
             code: RecordedValueInvalid::ValueTooLarge,
             field: "input".to_owned(),
