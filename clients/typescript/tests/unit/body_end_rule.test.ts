@@ -5,16 +5,42 @@ import { describe, it } from "node:test";
 
 import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { decodeDeclaredOrSystemErrorOutcome } from "../../horsies/src/engine/app.ts";
-import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd } from "../../horsies/src/engine/body_end.ts";
-import type { BodyEndVerdict } from "../../horsies/src/engine/body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer } from "../../horsies/src/engine/body_end.ts";
+import type { BodyEndVerdict, BodyOutcomeEndAnswer } from "../../horsies/src/engine/body_end.ts";
 import { reviveDeclaredOrSystemError } from "../../horsies/src/engine/schema.ts";
 import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
-function answerOf(verdict: BodyEndVerdict): ReturnType<typeof bodyOutcomeEndAnswer> {
-  assert.notEqual(verdict.kind, "CLEAN");
+function answerOf(verdict: BodyEndVerdict): BodyOutcomeEndAnswer {
+  if (verdict.kind === "CLEAN" || verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    throw new Error(`the body looked at each outcome: ${verdict.kind}`);
+  }
 
-  return bodyOutcomeEndAnswer(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" }>);
+  return bodyOutcomeEndAnswer(verdict);
 }
+
+/** The bridge answer of a body that returned `outcome`. */
+function answerOfReturned(outcome: object, ledger: OutcomeLedger): BodyOutcomeEndAnswer {
+  const verdict = judgeBodyEnd(outcome, ledger);
+
+  if (verdict.kind !== "RETURNED_FAILED_OUTCOME") {
+    throw new Error(`the body returned a failed outcome, got ${verdict.kind}`);
+  }
+
+  return returnedOutcomeAnswer(outcome, verdict);
+}
+
+/** The error data that the bridge answer of a body that returned `outcome` carries. */
+function dataOfReturned(outcome: object, ledger: OutcomeLedger): Uint8Array {
+  const answer = answerOfReturned(outcome, ledger);
+
+  if (answer.kind !== "FAILED_OUTCOME_RETURNED" || answer.errorData === undefined) {
+    throw new Error(`the answer carries error data, got ${answer.kind}`);
+  }
+
+  return answer.errorData;
+}
+
+const MEBIBYTE_TEXT = "x".repeat(1024 * 1024);
 
 const REASON = {
   kind: "TRANSIENT_ERROR",
@@ -118,13 +144,26 @@ describe("end of body", () => {
       call: "app.send",
       reasonCode: "DATABASE_UNREACHABLE",
     });
-    assert.deepEqual(answerOf(verdict), {
-      kind: "FAILED_OUTCOME_RETURNED",
-      call: "app.send",
-      outcome: "NOT_SENT",
-      reasonCode: "DATABASE_UNREACHABLE",
-    });
+    const { kind, call, outcome: outcomeKind, ...rest } = answerOfReturned(outcome, ledger);
+
+    assert.deepEqual([kind, call, outcomeKind], ["FAILED_OUTCOME_RETURNED", "app.send", "NOT_SENT"]);
+    assert.equal("reasonCode" in rest && rest.reasonCode, "DATABASE_UNREACHABLE");
   });
+
+  // 257 MiB is above the stored maximum; 1024 MiB is also past the longest string of the runtime.
+  for (const mebibytes of [257, 1024]) {
+    it(`a returned declared error with ${mebibytes} MiB of data names the outcome and sends no data`, () => {
+      const ledger = new OutcomeLedger();
+      const rows = Array.from({ length: mebibytes }, () => MEBIBYTE_TEXT);
+      const error = makeDeclaredError("TOO_MUCH", { rows }, ledger, "STEP");
+
+      const { kind, ...names } = answerOfReturned(error, ledger);
+
+      assert.equal(kind, "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM");
+      assert.deepEqual(Object.keys(names).sort(), ["call", "outcome", "reasonCode"]);
+      assert.equal("reasonCode" in names && names.reasonCode, "TOO_MUCH");
+    });
+  }
 
   it("a returned NOT_COMPLETED whose system failure has no detail names its reason code", () => {
     const ledger = new OutcomeLedger();
@@ -159,9 +198,7 @@ describe("end of body", () => {
       "ctx.run_child",
     );
 
-    const data = encodeReturnedFailedOutcomeCause(outcome);
-
-    assert.ok(data !== null);
+    const data = dataOfReturned(outcome, ledger);
 
     const envelope = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
 
@@ -208,9 +245,7 @@ describe("end of body", () => {
       "ctx.run_child",
     );
 
-    const data = encodeReturnedFailedOutcomeCause(outcome);
-
-    assert.ok(data !== null);
+    const data = dataOfReturned(outcome, ledger);
 
     const revived = reviveDeclaredOrSystemError(
       "FAILED_OUTCOME_RETURNED",

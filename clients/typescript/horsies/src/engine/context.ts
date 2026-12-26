@@ -150,7 +150,7 @@ import {
   reviveFailedStep,
   unwrapStoredValueBytes,
 } from "./schema.ts";
-import { schemaFailed, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, schemaFailed, schemaOk } from "./schema.ts";
 import { storedStepOptionsText } from "./serialize.ts";
 import type { EndedFacts, SchemaResult } from "./schema.ts";
 import { brand } from "./types.ts";
@@ -2616,7 +2616,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
     if (!encodedPlainInput.ok) {
-      return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", encodedPlainInput.error.message, "input"));
+      return this.#notSent(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "SEND", encodedPlainInput.error.message, "input"));
     }
 
     const optionRefusal = firstSendOptionRefusal(options);
@@ -2628,7 +2628,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.send");
 
     if (!runLimit.ok) {
-      return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
+      return this.#notSent(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SEND", runLimit.error.message, "input"));
     }
 
     const plainInput = encodedPlainInput.value;
@@ -2750,7 +2750,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
     if (!encodedPlainInput.ok) {
-      return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", encodedPlainInput.error.message, "input"));
+      return this.#notStarted(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "START", encodedPlainInput.error.message, "input"));
     }
 
     const optionRefusal = firstSendOptionRefusal(options);
@@ -2762,7 +2762,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.start");
 
     if (!runLimit.ok) {
-      return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", runLimit.error.message, "input"));
+      return this.#notStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "START", runLimit.error.message, "input"));
     }
 
     const plainInput = encodedPlainInput.value;
@@ -2863,7 +2863,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const encodedPayloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayloadBytes.ok) {
-      return this.#notSignaled(makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload"));
+      return this.#notSignaled(makeInvalidCall(encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload"));
     }
 
     const payloadBytes = encodedPayloadBytes.value;
@@ -2963,7 +2963,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (!encodedInput.ok) {
       return this.#notSignaledOrStarted(
-        makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", encodedInput.error.message, "input"),
+        makeInvalidCall(encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInput.error.message, "input"),
       );
     }
 
@@ -2978,14 +2978,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.signalOrStart");
 
     if (!runLimit.ok) {
-      return this.#notSignaledOrStarted(makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", runLimit.error.message, "input"));
+      return this.#notSignaledOrStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SIGNAL_OR_START", runLimit.error.message, "input"));
     }
 
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayload.ok) {
       return this.#notSignaledOrStarted(
-        makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+        makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
       );
     }
 
@@ -3603,6 +3603,15 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     const encodedEncodedBytes = encodeSchemaBytes(value, computedVal);
+
+    // Such a value is not sent: the core records the failure that it records for any value over the bound of a recorded
+    // value, and the slot of the record is closed.
+    if (!encodedEncodedBytes.ok && encodedEncodedBytes.error.kind === "VALUE_TOO_LARGE") {
+      const finishCall = encodeCtxRecordFinish({ slot: typedBegin.slot, computed: { kind: "above_stored_maximum" } });
+      const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START");
+
+      return finished.answered ? this.#recordedValue(value, finished.answer) : this.#recordRefused(finished.invalid);
+    }
 
     if (!encodedEncodedBytes.ok) {
       const finishCall = encodeCtxRecordFinish({

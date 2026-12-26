@@ -110,7 +110,7 @@ import type { CheckedArguments } from "./call_arguments.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
-import { encodeSchemaBytes } from "./schema.ts";
+import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
 import { Duration, DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
@@ -832,7 +832,7 @@ export function createSchedules(
         "SCHEDULE_NOT_CREATED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CREATE_SCHEDULE",
               encodedInput.error.message,
               "input",
@@ -946,7 +946,7 @@ export function createSchedules(
         "NOT_APPLIED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CHANGE_SCHEDULE",
               encodedInput.error.message,
               "input",
