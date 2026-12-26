@@ -83,6 +83,7 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
         QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
         QuarantineReason::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
+        QuarantineReason::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
     }
 }
 

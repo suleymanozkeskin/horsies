@@ -67,7 +67,7 @@
 //! - Every end of an attempt retries by one rule: the retry policy of the step
 //!   names the code of the end, and attempts are left. A stop is no exception.
 //! - When a later wake-up recovers a lost inline attempt whose owning wake-up
-//!   ended with `ended_how IN (26, 28, 29)` (a failed database call, a refused
+//!   ended with `ended_how IN (26, 28, 29, 30)` (a failed database call, a refused
 //!   statement, an unreadable record), the attempt ends with code **`27`**
 //!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
@@ -3664,7 +3664,8 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         },
         SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
-        | SeatEndCode::RecordUnreadable => LostInlineEnd::Recorded {
+        | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec => LostInlineEnd::Recorded {
             seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
@@ -3858,6 +3859,7 @@ mod lost_attempt_tests {
             SeatEndCode::DatabaseCallFailed,
             SeatEndCode::DatabaseStatementRefused,
             SeatEndCode::RecordUnreadable,
+            SeatEndCode::ResultRefusedByValueCodec,
         ] {
             assert_eq!(
                 lost_inline_end(record),

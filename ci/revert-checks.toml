@@ -2764,8 +2764,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30) THEN"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2773,8 +2773,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30) THEN"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2815,9 +2815,27 @@ timeout_minutes = 45
 [[check]]
 id = "the-delay-after-a-stopped-engine-counts-a-refused-statement"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "bool_and(r.ended_how IN (26, 28, 29)) OVER"
-replace = "bool_and(r.ended_how IN (26, 29)) OVER"
+find = "bool_and(r.ended_how IN (26, 28, 29, 30)) OVER"
+replace = "bool_and(r.ended_how IN (26, 29, 30)) OVER"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-value-codec-that-fails-on-the-end-of-a-run-counts"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-end-of-a-run-waits-the-longest-delay-each-time"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "    IF p_ended_how = 30 THEN"
+replace = "    IF p_ended_how IS NULL THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::a_refused_end_waits_the_longest_delay_each_time_and_counts --exact'
 expect = "fail"
 timeout_minutes = 45
 
