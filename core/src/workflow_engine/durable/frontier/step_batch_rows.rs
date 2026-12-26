@@ -344,7 +344,7 @@ impl DurableContext {
         let step_seqs: Vec<i32> = starting.iter().map(|(step, _)| step.step_seq).collect();
         let inputs: Vec<&[u8]> = starting
             .iter()
-            .map(|(step, _)| step.encoded_input.as_slice())
+            .map(|(step, _)| step.input_of_a_start())
             .collect();
         let digests: Vec<Option<Uuid>> = starting.iter().map(|(_, e)| e.limit_key_digest).collect();
         let run_due: Vec<DateTime<Utc>> = starting.iter().map(|(_, e)| e.run_due_at).collect();
@@ -509,7 +509,10 @@ impl DurableContext {
                 .iter()
                 .map(|(step, refusal)| {
                     let start = RefusedStart {
-                        input: RefusedStepInput::Stored(step.encoded_input.as_slice()),
+                        input: match &step.input {
+                            Ok(input) => RefusedStepInput::Stored(input.as_slice()),
+                            Err(_) => RefusedStepInput::NotStored,
+                        },
                         error: &refusal.envelope,
                     };
                     (step.step_seq, start)

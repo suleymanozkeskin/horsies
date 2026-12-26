@@ -25,6 +25,7 @@ use crate::test_support::{test_deadline, LogCapture};
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::waits::store::tests::leaves_of;
 use crate::workflow_engine::durable::waits::EarlyLook;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::signals::matching::{
@@ -219,9 +220,12 @@ impl Receiver {
             look: &EarlyLook::default(),
         };
         let before = rows_fetched(&mut tx, &self.leaves.signals_leaf).await;
-        let mut signals = signals_of_wait(&mut tx, log, &phase1, wait, deadline)
+        let read = signals_of_wait(&mut tx, log, &phase1, wait, deadline)
             .await
             .expect("the signals of the wait");
+        let LeafAnswer::Answered(mut signals) = read else {
+            panic!("the leaf of the signals is there: {read:?}");
+        };
         let after = rows_fetched(&mut tx, &self.leaves.signals_leaf).await;
         let _ended = tx.rollback(deadline).await;
         signals.sort_by_key(|signal| signal.signal_seq);

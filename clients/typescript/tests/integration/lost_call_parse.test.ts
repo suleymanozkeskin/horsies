@@ -134,6 +134,11 @@ function withFormatVersion(text: string, version: number): string {
   return `${text.slice(0, underscore + 1)}${Buffer.concat([content, digest.subarray(0, 4)]).toString("base64url")}`;
 }
 
+/** The format version in the header of a lost-call text: the first byte behind its prefix. */
+function formatVersionOf(text: string): number {
+  return Buffer.from(text.slice(text.indexOf("_") + 1), "base64url").readUInt8(0);
+}
+
 function parsed(text: string): { readonly kind: string; readonly run?: any; readonly runs?: any; toText(): string } {
   const read = parseLostCall(text);
 
@@ -394,7 +399,10 @@ describe("a lost call read back from its text", () => {
         return;
       }
 
-      const older = parseLostCall(withFormatVersion(lost.toText(), 2));
+      // The versions on both sides of the one that this core writes: the test names no version number, so a
+      // raise of the format version does not change it.
+      const current = formatVersionOf(lost.toText());
+      const older = parseLostCall(withFormatVersion(lost.toText(), current - 1));
 
       assert.equal(older.kind, "ERR");
 
@@ -402,7 +410,7 @@ describe("a lost call read back from its text", () => {
         assert.equal(older.error.code, "TEXT_FORM_MALFORMED");
       }
 
-      const newer = parseLostCall(withFormatVersion(lost.toText(), 4));
+      const newer = parseLostCall(withFormatVersion(lost.toText(), current + 1));
 
       assert.equal(newer.kind, "ERR");
 

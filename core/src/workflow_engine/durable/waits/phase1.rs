@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     first_row, query_leaf_in, query_leaf_on, query_unnamed_in, RowDecodeError, StatementLog,
@@ -73,6 +74,7 @@ use crate::workflow_engine::durable::waits::{
     OtherRunReads, RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
 };
 use crate::workflow_engine::durable::DurableStepState;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::signals::matching::{
     read_oldest_signals_in_tx, FirstAnswer, OpenSignalWait, UnconsumedSignal, WaitInboxItem,
@@ -116,6 +118,9 @@ pub(in crate::workflow_engine::durable) enum OpenWaitSettled {
     /// The answer does not fit its record: nothing of it is written, and the
     /// wait stays open. The detail names the step and the bound.
     AnswerNotStorable(QuarantineDetail),
+    /// The leaf of the signals or of the outcomes is gone, and the transaction is
+    /// aborted: phase 1 ends, and nothing of it is written.
+    LeafGone,
 }
 
 /// The open wait of the run with its stored members.
@@ -160,16 +165,19 @@ async fn load_open_wait(
     open_wait_of(rows)
 }
 
-/// As [`load_open_wait`], in autocommit on `conn`.
+/// As [`load_open_wait`], in autocommit on `conn`. [`LeafAnswer::LeafGone`]: the
+/// leaf of the steps is gone.
+///
+/// Errors: the statement failed, or the open wait does not decode.
 pub(super) async fn load_open_wait_on(
     conn: &mut PooledConnection,
     log: StatementLog,
     leaves: &LeafNames,
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<OpenWait>, BrokerError> {
+) -> Result<LeafAnswer<Option<OpenWait>>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = query_leaf_on(
+    let rows = match query_leaf_on(
         conn,
         log,
         LOAD_OPEN_WAIT,
@@ -178,8 +186,13 @@ pub(super) async fn load_open_wait_on(
         &[&run.workflow_run_id, &run.retention_class_id],
         deadline,
     )
-    .await?;
-    open_wait_of(rows)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    open_wait_of(rows).map(LeafAnswer::Answered)
 }
 
 /// The open wait of the rows of [`open_wait_sql`]. Pure.
@@ -245,6 +258,13 @@ impl LockedTargets {
 /// other runs than one transaction locks gets the locks of the targets of its
 /// first change items that `look` does not confirm, and then of the runs that
 /// `look` leaves to this read.
+///
+/// Its first statement is the first one of phase 1 that names the leaf of the
+/// steps. [`LeafAnswer::LeafGone`]: that leaf is gone. A statement that ran on
+/// the leaf holds it until the transaction ends, so no later statement of
+/// phase 1 finds it gone.
+///
+/// Errors: a statement failed, or the open wait does not decode.
 pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase1(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -252,8 +272,14 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     run: WorkflowRunLocation,
     look: &EarlyLook,
     deadline: WorkDeadline,
-) -> Result<LockedTargets, BrokerError> {
-    let unlocked = load_open_wait(tx, log, leaves, run, deadline).await?;
+) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+    let unlocked = match load_open_wait(tx, log, leaves, run, deadline).await {
+        Ok(open) => open,
+        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+            return Ok(LeafAnswer::LeafGone)
+        }
+        Err(error) => return Err(error),
+    };
     let targets = match &unlocked {
         Some(open) => targets_to_lock(tx, log, run, &open.stored, look, deadline).await?,
         None => TargetsToLock {
@@ -273,7 +299,7 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
     let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
     assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
-    Ok(targets.locked)
+    Ok(LeafAnswer::Answered(targets.locked))
 }
 
 /// The workflow runs that phase 1 locks for its open wait, and what that says
@@ -406,6 +432,7 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         InboxAnswer::NoAnswer | InboxAnswer::MembersLeft => {
             return Ok(OpenWaitSettled::NoAnswerYet)
         }
+        InboxAnswer::LeafGone => return Ok(OpenWaitSettled::LeafGone),
     };
     let answer = match WaitOutcomeValue::of(&draft, open.step_seq) {
         Ok(answer) => answer,
@@ -426,7 +453,10 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         all_members_answered,
     };
     // the load of the record, after this, reads the taken signal with its outcome
-    let _taken = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline).await?;
+    let written = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline);
+    let LeafAnswer::Answered(_taken) = written.await? else {
+        return Ok(OpenWaitSettled::LeafGone);
+    };
     if let Some(step) = steps.iter_mut().find(|step| step.step_seq == open.step_seq) {
         step.state = DurableStepState::Succeeded;
         step.ended_at = Some(wait.db_now);
@@ -451,6 +481,8 @@ enum InboxAnswer {
     /// Nothing answers it yet, and items of its members stay in the inbox. They
     /// come before a signal and before its time.
     MembersLeft,
+    /// The leaf of the signals is gone, and the transaction is aborted.
+    LeafGone,
 }
 
 /// The members or the signal that answer the open wait: whichever comes first
@@ -460,6 +492,7 @@ enum InboxAnswer {
 /// that its sender was told is delivered always reaches the wait. When the
 /// members come first, their facts decide: a change that a member's token has
 /// seen answers nothing, and the wait then takes its signal.
+/// [`InboxAnswer::LeafGone`]: the leaf of the signals is gone.
 async fn answer_in_inbox_order(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -474,7 +507,10 @@ async fn answer_in_inbox_order(
         open.due_at,
         open.remaining_members,
     )?;
-    let signals = signals_of_wait(tx, log, wait, &signal_wait, deadline).await?;
+    let read = signals_of_wait(tx, log, wait, &signal_wait, deadline);
+    let LeafAnswer::Answered(signals) = read.await? else {
+        return Ok(InboxAnswer::LeafGone);
+    };
     match signal_wait.first_answer(&signals, wait.items) {
         FirstAnswer::Signal(signal) => Ok(InboxAnswer::Answered(signal_draft(signal))),
         FirstAnswer::Members | FirstAnswer::NoAnswerYet if wait.look.one_run_is_open() => {
@@ -520,7 +556,8 @@ async fn answer_in_inbox_order(
                 InboxAnswer::NoAnswer => signal_or_none(&signal_wait, &signals),
                 InboxAnswer::Answered(_)
                 | InboxAnswer::NotStorable(_)
-                | InboxAnswer::MembersLeft => answer,
+                | InboxAnswer::MembersLeft
+                | InboxAnswer::LeafGone => answer,
             })
         }
     }
@@ -528,15 +565,16 @@ async fn answer_in_inbox_order(
 
 /// The oldest unconsumed signal that each signal member of the open wait
 /// accepts; none, with no read, for a wait with no signal member.
+/// [`LeafAnswer::LeafGone`]: the leaf of the signals is gone.
 async fn signals_of_wait(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     wait: &Phase1Wait<'_>,
     signal_wait: &OpenSignalWait,
     deadline: WorkDeadline,
-) -> Result<Vec<UnconsumedSignal>, BrokerError> {
+) -> Result<LeafAnswer<Vec<UnconsumedSignal>>, BrokerError> {
     if signal_wait.signal_members.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LeafAnswer::Answered(Vec::new()));
     }
     read_oldest_signals_in_tx(
         tx,

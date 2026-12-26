@@ -5,11 +5,23 @@
 //! [`Transaction::rollback`]. Statements in it have the usual three outcomes;
 //! nothing of them is committed before `COMMIT` succeeds.
 //!
+//! A transaction whose statements can return a permit of a claim begins with
+//! [`PooledConnection::begin_owing_permit_returns`]. It owes the returns: no
+//! statement of it locks a permit stripe, and its commit command returns the
+//! permits before the `COMMIT`. So the stripes are the last locks of the
+//! transaction, and no permit is lost:
+//! - only that begin sets the setting that makes the returns owed. A database
+//!   step sets it again in its own such transaction, after the SQL of the user;
+//! - [`Transaction::commit`] is the only way to commit, and it sends the return
+//!   and the `COMMIT` as one command;
+//! - a rollback and a dropped transaction owe nothing: the server drops the
+//!   setting and the list with the transaction.
+//!
 //! `COMMIT` has the three outcomes too:
 //! - `Ok`: committed.
 //! - `StatementRefused`: the server refused the `COMMIT` (for example a
-//!   deferred constraint or a serialization failure). Nothing committed; the
-//!   connection stays usable.
+//!   deferred constraint or a serialization failure), or the return of the owed
+//!   permits before it. Nothing committed; the connection stays usable.
 //! - `NotSent`: `COMMIT` was not sent, because a statement of the transaction
 //!   failed (the transaction is rolled back) or the connection was discarded.
 //!   Nothing committed.
@@ -95,11 +107,43 @@ impl FailedTransactionOutcome {
 /// it commits.
 type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
 
-/// A transaction-control command.
+/// When a transaction returns the permits of the claims that it releases or
+/// ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PermitReturns {
+    /// The function that releases or ends a claim returns its permits. No
+    /// statement of such a transaction may call one ([`PooledConnection::begin`]).
+    AtOnce,
+    /// The commit command returns the permits of the whole transaction, as its
+    /// last locks ([`PooledConnection::begin_owing_permit_returns`]).
+    OwedUntilCommit,
+}
+
+/// The statement that makes the permit returns of its transaction owed. The
+/// setting ends with the transaction. Only a transaction that was begun with
+/// [`PooledConnection::begin_owing_permit_returns`] may run it: the commit
+/// command of another one returns no permit.
+macro_rules! owe_permit_returns {
+    () => {
+        "SET LOCAL horsies.permit_returns = 'owed'"
+    };
+}
+pub(crate) use owe_permit_returns;
+
+/// The begin `$begin` with the statement that makes the permit returns of the
+/// transaction owed.
+macro_rules! with_owed_returns {
+    ($begin:literal) => {
+        concat!($begin, "; ", owe_permit_returns!())
+    };
+}
+
+/// A transaction-control command. Each one is one simple query, so one round
+/// trip, however many statements its text has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransactionCommand {
-    Begin(IsolationLevel),
-    Commit,
+    Begin(IsolationLevel, PermitReturns),
+    Commit(PermitReturns),
     Rollback,
 }
 
@@ -107,25 +151,22 @@ impl TransactionCommand {
     /// The name of the command in errors and logs.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            TransactionCommand::Begin(_) => BEGIN_STATEMENT_NAME,
-            TransactionCommand::Commit => COMMIT_STATEMENT_NAME,
+            TransactionCommand::Begin(_, _) => BEGIN_STATEMENT_NAME,
+            TransactionCommand::Commit(_) => COMMIT_STATEMENT_NAME,
             TransactionCommand::Rollback => ROLLBACK_STATEMENT_NAME,
         }
     }
 
     pub(crate) fn sql(self) -> &'static str {
         match self {
-            TransactionCommand::Begin(IsolationLevel::ServerDefault) => "BEGIN",
-            TransactionCommand::Begin(IsolationLevel::ReadCommitted) => {
-                "BEGIN ISOLATION LEVEL READ COMMITTED"
+            TransactionCommand::Begin(isolation, PermitReturns::AtOnce) => begin_sql(isolation),
+            TransactionCommand::Begin(isolation, PermitReturns::OwedUntilCommit) => {
+                begin_owing_sql(isolation)
             }
-            TransactionCommand::Begin(IsolationLevel::RepeatableRead) => {
-                "BEGIN ISOLATION LEVEL REPEATABLE READ"
+            TransactionCommand::Commit(PermitReturns::AtOnce) => "COMMIT",
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                "SELECT horsies.horsies_return_owed_permits(); COMMIT"
             }
-            TransactionCommand::Begin(IsolationLevel::Serializable) => {
-                "BEGIN ISOLATION LEVEL SERIALIZABLE"
-            }
-            TransactionCommand::Commit => "COMMIT",
             TransactionCommand::Rollback => "ROLLBACK",
         }
     }
@@ -141,17 +182,85 @@ impl TransactionCommand {
     pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
         let sql = self.sql();
         let set_bound = match self {
-            TransactionCommand::Begin(_) => {
+            TransactionCommand::Begin(_, _) => {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
                 idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
             }
-            TransactionCommand::Commit | TransactionCommand::Rollback => None,
+            TransactionCommand::Commit(_) | TransactionCommand::Rollback => None,
         };
         match set_bound {
             Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
             None => Cow::Borrowed(sql),
         }
     }
+}
+
+/// The text of a begin at `isolation`. Pure.
+const fn begin_sql(isolation: IsolationLevel) -> &'static str {
+    match isolation {
+        IsolationLevel::ServerDefault => "BEGIN",
+        IsolationLevel::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
+        IsolationLevel::RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ",
+        IsolationLevel::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
+    }
+}
+
+/// The text of a begin at `isolation` whose transaction owes its permit
+/// returns. Pure.
+const fn begin_owing_sql(isolation: IsolationLevel) -> &'static str {
+    match isolation {
+        IsolationLevel::ServerDefault => with_owed_returns!("BEGIN"),
+        IsolationLevel::ReadCommitted => {
+            with_owed_returns!("BEGIN ISOLATION LEVEL READ COMMITTED")
+        }
+        IsolationLevel::RepeatableRead => {
+            with_owed_returns!("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        }
+        IsolationLevel::Serializable => {
+            with_owed_returns!("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        }
+    }
+}
+
+/// The functions of the baseline that return a permit, or that call one that
+/// does. `core/tests/permit_return_order.rs` compares the list with the text of
+/// the baseline.
+#[cfg(test)]
+const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
+    "horsies_begin_wake_up",
+    "horsies_count_failed_begin",
+    "horsies_end_task_run",
+    "horsies_end_task_run_batch",
+    "horsies_end_workflow_run",
+    "horsies_give_back_unbegun_wake_up",
+    "horsies_keep_wake_up_for_fresh_confirmation",
+    "horsies_lease_expiry_pass",
+    "horsies_quarantine_workflow_run",
+    "horsies_release_attempt",
+    "horsies_release_attempt_to_isolated_route",
+    "horsies_release_begun_attempt",
+    "horsies_release_unreached_attempt",
+    "horsies_release_unreached_wake_up",
+    "horsies_release_wake_up",
+    "horsies_return_attempt_permits",
+    "horsies_return_owed_permits",
+    "horsies_return_permits",
+    "horsies_return_permits_now",
+    "horsies_return_permits_of_entries",
+    "horsies_return_wake_up_permits",
+    "horsies_run_limit_arrive_attempt_locked",
+    "horsies_run_limit_arrive_wake_up_locked",
+    "horsies_wake_up_claim_expiry_pass",
+];
+
+/// The function of [`PERMIT_RETURNING_FUNCTIONS`] that the text `sql` calls.
+/// Pure.
+#[cfg(test)]
+fn permit_returning_call(sql: &str) -> Option<&'static str> {
+    PERMIT_RETURNING_FUNCTIONS.into_iter().find(|name| {
+        sql.match_indices(name)
+            .any(|(at, _)| sql[at + name.len()..].trim_start().starts_with('('))
+    })
 }
 
 /// The stage of a transaction.
@@ -169,10 +278,51 @@ enum TransactionState {
     Ended,
 }
 
+/// What a commit command left on the server session of its transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftByCommit {
+    /// The transaction ended, or its connection was discarded by the run of the
+    /// command (the outcome is unknown).
+    NothingOpen,
+    /// The server refused one of the two statements of the command. After a
+    /// refused return of the permits it skips the `COMMIT`, and the failed
+    /// transaction stays open until a `ROLLBACK`. After a refused `COMMIT`
+    /// nothing is open, and a `ROLLBACK` gives a warning only.
+    MaybeFailedTransaction,
+    /// The command was not sent: its deadline had passed, or the connection was
+    /// closed. The transaction is open.
+    OpenTransaction,
+}
+
+impl LeftByCommit {
+    /// What the commit command of a transaction with `permit_returns` left when
+    /// it was answered with `result`. Pure.
+    fn of(result: &Result<(), StatementFailure>, permit_returns: PermitReturns) -> Self {
+        match (result, permit_returns) {
+            (
+                Ok(()) | Err(StatementFailure::OutcomeUnknown { .. }),
+                PermitReturns::AtOnce | PermitReturns::OwedUntilCommit,
+            )
+            | (Err(StatementFailure::StatementRefused { .. }), PermitReturns::AtOnce) => {
+                Self::NothingOpen
+            }
+            (Err(StatementFailure::StatementRefused { .. }), PermitReturns::OwedUntilCommit) => {
+                Self::MaybeFailedTransaction
+            }
+            (
+                Err(StatementFailure::NotSent { .. }),
+                PermitReturns::AtOnce | PermitReturns::OwedUntilCommit,
+            ) => Self::OpenTransaction,
+        }
+    }
+}
+
 /// An open transaction. It holds its connection until it ends.
 pub struct Transaction<'c> {
     connection: &'c mut PooledConnection,
     state: TransactionState,
+    /// How the transaction was begun: its commit command follows it.
+    permit_returns: PermitReturns,
     /// The workflow run whose end facts this transaction may write. The
     /// commit hook reads the end-fact rows this transaction wrote before
     /// `COMMIT` and submits their spans after it succeeds.
@@ -203,6 +353,11 @@ impl PooledConnection {
     /// `BEGIN`, each statement, `COMMIT` and `ROLLBACK` take the deadline of
     /// the unit of work: the caller passes the same value to all of them.
     ///
+    /// No statement of the transaction may call a function that returns a
+    /// permit of a claim: the permit stripe would stay locked while a later
+    /// statement waits for another lock. Such a transaction begins with
+    /// `begin_owing_permit_returns`.
+    ///
     /// Errors: the three outcomes of the `BEGIN` statement. After an error
     /// no transaction is open; a discarded connection runs nothing more.
     pub async fn begin(
@@ -210,11 +365,52 @@ impl PooledConnection {
         isolation: IsolationLevel,
         deadline: WorkDeadline,
     ) -> Result<Transaction<'_>, StatementFailure> {
-        self.command(TransactionCommand::Begin(isolation), deadline)
-            .await?;
+        self.command(
+            TransactionCommand::Begin(isolation, PermitReturns::AtOnce),
+            deadline,
+        )
+        .await?;
         Ok(Transaction {
             connection: self,
             state: TransactionState::Open,
+            permit_returns: PermitReturns::AtOnce,
+            span_watch: None,
+        })
+    }
+
+    /// As [`PooledConnection::begin`], for a transaction whose statements can
+    /// return permits of claims. The returns are owed: the commit command makes
+    /// them, summed by stripe, as the last locks of the transaction. So a later
+    /// statement can wait for a queue entry or another row, and no other writer
+    /// waits for a stripe of this transaction then.
+    ///
+    /// The begin and the commit are one round trip each, as those of a plain
+    /// transaction: each is one simple query of two statements. Through
+    /// PgBouncer in transaction mode each is one message to one server session,
+    /// and the setting ends with the transaction, so the next client of that
+    /// session does not see it.
+    ///
+    /// Errors: as [`PooledConnection::begin`]. A refusal can come after the
+    /// `BEGIN` of the command, so the connection is discarded then. A command
+    /// that was not sent opened nothing, so it discards no connection.
+    pub(crate) async fn begin_owing_permit_returns(
+        &mut self,
+        isolation: IsolationLevel,
+        deadline: WorkDeadline,
+    ) -> Result<Transaction<'_>, StatementFailure> {
+        let begin = TransactionCommand::Begin(isolation, PermitReturns::OwedUntilCommit);
+        if let Err(failure) = self.command(begin, deadline).await {
+            match &failure {
+                StatementFailure::NotSent { .. } => {}
+                StatementFailure::StatementRefused { .. }
+                | StatementFailure::OutcomeUnknown { .. } => self.discard(),
+            }
+            return Err(failure);
+        }
+        Ok(Transaction {
+            connection: self,
+            state: TransactionState::Open,
+            permit_returns: PermitReturns::OwedUntilCommit,
             span_watch: None,
         })
     }
@@ -263,6 +459,8 @@ impl Transaction<'_> {
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, statement.statement().sql());
         let result = self.connection.query(statement, deadline).await;
         self.observe(name, &result);
         result
@@ -277,6 +475,8 @@ impl Transaction<'_> {
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, statement.statement().sql());
         let result = self.connection.execute(statement, deadline).await;
         self.observe(name, &result);
         result
@@ -294,6 +494,8 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
@@ -314,6 +516,8 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedFirstRows, StatementFailure> {
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
             .query_first_rows_unnamed(name, sql, parameters, most, deadline)
@@ -334,6 +538,8 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
             .execute_unnamed(name, sql, parameter_types, values, deadline)
@@ -357,6 +563,8 @@ impl Transaction<'_> {
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
             .query_leaf(name, sql, parameter_types, values, deadline)
@@ -400,6 +608,8 @@ impl Transaction<'_> {
     ) -> Result<(), StatementFailure> {
         let name = script.name();
         self.ensure_open(name)?;
+        #[cfg(test)]
+        self.assert_permit_returns_are_owed(name, script.sql());
         let result = self.connection.run_script(script, deadline).await;
         self.observe(name, &result);
         result
@@ -447,6 +657,8 @@ impl Transaction<'_> {
         let name = script.name();
         match self.state {
             TransactionState::Open | TransactionState::Aborted { .. } => {
+                #[cfg(test)]
+                self.assert_permit_returns_are_owed(name, script.sql());
                 let result = self.connection.run_script(script, deadline).await;
                 match &result {
                     Ok(()) => self.state = TransactionState::Open,
@@ -489,8 +701,12 @@ impl Transaction<'_> {
     /// In a call of an attempt, `COMMIT` is sent only while the attempt holds
     /// its claim ([`super::claim_of_call`]). A claim that is gone is a refused
     /// statement: nothing committed.
+    ///
+    /// The commit command of a transaction that owes permit returns
+    /// (`begin_owing_permit_returns`) makes them first, in the same round trip.
+    /// A refused return is a refused commit: nothing committed.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
-        let name = TransactionCommand::Commit.name();
+        let name = COMMIT_STATEMENT_NAME;
         let tapped = match self.read_feed_groups(deadline).await {
             Ok(tapped) => tapped,
             Err(failure) => {
@@ -504,11 +720,10 @@ impl Transaction<'_> {
         self.hold_claim_of_call(deadline).await?;
         match self.state {
             TransactionState::Open => {
-                let result = self
-                    .connection
-                    .command(TransactionCommand::Commit, deadline)
-                    .await;
-                self.state = TransactionState::Ended;
+                let commit = TransactionCommand::Commit(self.permit_returns);
+                let result = self.connection.command(commit, deadline).await;
+                let left = LeftByCommit::of(&result, self.permit_returns);
+                self.end_after_commit_command(left, deadline).await;
                 if let (Some(bell), Ok(()) | Err(StatementFailure::OutcomeUnknown { .. })) =
                     (&self.connection.commit_bell, &result)
                 {
@@ -521,13 +736,6 @@ impl Transaction<'_> {
                     if let Some(rows) = span_rows {
                         crate::telemetry::hierarchy::submit_commit_spans(&rows);
                     }
-                }
-                if let Err(StatementFailure::NotSent { .. }) = &result {
-                    // `COMMIT` was not sent (its deadline had passed), so the
-                    // transaction is still open on the server. The connection
-                    // runs nothing more; the server rolls the transaction
-                    // back when the socket closes.
-                    self.connection.discard();
                 }
                 result
             }
@@ -551,11 +759,31 @@ impl Transaction<'_> {
         }
     }
 
+    /// Ends the transaction on this side after its commit command. The
+    /// connection holds no open transaction after it, or it is discarded.
+    async fn end_after_commit_command(&mut self, left: LeftByCommit, deadline: WorkDeadline) {
+        match left {
+            LeftByCommit::NothingOpen => self.state = TransactionState::Ended,
+            LeftByCommit::MaybeFailedTransaction => {
+                // The answer to the caller is the refusal, also when the
+                // ROLLBACK fails: it discards the connection then.
+                let _rollback = self.finish_with_rollback(deadline).await;
+            }
+            LeftByCommit::OpenTransaction => {
+                // The connection runs nothing more; the server rolls the
+                // transaction back when the socket closes.
+                self.connection.discard();
+                self.state = TransactionState::Ended;
+            }
+        }
+    }
+
     /// In a call of an attempt, holds the claim of the attempt up to the end
-    /// of the transaction. It is the last lock of the transaction and only
-    /// `COMMIT` follows it, so nothing that waits for the claim waits for a
-    /// lock of another transaction. Outside such a call, and in a transaction
-    /// that is not open, it does nothing.
+    /// of the transaction. Only the commit command follows it. The command of a
+    /// transaction that owes permits can wait for a permit stripe first. The
+    /// holder of a stripe waits for no claim and for no queue entry, so no
+    /// circle of waiters goes through the claim. Outside such a call, and in a
+    /// transaction that is not open, it does nothing.
     ///
     /// When another transaction holds the claim, this one rolls back, and then
     /// waits with no lock held: most often that transaction ends the attempt.
@@ -698,6 +926,30 @@ impl Transaction<'_> {
         }
     }
 
+    /// Tests only: a statement that calls a function which returns permits needs
+    /// a transaction that owes them. A schema change and a partition DDL do not
+    /// come here: the text of the baseline names every function, and it calls
+    /// none.
+    ///
+    /// # Panics
+    ///
+    /// When the text `sql` of `statement` calls such a function and the
+    /// transaction was begun with [`PooledConnection::begin`].
+    #[cfg(test)]
+    fn assert_permit_returns_are_owed(&self, statement: &'static str, sql: &str) {
+        match self.permit_returns {
+            PermitReturns::OwedUntilCommit => {}
+            PermitReturns::AtOnce => {
+                if let Some(function) = permit_returning_call(sql) {
+                    panic!(
+                        "the statement `{statement}` calls {function}, which can return a permit: \
+                         begin its transaction with begin_owing_permit_returns"
+                    );
+                }
+            }
+        }
+    }
+
     fn ensure_open(&self, statement: &'static str) -> Result<(), StatementFailure> {
         match self.state {
             TransactionState::Open => Ok(()),
@@ -769,28 +1021,100 @@ mod tests {
 
     #[test]
     fn each_command_has_its_sql() {
+        for (isolation, begin) in [
+            (IsolationLevel::ServerDefault, "BEGIN"),
+            (
+                IsolationLevel::ReadCommitted,
+                "BEGIN ISOLATION LEVEL READ COMMITTED",
+            ),
+            (
+                IsolationLevel::RepeatableRead,
+                "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            ),
+            (
+                IsolationLevel::Serializable,
+                "BEGIN ISOLATION LEVEL SERIALIZABLE",
+            ),
+        ] {
+            let plain = TransactionCommand::Begin(isolation, PermitReturns::AtOnce);
+            assert_eq!(plain.sql(), begin);
+            let owing = TransactionCommand::Begin(isolation, PermitReturns::OwedUntilCommit);
+            assert_eq!(
+                owing.sql(),
+                format!("{begin}; SET LOCAL horsies.permit_returns = 'owed'")
+            );
+        }
         assert_eq!(
-            TransactionCommand::Begin(IsolationLevel::ServerDefault).sql(),
-            "BEGIN"
+            TransactionCommand::Commit(PermitReturns::AtOnce).sql(),
+            "COMMIT"
         );
         assert_eq!(
-            TransactionCommand::Begin(IsolationLevel::Serializable).sql(),
-            "BEGIN ISOLATION LEVEL SERIALIZABLE"
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit).sql(),
+            "SELECT horsies.horsies_return_owed_permits(); COMMIT"
         );
-        assert_eq!(TransactionCommand::Commit.sql(), "COMMIT");
         assert_eq!(TransactionCommand::Rollback.sql(), "ROLLBACK");
-        assert_eq!(TransactionCommand::Commit.name(), "commit");
     }
 
     #[test]
-    fn the_commit_command_has_the_commit_statement_name() {
-        assert_eq!(TransactionCommand::Commit.name(), COMMIT_STATEMENT_NAME);
+    fn a_command_has_one_name_with_and_without_owed_permits() {
+        for returns in [PermitReturns::AtOnce, PermitReturns::OwedUntilCommit] {
+            let begin = TransactionCommand::Begin(IsolationLevel::ReadCommitted, returns);
+            assert_eq!(begin.name(), "begin");
+            assert_eq!(TransactionCommand::Commit(returns).name(), "commit");
+        }
+    }
+
+    #[test]
+    fn a_text_that_calls_a_permit_returning_function_is_found_by_the_whole_name() {
+        for (sql, found) in [
+            (
+                "SELECT write_status FROM horsies.horsies_end_task_run( $1)",
+                Some("horsies_end_task_run"),
+            ),
+            (
+                "SELECT write_status FROM horsies.horsies_end_task_run_batch( $1)",
+                Some("horsies_end_task_run_batch"),
+            ),
+            (
+                "SELECT horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+                None,
+            ),
+            (
+                "SELECT 1 FROM pg_proc WHERE proname = 'horsies_end_task_run'",
+                None,
+            ),
+        ] {
+            assert_eq!(permit_returning_call(sql), found, "{sql}");
+        }
+    }
+
+    /// The refused commits are in the live tests of the owed permits.
+    #[test]
+    fn only_a_commit_command_that_was_not_sent_leaves_its_transaction_open() {
+        let not_sent = StatementFailure::NotSent {
+            statement: COMMIT_STATEMENT_NAME,
+            cause: NotSentCause::ConnectionClosed,
+        };
+        let lost = lost_reply(COMMIT_STATEMENT_NAME);
+        for (result, left) in [
+            (Ok(()), LeftByCommit::NothingOpen),
+            (Err(lost), LeftByCommit::NothingOpen),
+            (Err(not_sent), LeftByCommit::OpenTransaction),
+        ] {
+            for returns in [PermitReturns::AtOnce, PermitReturns::OwedUntilCommit] {
+                assert_eq!(
+                    LeftByCommit::of(&result, returns),
+                    left,
+                    "{result:?} {returns:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn a_lost_reply_to_commit_leaves_the_outcome_unknown() {
         assert_eq!(
-            FailedTransactionOutcome::of(&lost_reply(TransactionCommand::Commit.name())),
+            FailedTransactionOutcome::of(&lost_reply(COMMIT_STATEMENT_NAME)),
             FailedTransactionOutcome::Unknown
         );
     }
@@ -798,7 +1122,11 @@ mod tests {
     #[test]
     fn a_lost_reply_before_commit_committed_nothing() {
         for command in [
-            TransactionCommand::Begin(IsolationLevel::ServerDefault),
+            TransactionCommand::Begin(IsolationLevel::ServerDefault, PermitReturns::AtOnce),
+            TransactionCommand::Begin(
+                IsolationLevel::ServerDefault,
+                PermitReturns::OwedUntilCommit,
+            ),
             TransactionCommand::Rollback,
         ] {
             assert_eq!(

@@ -207,7 +207,7 @@ async fn grow_pass_beside_a_held_end(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let ender = pid_in(&mut tx, deadline).await;

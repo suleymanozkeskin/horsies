@@ -126,6 +126,7 @@ pub enum ReasonCode {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -393,6 +394,7 @@ impl ReasonCode {
         ReasonCode::RetentionClassNotRegistered,
         ReasonCode::RunLimitNotRegistered,
         ReasonCode::RunLimitOfDefinitionDiffers,
+        ReasonCode::OptionsOfDefinitionDiffer,
         ReasonCode::ScheduleNotRegistered,
         ReasonCode::ScheduleTargetNotRegistered,
         ReasonCode::ClusterSettingsNotRegistered,
@@ -676,6 +678,7 @@ impl ReasonCode {
             ReasonCode::RetentionClassNotRegistered => "RETENTION_CLASS_NOT_REGISTERED",
             ReasonCode::RunLimitNotRegistered => "RUN_LIMIT_NOT_REGISTERED",
             ReasonCode::RunLimitOfDefinitionDiffers => "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+            ReasonCode::OptionsOfDefinitionDiffer => "OPTIONS_OF_DEFINITION_DIFFER",
             ReasonCode::ScheduleNotRegistered => "SCHEDULE_NOT_REGISTERED",
             ReasonCode::ScheduleTargetNotRegistered => "SCHEDULE_TARGET_NOT_REGISTERED",
             ReasonCode::ClusterSettingsNotRegistered => "CLUSTER_SETTINGS_NOT_REGISTERED",
@@ -975,6 +978,7 @@ pub enum CallerStatementCause {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -1088,6 +1092,7 @@ into_reason_code!(DeployCode {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -1330,6 +1335,7 @@ into_reason_code!(CallerStatementCause {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -1485,17 +1491,17 @@ code_parts!(DeployCode => CallerStatementCause {
     DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, WorkflowVersionNotRegistered,
     NameNeverRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
-    ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict,
-    TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict,
-    ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted,
-    WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable,
-    WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
-    ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused,
-    SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached,
-    DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ScheduleNotRegistered,
+    ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable,
+    RunErrorCodeUnknown, ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable,
+    RunLimitDefinitionConflict, TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict,
+    VersionDefinitionConflict, ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid,
+    RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore,
+    WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused,
+    ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit,
+    AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
@@ -4345,6 +4351,7 @@ pub enum RepeatSendBatchDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -4356,8 +4363,9 @@ pub enum RepeatSendBatchDeploy {
 
 code_set!(RepeatSendBatchDeploy => DeployCode {
     TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused, TaskNotQueued,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
+    TaskNotQueued,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_send_batch`.
@@ -4380,6 +4388,7 @@ pub enum RepeatSendDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -4390,8 +4399,8 @@ pub enum RepeatSendDeploy {
 
 code_set!(RepeatSendDeploy => DeployCode {
     TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, TaskNotQueued,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, TaskNotQueued,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_send`.
@@ -4470,6 +4479,7 @@ pub enum RepeatStartDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -4480,8 +4490,8 @@ pub enum RepeatStartDeploy {
 
 code_set!(RepeatStartDeploy => DeployCode {
     WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, WakeUpRouteNotRegistered,
+    OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, ValueCodecRefused, WakeUpRouteNotRegistered,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_start`.
@@ -5755,6 +5765,7 @@ pub enum SendBatchDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -5780,11 +5791,11 @@ code_set!(SendBatchDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch`.
@@ -5836,6 +5847,7 @@ pub enum SendBatchKeyedDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -5862,11 +5874,11 @@ code_set!(SendBatchKeyedDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch_keyed`.
@@ -6006,6 +6018,7 @@ pub enum SendDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -6030,8 +6043,8 @@ code_set!(SendDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
     DatabaseConnectionVariableRefused,
@@ -6083,6 +6096,7 @@ pub enum SendKeyedDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -6108,11 +6122,11 @@ code_set!(SendKeyedDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_keyed`.
@@ -6874,6 +6888,7 @@ pub enum StartDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -6897,11 +6912,12 @@ code_set!(StartDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered, DatabaseConnectionVariableRefused,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -6947,6 +6963,7 @@ pub enum StartKeyedDeploy {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    OptionsOfDefinitionDiffer,
     ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge,
@@ -6971,8 +6988,8 @@ code_set!(StartKeyedDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
-    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
@@ -20922,6 +20939,87 @@ impl FromAnyRefusal for RecordedValueReadReason {
     }
 }
 
+/// The reasons of `workflow_context.new_segment:Err`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewSegmentReason {
+    NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
+    InvalidCall(InvalidCall<RecordedValueInvalid>),
+}
+
+reason_set!(NewSegmentReason {
+    NewSegmentWithOpenSteps,
+    InvalidCall
+});
+
+impl FromAnyRefusal for NewSegmentReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::NewSegmentWithOpenSteps(found) => {
+                Ok(NewSegmentReason::NewSegmentWithOpenSteps(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NewSegmentReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::DeployError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfTaskEndReason {
@@ -23146,6 +23244,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RecordedValueReadReason",
         &["workflow_context.published:NotRead"],
     ),
+    ("NewSegmentReason", &["workflow_context.new_segment:Err"]),
     ("ChangeOfTaskEndReason", &["change_of.end.task:NotRead"]),
     (
         "ChangeOfWorkflowEndReason",

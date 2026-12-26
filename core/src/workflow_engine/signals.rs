@@ -177,6 +177,35 @@ impl MatchKeyRefused {
 }
 
 impl MatchKeyRule {
+    /// The code of `horsies_signal_names.match_key_rule`. Pure.
+    pub(crate) const fn stored_code(self) -> i16 {
+        match self {
+            Self::NotTaken => 1,
+            Self::Required => 2,
+        }
+    }
+
+    /// The rule of a stored code. Pure.
+    ///
+    /// Errors: the text of the shape error for a code that is no rule.
+    pub(crate) fn of_stored_code(code: i16) -> Result<Self, String> {
+        match code {
+            1 => Ok(Self::NotTaken),
+            2 => Ok(Self::Required),
+            other => Err(format!(
+                "a signal name has the match key rule {other}, which is not 1 (not taken) or 2 (required)"
+            )),
+        }
+    }
+
+    /// The word of the rule, as the declarations of the clients write it. Pure.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::NotTaken => "NOT_TAKEN",
+            Self::Required => "REQUIRED",
+        }
+    }
+
     /// The match key `given` by one send or one wait of the signal, when it has
     /// the form of the declaration. Pure.
     ///
@@ -188,6 +217,30 @@ impl MatchKeyRule {
             (Self::Required, Some(key)) => Ok(Some(key)),
             (Self::Required, None) => Err(MatchKeyRefused::Missing),
             (Self::NotTaken, Some(_)) => Err(MatchKeyRefused::NotTaken),
+        }
+    }
+}
+
+/// The match key that a signal wait of a graph gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitMatchKey {
+    /// The wait gives no match key.
+    NotGiven,
+    /// The wait gives a key, and takes the signals with the digest of its text.
+    Given { digest: Uuid },
+    /// The wait gives a key whose text no send can have: it is empty, or it is
+    /// above [`MATCH_KEY_PLAIN_MAXIMUM`]. The validation of the graph refuses it.
+    SizeOutOfRange { bytes: usize },
+}
+
+impl WaitMatchKey {
+    /// The match key of a wait that gives `text`. Pure.
+    pub fn of_text(text: &str) -> Self {
+        match validate_text_bound(text.len(), MATCH_KEY_PLAIN_MAXIMUM) {
+            Ok(()) => Self::Given {
+                digest: signal_match_key_digest(text),
+            },
+            Err(bytes) => Self::SizeOutOfRange { bytes },
         }
     }
 }

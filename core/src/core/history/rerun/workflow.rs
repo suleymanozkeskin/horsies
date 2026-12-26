@@ -778,7 +778,7 @@ async fn commit_rerun(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &INSERT_WORKFLOW_RERUN_COMMAND, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let items = std::slice::from_ref(prepared);
@@ -957,6 +957,7 @@ fn start_failure(failure: StartWorkflowError) -> WorkflowRerunError {
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
         | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }
         | StartWorkflowError::WorkflowRunIdConflict { .. }
         | StartWorkflowError::OutcomeUnknown { .. }) => WorkflowRerunError::Start(other),
     }

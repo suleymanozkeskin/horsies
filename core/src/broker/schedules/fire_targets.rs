@@ -821,6 +821,7 @@ fn task_fire_failure(fire: &UnwrittenFire<'_>, error: SendTaskError) -> FireFail
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::KeyConflict { .. }) => FireFailure::Error(fire.refused_by(other)),
     }
 }
@@ -868,7 +869,8 @@ fn workflow_fire_failure(fire: &UnwrittenFire<'_>, error: StartWorkflowError) ->
         }
         StartWorkflowError::Broker(error) => FireFailure::Error(ScheduleError::Broker(error)),
         other @ (StartWorkflowError::Validation(_)
-        | StartWorkflowError::ClusterSettingsNotRegistered) => {
+        | StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }) => {
             FireFailure::Error(fire.refused_by(other))
         }
         defect @ (StartWorkflowError::OutcomeUnknown { .. }

@@ -127,6 +127,9 @@ pub enum DeployCode {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    /// The call left an option out, and the definition has another value for it now than when the call was made. The
+    /// repeat wrote nothing.
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,

@@ -1226,7 +1226,8 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => send_refusal_by_code(other),
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }) => send_refusal_by_code(other),
     }
 }
 
@@ -1276,6 +1277,7 @@ fn item_index_of(err: &SendTaskError) -> u32 {
         SendTaskError::Validation(_)
         | SendTaskError::ClusterSettingsNotRegistered
         | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::TaskRunIdConflict { .. }
         | SendTaskError::OutcomeUnknown { .. }
         | SendTaskError::Broker(_) => 0,

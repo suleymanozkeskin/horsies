@@ -357,6 +357,8 @@ fn wake_up_end_text(ended_how: i16) -> &'static str {
         24 => "seat_lease_expired",
         25 => "seat_defect",
         26 => "database_call_failed",
+        28 => "database_statement_refused",
+        29 => "record_unreadable",
         _ => "unknown",
     }
 }

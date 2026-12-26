@@ -60,8 +60,8 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, record_wake_up_crash_or_quarantine, release_unreached_wake_up,
-    BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
+    BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, EngineStopCause, StepsRecorded,
+    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// The version of each workflow that a run starts with.
@@ -764,7 +764,10 @@ impl RunWorld {
                 }
                 RunAnswer::EngineSettled
             }
-            FailedWakeUpEnd::DueAgain => self.try_again_later(subject, &begun, crash_limit).await,
+            FailedWakeUpEnd::DueAgain(cause) => {
+                self.try_again_later(subject, &begun, crash_limit, cause)
+                    .await
+            }
         }
     }
 
@@ -773,6 +776,7 @@ impl RunWorld {
         subject: &mut RunSubject,
         begun: &BegunWakeUp,
         crash_limit: i16,
+        cause: EngineStopCause,
     ) -> RunAnswer {
         let request = WakeUpCrashRecordRequest {
             workflow_run_id: subject.run,
@@ -780,7 +784,8 @@ impl RunWorld {
             worker_id: self.h.ids.worker_id,
             claim_generation: begun.claim_generation,
             crash_limit,
-            failure: WakeUpFailureKind::TransientDatabaseError {
+            failure: WakeUpFailureKind::EngineStopped {
+                cause,
                 steps_recorded: StepsRecorded::CountFromJournal,
             },
         };

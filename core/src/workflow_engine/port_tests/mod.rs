@@ -4,6 +4,7 @@
 //! sleeps and signal waits, child workflows, pause/resume/cancel/ending drain,
 //! leaf-named step reads, and the parity with the durable engine.
 
+pub(crate) mod dropped_leaf;
 pub(crate) mod support;
 
 mod child_cascades;
@@ -20,6 +21,7 @@ mod graph_inputs;
 mod graph_shapes;
 mod handle_reads;
 mod joins_and_patterns;
+mod leaf_gone;
 mod limit_key_locks;
 mod limit_key_paths;
 mod nested_joins;

@@ -55,7 +55,7 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_claims::HeldClaims;
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
-use crate::worker::locked_runs::LockedRuns;
+use crate::worker::locked_runs::{KeptClaims, LockedRuns, WakeUpClaim};
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
@@ -156,6 +156,20 @@ pub struct WorkerWakeUpClaimTurn {
     pub cut_at_stop: bool,
     /// What the claim of the turn left in its routes.
     pub left: LeftInRoutes,
+}
+
+/// How one give-back of a claimed wake-up ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GiveBackEnd {
+    /// The database answered: the claim went back, or it was no longer the
+    /// claim of this worker.
+    Answered,
+    /// The give-back waited in the server until its bound, behind a lock of the
+    /// entry: the worker keeps the claim for its next try.
+    KeptAfterAWait,
+    /// The give-back failed for another cause (a lost connection, a checkout
+    /// that failed, a deadlock): the worker keeps the claim for its next try.
+    KeptAfterAnotherFailure,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -371,6 +385,8 @@ fn child_exit_error_message(
         | SeatEndCode::SeatOccupantLeaseExpired
         | SeatEndCode::SeatDefect
         | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => loss.to_owned(),
     }
 }
@@ -601,6 +617,9 @@ pub struct WorkerCoordinator {
     /// The runs whose claimed wake-ups this worker gave back because another
     /// session holds them.
     locked_runs: LockedRuns,
+    /// The claimed wake-ups whose give-back failed: the worker tries each again
+    /// at its first claim step after the delay of the run.
+    kept_claims: KeptClaims,
     pass_memory: Mutex<ReaperPassMemory>,
     reaper_options: ReaperPassOptions,
 }
@@ -666,6 +685,7 @@ impl WorkerCoordinator {
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
             locked_runs: LockedRuns::default(),
+            kept_claims: KeptClaims::default(),
             pass_memory: Mutex::new(ReaperPassMemory::new()),
             reaper_options: config.reaper_options,
         }
@@ -673,7 +693,9 @@ impl WorkerCoordinator {
 
     /// Notes that a wake-up claim pass error followed its committed claim:
     /// the next claim pass reconciles this worker's claimed-but-unheld
-    /// wake-ups.
+    /// wake-ups. A give-back that failed does not come here: the reconcile
+    /// waits for the lock of the run, which another session holds
+    /// ([`Self::give_back_kept_wake_up_claims`]).
     pub(crate) fn note_wake_up_claim_reconcile_needed(&self) {
         self.wake_up_reconcile.note_claim_pass_error();
     }
@@ -1265,35 +1287,107 @@ impl WorkerCoordinator {
     }
 
     /// Gives back the claimed wake-ups `claimed`, whose runs another session
-    /// holds: each is due again after the delay of its run ([`LockedRuns`]). A
-    /// claim that is not given back stays claimed until its claim lease ends; no
-    /// reconcile waits for the lock of its run.
+    /// holds: each is due again after the delay of its run ([`LockedRuns`]).
+    /// A claim whose give-back failed is kept, and the worker tries it again at
+    /// its first claim step after the same delay
+    /// ([`Self::give_back_kept_wake_up_claims`]).
     async fn give_back_wake_ups_behind_a_lock(&self, claimed: &[ClaimedWakeUp]) {
         for entry in claimed {
-            let (run, generation) = (entry.workflow_run_id, entry.claim_generation);
-            let delay = self.locked_runs.delay_of(run, StdInstant::now());
-            let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
-            let given =
-                give_back_unbegun_wake_up(pool, log, run, worker_id, generation, delay).await;
-            match given {
-                Ok(answer) => tracing::warn!(
-                    workflow_run_id = %run,
-                    wake_up_generation = generation,
-                    ?answer,
-                    "another session holds workflow run {run}, so its wake-up did not begin; it \
-                     is due again in {delay:?}"
-                ),
-                Err(error) => tracing::warn!(
-                    workflow_run_id = %run,
-                    wake_up_generation = generation,
-                    %error,
-                    "another session holds workflow run {run}, and the claim of its wake-up was \
-                     not given back ({error}); it waits for the end of the claim lease"
-                ),
-            }
+            let claim = WakeUpClaim {
+                run: entry.workflow_run_id,
+                claim_generation: entry.claim_generation,
+            };
+            let _end: GiveBackEnd = self.give_back_or_keep(claim).await;
         }
         if !claimed.is_empty() {
             self.poke_owed_notices();
+        }
+    }
+
+    /// Tries the give-back of each kept claim that is due when the call starts,
+    /// one after the other, each at most once. The claim loop calls it at the
+    /// start of each claim step. With no claim due it sends no statement.
+    ///
+    /// Each try waits at most 1 s for the lock of its entry (the lock bound of
+    /// `horsies_give_back_unbegun_wake_up`) and takes no lock of the run. The
+    /// call sends no more try once `stop` is cancelled, or after a try that
+    /// failed for another cause than a wait in the server: then the database or
+    /// the connection is in trouble. A claim that was not tried stays kept and
+    /// due: the next claim step tries it, or the stop of the worker releases it.
+    pub(crate) async fn give_back_kept_wake_up_claims(&self, stop: &CancellationToken) {
+        let due_at = StdInstant::now();
+        let mut one_answered = false;
+        // Each try takes its claim out of the due ones: an answer forgets it, and
+        // a failure keeps it until a time after `due_at`.
+        while !stop.is_cancelled() {
+            let Some(claim) = self.kept_claims.first_due(due_at) else {
+                break;
+            };
+            match self.give_back_or_keep(claim).await {
+                GiveBackEnd::Answered => one_answered = true,
+                GiveBackEnd::KeptAfterAWait => {}
+                GiveBackEnd::KeptAfterAnotherFailure => break,
+            }
+        }
+        if one_answered {
+            self.poke_owed_notices();
+        }
+    }
+
+    /// Whether the worker keeps a claimed wake-up whose give-back failed: its
+    /// entry can still be claimed by this worker. Changes nothing.
+    pub(crate) fn keeps_a_wake_up_claim(&self) -> bool {
+        !self.kept_claims.is_empty()
+    }
+
+    /// Gives `claim` back, whose run another session held at its begin: the
+    /// wake-up is due again after the delay of its run ([`LockedRuns`]).
+    ///
+    /// When the give-back fails, the entry can stay claimed by this worker, and
+    /// the claim lease does not end it while the worker gives beats. So the
+    /// worker keeps the claim and tries again at its first claim step after that
+    /// delay, counted from the failure. A reconcile
+    /// ([`Self::reconcile_claimed_wake_ups`]) that runs for another cause
+    /// releases the entry too; the next try then finds the claim lost, and the
+    /// worker forgets it. Such a try notes a delay for a run that no longer needs
+    /// one: a later give-back of that run can wait one step longer.
+    async fn give_back_or_keep(&self, claim: WakeUpClaim) -> GiveBackEnd {
+        let WakeUpClaim {
+            run,
+            claim_generation,
+        } = claim;
+        let delay = self.locked_runs.delay_of(run, StdInstant::now());
+        let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
+        let given =
+            give_back_unbegun_wake_up(pool, log, run, worker_id, claim_generation, delay).await;
+        match given {
+            Ok(answer) => {
+                self.kept_claims.forget(claim);
+                tracing::warn!(
+                    workflow_run_id = %run,
+                    wake_up_generation = claim_generation,
+                    ?answer,
+                    "another session held workflow run {run}, so its wake-up did not begin; a \
+                     claim that was given back is due again in {delay:?}"
+                );
+                GiveBackEnd::Answered
+            }
+            Err(error) => {
+                self.kept_claims
+                    .keep_until(claim, StdInstant::now() + delay);
+                tracing::warn!(
+                    workflow_run_id = %run,
+                    wake_up_generation = claim_generation,
+                    %error,
+                    "another session held workflow run {run}, and the claim of its wake-up was \
+                     not given back ({error}); the worker tries the give-back again at its first \
+                     claim step after {delay:?}"
+                );
+                match error.waited_in_the_server() {
+                    true => GiveBackEnd::KeptAfterAWait,
+                    false => GiveBackEnd::KeptAfterAnotherFailure,
+                }
+            }
         }
     }
 
@@ -1327,9 +1421,11 @@ impl WorkerCoordinator {
     /// untouched, and so do the entries of the wake-ups that a killed child
     /// may still run ([`Self::note_wake_up_may_still_run`]). Runs after a
     /// listener reconnect and at the start of a claim pass after an error
-    /// following a committed wake-up claim, begin or end write. After the last
-    /// release, the steps in the records of the released wake-ups go to the
-    /// metric ([`Self::count_recorded_steps`]).
+    /// following a committed wake-up claim, begin or end write, and at the stop
+    /// of the worker. It also releases a claim whose give-back failed
+    /// ([`Self::keeps_a_wake_up_claim`]). After the last release, the steps in
+    /// the records of the released wake-ups go to the metric
+    /// ([`Self::count_recorded_steps`]).
     ///
     /// Errors: the read or a release failed ([`WorkerCoordinatorError`]);
     /// the entries not yet released stay claimed by this worker.
