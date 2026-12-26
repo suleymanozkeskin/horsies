@@ -16,6 +16,10 @@
 //!   `wake_up_crash_limit` is reached (preserving any run deadline/end-window
 //!   timer on the declared route for states `3` and `6`). A wake-up that runs
 //!   no code of its run takes the declared route, whatever the placement is.
+//! - A refused statement (`28`) and an unreadable record (`29`) increment
+//!   `wake_up_crash_count` too. They keep the placement, and the release
+//!   quarantines nothing for them: the engine writes that quarantine itself, with
+//!   its cause (`workflow_engine::engine_failure`).
 //! - Transient database, connection, lock, and statement-timeout errors NEVER
 //!   increment `wake_up_crash_count`.
 
@@ -430,6 +434,8 @@ impl StepsRecorded {
             | SeatEndCode::SeatOccupantLeaseExpired
             | SeatEndCode::SeatDefect
             | SeatEndCode::DatabaseCallFailed
+            | SeatEndCode::DatabaseStatementRefused
+            | SeatEndCode::RecordUnreadable
             | SeatEndCode::InlineStepStoppedByDatabaseFailure => Self::CountFromJournal,
         }
     }
@@ -616,6 +622,32 @@ pub enum FreshConfirmationOutcome {
     RunAbsent,
 }
 
+/// Why the engine of a wake-up stopped with an error, for a run that is due
+/// again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineStopCause {
+    /// A database call failed for a cause that can clear. It never increments
+    /// `wake_up_crash_count`.
+    DatabaseCallFailed,
+    /// The database refused a statement for a cause that stays. It increments
+    /// `wake_up_crash_count`.
+    DatabaseStatementRefused,
+    /// A stored row, or an answer of the database, broke the contract of its
+    /// reader. It increments `wake_up_crash_count`.
+    RecordUnreadable,
+}
+
+impl EngineStopCause {
+    /// The seat end of a wake-up whose engine stopped for this cause. Pure.
+    pub const fn seat_end(self) -> SeatEndCode {
+        match self {
+            Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
+            Self::DatabaseStatementRefused => SeatEndCode::DatabaseStatementRefused,
+            Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
+        }
+    }
+}
+
 /// Classification of a wake-up failure passed to [`record_wake_up_crash_or_quarantine`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeUpFailureKind {
@@ -631,7 +663,7 @@ pub enum WakeUpFailureKind {
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
-    /// Unblamed seat end (`7`, `10`, `11`, `12`, `17`, `18`, `21`, `24`, `25`, `26`):
+    /// Unblamed seat end (`7`, `10`, `11`, `12`, `17`, `18`, `21`, `24`, `25`):
     /// NEVER increments `wake_up_crash_count`.
     UnblamedSeatEnd {
         ended_how: SeatEndCode,
@@ -640,12 +672,15 @@ pub enum WakeUpFailureKind {
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
-    /// Transient database, connection, lock, or statement-timeout failure:
-    /// recorded as unblamed `SeatEndCode::DatabaseCallFailed` (`26`) and
-    /// NEVER increments `wake_up_crash_count`. The next wake-up is due after
-    /// the delay of `horsies_database_failure_delay`. A time limit that fires
-    /// inside a database call is an unblamed seat end of its own (`18`).
-    TransientDatabaseError { steps_recorded: StepsRecorded },
+    /// The engine stopped with an error, and the run is due again: recorded with
+    /// the seat end of `cause` (`26`, `28` or `29`). The next wake-up is due after
+    /// the delay of `horsies_database_failure_delay`. It moves no run to another
+    /// route and quarantines none. A time limit that fires inside a database call
+    /// is an unblamed seat end of its own (`18`).
+    EngineStopped {
+        cause: EngineStopCause,
+        steps_recorded: StepsRecorded,
+    },
 }
 
 /// Parameters for [`record_wake_up_crash_or_quarantine`].
@@ -758,7 +793,8 @@ pub(crate) fn decode_release_outcome(
 /// What the release of a wake-up does to the `wake_up_crash_count` of its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CrashCountRule {
-    /// A clean end starts the count at 0 again, and a blamed end adds one.
+    /// A clean end starts the count at 0 again. A blamed end, a refused statement
+    /// and an unreadable record add one. Every other end leaves it.
     ByTheEnd,
     /// As `ByTheEnd`, and a blamed end that reaches this count quarantines the
     /// run.
@@ -825,7 +861,9 @@ async fn invoke_release_wake_up(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     tx.watch_spans(workflow_run_id, retention_class_id);
     let stmt = CALL_RELEASE_WAKE_UP
         .bind()
@@ -907,7 +945,9 @@ pub async fn begin_wake_up(
     if status != NEEDS_TRANSACTION {
         return begin_outcome_of(request, &row);
     }
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let outcome = begin_outcome_of(request, &one_row(rows, &CALL_BEGIN_WAKE_UP)?)?;
     tx.commit(deadline).await?;
@@ -1277,7 +1317,9 @@ pub async fn release_unreached_wake_up(
 ///
 /// Errors: the checkout or the statement failed ([`BrokerError`]). A statement
 /// whose outcome is unknown can have given the claim back; else the entry stays
-/// claimed until the claim lease of the worker ends.
+/// claimed. The claim lease does not end the claim of a worker that gives beats,
+/// so the caller must give it back again; a reconcile
+/// ([`reconcile_worker_claimed_wake_ups`]) releases it too.
 pub async fn give_back_unbegun_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -1358,7 +1400,9 @@ async fn release_with_no_record(
     let is_confirmation = kind == UnreachedKind::Confirmation;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let stmt = statement
         .bind()
         .value(&claim.workflow_run_id)
@@ -1400,7 +1444,9 @@ pub async fn keep_wake_up_for_fresh_confirmation(
     let steps = request.steps_recorded.parameter();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_KEEP_FOR_FRESH_CONFIRMATION, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     tx.watch_spans(request.workflow_run_id, request.retention_class_id);
     let stmt = CALL_KEEP_FOR_FRESH_CONFIRMATION
         .bind()
@@ -1445,8 +1491,9 @@ pub async fn keep_wake_up_for_fresh_confirmation(
 
 /// Settles an abnormal wake-up end, strictly distinguishing blamed culprit
 /// crashes (which increment `wake_up_crash_count` and quarantine at
-/// `crash_limit`) from unblamed seat ends and transient database errors (which
-/// NEVER increment `wake_up_crash_count`).
+/// `crash_limit`) from unblamed seat ends (which NEVER increment
+/// `wake_up_crash_count`) and from an engine that stopped (which increments it by
+/// its [`EngineStopCause`] and quarantines nothing here).
 pub async fn record_wake_up_crash_or_quarantine(
     pool: &CorePool,
     log: StatementLog,
@@ -1525,9 +1572,10 @@ pub async fn record_wake_up_crash_or_quarantine(
             )
             .await
         }
-        WakeUpFailureKind::TransientDatabaseError { steps_recorded } => {
-            // Transient DB / connection / lock / timeout failures are NEVER
-            // blamed and NEVER increment `wake_up_crash_count`.
+        WakeUpFailureKind::EngineStopped {
+            cause,
+            steps_recorded,
+        } => {
             invoke_release_wake_up(
                 pool,
                 log,
@@ -1535,7 +1583,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 request.retention_class_id,
                 request.worker_id,
                 request.claim_generation,
-                SeatEndCode::DatabaseCallFailed,
+                cause.seat_end(),
                 None,
                 *steps_recorded,
                 None,
@@ -3096,7 +3144,8 @@ mod tests {
                     worker_id: fx.worker_a,
                     claim_generation: wu.claim_generation,
                     crash_limit: 2,
-                    failure: WakeUpFailureKind::TransientDatabaseError {
+                    failure: WakeUpFailureKind::EngineStopped {
+                        cause: EngineStopCause::DatabaseCallFailed,
                         steps_recorded: StepsRecorded::Known(0),
                     },
                 },

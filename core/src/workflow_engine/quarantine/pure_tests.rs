@@ -191,6 +191,12 @@ fn an_answer_outside_the_contract_of_the_quarantine_function_is_refused_with_its
             answer("QUARANTINED_SOMEHOW", None, None, None),
             "horsies_quarantine_workflow_run answered the unknown status \"QUARANTINED_SOMEHOW\"",
         ),
+        // Only a call with a crash limit gets this answer, and it reads it before.
+        (
+            QuarantineReason::RecordUnreadable,
+            answer(BELOW_THE_CRASH_LIMIT, Some(1), None, None),
+            "horsies_quarantine_workflow_run answered the unknown status \"BELOW_THE_CRASH_LIMIT\"",
+        ),
     ] {
         let req = request(reason);
         let refused = decode_quarantine_answer(req.run, req.detail, &broken)

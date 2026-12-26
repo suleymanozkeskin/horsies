@@ -49,9 +49,11 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{resolve_end_hook_targets, HookTargetCache};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::dropped_leaf::drop_leaf;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("hooks_tests_checkout", "SELECT 1", &[]);
@@ -767,6 +769,84 @@ async fn a_step_hook_whose_task_a_later_deploy_made_a_database_step_task_starts_
     assert_eq!(read(&h, run, step).await, EndHooksRead::Started(Vec::new()));
     let code = HookNotStartedCause::from_db_code(3);
     assert_eq!(code, Some(HookNotStartedCause::TargetIsNotAQueuedTask));
+    h.teardown().await;
+}
+
+/// The hook of the ended step starts nothing, and its event
+/// (`end_hooks_insert_not_started_events`) has no leaf. The entry of the engine reads
+/// that the leaf is gone, and the wake-up answers that the run is absent.
+#[tokio::test]
+async fn a_hook_of_a_graph_step_that_starts_nothing_with_no_events_leaf_answers_that_the_run_is_absent(
+) {
+    let mut h = harness().await;
+    h.register_builder("wf.plain", 1, |_| {
+        let mut node = GraphTaskNodeSpec::new("t.a");
+        node.end_hooks = vec![task_target("t.hook", None)];
+        Ok(one_task_graph(node))
+    });
+    let run = h.start_graph("wf.plain", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    redeploy_the_hook_task_as_a_database_step_task(&h).await;
+    let running = h.claim_and_begin_one_task().await.expect("step task");
+    h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
+        .await;
+    let begun = h.begin_next_wake_up_of("wf.plain").await;
+    drop_leaf(h.db.client(), run, "horsies_workflow_run_events").await;
+
+    let outcome = Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ))
+    .await;
+
+    assert!(
+        matches!(outcome, Ok(GraphWakeUpOutcome::RunAbsent)),
+        "the wake-up of a run with no events leaf: {outcome:?}"
+    );
+    h.teardown().await;
+}
+
+/// As the test before it, for a step of a durable function: phase 1 ends the step, and
+/// starts its hooks after its other writes.
+#[tokio::test]
+async fn a_hook_of_a_durable_step_that_starts_nothing_with_no_events_leaf_answers_that_the_run_is_absent(
+) {
+    let h = harness().await;
+    let run = h.start_graph("dur.main", 1, b"{}").await;
+    let runs_the_step = || hooked_step_body(vec![task_target("t.hook", None)]);
+    let waits = h.durable_turn_of("dur.main", runs_the_step()).await;
+    assert!(
+        matches!(waits.outcome, DurableTurnOutcome::Suspend { .. }),
+        "the function waits for its step: {:?}",
+        waits.outcome
+    );
+    redeploy_the_hook_task_as_a_database_step_task(&h).await;
+    let running = h.claim_and_begin_one_task().await.expect("step task");
+    h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
+        .await;
+    let begun = h.begin_next_wake_up_of("dur.main").await;
+    drop_leaf(h.db.client(), run, "horsies_workflow_run_events").await;
+
+    let options = DurableRunOptions::for_test_url(h.db.url());
+    let outcome = Box::pin(run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        runs_the_step(),
+    ))
+    .await
+    .map(|report| report.outcome);
+
+    assert!(
+        matches!(outcome, Ok(DurableTurnOutcome::RunAbsent)),
+        "the turn of a run with no events leaf: {outcome:?}"
+    );
     h.teardown().await;
 }
 

@@ -1,10 +1,10 @@
-//! The count of the begins of a wake-up that the database refuses.
+//! The count of the wake-ups whose begin the database refuses.
 //!
-//! A refused begin writes nothing, so the run keeps no wake-up record of it. The entry of
-//! the run in the wake-up queue counts it (`refused_begins`), and a begin starts the count
-//! at 0 again. At the crash limit the run is quarantined with the refusal, as after as
-//! many wake-ups in a row whose statements the database refused
-//! ([`crate::workflow_engine::engine_failure`]).
+//! A run has one count of failed wake-ups, `wake_up_crash_count` of its row. A refused begin
+//! raises it as a begun wake-up does that ends because the database refused a statement
+//! ([`crate::workflow_engine::engine_failure`]). The wake-up never began, so it has no
+//! wake-up record, and the run keeps its route. At the crash limit the run is quarantined
+//! with the refusal in place of the count.
 
 #![deny(
     clippy::too_many_lines,
@@ -29,7 +29,7 @@ use crate::workflow_engine::wake_up::give_back_unbegun_wake_up_in;
 
 static COUNT_REFUSED_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_count_refused_begin",
-    "SELECT horsies.horsies_count_refused_wake_up($1, $2, $3, $4, $5) AS refused_begins",
+    "SELECT horsies.horsies_count_refused_wake_up($1, $2, $3, $4, $5) AS crash_count",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -42,9 +42,9 @@ static COUNT_REFUSED_WAKE_UP: TypedStatement = TypedStatement::new(
 /// What the count of a refused begin did, committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CountedRefusal {
-    /// `refused` begins in a row were refused, fewer than the crash limit: the entry
-    /// waits again.
-    WaitsAgain { refused: i16 },
+    /// The run has `failed_wake_ups` in a row with this one, fewer than the crash limit:
+    /// the entry waits again.
+    WaitsAgain { failed_wake_ups: i32 },
     /// The count reached the crash limit: the answer of the quarantine. The entry is gone,
     /// or it waits again.
     AtTheLimit(QuarantineWrite),
@@ -54,8 +54,9 @@ pub(crate) enum CountedRefusal {
 }
 
 /// Counts the refused begin of `claimed`, which `worker_id` holds, for the cause
-/// `detail`, in one transaction: the run is quarantined with `detail` at `crash_limit`
-/// refused begins in a row; below it the entry waits again, due `due_after` from now.
+/// `detail`, in one transaction. When it brings the crash count of the run to
+/// `crash_limit`, the run is quarantined with `detail` and the count is not written. Below
+/// the limit the count is written and the entry waits again, due `due_after` from now.
 ///
 /// Errors: a statement or the commit failed. After a failed statement nothing is written,
 /// and the worker still holds the claim. The cause of the refusal can refuse the
@@ -71,7 +72,10 @@ pub(crate) async fn count_refused_wake_up(
 ) -> Result<CountedRefusal, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &COUNT_REFUSED_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    // Both ways return the permits of the claim, as the last locks of the transaction.
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let count = COUNT_REFUSED_WAKE_UP
         .bind()
         .value(&claimed.workflow_run_id)
@@ -84,18 +88,18 @@ pub(crate) async fn count_refused_wake_up(
         query_in(&mut tx, log, &count, deadline).await?,
         &COUNT_REFUSED_WAKE_UP,
     )?;
-    let refused: Option<i16> = column(&row, &COUNT_REFUSED_WAKE_UP, "refused_begins")?;
+    let crash_count: Option<i32> = column(&row, &COUNT_REFUSED_WAKE_UP, "crash_count")?;
     let run = claimed.workflow_run_id;
     let fence = WakeUpFence {
         worker_id,
         claim_generation: claimed.claim_generation,
     };
-    let settled = match refused {
+    let settled = match crash_count {
         None => CountedRefusal::LostClaim,
-        Some(refused) if refused < crash_limit => {
+        Some(failed_wake_ups) if failed_wake_ups < i32::from(crash_limit) => {
             let _released =
                 give_back_unbegun_wake_up_in(&mut tx, log, run, fence, due_after, deadline).await?;
-            CountedRefusal::WaitsAgain { refused }
+            CountedRefusal::WaitsAgain { failed_wake_ups }
         }
         Some(_at_the_limit) => {
             let location = WorkflowRunLocation {

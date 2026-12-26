@@ -2372,7 +2372,9 @@ async fn classify_after_update(
     remaining: Vec<&BeginAttemptItem>,
     outcomes: HashMap<Uuid, BeginAttemptOutcome>,
 ) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let class_meta =
         load_retention_classes_in(&mut tx, log, &group.distinct_classes(), deadline).await?;
     let no_states = HashMap::new();
@@ -2428,7 +2430,9 @@ async fn begin_in_transaction(
     group: &BeginGroup<'_>,
     deadline: WorkDeadline,
 ) -> Result<GroupBegun, BrokerError> {
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     lock_before_update(&mut tx, log, group, deadline).await?;
     let class_meta =
         load_retention_classes_in(&mut tx, log, &group.distinct_classes(), deadline).await?;

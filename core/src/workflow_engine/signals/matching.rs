@@ -49,11 +49,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::signals::target_run::WorkflowRunLeaves;
 
 const MATCHING_INPUTS_STATEMENT: &str = "signals_read_matching_inputs";
@@ -373,7 +375,10 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
 
 /// Reads, for each signal member of `wait`, the oldest unconsumed signal of the
 /// run that the member accepts ([`OpenSignalWait::accepts`]): at most one signal
-/// for each member, in no order. The caller holds the run's lock X.
+/// for each member, in no order. The caller holds the run's lock X. A leaf that is gone
+/// is [`LeafAnswer::LeafGone`], never a run with no signal.
+///
+/// Errors: the statement failed, or a row does not decode.
 pub(crate) async fn read_oldest_signals_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -381,14 +386,14 @@ pub(crate) async fn read_oldest_signals_in_tx(
     location: WorkflowRunLocation,
     wait: &OpenSignalWait,
     deadline: WorkDeadline,
-) -> Result<Vec<UnconsumedSignal>, BrokerError> {
+) -> Result<LeafAnswer<Vec<UnconsumedSignal>>, BrokerError> {
     let (name_ids, key_digests): (Vec<i32>, Vec<Option<Uuid>>) = wait
         .signal_members
         .iter()
         .map(|member| (member.name_id, member.match_key_digest))
         .unzip();
     let sql = oldest_signals_sql(signals_leaf);
-    let rows = query_unnamed_in(
+    let read = query_unnamed_in(
         tx,
         log,
         OLDEST_SIGNALS_STATEMENT,
@@ -409,10 +414,18 @@ pub(crate) async fn read_oldest_signals_in_tx(
         ],
         deadline,
     )
-    .await?;
-    rows.iter()
-        .map(|row| decode_signal(row, OLDEST_SIGNALS_STATEMENT).map_err(BrokerError::from))
-        .collect()
+    .await;
+    let rows = match read {
+        Ok(rows) => rows,
+        // The leaf of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::Statement(err)),
+    };
+    let signals = rows
+        .iter()
+        .map(|row| decode_signal(row, OLDEST_SIGNALS_STATEMENT))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(LeafAnswer::Answered(signals))
 }
 
 /// The statement of [`read_oldest_signals_in_tx`]: for each member one probe of

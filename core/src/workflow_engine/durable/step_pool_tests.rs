@@ -46,7 +46,9 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpHost, WakeUpPhaseTracker,
 };
-use crate::workflow_engine::wake_up::{BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
+use crate::workflow_engine::wake_up::{
+    BegunWakeUp, EngineStopCause, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).
@@ -221,9 +223,10 @@ async fn engine_under_its_host(
             stop.cancelled().await;
             WakeUpBodyDecision::Yield { steps_recorded }
         }
-        Err(error) if error.is_retryable() => {
-            WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 }
-        }
+        Err(error) if error.is_retryable() => WakeUpBodyDecision::EngineStopped {
+            cause: EngineStopCause::DatabaseCallFailed,
+            steps_recorded: 0,
+        },
         other => panic!("the step got no connection: {other:?}"),
     }
 }

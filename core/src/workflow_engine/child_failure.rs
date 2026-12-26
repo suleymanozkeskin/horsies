@@ -5,6 +5,7 @@
 
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -17,6 +18,7 @@ use crate::workflow_engine::args_merge::{
 use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, run_end_cause, ResolvedEndCause,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 
 /// The error code and the stored error envelope that the parent's step
@@ -54,6 +56,9 @@ pub(crate) const fn child_ended_with_its_parent(child_state: i16, parent_state: 
 /// - A cancelled or expired child, and a child failed by a fail command,
 ///   take the cause of their ending event as the code.
 ///
+/// [`LeafAnswer::LeafGone`]: the leaf of the events, which holds that event, is gone. The
+/// runs of one tree have one leaf of each table, so it is a leaf of the parent too.
+///
 /// Errors: [`BrokerError`] for a statement that failed;
 /// [`BrokerError::ReadContract`] naming the child for a state that is
 /// no failed end (8, 9, 10), a stored error that is no error envelope or does
@@ -66,17 +71,25 @@ pub(crate) async fn child_run_failure_in(
     log: StatementLog,
     child: EndedChild<'_>,
     deadline: WorkDeadline,
-) -> Result<ChildRunFailure, BrokerError> {
+) -> Result<LeafAnswer<ChildRunFailure>, BrokerError> {
     let child_id = child.run.workflow_run_id;
     let end = failed_end_of(child_id, child.state)?;
     if let Some(stored) = child.stored {
-        return Ok(stored_failure(child_id, stored)?);
+        return Ok(LeafAnswer::Answered(stored_failure(child_id, stored)?));
     }
     let Some(leaves) = workflow_run_leaves_in(tx, log, child.run, deadline).await? else {
         let what = "its leaves are gone while the parent's transaction read its row";
         return Err(broken_end_of(child_id, what).into());
     };
-    let event = read_run_ending_event_in(tx, log, &leaves.events, child.run, deadline).await?;
+    let read = read_run_ending_event_in(tx, log, &leaves.events, child.run, deadline);
+    let event = match read.await {
+        Ok(event) => event,
+        // The leaf of the events is gone: the end of the child has no cause to read.
+        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+            return Ok(LeafAnswer::LeafGone)
+        }
+        Err(error) => return Err(error),
+    };
     let (code, message) = match run_end_cause(child_id, end, event)? {
         ResolvedEndCause::Cancel(cause) => (cause.as_str().to_owned(), None),
         ResolvedEndCause::Deadline(cause) => (cause.as_str().to_owned(), None),
@@ -93,7 +106,7 @@ pub(crate) async fn child_run_failure_in(
         }
     };
     let envelope = encode_step_error_envelope(&code, message.as_deref(), None);
-    Ok(ChildRunFailure { code, envelope })
+    Ok(LeafAnswer::Answered(ChildRunFailure { code, envelope }))
 }
 
 /// The end kind of a child in `state`. Pure.

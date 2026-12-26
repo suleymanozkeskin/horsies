@@ -682,7 +682,7 @@ async fn end_with_the_default_cause(
         .await
         .expect("checkout");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let written = end_workflow_run_in(&mut tx, StatementLog::Off, &end, deadline).await?;

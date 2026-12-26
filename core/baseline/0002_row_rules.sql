@@ -1152,7 +1152,7 @@ ALTER TABLE horsies_attempt_queue
 COMMENT ON CONSTRAINT horsies_attempt_queue_row_rules ON horsies_attempt_queue IS
     'the 15 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_wake_up_queue: 12 rules
+-- horsies_wake_up_queue: 11 rules
 CREATE FUNCTION horsies_wake_up_queue_row_rules(
     "limit_key_digest" uuid,
     "due_at" timestamptz,
@@ -1167,8 +1167,7 @@ CREATE FUNCTION horsies_wake_up_queue_row_rules(
     "priority" smallint,
     "state" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint,
-    "refused_begins" smallint
+    "cluster_stripe" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1182,7 +1181,6 @@ BEGIN
        AND ((state IN (6, 7)) = (parked_at IS NOT NULL)) IS NOT FALSE
        AND (state = 2 OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
-       AND (refused_begins >= 0) IS NOT FALSE
        AND (state IN (1, 2, 6, 7)) IS NOT FALSE
        AND ((state = 2) = (worker_id IS NOT NULL)) IS NOT FALSE
     THEN
@@ -1233,11 +1231,6 @@ BEGIN
             CONSTRAINT = 'horsies_wake_up_queue_priority_range',
             MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_priority_range"';
     END IF;
-    IF NOT (refused_begins >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_refused_begins_range',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_refused_begins_range"';
-    END IF;
     IF NOT (state IN (1, 2, 6, 7)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
             CONSTRAINT = 'horsies_wake_up_queue_state_known',
@@ -1262,12 +1255,11 @@ ALTER TABLE horsies_wake_up_queue
     DROP CONSTRAINT horsies_wake_up_queue_parked_by_state,
     DROP CONSTRAINT horsies_wake_up_queue_permits_only_when_claimed,
     DROP CONSTRAINT horsies_wake_up_queue_priority_range,
-    DROP CONSTRAINT horsies_wake_up_queue_refused_begins_range,
     DROP CONSTRAINT horsies_wake_up_queue_state_known,
     DROP CONSTRAINT horsies_wake_up_queue_worker_by_state,
-    ADD CONSTRAINT horsies_wake_up_queue_row_rules CHECK (horsies_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe, refused_begins));
+    ADD CONSTRAINT horsies_wake_up_queue_row_rules CHECK (horsies_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe));
 COMMENT ON CONSTRAINT horsies_wake_up_queue_row_rules ON horsies_wake_up_queue IS
-    'the 12 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 11 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_workflow_run_inbox: 2 rules
 CREATE FUNCTION horsies_workflow_run_inbox_row_rules(
@@ -2309,7 +2301,7 @@ BEGIN
        AND ((parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL) AND (origin IN (3, 6)) = (depth > 0) AND (depth > 0 OR root_workflow_run_id = id) AND (origin <> 6 OR root_workflow_run_id <> id)) IS NOT FALSE
        AND ((state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL)) IS NOT FALSE
        AND (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))) IS NOT FALSE
-       AND (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) IS NOT FALSE
+       AND (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) IS NOT FALSE
        AND (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 19) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
        AND (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) IS NOT FALSE
        AND (octet_length(result_or_error) <= 269484032) IS NOT FALSE
@@ -2437,7 +2429,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_runs_pending_move',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_pending_move"';
     END IF;
-    IF NOT (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) THEN
+    IF NOT (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
             CONSTRAINT = 'horsies_workflow_runs_placement',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_placement"';
@@ -2959,7 +2951,7 @@ CREATE FUNCTION horsies_workflow_run_wake_ups_row_rules(
     AS $rules$
 BEGIN
     IF ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
-       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26)) IS NOT FALSE
+       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) IS NOT FALSE
        AND (span_id <> 0) IS NOT FALSE
        AND (began_at <= ended_at AND steps_recorded >= 0) IS NOT FALSE
     THEN
@@ -2970,7 +2962,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_run_wake_ups_exit_by_seat_end',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_exit_by_seat_end"';
     END IF;
-    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26)) THEN
+    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
             CONSTRAINT = 'horsies_workflow_run_wake_ups_how_known',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_how_known"';

@@ -915,7 +915,10 @@ async fn decision_of_failure(
         end_failed_wake_up(&failed, &stopped.error).await
     };
     let decision = match end {
-        FailedWakeUpEnd::DueAgain => WakeUpBodyDecision::TransientDbFailure { steps_recorded },
+        FailedWakeUpEnd::DueAgain(cause) => WakeUpBodyDecision::EngineStopped {
+            cause,
+            steps_recorded,
+        },
         FailedWakeUpEnd::Settled => {
             let quarantined = WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded };
             turn.last.committed_by_engine(&quarantined);
@@ -1410,7 +1413,6 @@ mod tests {
             next_due_at: None,
             next_route_id: None,
             crash_limit: 3,
-            is_transient_db_error: true,
         });
         assert_eq!(
             last.state(),

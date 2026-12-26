@@ -166,7 +166,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 |---------|---------|-------|---------|
 | `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
 | `Worker(child_preload=)` | `ChildPreload.LIBRARY` | | Python only. What the child processes share on Linux before they load the app: see [The Preload Process on Linux](#the-preload-process-on-linux). |
-| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. It also limits the wake-ups in a row of a run whose statement the database refuses. |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | The count of failed wake-ups that quarantines a run: see [What Counts Toward the Crash Limit](#what-counts-toward-the-crash-limit). |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
@@ -187,11 +187,36 @@ A wake-up holds its seat until its code has ended: the body of a durable functio
 
 A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
 
-The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up ends in the same way, and the run is due again after the same delays. When `wake_up_crash_limit` wake-ups in a row have failed, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. The detail of the quarantine names the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up then ends with `DATABASE_STATEMENT_REFUSED`. When a row that horsies keeps for the run, or an answer of the database, breaks its contract, the wake-up ends with `RECORD_UNREADABLE`. The run is due again after the same delays as after `DATABASE_CALL_FAILED`, and all three ends make one row for the delay. Both ends count toward `wake_up_crash_limit`. The wake-up that reaches the limit quarantines the run with the reason of the same name. The detail names the cause: for a refused statement, the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
 
-The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. When `wake_up_crash_limit` begins in a row were counted, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. The metric `horsies.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
+The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, so it has no wake-up record, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. When the database refuses every write of the row of the run, nothing can be counted, and the run keeps coming back. The metric `horsies.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
 
-When the end of an inline step of a wake-up with a failed database call was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
+### What Counts Toward the Crash Limit
+
+Each run has one count of failed wake-ups. The run is quarantined when the count reaches `wake_up_crash_limit`.
+
+| The wake-up ended with | Counts | Reason of the quarantine at the limit |
+|------------------------|--------|---------------------------------------|
+| `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`: the child process died, and this wake-up was the only work that it ever ran | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `TIME_LIMIT_ALONE_IN_OWN_CODE`: the wake-up time limit passed in the code of the run, alone in its child process | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `BLOCKED_SHARED_EVENT_LOOP`: the wake-up blocked the event loop of its shared child process | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `STUCK_CHILD_KILLED`: the code of the run did not stop, and its child process was killed | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `DATABASE_STATEMENT_REFUSED`: the database refused a statement for a cause that stays | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin for a cause that stays, and the same claim pass began another wake-up | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin, and the claim pass began no other wake-up | No | |
+| `RECORD_UNREADABLE`: a row that horsies keeps for the run, or an answer of the database, broke its contract | Yes | `RECORD_UNREADABLE` |
+| `DATABASE_CALL_FAILED`: a database failure that can clear, such as a lost connection, a deadlock (40P01) or a serialization failure (40001) | No | |
+| A stop or a loss of the worker, a neighbour that was stuck or blocked the event loop, a time limit on a shared seat or inside a database call, and every other end that names no culprit | No | |
+
+- The wake-up that reaches the limit gives the reason. The wake-ups before it can have ended with another code of the table.
+- A worker with a lower limit can begin a wake-up of a run whose count is at its limit already. The run is quarantined at that begin with `WAKE_UP_CRASH_LIMIT_REACHED`, whatever counted before.
+- A stored value that does not decode into its declared type (the input of the run, a step outcome, a signal payload) does not wait for the limit. It quarantines the run at once with `RECORD_UNREADABLE`, at every limit.
+- A wake-up that ran well sets the count to 0: it suspended its run, gave its seat back or started a new segment. An end that does not count leaves the count as it is, and so does a wake-up that only finds a retry of an inline step not due yet.
+- The ending of a run starts with the count 0. When a cancel or another end comes while a wake-up runs, a failure of that wake-up does not count and quarantines nothing: the ending goes on.
+- A resume sets the count to 0, also while a wake-up runs.
+- A pair of reads that a change came between can break a contract once, and the next wake-up runs well. So a limit of 1 quarantines a run for a cause that clears by itself.
+
+When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILED`, `DATABASE_STATEMENT_REFUSED` or `RECORD_UNREADABLE` was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 
 ## Stop the Worker
 

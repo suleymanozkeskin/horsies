@@ -12,21 +12,22 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use super::WorkerCoordinator;
+use super::{GiveBackEnd, WorkerCoordinator};
 use crate::worker::claim_pass::{RefusedStatement, RefusedWakeUp, WakeUpClaimPassOutcome};
+use crate::worker::locked_runs::WakeUpClaim;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
 use crate::workflow_engine::refused_wake_up::{count_refused_wake_up, CountedRefusal};
-use crate::workflow_engine::wake_up::give_back_unbegun_wake_up;
 
 impl WorkerCoordinator {
     /// Settles the refused wake-ups of `pass`.
     ///
     /// When the pass began another wake-up, the begin works, and the cause belongs to the
-    /// run that it refuses: the refusal counts, and `crash_limit` of them in a row
-    /// quarantine the run ([`count_refused_wake_up`]). When the pass began none, the cause
-    /// can be one that meets every run. Nothing is counted then, and the wake-up is given
-    /// back. Its delay grows with each time in a row, as for a run that another session
-    /// holds. Each refused begin is in the metric, and the uncounted ones are in one log
+    /// run that it refuses: the refusal counts in the crash count of the run, with every other
+    /// failed wake-up, and quarantines the run at the limit ([`count_refused_wake_up`]). When
+    /// the pass began none, the cause can be one that meets every run. Nothing is counted
+    /// then, and the claim is given back, or kept for its next try
+    /// ([`Self::give_back_or_keep`]). Its delay grows with each time in a row, as for a run
+    /// that another session holds. Each refused begin is in the metric, and the uncounted ones are in one log
     /// line. A refused release says nothing of the begin, and is never counted.
     ///
     /// The price: a refused run that is alone in each of its passes comes back until a
@@ -57,7 +58,11 @@ impl WorkerCoordinator {
             };
             if !counted {
                 *uncounted.entry(&refused.sqlstate).or_default() += 1;
-                self.give_back_refused(refused, delay).await;
+                let claim = WakeUpClaim {
+                    run: refused.claimed.workflow_run_id,
+                    claim_generation: refused.claimed.claim_generation,
+                };
+                let _end: GiveBackEnd = self.give_back_or_keep(claim, delay).await;
             }
         }
         if !pass.refused.is_empty() {
@@ -85,13 +90,14 @@ impl WorkerCoordinator {
         )
         .await;
         match counted {
-            Ok(CountedRefusal::WaitsAgain { refused }) => tracing::error!(
+            Ok(CountedRefusal::WaitsAgain { failed_wake_ups }) => tracing::error!(
                 workflow_run_id = %run,
                 wake_up_generation = generation,
-                refused,
+                failed_wake_ups,
                 crash_limit = limit,
-                "the wake-up of workflow run {run} does not begin: {cause}; {refused} begins in \
-                 a row were refused, and {limit} quarantine the run; it is due again in {delay:?}"
+                "the wake-up of workflow run {run} does not begin: {cause}; the run has \
+                 {failed_wake_ups} failed wake-up(s) in a row, and {limit} quarantine it; it is due \
+                 again in {delay:?}"
             ),
             Ok(CountedRefusal::AtTheLimit(written)) => {
                 self.locked_runs.began(run);
@@ -99,8 +105,9 @@ impl WorkerCoordinator {
                     workflow_run_id = %run,
                     wake_up_generation = generation,
                     crash_limit = limit,
-                    "the wake-up of workflow run {run} does not begin: {cause}; {limit} begins \
-                     in a row were refused, and the quarantine of the run answered {written:?}"
+                    "the wake-up of workflow run {run} does not begin: {cause}; that is \
+                     the last of {limit} failed wake-up(s) in a row, and the quarantine of the run \
+                     answered {written:?}"
                 );
             }
             Ok(CountedRefusal::LostClaim) => tracing::warn!(
@@ -121,30 +128,6 @@ impl WorkerCoordinator {
             }
         }
         true
-    }
-
-    /// Gives the claim of `refused` back with nothing counted, due again after `delay`. When
-    /// that fails, the entry can stay claimed, and the claim lease does not end it while this
-    /// worker gives beats. So the next claim step reconciles the claims of the worker, which
-    /// releases it.
-    async fn give_back_refused(&self, refused: &RefusedWakeUp, delay: Duration) {
-        let (run, generation) = (
-            refused.claimed.workflow_run_id,
-            refused.claimed.claim_generation,
-        );
-        let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
-        if let Err(error) =
-            give_back_unbegun_wake_up(pool, log, run, worker_id, generation, delay).await
-        {
-            self.note_wake_up_claim_reconcile_needed();
-            tracing::warn!(
-                workflow_run_id = %run,
-                wake_up_generation = generation,
-                %error,
-                "the claim of the refused wake-up of workflow run {run} was not given back \
-                 ({error}); the next claim step reconciles it"
-            );
-        }
     }
 }
 

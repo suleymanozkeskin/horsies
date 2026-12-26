@@ -15,7 +15,8 @@
 --   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
 --   - Advisory lock order: limit key lock (1213354828) before any in-flight row
 --     write or lock; queue permit stripes updated in ascending `(pool_id, stripe)`
---     order.
+--     order, in one return that is the last lock of its function. A transaction of
+--     several statements owes its returns up to its commit (`horsies_return_permits`).
 --   - Every `INSERT` into `horsies_task_run_ends` and
 --     `horsies_task_run_superseded_attempts` writes its matching
 --     `horsies_feed_pending` group atomically in the same statement.
@@ -52,7 +53,10 @@ $horsies$;
 --
 -- Every return of a permit goes through here, so here is the one place that tells the workers: one notice for each pool
 -- in which a returned permit stayed free. The caller tells its notice pump after the commit.
-CREATE FUNCTION horsies_return_permits(
+--
+-- Only horsies_return_permits and horsies_return_owed_permits call it: every other function returns its permits with
+-- horsies_return_permits, so that a transaction can owe them.
+CREATE FUNCTION horsies_return_permits_now(
     p_pool_ids smallint[],
     p_stripes smallint[],
     p_counts integer[]
@@ -143,6 +147,91 @@ BEGIN
 END;
 $horsies$;
 
+-- The entries of the list p_owed of owed permit returns, summed by stripe: each (pool, stripe) is named once. An empty
+-- list has no entry.
+--
+-- The list is text, 'pool:stripe:count,' for each entry. Only this function reads that form, and only
+-- horsies_return_permits writes it.
+CREATE FUNCTION horsies_owed_permit_returns_of(p_owed text)
+RETURNS TABLE (pool_id smallint, stripe smallint, returned integer)
+LANGUAGE sql IMMUTABLE STRICT
+SET search_path = horsies, pg_temp
+AS $horsies$
+    SELECT split_part(e.entry, ':', 1)::smallint,
+           split_part(e.entry, ':', 2)::smallint,
+           sum(split_part(e.entry, ':', 3)::integer)::integer
+    FROM unnest(string_to_array(rtrim(p_owed, ','), ',')) AS e(entry)
+    GROUP BY 1, 2;
+$horsies$;
+
+-- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once. It is the
+-- entry of every permit return, and the transaction says when the return is made:
+--   - with no setting, at once (horsies_return_permits_now);
+--   - with the transaction-local setting 'horsies.permit_returns' = 'owed', at the commit. The function writes no row
+--     and locks nothing: it adds its entries to the transaction-local setting 'horsies.permit_returns_owed', and
+--     horsies_return_owed_permits returns the whole list as the last lock of the transaction. So no lock of the
+--     transaction that waits comes after a permit stripe, however many statements it has.
+--
+-- The core sets 'owed' in the command that begins the transaction, and the command that commits it returns the list. A
+-- session that sets it by hand must call horsies_return_owed_permits before its COMMIT, or the permits stay in use.
+--
+-- A rollback, also to a savepoint, restores the list with the rows. When the text is longer than c_fold_above_chars
+-- characters, the function sums it by stripe and writes it again. So the count of the stripes bounds the list, and no
+-- entry is dropped.
+CREATE FUNCTION horsies_return_permits(
+    p_pool_ids smallint[],
+    p_stripes smallint[],
+    p_counts integer[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    -- Engine tuning. A larger value sums the list less often and copies a longer text at each return. The answer does
+    -- not change: the return sums the entries of each stripe, whether they were summed before or not.
+    c_fold_above_chars CONSTANT integer := 8192;
+    v_owed text;
+BEGIN
+    IF coalesce(current_setting('horsies.permit_returns', true), '') <> 'owed' THEN
+        PERFORM horsies_return_permits_now(p_pool_ids, p_stripes, p_counts);
+        RETURN;
+    END IF;
+
+    SELECT coalesce(current_setting('horsies.permit_returns_owed', true), '')
+           || coalesce(string_agg(format('%s:%s:%s,', r.pool_id, r.stripe, r.returned), ''), '')
+    INTO v_owed
+    FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned);
+
+    IF length(v_owed) > c_fold_above_chars THEN
+        SELECT string_agg(format('%s:%s:%s,', f.pool_id, f.stripe, f.returned), '')
+        INTO v_owed
+        FROM horsies_owed_permit_returns_of(v_owed) f;
+    END IF;
+    PERFORM set_config('horsies.permit_returns_owed', v_owed, true);
+END;
+$horsies$;
+
+-- Returns every permit that the transaction owes (horsies_return_permits), in one call and summed by stripe. The list is
+-- empty after it, so a second call in the transaction finds nothing. Answers whether the transaction owed a return.
+--
+-- Locks: those of horsies_return_permits_now. It is the last lock of its transaction: only the COMMIT comes after it.
+CREATE FUNCTION horsies_return_owed_permits() RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_owed text := coalesce(current_setting('horsies.permit_returns_owed', true), '');
+BEGIN
+    IF v_owed = '' THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('horsies.permit_returns_owed', '', true);
+    PERFORM horsies_return_permits_now(array_agg(f.pool_id), array_agg(f.stripe), array_agg(f.returned))
+    FROM horsies_owed_permit_returns_of(v_owed) f;
+    RETURN true;
+END;
+$horsies$;
+
 -- Returns the permits that one attempt entry of route p_route_id held.
 CREATE FUNCTION horsies_return_attempt_permits(
     p_route_id integer,
@@ -171,6 +260,47 @@ BEGIN
         WHERE p_cluster_stripe IS NOT NULL
           AND p.kind = 2
     ) h;
+END;
+$horsies$;
+
+-- Returns the permits that a set of entries held: entry i has the route p_route_ids[i], the queue stripe
+-- p_queue_stripes[i] and the cluster stripe p_cluster_stripes[i] (NULL: the entry held no such permit). The three
+-- arrays have one length. The entries are attempts, wake-ups or both.
+--
+-- It makes one call of horsies_return_permits, with one count for each (pool, stripe). Entries that held no permit, and
+-- an empty set, return nothing and owe no notice.
+--
+-- Locks: those of horsies_return_permits, so the stripes in ascending (pool_id, stripe) order. This call is the last
+-- lock of its caller: the caller has every entry and every other row that it waits for before it. A writer that waits
+-- for an entry while it holds a stripe can wait for a writer that holds the entry and returns a permit to that stripe.
+CREATE FUNCTION horsies_return_permits_of_entries(
+    p_route_ids integer[],
+    p_queue_stripes smallint[],
+    p_cluster_stripes smallint[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+BEGIN
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+    FROM (
+        SELECT s.pool_id, s.stripe, count(*)::integer AS held
+        FROM (
+            SELECT p.pool_id, u.queue_stripe AS stripe
+            FROM unnest(p_route_ids, p_queue_stripes) AS u(route_id, queue_stripe)
+            JOIN horsies_claim_routes r ON r.route_id = u.route_id
+            JOIN horsies_queue_permit_pools p
+              ON p.kind = 1 AND p.queue_id = r.queue_id
+            WHERE u.queue_stripe IS NOT NULL
+            UNION ALL
+            SELECT p.pool_id, u.cluster_stripe AS stripe
+            FROM unnest(p_cluster_stripes) AS u(cluster_stripe)
+            JOIN horsies_queue_permit_pools p ON p.kind = 2
+            WHERE u.cluster_stripe IS NOT NULL
+        ) s
+        GROUP BY s.pool_id, s.stripe
+    ) h
+    HAVING count(*) > 0;
 END;
 $horsies$;
 
@@ -880,8 +1010,8 @@ $horsies$;
 --     batch of superseded retries) via `string_agg(horsies_feed_event(...))`;
 --   - leaf-targeted point lookups for retry `max_attempts`, idempotency `key_digest` fallback,
 --     and refused-write classification (avoiding parent-table partition lock fan-out);
---   - aggregated permit stripe returns in ascending `(pool_id, stripe)` order;
---   - one set-based `horsies_run_change_notices` probe after entry deletion.
+--   - one set-based `horsies_run_change_notices` probe after entry deletion;
+--   - one return of the permits of the deleted entries, in ascending `(pool_id, stripe)` order, as the last lock.
 -- The batch writes one time. The end of a workflow step is written under the lock of its run, so a batch with a step
 -- reads the wall clock after it holds the lock: the start of the transaction can be before a command that held the lock
 -- first. A batch with no step takes no run lock and writes the start of its transaction.
@@ -1949,28 +2079,6 @@ BEGIN
             END IF;
         END LOOP;
 
-        -- Return the held queue/cluster permits, aggregated by (pool_id, stripe).
-        IF v_has_permits THEN
-            PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
-            FROM (
-                SELECT s.pool_id, s.stripe, count(*)::integer AS held
-                FROM (
-                    SELECT p.pool_id, u.qstripe AS stripe
-                    FROM unnest(v_del_routes, v_del_qstripes) AS u(route_id, qstripe)
-                    JOIN horsies_claim_routes r ON r.route_id = u.route_id
-                    JOIN horsies_queue_permit_pools p
-                      ON p.kind = 1 AND p.queue_id = r.queue_id
-                    WHERE u.qstripe IS NOT NULL
-                    UNION ALL
-                    SELECT p.pool_id, u.cstripe AS stripe
-                    FROM unnest(v_del_cstripes) AS u(cstripe)
-                    JOIN horsies_queue_permit_pools p ON p.kind = 2
-                    WHERE u.cstripe IS NOT NULL
-                ) s
-                GROUP BY s.pool_id, s.stripe
-            ) h;
-        END IF;
-
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
         -- held run-limit places intact. Retrying workflow step tasks whose owning workflow run
         -- is paused or quarantined are parked (state 4) until the run resumes.
@@ -2541,6 +2649,13 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- Return the permits of the deleted entries: the last lock of the function. The statements above can wait for the
+    -- wake-up entry of a run, for a new route priority, for a key and for a waiter of a run limit. A writer that holds
+    -- one of them can wait for a permit stripe.
+    IF v_del_count > 0 AND v_has_permits THEN
+        PERFORM horsies_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+    END IF;
+
     -- The caller learns of an end that an earlier call wrote: this commit waits until the standbys have it.
     IF 'ALREADY_APPLIED' = ANY(v_out_statuses) THEN
         PERFORM horsies_commit_waits_for_replication();
@@ -2893,6 +3008,10 @@ $horsies$;
 -- route. A retry stays on the route of the entry that it replaces.
 -- Writes the pair (route, priority) when it does not exist: a claim reads the pairs of horsies_route_priorities.
 -- Raises for a queue with no ISOLATED attempt route: a registration writes one beside each shared route.
+-- Lock order: the entry, then the new pair, then the permit stripes. The insert of the pair can wait for a writer of
+-- the same pair, and that writer can wait for a stripe, so horsies_release_attempt returns the permits as the last lock.
+-- The entry has its new route by then: both routes belong to one queue, so the permit goes to the same pool, and the
+-- notice names the new route.
 CREATE FUNCTION horsies_release_attempt_to_isolated_route(
     p_task_run_id uuid,
     p_worker_id integer,
@@ -2906,11 +3025,6 @@ DECLARE
     v_route_id integer;
     v_priority smallint;
 BEGIN
-    v_outcome := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
-    IF v_outcome <> 'RELEASED' THEN
-        RETURN v_outcome;
-    END IF;
-
     UPDATE horsies_attempt_queue q
     SET route_id = alone.route_id
     FROM horsies_claim_routes claimed
@@ -2919,11 +3033,20 @@ BEGIN
      AND alone.queue_id = claimed.queue_id
      AND alone.execution_mode = 1
     WHERE q.task_run_id = p_task_run_id
+      AND q.worker_id = p_worker_id
+      AND q.claim_generation = p_generation
+      AND q.state = 2
       AND claimed.route_id = q.route_id
     RETURNING q.route_id, q.priority INTO v_route_id, v_priority;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_release_attempt_to_isolated_route: the queue of task run % has no ISOLATED route',
-            p_task_run_id;
+        -- The claim is not held: the release changes nothing and names the reason. Or the claim is held and its queue
+        -- has no ISOLATED route: the release succeeds, and the error takes it back.
+        v_outcome := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+        IF v_outcome = 'RELEASED' THEN
+            RAISE EXCEPTION 'horsies_release_attempt_to_isolated_route: the queue of task run % has no ISOLATED route',
+                p_task_run_id;
+        END IF;
+        RETURN v_outcome;
     END IF;
 
     IF NOT EXISTS (
@@ -2937,8 +3060,7 @@ BEGIN
         ON CONFLICT (route_id, priority) DO NOTHING;
     END IF;
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_route_id, p_task_run_id::text);
-    RETURN 'RELEASED';
+    RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
 END;
 $horsies$;
 

@@ -103,10 +103,12 @@ timeout_seconds = 900
 
 # Core crate modules.
 # The schema suites count the objects of the baseline and check the plans and the
-# HOT updates of the statements on it: a new index can break one of them.
+# HOT updates of the statements on it: a new index can break one of them. The
+# contract tests read the text of the baseline functions: the order of their permit
+# returns, and the writers of each table.
 [[rules]]
 paths = ["core/baseline/**"]
-groups = ["core-schema", "core-state-events"]
+groups = ["core-schema", "core-state-events", "core-contracts"]
 
 [[rules]]
 paths = ["core/src/sql_tests/v57.rs", "core/src/sql_tests/cases/v57/**"]
@@ -264,9 +266,11 @@ groups = ["core-feed"]
 paths = ["core/src/events/**"]
 groups = ["core-events", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
+# The contract tests read the list of the permit-returning functions and the settings of
+# the owed returns in the source of the transaction, and test the statement layer.
 [[rules]]
 paths = ["core/src/db/**"]
-groups = ["core-db"]
+groups = ["core-db", "core-contracts"]
 
 [[rules]]
 paths = ["core/src/host/**"]
@@ -891,11 +895,11 @@ lane = "live"
 targets = ["host::"]
 
 [groups.core-contracts]
-command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test leaf_lock_order --test listener_contract --test log_message_errors --test partition_seed_guard --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test leaf_lock_order --test listener_contract --test log_message_errors --test partition_seed_guard --test permit_return_order --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["db_statement_layer", "leaf_lock_order", "listener_contract", "log_message_errors", "partition_seed_guard", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
+targets = ["db_statement_layer", "leaf_lock_order", "listener_contract", "log_message_errors", "partition_seed_guard", "permit_return_order", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
 
 [groups.fallback]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test public_surface -- --test-threads 4"
