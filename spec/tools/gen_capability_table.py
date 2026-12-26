@@ -30,7 +30,7 @@ PREFIX = {
     "attempt": "attempt", "output_writer": "attempt.output", "workflow_context": "ctx", "change_of": "ChangeOf",
     "graph_builder": "g", "test_runtime": "rt", "test_clock": "rt.clock", "module": "horsies", "task": "task",
     "durable_function": "workflow", "graph": "workflow", "task_run_id": "TaskRunId", "workflow_run_id": "WorkflowRunId",
-    "quarantine_id": "QuarantineId", "worker_id": "WorkerId", "feed_position": "FeedPosition",
+    "quarantine_id": "QuarantineId", "worker_id": "WorkerId", "child_process_incident_id": "ChildProcessIncidentId", "feed_position": "FeedPosition",
     "change_token": "ChangeToken", "page_cursor": "PageCursor", "trace_link": "TraceLink", "held_call": "HeldCall",
     "schedule_pattern": "SchedulePattern", "work_node": "node", "graph_child_node": "node",
 }

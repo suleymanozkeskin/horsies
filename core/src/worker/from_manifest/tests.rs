@@ -868,7 +868,7 @@ fn the_capabilities_name_the_modes_of_the_children() {
 /// its definitions declare, not the engine maximum: a worker registered with
 /// 64 KiB ends a larger result as `RESULT_TOO_LARGE`.
 #[test]
-fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
+fn the_end_writes_of_the_worker_carry_the_declared_stored_value_limit() {
     const REGISTERED_LIMIT: i64 = 65_536;
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
     let mut registered = definitions();

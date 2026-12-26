@@ -54,6 +54,8 @@ class Error(metaclass=_DeclaredErrorKind):
     `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
     field of the data has the name `code` or `passed_up` (`ERROR_DATA_MEMBER_RESERVED`)."""
 
+    __slots__ = ()
+
     code: ClassVar[str]
 
     def __init_subclass__(cls, *, code: str) -> None:

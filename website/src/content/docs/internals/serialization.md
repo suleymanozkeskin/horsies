@@ -48,6 +48,10 @@ A run ref that was made from an id alone (`of_id`) has `null` for the name and t
 
 TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
 
+### Memory of Python Records
+
+Declare a dataclass that passes through tasks with `@dataclass(frozen=True, slots=True)`. The stored form is the same with and without slots. A record without slots keeps its fields in a `__dict__`, and horsies reads that `__dict__` when it writes the record. On CPython 3.13, a record of five fields takes 72 bytes with slots. Without slots it takes 112 bytes, and 176 bytes after horsies has written it. These numbers do not include the values of the fields. A record with slots has no weak reference and no `functools.cached_property`; use `weakref_slot=True` for weak references.
+
 ### Unions
 
 A stored value holds the JSON form and not the type that wrote it. The Python client gives the JSON value to the first type of the union that writes this value: `int | str`, `float | int` and a union of dataclasses with a required `Literal` field of their own read back as they were written.
@@ -274,7 +278,7 @@ A task that returns a value above the limit ends with `RESULT_TOO_LARGE`:
 - The limit is the one that the last worker start registered in the database. A worker that still runs with a lower limit in its definitions does not refuse a value that the registered limit takes.
 - A worker that still runs with a higher limit in its definitions takes a task result up to that limit until it stops.
 - With a value codec, the limit applies to the bytes that the codec gives.
-- The encode itself stops when the JSON text is above 268,435,456 bytes, and the rest of the value is not read.
+- The encode itself stops when the JSON text is above 268,435,456 bytes, and the rest of the value is not read. This holds with a value codec too, also when the codec would make the text shorter.
 - The Python and TypeScript clients encode a large value in pieces, and they decode a large input before the body in pieces too. The event loop turns between two pieces, so the other runs of the process go on. In Python the write and the parse of the JSON text are one piece each.
 
 An encode above the bound is refused before the write. See [Database Schema](/horsies/internals/database-schema/#stored-values).

@@ -137,6 +137,7 @@ use crate::workflow_engine::durable::waits::{
     settle_open_wait_in_phase1, EarlyLook, EarlyLookCause, Phase1Counters, Phase1Wait,
     WaitInboxItem,
 };
+use crate::workflow_engine::durable::CallInput;
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
     refuse_undeclarable_end_code, stored_error_code_of, ChildRefusal, ChildStart,
@@ -197,7 +198,7 @@ mod pending_end_call_tests;
 #[cfg(test)]
 mod pending_end_tests;
 mod phase1;
-mod refused_input;
+pub(crate) mod refused_input;
 mod segment_input;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -278,16 +279,34 @@ const READ_STOP_ACCEPTED_TYPES: [ParameterType; 2] = [ParameterType::Uuid, Param
 
 /// Whether the run has accepted a stop that its wake-up has not applied: a
 /// cancel or a fail command in its inbox (commands 3 and 5), or a deadline in
-/// the past. `run_leaf` is the leaf that holds the row of the run. Pure.
+/// the past. `run_leaf` is the leaf that holds the row of the run.
+///
+/// The select is written here once. It writes itself into the text of the
+/// statement that holds it, so the look has no text of its own.
+#[derive(Debug, Clone, Copy)]
+struct StopAcceptedSelect<'leaf> {
+    run_leaf: &'leaf str,
+}
+
+impl std::fmt::Display for StopAcceptedSelect<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let run_leaf = self.run_leaf;
+        write!(
+            text,
+            "SELECT (EXISTS ( \
+                         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                         WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
+                     OR coalesce((SELECT deadline <= horsies.horsies_now() \
+                                  FROM horsies.{run_leaf} \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )
+    }
+}
+
+/// The text of the look for an accepted stop as a statement of its own, over the
+/// leaf `run_leaf` of the run. Pure.
 fn read_stop_accepted_sql(run_leaf: &str) -> String {
-    format!(
-        "SELECT (EXISTS ( \
-                     SELECT 1 FROM horsies.horsies_workflow_run_inbox \
-                     WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
-                 OR coalesce((SELECT deadline <= horsies.horsies_now() \
-                              FROM horsies.{run_leaf} \
-                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
-    )
+    StopAcceptedSelect { run_leaf }.to_string()
 }
 
 /// Whether the inbox of a run holds a cancel or a fail command (commands 3 and
@@ -302,15 +321,42 @@ static READ_STOP_COMMAND_IN_THE_INBOX: TypedStatement = TypedStatement::new(
 );
 
 /// The look for an accepted stop as one value in the text of another statement:
-/// the text of [`read_stop_accepted_sql`] as a subquery, so the rule is written
-/// once. In the text of that statement `$1` is the run and `$2` its class, and
-/// the column with the value has the name `stop_accepted` ([`StopLook::of_row`]).
+/// [`StopAcceptedSelect`] as a subquery. It writes itself into the text of that
+/// statement and builds no text of its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StopAcceptedValue<'leaf> {
+    select: StopAcceptedSelect<'leaf>,
+}
+
+impl std::fmt::Display for StopAcceptedValue<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "({})", self.select)
+    }
+}
+
+/// The look for an accepted stop as one value in the text of another statement,
+/// so the rule is written once. In the text of that statement `$1` is the run and
+/// `$2` its class, and the column with the value has the name `stop_accepted`
+/// ([`StopLook::of_row`]).
 ///
 /// The statement must start after its transaction has its last lock: a statement
 /// takes its snapshot before it waits, so it does not see a stop that commits
 /// while it waits. Pure.
-pub(super) fn stop_accepted_expression(run_leaf: &str) -> String {
-    format!("({})", read_stop_accepted_sql(run_leaf))
+pub(super) fn stop_accepted_expression(run_leaf: &str) -> StopAcceptedValue<'_> {
+    StopAcceptedValue {
+        select: StopAcceptedSelect { run_leaf },
+    }
+}
+
+/// The text of the statement of a record: the clock of the database and the look
+/// for an accepted stop, in one row with the columns `db_now` and `stop_accepted`.
+/// Parameters: the run and its class. `run_leaf` is the leaf of the row of the
+/// run. Pure.
+fn record_clock_and_look_sql(run_leaf: &str) -> String {
+    format!(
+        "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
+        stop_accepted_expression(run_leaf),
+    )
 }
 
 /// What a look for an accepted stop of a run found.
@@ -864,7 +910,7 @@ impl DurableRunOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableTaskRequest {
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// The canonical key text of the target's run limit when the limit is
@@ -886,10 +932,10 @@ pub struct DurableTaskRequest {
 }
 
 impl DurableTaskRequest {
-    pub fn new(task_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(task_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             task_name: task_name.into(),
-            plain_input,
+            plain_input: plain_input.into(),
             queue_override: None,
             priority_override: None,
             limit_key_json: None,
@@ -905,7 +951,7 @@ impl DurableTaskRequest {
 pub struct DurableChildRequest {
     pub workflow_name: String,
     pub version: Option<i16>,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub priority_override: Option<i16>,
     pub when_parent_ends: ChildAtParentEnd,
     /// The canonical key text of the target's run limit when the limit is
@@ -926,11 +972,11 @@ pub struct DurableChildRequest {
 }
 
 impl DurableChildRequest {
-    pub fn new(workflow_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(workflow_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             workflow_name: workflow_name.into(),
             version: None,
-            plain_input,
+            plain_input: plain_input.into(),
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_json: None,
@@ -1298,6 +1344,7 @@ fn segment_refusal_of(refusal: SegmentRefusal) -> DurableBodyError {
             stored_bytes,
             limit_bytes,
         },
+        SegmentRefusal::InputAboveStoredMaximum => NewSegmentError::CarryValueAboveStoredMaximum,
     })
 }
 
@@ -1429,6 +1476,10 @@ pub struct DurableContext {
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
+    /// The text of the statement of a record that reads the clock and looks for an
+    /// accepted stop ([`record_clock_and_look_sql`]). It depends only on the leaf of
+    /// the run, so the first record of the wake-up builds it, once.
+    pub(super) record_clock_and_look_text: std::sync::OnceLock<String>,
     pub(super) wake_up: ContextWakeUp,
     pub(super) version_meta: VersionMeta,
     pub(super) root_workflow_run_id: Uuid,
@@ -1639,13 +1690,16 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::QueuedTask,
             &req.task_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::TaskStep {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -1661,16 +1715,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2255,14 +2300,17 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::ChildWorkflow,
             &req.workflow_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::ChildWorkflow {
             workflow_name: req.workflow_name.clone(),
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
@@ -2273,16 +2321,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2578,7 +2617,8 @@ impl DurableContext {
                 }
             }
 
-            let req_digest = workflow_request_digest(&req.workflow_name, &req.plain_input, &[]);
+            let req_digest =
+                workflow_request_digest(&req.workflow_name, req.plain_input.replay_bytes(), &[]);
             let (child_seg, child_first_seq, child_build_stage): (
                 Option<i32>,
                 Option<i32>,
@@ -4126,7 +4166,7 @@ impl DurableContext {
         &mut self,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: InlineStepConfig,
+        config: InlineStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4134,8 +4174,6 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
@@ -4169,7 +4207,7 @@ impl DurableContext {
             Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
         };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4209,6 +4247,7 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
@@ -4444,7 +4483,7 @@ impl DurableContext {
         target: &DatabaseStepTarget,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: DatabaseStepConfig,
+        config: DatabaseStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4455,8 +4494,6 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
@@ -4489,7 +4526,7 @@ impl DurableContext {
             Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
         };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4529,6 +4566,7 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             end_hooks,
@@ -4701,6 +4739,8 @@ impl DurableContext {
     /// Validates pre-conditions for transitioning to a new segment:
     /// - Refuses with [`NewSegmentError::NewSegmentWithOpenSteps`] if any step,
     ///   child, or open wait remains open in the active segment.
+    /// - Refuses an input above the stored maximum
+    ///   ([`NewSegmentError::CarryValueAboveStoredMaximum`]).
     /// - Calls no codec: the codec of a client can need the thread that makes this
     ///   call. The end of the body encodes the input. When it is too large, the
     ///   refusal is recorded at the step of this call, and the body runs again:
@@ -4709,7 +4749,7 @@ impl DurableContext {
     ///   for the wake-up driver to commit atomically after body exit.
     pub fn new_segment(
         &mut self,
-        carry_bytes: Vec<u8>,
+        carry: impl Into<CallInput>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
@@ -4729,6 +4769,14 @@ impl DurableContext {
             self.stage_segment_refusal(refusal)?;
             return Err(segment_refusal_of(refusal));
         }
+        let carry_bytes = match carry.into() {
+            CallInput::Json(text) => text,
+            CallInput::AboveStoredMaximum => {
+                let refusal = SegmentRefusal::InputAboveStoredMaximum;
+                self.stage_segment_refusal(refusal)?;
+                return Err(segment_refusal_of(refusal));
+            }
+        };
         self.segment_call = SegmentCall::AcceptedAt {
             step_seq: self.cursor.next_seq(),
         };
@@ -5571,8 +5619,10 @@ impl DurableContext {
         encoded: Result<Vec<u8>, RecordFailure>,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let stop = StopCheck::WithTheLock { step_seq };
-        let write = self.persist_record(step_seq, stop, meta, plain_bytes, encoded);
-        match Box::pin(write).await {
+        let written = self
+            .persist_record(step_seq, stop, meta, plain_bytes, encoded)
+            .await;
+        match written {
             Ok(recorded) => Ok(recorded),
             Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
         }
@@ -5610,15 +5660,16 @@ impl DurableContext {
     ) -> Result<(DateTime<Utc>, StopLook), BrokerError> {
         const STATEMENT: &str = "durable_record_read_clock_and_stop";
         let run = self.wake_up.location();
-        let sql = format!(
-            "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
-            stop_accepted_expression(&self.leaves.run_leaf),
-        );
+        // The text depends only on the leaf of the run: the first record of the
+        // wake-up builds it, and each later one takes it as it is.
+        let sql = self
+            .record_clock_and_look_text
+            .get_or_init(|| record_clock_and_look_sql(&self.leaves.run_leaf));
         let rows = query_leaf_in(
             tx,
             self.log,
             STATEMENT,
-            &sql,
+            sql,
             &READ_STOP_ACCEPTED_TYPES,
             &[&run.workflow_run_id, &run.retention_class_id],
             deadline,
@@ -6712,6 +6763,7 @@ async fn run_and_write_end(
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),
+        record_clock_and_look_text: std::sync::OnceLock::new(),
         wake_up: ContextWakeUp::Claimed {
             begun: begun.clone(),
             claimed_at: wake_up_claimed_at,
@@ -8784,5 +8836,32 @@ mod end_write_and_held_state_tests {
             held_run_state(run(), 7, 0),
             Err(BrokerError::ClaimContract(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod stop_look_text_tests {
+    use super::{read_stop_accepted_sql, record_clock_and_look_sql, stop_accepted_expression};
+
+    /// The look has one text: as a value it is the statement of the look in
+    /// parentheses, and the statement of a record holds that value.
+    #[test]
+    fn the_look_as_a_value_is_the_statement_of_the_look_in_parentheses() {
+        let leaf = "horsies_workflow_runs_c1_p7";
+        let statement = read_stop_accepted_sql(leaf);
+        assert!(
+            statement.contains("FROM horsies.horsies_workflow_runs_c1_p7 WHERE id = $1"),
+            "{statement}"
+        );
+        assert_eq!(
+            stop_accepted_expression(leaf).to_string(),
+            format!("({statement})")
+        );
+        assert_eq!(
+            record_clock_and_look_sql(leaf),
+            format!(
+                "SELECT horsies.horsies_clock_timestamp() AS db_now, ({statement}) AS stop_accepted"
+            )
+        );
     }
 }

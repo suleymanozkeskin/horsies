@@ -759,12 +759,12 @@ timeout_minutes = 45
 [[check]]
 id = "the-look-for-an-accepted-stop-reads-the-leaf-of-the-run"
 file = "core/src/workflow_engine/durable/frontier.rs"
-find = '''                              FROM horsies.{run_leaf} \
-                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
-    )'''
-replace = '''                              FROM horsies.horsies_workflow_runs \
-                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
-    )'''
+find = '''                                  FROM horsies.{run_leaf} \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )'''
+replace = '''                                  FROM horsies.horsies_workflow_runs \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2913,8 +2913,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-record-of-a-value-looks-for-a-stop"
 file = "core/src/workflow_engine/durable/frontier.rs"
-find = "            stop_accepted_expression(&self.leaves.run_leaf),"
-replace = '            format!("(false AND {})", stop_accepted_expression(&self.leaves.run_leaf)),'
+find = "        stop_accepted_expression(run_leaf),"
+replace = '        format!("(false AND {})", stop_accepted_expression(run_leaf)),'
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
 expect = "fail"
 timeout_minutes = 45

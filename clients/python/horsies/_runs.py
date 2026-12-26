@@ -356,13 +356,13 @@ class CreatedByNoRun(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SentByCaller:
     """The run was sent or started by a caller outside any run."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScheduledFire:
     """A schedule fired this run at `fire_time`."""
 
@@ -371,7 +371,7 @@ class ScheduledFire:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SentByRun:
     """A run created this run: a workflow run (as a step, child, or recorded send/start; `step` is 1-based when from a step), or a task run whose attempt sent or started it through `attempt.app` (`run` is a `TaskRunId`, `step` is `None`)."""
 
@@ -380,7 +380,7 @@ class SentByRun:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RerunOf:
     """This run was created by `rerun` / `rerun_keyed` from `source`."""
 
@@ -388,7 +388,7 @@ class RerunOf:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndHookOf:
     """An end hook started this run when `run` (or its 1-based `step`) ended."""
 
@@ -408,7 +408,7 @@ class PauseReason(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskRunOpen:
     """A task run that has not ended."""
 
@@ -426,7 +426,7 @@ class TaskRunOpen:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunEnded:
     """A run that ended, and how."""
 
@@ -442,7 +442,7 @@ type TaskRunState = TaskRunOpen | RunEnded
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OnQueue:
     """The task run waits on the queue `name`."""
 
@@ -450,13 +450,13 @@ class OnQueue:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InlineStepRun:
     """The task run is an inline step of a workflow run: it runs in that run's wake-up and has no queue."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DatabaseStepRun:
     """The task run is a database step of a workflow run: it runs in that run's wake-up and has no queue."""
 
@@ -466,7 +466,7 @@ type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskRunFacts:
     """Current state and facts of a task run (`trace_id` is captured from OTLP context when sent)."""
 
@@ -527,7 +527,7 @@ class QuarantineId:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Quarantine:
     """Why the engine stopped a workflow run and what to fix before unblocking."""
 
@@ -538,7 +538,7 @@ class Quarantine:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunOpen:
     """A workflow run that runs (`ACTIVE`) or is ending (`ENDING`: running steps or children finish or cancel before
     the end record commits)."""
@@ -551,7 +551,7 @@ class WorkflowRunOpen:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunPaused:
     """A paused workflow run: nothing new starts; running work finishes."""
 
@@ -563,7 +563,7 @@ class WorkflowRunPaused:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunQuarantined:
     """A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); unblock
     returns it there."""
@@ -577,7 +577,7 @@ class WorkflowRunQuarantined:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunQuarantinedWhilePaused:
     """A quarantined workflow run that was paused; unblock returns it to paused with `pause_reason`."""
 
@@ -596,7 +596,7 @@ type WorkflowRunState = (
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunFacts:
     """Current state, allowed commands, and facts of a workflow run (`trace_id` is captured from OTLP context when started)."""
 
@@ -779,14 +779,50 @@ class WorkerId:
 
 
 @final
-@dataclass(frozen=True)
+class ChildProcessIncidentId:
+    """Opaque id of one incident of a shared child process that died without a known culprit."""
+
+    __slots__ = ('_value',)
+    _value: int
+
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    @classmethod
+    def _from_int(cls, value: int) -> ChildProcessIncidentId:
+        return cls(value)
+
+    def to_text(self) -> str:
+        return _core.format_child_process_incident_id(self._value)
+
+    @staticmethod
+    def parse(text: str) -> Ok[ChildProcessIncidentId] | Err[InvalidCall[ParseInvalid]]:
+        try:
+            parsed = _core.parse_child_process_incident_id(text)
+        except ValueError as err:
+            return Err(stored_text_refusal(err))
+        return Ok(ChildProcessIncidentId(parsed))
+
+    # SAFETY: the signature of `object.__eq__`; the body narrows with `isinstance`.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ChildProcessIncidentId) and self._value == other._value
+
+    def __hash__(self) -> int:
+        return hash(('ChildProcessIncidentId', self._value))
+
+    def __repr__(self) -> str:
+        return f'ChildProcessIncidentId({self.to_text()!r})'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class RanOnTestRuntime:
     """The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`."""
 
 
 @final
 class FeedPosition:
-    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. Positions order the events of the feed, one position per event. `to_text()` serializes it.
+    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. It marks the place to resume from, one position per event. `to_text()` serializes it.
     """
 
     __slots__ = ('_kind', '_group', '_index')
@@ -958,7 +994,7 @@ class Page[T]:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EncodedValue:
     """A stored value left encoded (from `of_id`, `parse_lost_call`, or `HeldCall.parse`)."""
 
@@ -967,13 +1003,13 @@ class EncodedValue:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ErrorDataErased:
     """The declared error's data existed and was erased: its codec key was destroyed."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EncodedError:
     """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its codec key was destroyed).
     """
@@ -988,13 +1024,13 @@ class EndedBy(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptCompleted:
     ended_at: datetime
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptFailed:
     """The task body returned a declared error."""
 
@@ -1003,7 +1039,7 @@ class AttemptFailed:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptEndedByHorsies:
     """horsies ended the attempt with a built-in code, or with the deadline cause of a task run whose deadline passed
     (`DeadlineCause`), recorded by its worker or by recovery."""
@@ -1014,7 +1050,7 @@ class AttemptEndedByHorsies:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptCancelled:
     """The running attempt was stopped by cancellation."""
 
@@ -1027,7 +1063,7 @@ class AttemptCancelled:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptOpen:
     """An attempt that has not ended (`number` is 1-based, 1 to 32,767; `began_at` is `None` until the body starts)."""
 
@@ -1043,7 +1079,7 @@ class AttemptOpen:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptReleasedAtDrain:
     """The attempt began, and its worker released it at a drain. The attempt is not ended: the same `number` appears again when a worker claims it again."""
 
@@ -1060,7 +1096,7 @@ class AttemptReleasedAtDrain:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptEnded:
     """An attempt that ended, how it ended, and the exit facts that the end gave (`None` where it has none)."""
 
@@ -1137,7 +1173,7 @@ def _state_word_of_end(end: RunEndKind) -> StepStateCode:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepOpen:
     """A step that has not ended (`number` is 1-based; `node` is set for graph steps; `run` says if the step made its run).
     """
@@ -1155,7 +1191,7 @@ class StepOpen:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepHasRun:
     """The step made a run: `run` is its task run or child workflow run."""
 
@@ -1163,13 +1199,13 @@ class StepHasRun:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepHasNoRun:
     """The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused)."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepRunNotMadeYet:
     """The step has not made its run yet."""
 
@@ -1182,7 +1218,7 @@ type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepEnded:
     """A step whose run ended. `ended_at` is when the step ended; `recorded_at` is when its row was first written.
     `end` is the only statement of how it ended: the state word of the step is derived from it (`COMPLETED` is
@@ -1202,7 +1238,7 @@ class StepEnded:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepSkipped:
     """A step that never ran: it has no run and no end."""
 
@@ -1218,7 +1254,7 @@ class StepSkipped:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepReleased:
     """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
 
@@ -1282,7 +1318,7 @@ class StepState[T, E, End = TaskStepReadEnd]:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndHooksStarted:
     """Runs started by the subject's end hooks."""
 
@@ -1332,7 +1368,7 @@ class RunPage:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskRunSummary:
     """One task run of a run list (`sent_at`: when it was sent). `TaskRunRef.of_id(run)` makes its ref."""
 
@@ -1344,7 +1380,7 @@ class TaskRunSummary:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunSummary:
     """One workflow run of a run list (`sent_at`: when it was started). `form` names the kind of the run, so a tool
     makes the ref of that form with `of_id`."""
@@ -1362,7 +1398,7 @@ type RunSummary = TaskRunSummary | WorkflowRunSummary
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KeyedRunOpen[R]:
     """The run that an idempotency key names, not ended."""
 
@@ -1374,7 +1410,7 @@ class KeyedRunOpen[R]:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KeyedRunEnded[R]:
     """The run that an idempotency key names, ended with `end`."""
 
@@ -1399,7 +1435,7 @@ type KeyedRun[R] = KeyedRunOpen[R] | KeyedRunEnded[R]
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OutputChunk:
     """One chunk of live task output (`number` is 1-based within its attempt; at most 65,536 bytes)."""
 
@@ -1408,7 +1444,7 @@ class OutputChunk:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OutputPosition:
     """A read cursor in live output: chunk `number` (0 = before the first chunk) of attempt `attempt` (1-based). Chunk numbers restart at 1 in every attempt.
     """
@@ -1448,7 +1484,7 @@ class ScheduleOwner(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScheduleState:
     state: ScheduleStateCode
     owner: ScheduleOwner
@@ -1457,7 +1493,7 @@ class ScheduleState:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FiredRun:
     """One entry of the fire history: a fire time that made a run. `skipped_before` counts missed fire times beyond
     catch-up.
@@ -1481,7 +1517,7 @@ class FireRefusalCode(StrEnum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FireRefused:
     """A scheduled fire time produced no run, with its refusal `code`. The same type is the feed event payload and the schedule fire history entry.
     """
@@ -1500,7 +1536,7 @@ class QueueStateCode(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QueueState:
     state: QueueStateCode
     waiting: int
@@ -1508,7 +1544,7 @@ class QueueState:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunLimitState:
     """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`). `initial_max_open` is the seed that the database stored when the limit was first registered; every reader sees the same value.
     """
@@ -1537,13 +1573,13 @@ class WorkerStateCode(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoDrainClock:
     """The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DrainClockRunning:
     """The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."""
 
@@ -1556,7 +1592,7 @@ type DrainClock = NoDrainClock | DrainClockRunning
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildProcessFacts:
     """Snapshot of one child process managed by a worker."""
 
@@ -1570,7 +1606,7 @@ class ChildProcessFacts:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerFacts:
     """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals).
     """
@@ -1606,7 +1642,7 @@ class WorkerFacts:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerWithoutSnapshot:
     """A worker that has registered but has not written a snapshot yet (it holds no snapshot fields)."""
 
@@ -1643,7 +1679,7 @@ class HealthCheckStatus(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HealthCheck:
     name: HealthCheckName
     status: HealthCheckStatus
@@ -1651,7 +1687,7 @@ class HealthCheck:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RefusedHeldCallCount:
     """The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it."""
 
@@ -1660,7 +1696,7 @@ class RefusedHeldCallCount:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RefusedHeldCalls:
     """Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
     `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code`
@@ -1671,7 +1707,7 @@ class RefusedHeldCalls:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HealthReport:
     """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`.
     `refused_held_calls` is a fact for an operator, and no check fails for it.
@@ -1683,7 +1719,7 @@ class HealthReport:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RegisteredVersion:
     version: int
     queue: str
@@ -1692,7 +1728,7 @@ class RegisteredVersion:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RegisteredWorkflow:
     name: str
     versions: tuple[RegisteredVersion, ...]
@@ -1738,7 +1774,7 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskRunSentEvent:
     run: TaskRunId
     task_name: str
@@ -1746,7 +1782,7 @@ class TaskRunSentEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeclaredErrorCode:
     """The code of a declared error, as an event carries it (feed and history events never carry the error's `data`; read the run's `outcome` for the full `EncodedError`).
     """
@@ -1755,13 +1791,13 @@ class DeclaredErrorCode:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoppedAtStopRequest:
     """A task run that an operator cancel stopped while it was running (its attempt ended at the stop request)."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskRunEndedEvent:
     """A task run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`)."""
 
@@ -1771,7 +1807,7 @@ class TaskRunEndedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttemptSupersededEvent:
     """Attempt `attempt` (1-based) failed and was superseded by a retry."""
 
@@ -1781,7 +1817,7 @@ class AttemptSupersededEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunStartedEvent:
     run: WorkflowRunId
     workflow_name: str
@@ -1790,7 +1826,7 @@ class WorkflowRunStartedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunEndedEvent:
     """A workflow run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`). `BuiltInCode` appears when horsies fails
     a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `BuiltInFailure.code` reports for that run.
@@ -1802,7 +1838,7 @@ class WorkflowRunEndedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SignalAcceptedEvent:
     run: WorkflowRunId
     signal: str
@@ -1810,7 +1846,7 @@ class SignalAcceptedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SignalConsumedEvent:
     run: WorkflowRunId
     signal: str
@@ -1818,14 +1854,14 @@ class SignalConsumedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SignalNotConsumedAtEndEvent:
     run: WorkflowRunId
     signal: str
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WakeUpEndedEvent:
     """One workflow wake-up finished on `worker`."""
 
@@ -1876,7 +1912,7 @@ class StateChangeCause(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunStateChangedEvent:
     run: WorkflowRunId
     state: WorkflowRunStateCode
@@ -1884,7 +1920,7 @@ class WorkflowRunStateChangedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkflowRunQuarantinedEvent:
     """A workflow run was quarantined. The event has no `detail` (it can hold user exception text); read the run's `Quarantine` for it.
     """
@@ -1896,7 +1932,7 @@ class WorkflowRunQuarantinedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CommandAppliedEvent:
     """A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none.
     """
@@ -1908,13 +1944,13 @@ class CommandAppliedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndRequestReasonErased:
     """The reason of an end request was erased: the value codec of the app no longer has the key of the run."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndRequestedEvent:
     """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
 
@@ -1924,7 +1960,7 @@ class EndRequestedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndHookNotStartedEvent:
     """An end hook started no run (`code`: depth limit > 32, a full `REFUSE` run limit, or a target task that a later deploy made a database step task). `step` is 1-based for a step hook (`None` for a run hook); `hook` is 1-based.
     """
@@ -1936,7 +1972,7 @@ class EndHookNotStartedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepRecordedEvent:
     """A step was recorded in `state` (a step has several records: for example `STARTED` then `SUCCEEDED`)."""
 
@@ -1947,7 +1983,7 @@ class StepRecordedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildStepReleasedEvent:
     """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
 
@@ -1957,7 +1993,7 @@ class ChildStepReleasedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DuplicateInboxItemDroppedEvent:
     """A duplicate workflow inbox item of kind `item_kind` was dropped when applied to `run`."""
 
@@ -1966,7 +2002,7 @@ class DuplicateInboxItemDroppedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SuspectGroup:
     """One task or workflow version group of runs that were executing in a crashed shared child process."""
 
@@ -1978,20 +2014,20 @@ class SuspectGroup:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DroppedByRetention:
     """Retention dropped this fact after it was recorded."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildProcessIncidentEvent:
     """A shared child process died without a known culprit. Each suspect attempt ended
     `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
     policy lists that code. `suspects` is `DroppedByRetention` after the incident record window.
     """
 
-    incident_id: int
+    incident_id: ChildProcessIncidentId
     worker: WorkerId
     execution: ExecutionKind
     exit_kind: ChildProcessExitKind
@@ -2001,26 +2037,26 @@ class ChildProcessIncidentEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScheduleFireRefusedEvent:
     schedule: str
     fire: FireRefused
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallRunsOfBatch:
     """The held call is a batch: its runs are in the outcome that held it."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallNotReadable:
     """The stored call does not read, so this fact of it is not known."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallTask:
     """The registered task of a held send or rerun."""
 
@@ -2028,7 +2064,7 @@ class HeldCallTask:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallWorkflow:
     """The registered workflow version of a held start or rerun."""
 
@@ -2037,7 +2073,7 @@ class HeldCallWorkflow:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallWorkflowOfAnyVersion:
     """The workflow of a held signal: its run ref does not name the version."""
 
@@ -2045,7 +2081,7 @@ class HeldCallWorkflowOfAnyVersion:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallDefinitionNotRegistered:
     """No registered definition has this name (and version)."""
 
@@ -2053,7 +2089,7 @@ class HeldCallDefinitionNotRegistered:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallDefinitionNotNamed:
     """The call holds a run ref made from an id, which names no definition."""
 
@@ -2092,7 +2128,7 @@ type HeldCallRefusalCode = Literal[
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeldCallRefusedEvent:
     """A call held by `tx.after_commit` was refused at its apply. The transaction of the caller committed, and nothing of
     the call was written. `run` is the run that the call would have made, or the run that a signal was sent to. `item` is
@@ -2110,14 +2146,14 @@ class HeldCallRefusedEvent:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VersionMovedEvent:
     run: WorkflowRunId
     version: int
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VersionMoveRefusedEvent:
     run: WorkflowRunId
     version: int

@@ -688,6 +688,8 @@ export interface BridgeAddon {
   ): NativeEnvelope<NativeTextOutcome>;
   parseWorkerId(text: string): NativeEnvelope<NativeWorkerId>;
   formatWorkerId(value: number): NativeEnvelope<NativeTextOutcome>;
+  parseChildProcessIncidentId(text: string): NativeEnvelope<NativeTextOutcome>;
+  formatChildProcessIncidentId(value: bigint): NativeEnvelope<NativeTextOutcome>;
   parseFeedPosition(text: string): NativeEnvelope<NativeFeedPosition>;
   formatFeedPosition(
     kind: string,
