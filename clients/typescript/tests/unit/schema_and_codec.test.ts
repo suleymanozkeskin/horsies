@@ -20,8 +20,8 @@ import {
   encodeSchemaBytes as encodeSchemaBytesResult,
   encodeSegmentInput,
   fromWireJsonValue as fromWireJsonValueResult,
-  toWireJsonValue as toWireJsonValueResult,
 } from "../../horsies/src/engine/schema.ts";
+import { toWireJsonValue as toWireJsonValueResult } from "../support/schema_throwing.ts";
 import type { SchemaFailure, SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import { runEndKindOf } from "../../horsies/src/engine/end_kind.ts";

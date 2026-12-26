@@ -4,10 +4,8 @@
 import { HorsiesDefect } from "../defect.ts";
 import { NODE_CHILD_KEYS, NODE_SIGNAL_KEYS, NODE_SLEEP_KEYS, NODE_TASK_KEYS, requireKnownOptions } from "./option_keys.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
-import { writeJsonText } from "./json_text.ts";
-import type { WireValue } from "./json_text.ts";
 import { WalkWork, atOnce } from "./pieces.ts";
-import { asSchemaInternal, memberOf, wireInPieces } from "./schema.ts";
+import { asSchemaInternal, memberOf, schemaTextInPieces } from "./schema.ts";
 import type { SchemaInternal } from "./schema.ts";
 import { isOptionalSchema } from "./schema_nodes.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
@@ -402,18 +400,18 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
   }
 }
 
-/** The wire value of `value` under `schema`. A value that does not fit is a defect of the graph code: the types allow no
+/** The stored text of `value` under `schema`. A value that does not fit is a defect of the graph code: the types allow no
  * such value. `depth`: the objects that the stored input puts around the value. */
-function staticWire(schema: SchemaInternal<unknown>, value: unknown, path: string, depth: number): WireValue {
+function staticText(schema: SchemaInternal<unknown>, value: unknown, path: string, depth: number): string {
   rejectNestedBindings(value);
-  const wire = atOnce(wireInPieces(schema, value, new WalkWork(undefined), path, depth));
+  // A graph input has no size bound here: the core judges the size of the definition.
+  const text = atOnce(schemaTextInPieces(schema, value, new WalkWork(undefined), Number.MAX_SAFE_INTEGER, path, depth));
 
-  if (!wire.ok) {
-    throw new HorsiesDefect("GraphBuilder", `a node input does not fit its schema: ${wire.error.message}`);
+  if (!text.ok) {
+    throw new HorsiesDefect("GraphBuilder", `a node input does not fit its schema: ${text.error.message}`);
   }
 
-  // SAFETY: `wireInPieces` gives a value that `writeJsonText` takes.
-  return wire.value as WireValue;
+  return text.value;
 }
 
 function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, builder: BuilderIdentity): {
@@ -443,7 +441,7 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
   if (fields !== null && input !== null && typeof input === "object" && !Array.isArray(input)) {
     // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const record = input as Record<string, unknown>;
-    const staticObj: Record<string, WireValue> = {};
+    const staticMembers: string[] = [];
     const bindings: BindingDataJson[] = [];
 
     for (const [position, key] of Object.keys(record).entries()) {
@@ -462,20 +460,18 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
         bindings.push(toBindingJson(key, placeholder));
       } else if (val !== undefined || isOptionalSchema(fieldSchema)) {
         // The input object is one level around each member. An absent optional member is written `null`, as a send writes it.
-        staticObj[key] = staticWire(fieldSchema, val, `$.${key}`, 1);
+        staticMembers.push(`${JSON.stringify(key)}:${staticText(fieldSchema, val, `$.${key}`, 1)}`);
       }
     }
 
     return {
-      staticInputJson: Object.keys(staticObj).length > 0 || bindings.length === 0
-        ? writeJsonText(staticObj)
-        : null,
+      staticInputJson: staticMembers.length > 0 || bindings.length === 0 ? `{${staticMembers.join(",")}}` : null,
       bindings,
     };
   }
 
   return {
-    staticInputJson: writeJsonText(staticWire(schema, input, "$", 0)),
+    staticInputJson: staticText(schema, input, "$", 0),
     bindings: [],
   };
 }

@@ -533,7 +533,7 @@ export function writeJsonText(value: WireValue): string {
 }
 
 /** The UTF-8 length of `text`, a part of a JSON text: it has no lone surrogate, as a stored value has none. Pure. */
-function utf8Length(text: string): number {
+export function utf8Length(text: string): number {
   let length = text.length;
 
   for (let at = 0; at < text.length; at += 1) {
@@ -550,7 +550,7 @@ function utf8Length(text: string): number {
 
 /** The text of `scalar`, or `undefined` when it is longer than `maximum` units. A text whose escaped form is past the longest
  * string of the runtime makes `JSON.stringify` throw a `RangeError`: it is longer than every bound of a stored value. */
-function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
+export function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
   if (typeof scalar === "string" && scalar.length > maximum) {
     return undefined;
   }

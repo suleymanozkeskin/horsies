@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
 import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
-import { encodeInPieces, encodeSchemaBytes, wireInPieces } from "../../horsies/src/engine/schema.ts";
+import { encodeInPieces, encodeSchemaBytes } from "../../horsies/src/engine/schema.ts";
 import { defineError, err, h, ok } from "../../horsies/src/index.ts";
 
 const row = h.object({ label: h.string(), parts: h.array(h.int()) });
@@ -27,7 +27,7 @@ describe("the encode of a value with a limit", () => {
       const work = new WalkWork(1_000_000);
       const encoded = encodeSchemaBytes(schema as never, value as never);
 
-      assert.ok(atOnce(wireInPieces(schema as never, value, work)).ok);
+      assert.ok(atOnce(encodeInPieces(schema as never, value as never, work)).ok);
       assert.ok(encoded.ok);
       // Each part is counted with its separator, and the outermost value has none.
       assert.ok(work.textAtLeast - 1 <= encoded.value.byteLength, `${String(work.textAtLeast - 1)} of ${String(encoded.value.byteLength)}`);
