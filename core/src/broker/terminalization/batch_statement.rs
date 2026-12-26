@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{EndTaskRunBatchOutcome, EndTaskRunItemOutcome, PreparedEndItem, TerminalizationError};
+use super::{
+    EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItemOutcome, PreparedEndItem,
+    TerminalizationError,
+};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
 use crate::core::lifecycle::AttemptEndOutcome;
@@ -21,6 +24,10 @@ const FUNCTION: &str = "horsies_end_task_run_batch";
 
 /// The status of an item whose leaf is missing: nothing of it is written.
 const MISSING_LEAF: &str = "MISSING_LEAF";
+
+/// The status of an item whose workflow run or limit key another transaction
+/// still held after the wait of the batch: nothing of it is written.
+const LOCK_HELD: &str = "LOCK_HELD";
 
 pub(super) static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_task_run_batch",
@@ -46,7 +53,8 @@ pub(super) static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
          p_next_suspect_counts => $18, \
          p_key_digests => $19, \
          p_lookup_key_digests => $20, \
-         p_run_locked_at => $21 \
+         p_run_locked_at => $21, \
+         p_held_lock_wait_ms => $22 \
      )",
     &[
         ParameterType::UuidArray,
@@ -70,6 +78,7 @@ pub(super) static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
         ParameterType::BoolArray,
         ParameterType::Timestamptz,
+        ParameterType::Int4,
     ],
 );
 
@@ -84,6 +93,23 @@ pub(super) enum BatchAnswer {
     /// statement in autocommit: every transaction of the core that ends a run
     /// is READ COMMITTED.
     NeedsTransaction,
+}
+
+/// The arguments of a batch that are one value for all items.
+pub(super) struct BatchArguments {
+    /// The time that a caller read under the lock of the run that owns every item.
+    run_locked_at: Option<DateTime<Utc>>,
+    /// The wait for the locks that other transactions hold. `None`: until they are free.
+    held_lock_wait_ms: Option<i32>,
+}
+
+impl BatchArguments {
+    pub(super) fn of(options: &EndBatchOptions) -> Self {
+        Self {
+            run_locked_at: options.time.run_locked_at(),
+            held_lock_wait_ms: options.held_locks.wait_milliseconds(),
+        }
+    }
 }
 
 /// The columns of a batch, one value for each item, in the order of the items.
@@ -145,12 +171,8 @@ impl<'a> EndColumns<'a> {
         }
     }
 
-    /// The statement that ends the items. `run_locked_at` is the time that a
-    /// caller read under the lock of the run that owns every item.
-    pub(super) fn statement<'b>(
-        &'b self,
-        run_locked_at: &'b Option<DateTime<Utc>>,
-    ) -> BoundStatement<'b> {
+    /// The statement that ends the items.
+    pub(super) fn statement<'b>(&'b self, arguments: &'b BatchArguments) -> BoundStatement<'b> {
         CALL_END_TASK_RUN_BATCH
             .bind()
             .value(&self.task_run_ids)
@@ -173,7 +195,8 @@ impl<'a> EndColumns<'a> {
             .value(&self.next_suspect_counts)
             .value(&self.key_digests)
             .value(&self.lookup_key_digests)
-            .value(run_locked_at)
+            .value(&arguments.run_locked_at)
+            .value(&arguments.held_lock_wait_ms)
             .finish()
     }
 }
@@ -195,7 +218,7 @@ pub(super) fn answer_of_rows(
     }
     let by_id: HashMap<Uuid, &PreparedEndItem> =
         items.iter().map(|item| (item.task_run_id, item)).collect();
-    let mut outcomes: BTreeMap<usize, (Uuid, EndTaskRunItemOutcome)> = BTreeMap::new();
+    let mut outcomes: BTreeMap<usize, (Uuid, RowAnswer)> = BTreeMap::new();
     for row in rows {
         let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
         let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
@@ -220,7 +243,14 @@ pub(super) fn answer_of_rows(
             items.len()
         )));
     }
-    let results: Vec<_> = outcomes.into_values().collect();
+    let mut results = Vec::with_capacity(items.len());
+    let mut held = Vec::new();
+    for (task_run_id, answer) in outcomes.into_values() {
+        match answer {
+            RowAnswer::Ended(outcome) => results.push((task_run_id, outcome)),
+            RowAnswer::LockHeld => held.push(task_run_id),
+        }
+    }
     Ok(BatchAnswer::Ended(EndTaskRunBatchOutcome {
         emitted_notices: results
             .iter()
@@ -229,7 +259,14 @@ pub(super) fn answer_of_rows(
             .iter()
             .any(|(_, outcome)| matches!(outcome, EndTaskRunItemOutcome::AlreadyApplied { .. })),
         results,
+        held,
     }))
+}
+
+/// What the function says of one item.
+enum RowAnswer {
+    Ended(EndTaskRunItemOutcome),
+    LockHeld,
 }
 
 pub(super) fn broken_answer(reason: String) -> TerminalizationError {
@@ -239,18 +276,23 @@ pub(super) fn broken_answer(reason: String) -> TerminalizationError {
 fn outcome_of_row(
     row: &tokio_postgres::Row,
     item: &PreparedEndItem,
-) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+) -> Result<RowAnswer, TerminalizationError> {
     let status: String = column(row, &CALL_END_TASK_RUN_BATCH, "write_status")?;
+    if status == LOCK_HELD {
+        return Ok(RowAnswer::LockHeld);
+    }
     if status == MISSING_LEAF {
         let leaf_name: String = column(row, &CALL_END_TASK_RUN_BATCH, "missing_leaf")?;
-        return Ok(EndTaskRunItemOutcome::MissingLeaf { leaf_name });
+        return Ok(RowAnswer::Ended(EndTaskRunItemOutcome::MissingLeaf {
+            leaf_name,
+        }));
     }
     let ended =
         AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
             task_run_id: item.task_run_id,
             source,
         })?;
-    Ok(match ended {
+    Ok(RowAnswer::Ended(match ended {
         AttemptEndOutcome::Applied {
             ended_at,
             next_attempt,
@@ -275,5 +317,5 @@ fn outcome_of_row(
             EndTaskRunItemOutcome::SourceStateConflict { ended_at }
         }
         AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
-    })
+    }))
 }
