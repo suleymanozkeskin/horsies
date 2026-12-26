@@ -19,6 +19,7 @@ from horsies._definitions import (
     EndHook,
     Graph,
     PublishedValue,
+    Queue,
     Signal,
     Task,
 )
@@ -753,6 +754,8 @@ class GraphBuilder:
         *,
         waits_for: Join | None = None,
         start_by: StartBy | None = None,
+        queue: Queue | None = None,
+        priority: int | None = None,
         publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
@@ -768,6 +771,8 @@ class GraphBuilder:
             input,
             waits_for=waits_for,
             start_by=start_by,
+            queue=queue,
+            priority=priority,
             publish_as=publish_as,
             end_hooks=end_hooks,
             among=among,
@@ -783,6 +788,7 @@ class GraphBuilder:
         *,
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> WorkNode[T, E]:
@@ -797,6 +803,7 @@ class GraphBuilder:
         *,
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildNode[T]: ...
@@ -809,12 +816,14 @@ class GraphBuilder:
         *,
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> WorkNode[Any, Any] | GraphChildNode[Any]:
         """A child workflow node. `among`: as in `task`, for a `workflow` that the builder picks at run time."""
         seq = self._state.add_child(
-            node_id, workflow, input, waits_for=waits_for, deadline=deadline, end_hooks=end_hooks, among=among
+            node_id, workflow, input, waits_for=waits_for, deadline=deadline, priority=priority, end_hooks=end_hooks,
+            among=among
         )
         if isinstance(workflow, Graph):
             return GraphChildNode(node_id, seq, self._state.builder_id)

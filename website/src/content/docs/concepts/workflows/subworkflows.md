@@ -381,7 +381,7 @@ A signal goes only to the run that it names. A parent forwards a signal to its o
 
 ## Children of a Graph
 
-`g.child(node_id, workflow, input, waits_for=, deadline=, end_hooks=)` adds a node. The node has the same `waits_for` rules as a task node. Its `value()` and `outcome()` stand for the output and the outcome of the child: `audited.outcome()` has the type `NodeOutcome[str, AuditRejected]`.
+`g.child(node_id, workflow, input, waits_for=, deadline=, priority=, end_hooks=)` adds a node. The node has the same `waits_for` rules as a task node. Its `value()` and `outcome()` stand for the output and the outcome of the child: `audited.outcome()` has the type `NodeOutcome[str, AuditRejected]`.
 
 A graph child adds one outcome to a node: `NotCompleted(EndJoinNotMet)`, for a child graph whose end rule did not hold.
 

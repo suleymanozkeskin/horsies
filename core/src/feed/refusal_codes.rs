@@ -60,7 +60,7 @@ pub(crate) const REASON_CODES: [(HeldCallReasonNotice, &str); 20] = [
 ];
 
 /// The deploy codes of `ApplyRefused`.
-pub(crate) const DEPLOY_CODES: [DeployCode; 26] = [
+pub(crate) const DEPLOY_CODES: [DeployCode; 28] = [
     DeployCode::DatabaseAuthenticationRefused,
     DeployCode::DatabaseSchemaNewerThanClient,
     DeployCode::DatabaseSchemaOlderThanClient,
@@ -87,6 +87,8 @@ pub(crate) const DEPLOY_CODES: [DeployCode; 26] = [
     DeployCode::WakeUpRouteNotRegistered,
     DeployCode::TaskNotQueued,
     DeployCode::DatabaseConnectionVariableRefused,
+    DeployCode::DatabasePasswordMissing,
+    DeployCode::DatabaseAuthenticationFailedInClient,
 ];
 
 /// The invalid call codes of `ApplyRefused`. `TEXT_NOT_UTF8` of the model is
