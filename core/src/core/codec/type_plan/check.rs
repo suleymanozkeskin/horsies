@@ -23,8 +23,8 @@ use crate::core::codec::strict_read::{
 };
 use crate::core::codec::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 use crate::text_forms::{
-    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
-    WorkerIdText, WorkflowRunIdText,
+    ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText, PageCursorText,
+    QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 
 /// JavaScript `Number.MAX_SAFE_INTEGER` (`2^53 - 1`).
@@ -2077,6 +2077,7 @@ fn validate_opaque_id(kind: OpaqueIdKind, text: &str) -> bool {
         OpaqueIdKind::WorkflowRunId => WorkflowRunIdText::parse(text).is_ok(),
         OpaqueIdKind::QuarantineId => QuarantineIdText::parse(text).is_ok(),
         OpaqueIdKind::WorkerId => WorkerIdText::parse(text).is_ok(),
+        OpaqueIdKind::ChildProcessIncidentId => ChildProcessIncidentIdText::parse(text).is_ok(),
         OpaqueIdKind::FeedPosition => FeedPositionText::parse(text).is_ok(),
         OpaqueIdKind::ChangeToken => ChangeTokenText::parse(text).is_ok(),
         OpaqueIdKind::PageCursor => PageCursorText::parse(text).is_ok(),

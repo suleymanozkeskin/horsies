@@ -33,6 +33,7 @@ use crate::operations::wire::context::calls::{
 };
 use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply};
 use crate::operations::wire::context::members::NameText;
+use crate::operations::wire::context::request_members::CallInputWire;
 use crate::operations::wire::context::resolve::{
     prepare_answer, resolve_retention_wire, resolve_wire_call, PreparedAnswer,
 };
@@ -42,7 +43,6 @@ use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
 use crate::operations::wire::run::encode_answer;
-use crate::operations::wire::scalars::UserJson;
 use crate::operations::wire::shape::WireShape;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply};
@@ -60,7 +60,7 @@ context_record! {
     /// workflow that it continues (the workflow of the run) and the version
     /// that it runs on (`null`: the run's own version).
     pub struct NewSegmentCall {
-        carry: UserJson,
+        carry: CallInputWire,
         target_workflow: NameText,
         target_version: Option<Small>,
     }
@@ -198,9 +198,8 @@ impl DurableContextHandle {
             Ok(request) => request,
             Err(unread) => return unanswered_reply(self.reply_of_unread(unread)),
         };
-        let carry = request.carry.into_bytes();
         let target_version = request.target_version.map(|version| version.0);
-        match self.new_segment_of(&request.target_workflow.0, carry, target_version) {
+        match self.new_segment_of(&request.target_workflow.0, request.carry, target_version) {
             Ok(result) => answered(encode_answer(&BodyResultWire::from(result))),
             Err(error) => unanswered_reply(ContextReply::of_body_error(error)),
         }

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime};
 use horsies_core::text_forms::{
-    ChangeTokenText, FeedPositionText, FeedPositionWithin, PageCursorText, QuarantineIdText,
-    TaskRunIdText, WorkerIdText, WorkflowRunIdText,
+    ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText, FeedPositionWithin,
+    PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::ffi;
@@ -2804,6 +2804,14 @@ fn decode_opaque_id(
         OpaqueIdKind::WorkerId => {
             let parsed = WorkerIdText::parse(&text).map_err(|_| refused())?;
             Ok(helpers.py_worker_id.bind(py).call1((parsed.0,))?.unbind())
+        }
+        OpaqueIdKind::ChildProcessIncidentId => {
+            let parsed = ChildProcessIncidentIdText::parse(&text).map_err(|_| refused())?;
+            Ok(helpers
+                .py_child_process_incident_id
+                .bind(py)
+                .call1((parsed.0,))?
+                .unbind())
         }
         OpaqueIdKind::FeedPosition => {
             let parsed = FeedPositionText::parse(&text).map_err(|_| refused())?;

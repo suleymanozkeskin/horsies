@@ -33,6 +33,7 @@ from horsies._runs import (
     QuarantineId,
     TaskRunId,
     TaskRunRef,
+    ChildProcessIncidentId,
     WorkerId,
     WorkflowRunId,
 )
@@ -73,6 +74,7 @@ _SAMPLES: Final[Mapping[object, str]] = {
     WorkflowRunId: '["wr_AQIBkvawAABwAIAAAAAAAACxZF4CGA"]',
     QuarantineId: '["qr_AQMAAAAAAAAAAQATRhBn"]',
     WorkerId: '["wk_AQQAAAABeumE0w"]',
+    ChildProcessIncidentId: '["ci_AQoAAAAAAAAAAbVW0Z0"]',
     FeedPosition: '["fp_AQUAAAAAAAAAAQEACRwklnQ"]',
 }
 """A few values of each scalar type of the wire, as a JSON array of their written forms: one that each other scalar type

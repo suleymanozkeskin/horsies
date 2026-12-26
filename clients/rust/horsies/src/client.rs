@@ -876,6 +876,7 @@ pub enum CheckProblemCode {
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     ServerDefaultIsolationNotReadCommitted,
+    ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,

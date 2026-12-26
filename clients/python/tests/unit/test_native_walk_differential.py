@@ -26,6 +26,7 @@ from horsies import (
     Ok,
     QuarantineId,
     TaskRunId,
+    ChildProcessIncidentId,
     WorkerId,
     WorkflowRunId,
 )
@@ -415,11 +416,13 @@ def test_differential_all_valid_types_and_roundtrips() -> None:
     wf_id = WorkflowRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
     q_id = QuarantineId._from_parts(42, sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
     w_id = WorkerId._from_int(7)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    ci_id = ChildProcessIncidentId._from_int(19)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
     opaque_cases: tuple[tuple[str, object, object], ...] = (
         ('TaskRunId', task_id, TaskRunId),
         ('WorkflowRunId', wf_id, WorkflowRunId),
         ('QuarantineId', q_id, QuarantineId),
         ('WorkerId', w_id, WorkerId),
+        ('ChildProcessIncidentId', ci_id, ChildProcessIncidentId),
     )
     for name, val, tp in opaque_cases:
         got_enc = encode_as_declared(val, tp)

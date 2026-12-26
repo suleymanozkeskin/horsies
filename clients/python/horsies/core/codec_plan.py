@@ -26,6 +26,7 @@ from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._runs import (
     ChangeToken,
+    ChildProcessIncidentId,
     DurableRunRef,
     EncodedValue,
     FeedPosition,
@@ -83,6 +84,7 @@ _OPAQUE_IDS: Final[dict[type[object], str]] = {
     WorkflowRunId: 'WorkflowRunId',
     QuarantineId: 'QuarantineId',
     WorkerId: 'WorkerId',
+    ChildProcessIncidentId: 'ChildProcessIncidentId',
     FeedPosition: 'FeedPosition',
     ChangeToken: 'ChangeToken',
     PageCursor: 'PageCursor',
@@ -129,6 +131,7 @@ def _codec_helpers() -> _core.CodecHelpers:
         'WorkflowRunId': WorkflowRunId,
         'QuarantineId': QuarantineId,
         'WorkerId': WorkerId,
+        'ChildProcessIncidentId': ChildProcessIncidentId,
         'FeedPosition': FeedPosition,
         'ChangeToken': ChangeToken,
         'PageCursor': PageCursor,

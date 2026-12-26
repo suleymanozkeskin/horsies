@@ -2592,6 +2592,7 @@ fn is_exact_opaque_id(helpers: &CodecHelpers, kind: OpaqueIdKind, val: &Bound<'_
         OpaqueIdKind::WorkflowRunId => helpers.py_workflow_run_id.as_ptr(),
         OpaqueIdKind::QuarantineId => helpers.py_quarantine_id.as_ptr(),
         OpaqueIdKind::WorkerId => helpers.py_worker_id.as_ptr(),
+        OpaqueIdKind::ChildProcessIncidentId => helpers.py_child_process_incident_id.as_ptr(),
         OpaqueIdKind::FeedPosition => helpers.py_feed_position.as_ptr(),
         OpaqueIdKind::ChangeToken => helpers.py_change_token.as_ptr(),
         OpaqueIdKind::PageCursor => helpers.py_page_cursor.as_ptr(),
@@ -2635,6 +2636,7 @@ fn encode_opaque_id(
         }
         OpaqueIdKind::QuarantineId
         | OpaqueIdKind::WorkerId
+        | OpaqueIdKind::ChildProcessIncidentId
         | OpaqueIdKind::FeedPosition
         | OpaqueIdKind::ChangeToken
         | OpaqueIdKind::PageCursor => {
@@ -3255,6 +3257,7 @@ fn try_encode_any_scalar(
         OpaqueIdKind::WorkflowRunId,
         OpaqueIdKind::QuarantineId,
         OpaqueIdKind::WorkerId,
+        OpaqueIdKind::ChildProcessIncidentId,
         OpaqueIdKind::FeedPosition,
         OpaqueIdKind::ChangeToken,
         OpaqueIdKind::PageCursor,

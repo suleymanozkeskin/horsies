@@ -94,6 +94,7 @@ from horsies._runs import (
     QuarantineId,
     TaskRunId,
     TaskRunRef,
+    ChildProcessIncidentId,
     WorkerId,
     WorkflowRunId,
 )
@@ -718,7 +719,7 @@ def _workflow_run_ref_to_json(
 def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeWalk:
     if isinstance(value, enum.Enum):
         return (yield from native_in_pieces(value.value, work, depth=depth + 1))
-    if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
+    if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, ChildProcessIncidentId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
         return Err(NestingTooDeep(MAX_ENCODE_DEPTH))
@@ -2451,6 +2452,7 @@ _READER_OF_CLASS: Final[Mapping[object, _Reader]] = types.MappingProxyType({
     WorkflowRunId: _id_reader(WorkflowRunId),
     QuarantineId: _id_reader(QuarantineId),
     WorkerId: _id_reader(WorkerId),
+    ChildProcessIncidentId: _id_reader(ChildProcessIncidentId),
     FeedPosition: _id_reader(FeedPosition),
     ChangeToken: _id_reader(ChangeToken),
     PageCursor: _id_reader(PageCursor),
@@ -3356,6 +3358,7 @@ _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
     TaskRunId,
     WorkflowRunId,
     QuarantineId,
+    ChildProcessIncidentId,
     WorkerId,
     FeedPosition,
     ChangeToken,
