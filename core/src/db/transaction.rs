@@ -130,6 +130,18 @@ macro_rules! owe_permit_returns {
 }
 pub(crate) use owe_permit_returns;
 
+/// The statement that makes every permit return that its transaction owes, and
+/// leaves the list of them empty. The commit command of a transaction of
+/// [`PooledConnection::begin_owing_permit_returns`] starts with it. A script of
+/// such a transaction sends it before SQL that the core did not write: that SQL
+/// can clear the list (`RESET ALL`), and a return in the list would be lost.
+macro_rules! return_owed_permits {
+    () => {
+        "SELECT horsies.horsies_return_owed_permits()"
+    };
+}
+pub(crate) use return_owed_permits;
+
 /// The begin `$begin` with the statement that makes the permit returns of the
 /// transaction owed.
 macro_rules! with_owed_returns {
@@ -165,7 +177,7 @@ impl TransactionCommand {
             }
             TransactionCommand::Commit(PermitReturns::AtOnce) => "COMMIT",
             TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
-                "SELECT horsies.horsies_return_owed_permits(); COMMIT"
+                concat!(return_owed_permits!(), "; COMMIT")
             }
             TransactionCommand::Rollback => "ROLLBACK",
         }

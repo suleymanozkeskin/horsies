@@ -126,7 +126,9 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_statement_settings, owe_permit_returns, server_statement_settings};
+use crate::db::{
+    core_statement_settings, owe_permit_returns, return_owed_permits, server_statement_settings,
+};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -231,12 +233,21 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 
-/// The last script before the body: the planner settings and the search path of the server,
-/// because the SQL of the body is the user's, and then the savepoint. The settings stand
-/// before the savepoint, so a rollback to it keeps them.
+/// The last script before the body: the permit returns that the transaction owes, then the
+/// planner settings and the search path of the server, because the SQL of the body is the
+/// user's, and then the savepoint. The settings stand before the savepoint, so a rollback to
+/// it keeps them.
+///
+/// The returns are made first, so that the transaction owes nothing while the SQL of the body
+/// runs: a `RESET ALL` of the body clears the list of the owed returns, and a return in it
+/// would be lost. No statement before the body returns a permit, so the call finds an empty
+/// list and locks nothing; it guards a later change that adds such a statement. A return that
+/// it makes is before the savepoint, so a rollback to the savepoint keeps it.
 static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_open_body_scope",
     concat!(
+        return_owed_permits!(),
+        "; ",
         server_statement_settings!(),
         "; SAVEPOINT horsies_db_step_body"
     ),
@@ -2817,6 +2828,30 @@ where
             cause,
         })
     })
+}
+
+/// The scripts that a database step sends around the SQL of its body: for a test of what a
+/// transaction owes across that SQL.
+#[cfg(test)]
+pub(crate) struct ScriptsAroundABody {
+    /// Before the SQL of the body: the owed returns, the settings of the server, the savepoint.
+    pub(crate) before: &'static SqlScript,
+    /// Back to the savepoint: after a body that failed, and after a late cancel that ended a
+    /// statement of the failed end.
+    pub(crate) back_to_the_savepoint: &'static SqlScript,
+    /// After the SQL of the body, and after each way back to the savepoint: the session of the
+    /// engine.
+    pub(crate) after: &'static SqlScript,
+}
+
+/// The scripts of a database step around the SQL of its body.
+#[cfg(test)]
+pub(crate) fn scripts_around_a_body() -> ScriptsAroundABody {
+    ScriptsAroundABody {
+        before: &OPEN_BODY_SCOPE_SCRIPT,
+        back_to_the_savepoint: &ROLLBACK_SAVEPOINT_SCRIPT,
+        after: &RESTORE_ENGINE_SESSION_SCRIPT,
+    }
 }
 
 #[cfg(test)]

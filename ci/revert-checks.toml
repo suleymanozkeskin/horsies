@@ -2666,7 +2666,7 @@ timeout_minutes = 45
 id = "the-commit-command-returns-the-permits-its-transaction-owes"
 file = "core/src/db/transaction.rs"
 find = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
-                "SELECT horsies.horsies_return_owed_permits(); COMMIT"
+                concat!(return_owed_permits!(), "; COMMIT")
             }
 '''
 replace = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => "COMMIT",
@@ -2799,5 +2799,20 @@ file = "core/src/worker/worker.rs"
 find = "                GiveBackEnd::Kept => break,"
 replace = "                GiveBackEnd::Kept => {}"
 command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-makes-its-owed-permit-returns-before-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''    concat!(
+        return_owed_permits!(),
+        "; ",
+        server_statement_settings!(),
+'''
+replace = '''    concat!(
+        server_statement_settings!(),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it --exact'
 expect = "fail"
 timeout_minutes = 45
