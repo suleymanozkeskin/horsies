@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
+use crate::broker::output_chunks::cut_outputs::CutOutputList;
 use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
@@ -414,11 +415,51 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
     }
 }
 
-/// The detail of a task run: the run, its attempts and its published values.
+/// The live output of one attempt that was cut.
+#[derive(Debug, Serialize)]
+pub(crate) struct CutOutputView {
+    pub attempt: i16,
+    /// The number of the last stored chunk; 0 when no chunk was stored.
+    pub last_chunk: i32,
+}
+
+/// What the database holds of the live output of a task run.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TaskOutputView {
+    /// The partition of the output exists. `cuts` has the attempts whose output was cut, in their
+    /// order.
+    Stored { cuts: Vec<CutOutputView> },
+    /// The partition of the output does not exist. The view names no cause: retention can have
+    /// dropped it, or somebody did it by hand.
+    Gone { partition: String },
+}
+
+impl From<CutOutputList> for TaskOutputView {
+    fn from(found: CutOutputList) -> Self {
+        match found {
+            CutOutputList::Listed(cuts) => Self::Stored {
+                cuts: cuts
+                    .iter()
+                    .map(|cut| CutOutputView {
+                        attempt: cut.attempt,
+                        last_chunk: cut.last_chunk,
+                    })
+                    .collect(),
+            },
+            CutOutputList::MissingLeaf { leaf_name } => Self::Gone {
+                partition: leaf_name,
+            },
+        }
+    }
+}
+
+/// The detail of a task run: the run, its attempts, its live output and its published values.
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskDetailView {
     pub run: TaskRunView,
     pub attempts: Vec<AttemptView>,
+    pub output: TaskOutputView,
     pub published_values: Vec<PublishedValueView>,
 }
 

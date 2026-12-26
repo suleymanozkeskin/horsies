@@ -24,6 +24,7 @@ use super::isolated::run_slot;
 use super::on_demand::{OnDemandChild, OnDemandSeat};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
+use crate::core::task::OutputLimit;
 use crate::events::QueueName;
 use crate::worker::cancel_router::{HeldChildControl, LiveDispatches, LiveWakeUps, SeatLease};
 use crate::worker::executor::placement::ChildCpus;
@@ -537,6 +538,7 @@ pub(super) struct QueuedRun {
     pub(super) work: AttemptWork,
     pub(super) deadline: IsolatedDeadline,
     pub(super) cancel_stop: IsolatedCancelStop,
+    pub(super) output_limit: OutputLimit,
     /// The child that the task waits for.
     pub(super) waits_for: WaitsFor,
     pub(super) answer: Answer,
@@ -1009,6 +1011,7 @@ impl IsolatedWakeUpSeats {
 struct QueuedRunParts {
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
+    output_limit: OutputLimit,
     child: ChildOfRun,
     log: AttemptLog,
 }
@@ -1213,6 +1216,7 @@ impl IsolatedPool {
             QueuedRunParts {
                 deadline,
                 cancel_stop,
+                output_limit: task.options.output_limit(),
                 child,
                 log: task.log(),
             },
@@ -1238,7 +1242,7 @@ impl IsolatedPool {
         let AttemptConfirmationRun {
             task_id,
             claim_generation,
-            options: _,
+            options,
             log,
             input,
             begin,
@@ -1253,6 +1257,7 @@ impl IsolatedPool {
         let parts = QueuedRunParts {
             deadline: plan.deadline,
             cancel_stop: plan.cancel_stop,
+            output_limit: options.output_limit(),
             child: ChildOfRun::FreshChild,
             log,
         };
@@ -1270,6 +1275,7 @@ impl IsolatedPool {
         let QueuedRunParts {
             deadline,
             cancel_stop,
+            output_limit,
             child,
             log,
         } = parts;
@@ -1288,6 +1294,7 @@ impl IsolatedPool {
                 work,
                 deadline,
                 cancel_stop,
+                output_limit,
                 waits_for: WaitsFor::of(child),
                 answer: Answer::watched(sender, watch, ExecutionMode::Isolated),
                 log,

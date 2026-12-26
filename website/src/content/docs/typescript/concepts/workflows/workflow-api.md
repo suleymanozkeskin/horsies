@@ -307,18 +307,23 @@ check passed: 8 definitions, 5 builders
 [DEFAULT] queue (task process_file): default (priority 50)
 [DEFAULT] retry (task process_file): none (at most one attempt)
 [DEFAULT] cancel_grace (task process_file): 5 s
+[DEFAULT] output_limit (task process_file): 1 GiB
 [DEFAULT] queue (task summarize): default (priority 50)
 [DEFAULT] retry (task summarize): none (at most one attempt)
 [DEFAULT] cancel_grace (task summarize): 5 s
+[DEFAULT] output_limit (task summarize): 1 GiB
 [DEFAULT] queue (task publish_release): default (priority 50)
 [DEFAULT] retry (task publish_release): none (at most one attempt)
 [DEFAULT] cancel_grace (task publish_release): 5 s
+[DEFAULT] output_limit (task publish_release): 1 GiB
 [DEFAULT] queue (task run_check): default (priority 50)
 [DEFAULT] retry (task run_check): none (at most one attempt)
 [DEFAULT] cancel_grace (task run_check): 5 s
+[DEFAULT] output_limit (task run_check): 1 GiB
 [DEFAULT] queue (task deploy): default (priority 50)
 [DEFAULT] retry (task deploy): none (at most one attempt)
 [DEFAULT] cancel_grace (task deploy): 5 s
+[DEFAULT] output_limit (task deploy): 1 GiB
 [DEFAULT] queue (workflow process_batch version 1): default (priority 50)
 [DEFAULT] queue (workflow release version 1): default (priority 50)
 [DEFAULT] queue (workflow gate version 1): default (priority 50)
@@ -371,7 +376,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 ## End Hooks
 
-An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
+An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
 
 - `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
 - `EndHook.workflow(definition)` starts a run of a durable function or a graph.

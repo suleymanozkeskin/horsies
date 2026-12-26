@@ -135,8 +135,12 @@ impl ContextCallName {
 
     /// What the refusal of an argument of the call is.
     ///
-    /// A recorded value over its limit is no refusal here: the step of the
-    /// record holds it as its failure.
+    /// Two values over their limit are no refusal here. A recorded value: the
+    /// step of the record holds it as its failure. The input of `new_segment`:
+    /// the step of the call holds it as a `SegmentRefusal`, and the error of the
+    /// call is a `NewSegmentError`, which the body handles. A bad argument of
+    /// `new_segment` stays a defect: the clients raise it, and the run is held
+    /// also when the body catches it.
     pub const fn refusal(self) -> RefusalOfCall {
         match self {
             Self::StepStatement
@@ -252,6 +256,12 @@ mod tests {
         assert!(
             in_the_model.remove("record"),
             "the step of `record` holds a value over the limit as its failure"
+        );
+        // `new_segment` is not in the set on purpose. In the set, a body could
+        // catch the defect of a bad argument and go on.
+        assert!(
+            in_the_model.remove("new_segment"),
+            "the step of `new_segment` holds an input over the limit as its refusal"
         );
         assert_eq!(answers, in_the_model);
     }

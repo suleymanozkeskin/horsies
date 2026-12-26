@@ -193,9 +193,8 @@ pub use crate::workflow_engine::quarantine::{
     UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
-    signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,
-    MatchKeyRule, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
-    SignalOrStartRefusal, SignalRefusal, SignalSendAnswer, SignalSendRequest,
-    SignalTargetKnowledge,
+    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, MatchKeyRule, SignalDedup,
+    SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
+    SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge, WaitMatchKey,
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};

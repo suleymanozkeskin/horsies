@@ -27,6 +27,7 @@ use IntervalSchedule
 use Month
 use MonthlySchedule
 use OnStopRequest
+use OutputLimit
 use PlaceReuse
 use PlaceReuseStart
 use QueueDeclaration
@@ -51,6 +52,7 @@ use SignalDeclaration
 use TaskDeclaration
 use TaskKind
 use TaskOptionsSpec
+use TaskOutputLimit
 use TaskPlacement
 use TimeoutUse
 use WaitTarget

@@ -150,7 +150,7 @@ from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of,
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid
+    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedValueInvalid
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
@@ -445,6 +445,8 @@ def _handle_unanswered(
                     match ref:
                         case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(open_steps=steps) if allow_new_segment_refusal:
                             return NewSegmentWithOpenSteps(open_steps=steps, subject=_subject(call), detail=detail)
+                        case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge() if allow_new_segment_refusal:
+                            return _make_invalid(call, InvalidCallCode.VALUE_TOO_LARGE.value, 'input', detail)
                         case (
                             wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
@@ -2512,7 +2514,7 @@ class DurableContextEngine:
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
-    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         from horsies._context import NewSegment
 
         if workflow.name != self._wf_name:
@@ -2530,7 +2532,8 @@ class DurableContextEngine:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
             if isinstance(res, NewSegmentWithOpenSteps):
                 return Err(res)
-            raise HorsiesDefect('ctx.new_segment', 'the core refused new_segment with a reason that is not a catalog entry')
+            # SAFETY: with `allow_new_segment_refusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
+            return Err(cast('InvalidCall[RecordedValueInvalid]', res))
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
         match ans:
             case wc.CtxNewSegmentAnsNewSegment(carry=recorded, target_version=version):

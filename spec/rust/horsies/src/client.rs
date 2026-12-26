@@ -555,6 +555,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
@@ -579,6 +580,7 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     SignalNameRepeated,
     SignalBufferLimitConflict,
+    SignalMatchKeyRuleConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -621,6 +623,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
@@ -803,10 +806,12 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         unimplemented!("API design crate")
     }

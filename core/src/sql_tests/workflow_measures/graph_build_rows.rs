@@ -113,7 +113,7 @@ fn blueprint(past: DateTime<Utc>) -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: SIGNAL.to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-        match_key_digest: Some(MATCH_KEY),
+        match_key: crate::workflow_engine::signals::WaitMatchKey::Given { digest: MATCH_KEY },
         until: GraphTimerTarget::after_duration(WAIT),
         publish_as: None,
     };

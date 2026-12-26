@@ -143,12 +143,12 @@ pub enum OutputWaitAnswer {
         attempt: i16,
         /// The chunks only, in order: the end marker is not one of them.
         chunks: Vec<OutputChunkRow>,
-        /// The number of the end marker row when the output reached its bound
-        /// within these rows.
-        end_marker: Option<i32>,
         has_more: bool,
         attempt_ended: bool,
     },
+    /// The output of the attempt reached the output limit of its task: the chunk before `seq` is the
+    /// last one that is stored. A read after `seq` waits for the next attempt or the end of the run.
+    Cut { attempt: i16, seq: i32 },
     /// The run ended and holds no chunk after the position.
     Done(Box<PublicTaskRunEnd>),
     /// The bound passed with no chunk and no end.

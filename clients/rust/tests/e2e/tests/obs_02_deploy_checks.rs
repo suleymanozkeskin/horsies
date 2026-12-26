@@ -131,6 +131,32 @@ async fn run_scenario() {
     // guarantee: C21p
     assert_eq!(removed, expected_removed);
 
+    // Another service declares the signal of the running build with no match key. Its live check names the difference.
+    let app_other = producer(deploy_check::other_service_definitions(), &url)
+        .expect("the producer of the other service");
+    let other_service = program_problem_rows(
+        &app_other
+            .ops()
+            .check_live()
+            .await
+            .expect("check_live of the other service"),
+    );
+    let rules: Vec<&CheckRow> = other_service
+        .iter()
+        .filter(|row| row.0 == CheckProblemCode::SignalMatchKeyRuleChanged)
+        .collect();
+    assert_eq!(
+        rules,
+        [&(
+            CheckProblemCode::SignalMatchKeyRuleChanged,
+            "FINDING",
+            format!("workflow {PERMIT_WORKFLOW} signal {VERDICT_SIGNAL}"),
+            "the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN"
+                .to_owned(),
+        )],
+        "{other_service:?}"
+    );
+
     // GAP: the CLI `horsies check --live` commands of the Python scenario do not exist in this crate. The same
     // causes are checked in process: a URL that the configuration refuses never reaches the database, and a port
     // with no server is a transient fault of the connect.

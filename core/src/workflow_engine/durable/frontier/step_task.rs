@@ -89,6 +89,51 @@ struct StepQueue {
 }
 
 impl DurableContext {
+    /// The registry row of the workflow version that the new child step `step_seq`
+    /// starts ([`LOOKUP_CHILD_WORKFLOW_VERSION`]). It takes no lock and writes
+    /// nothing.
+    ///
+    /// Errors: [`DurableBodyError::Quarantine`] when the workflow is no candidate of
+    /// the call, is not registered, or is not in the version's `step_definitions`;
+    /// a failed statement.
+    pub(super) async fn child_version_row_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        req: &DurableChildRequest,
+        deadline: WorkDeadline,
+    ) -> Result<Row, DurableBodyError> {
+        let name = &req.workflow_name;
+        let target = DetailTarget::workflow(name);
+        req.candidates.require(step_seq, name, target)?;
+        let lookup = &LOOKUP_CHILD_WORKFLOW_VERSION;
+        let read = lookup.bind().value(name).value(&req.version).finish();
+        let rows = query_in(tx, self.log, &read, deadline).await?;
+        let Some(version) = rows.into_iter().next() else {
+            return Err(DurableBodyError::Quarantine(
+                QuarantineDetail::StepNotInDefinitions {
+                    step_seq,
+                    target: match req.version {
+                        Some(version) => DetailTarget::workflow_version(name, version),
+                        None => DetailTarget::workflow(name),
+                    },
+                    miss: StepDefinitionMiss::NotRegistered,
+                },
+            ));
+        };
+        let workflow_id: i32 = column(&version, lookup, "workflow_id")?;
+        require_step_listed_in(
+            tx,
+            self.log,
+            self.version_meta.workflow_version_id,
+            step_seq,
+            StepDefinition::Workflow { workflow_id, name },
+            deadline,
+        )
+        .await?;
+        Ok(version)
+    }
+
     /// Reads the registry rows of the task of the new step `step_seq`. It takes
     /// no lock and writes nothing.
     ///
