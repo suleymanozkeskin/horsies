@@ -619,6 +619,16 @@ pub enum StartWorkflowError {
         workflow_name: String,
         version: i16,
     },
+    /// A repeat found that the registry has other options than the remembered ones of its call.
+    /// It wrote nothing. The names are those of the first item.
+    #[error(
+        "the definition of workflow {workflow_name:?} version {version:?} has other options now \
+         than when the call was made"
+    )]
+    OptionsOfDefinitionDiffer {
+        workflow_name: String,
+        version: Option<i16>,
+    },
     #[error(
         "item {item_index} idempotency key {key_digest} conflicts with existing workflow run \
          {existing_workflow_run_id}"
@@ -898,7 +908,8 @@ pub(crate) use insert::caller_statements_for_column_check as insert_statements_f
 #[cfg(test)]
 pub(crate) use insert::OWE_START_NOTICES;
 pub(crate) use one_statement::{
-    start_in_one_statement, version_for_the_statement, NotAsked, NotWritten, OneStatementStart,
+    start_in_one_statement, version_for_the_statement, ClassCompare, NotAsked, NotWritten,
+    OneStatementStart,
 };
 pub(crate) use resolve::check_start_items;
 

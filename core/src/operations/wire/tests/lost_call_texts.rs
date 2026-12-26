@@ -16,7 +16,7 @@ use super::answer_fixtures::{at, SAMPLE_TASK_RUN, SAMPLE_WORKFLOW_RUN};
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    LeftOutOptions, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -144,10 +144,15 @@ pub(super) fn lost_call_texts() -> Value {
         batch: sends,
         options: OptionsOfLostSend::AsTheCallReadThem,
     };
+    let lost_start = OutcomeUnknownWorkflowStart {
+        start: start(),
+        form,
+        class: LeftOutOptions::AsTheCallReadThem,
+    };
     json!({
         "send": lost_send.to_text().expect("a text"),
         "send_batch": lost_sends.to_text().expect("a text"),
-        "start": OutcomeUnknownWorkflowStart { start: start(), form }.to_text().expect("a text"),
+        "start": lost_start.to_text().expect("a text"),
         "start_batch": OutcomeUnknownWorkflowStartBatch { batch: starts, form }.to_text().expect("a text"),
         "signal": signal_text(),
         "rerun_task": task_rerun_text(),
