@@ -253,11 +253,7 @@ async fn scenario(mode: Mode) {
     );
     let _previous = runs.insert(
         "outlives",
-        send_capture(
-            "outlives",
-            Some(StartBy::FirstAttempt(OUTLIVES_START_BY)),
-        )
-        .await,
+        send_capture("outlives", Some(StartBy::FirstAttempt(OUTLIVES_START_BY))).await,
     );
     let held = app
         .send(program::hold_call(
