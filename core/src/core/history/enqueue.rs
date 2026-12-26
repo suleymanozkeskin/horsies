@@ -7,15 +7,18 @@
 //! pass through `serde_json::Value`.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::ddl::classes::resolve_retention_class_key;
 use super::identity::fingerprint::{
-    task_request_digest, EnqueueCommandV1, FingerprintError, COMMAND_FINGERPRINT_VERSION,
+    fingerprint_enqueue_command_v1, task_request_digest, FingerprintError,
+    COMMAND_FINGERPRINT_VERSION,
 };
 use super::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
 use super::identity::keys::{
@@ -26,7 +29,7 @@ use super::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at, Uuid
 use super::rerun::input_envelope::{end_of_number, end_of_string};
 use crate::broker::registries::RunLimitScope;
 use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::codec::{check_json_text, JsonReadError, StrictJsonError};
+use crate::core::codec::{check_json_text, StrictJsonError};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
@@ -416,15 +419,85 @@ pub enum SendValidationError {
     },
 }
 
-/// Appends an option of a request: its value when the caller gave it, and the
-/// mark of an option that was not given else.
-pub(crate) fn push_given_option(out: &mut Vec<u8>, value: i16, source: OptionSource) {
-    match source {
-        OptionSource::Caller => {
-            out.push(1);
-            out.extend_from_slice(&value.to_be_bytes());
+/// Stack buffer capacity for [`SendOptionsFingerprint`] before spilling to a
+/// `Vec`. Fixed fields take at most 43 bytes (`1 + 3 + 3 + 17 + 19`), so 128
+/// bytes fits queue overrides up to 80 bytes with zero heap allocation.
+const SEND_OPTIONS_INLINE_BYTES: usize = 128;
+
+/// Binary form of a task send's caller-given options: stack-backed for common
+/// sends, spilling to a `Vec` only for long queue override names.
+pub(crate) enum SendOptionsFingerprint {
+    Inline {
+        buf: [u8; SEND_OPTIONS_INLINE_BYTES],
+        len: usize,
+    },
+    Heap(Vec<u8>),
+}
+
+impl SendOptionsFingerprint {
+    fn with_capacity(capacity: usize) -> Self {
+        if capacity <= SEND_OPTIONS_INLINE_BYTES {
+            Self::Inline {
+                buf: [0; SEND_OPTIONS_INLINE_BYTES],
+                len: 0,
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(capacity))
         }
-        OptionSource::Definition => out.push(0),
+    }
+
+    fn push(&mut self, byte: u8) {
+        match self {
+            Self::Inline { buf, len } if *len < SEND_OPTIONS_INLINE_BYTES => {
+                buf[*len] = byte;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut vec = Vec::with_capacity(*len + 1);
+                vec.extend_from_slice(&buf[..*len]);
+                vec.push(byte);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(byte),
+        }
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Inline { buf, len } if *len + bytes.len() <= SEND_OPTIONS_INLINE_BYTES => {
+                let end = *len + bytes.len();
+                buf[*len..end].copy_from_slice(bytes);
+                *len = end;
+            }
+            Self::Inline { buf, len } => {
+                let mut vec = Vec::with_capacity(*len + bytes.len());
+                vec.extend_from_slice(&buf[..*len]);
+                vec.extend_from_slice(bytes);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.extend_from_slice(bytes),
+        }
+    }
+
+    fn push_given_option(&mut self, value: i16, source: OptionSource) {
+        match source {
+            OptionSource::Caller => {
+                self.push(1);
+                self.extend(&value.to_be_bytes());
+            }
+            OptionSource::Definition => self.push(0),
+        }
+    }
+}
+
+impl Deref for SendOptionsFingerprint {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
     }
 }
 
@@ -432,40 +505,41 @@ pub(crate) fn push_given_option(out: &mut Vec<u8>, value: i16, source: OptionSou
 /// that the caller left out has its own mark. The attempts and the run limit
 /// come from the definition of the task, so they are not in it; nor are the
 /// facts of one call (`task_run_id`, `sent_at`, `trace`).
-pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
+pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOptionsFingerprint {
+    let queue_bytes = item.queue_override.as_ref().map_or(0, |q| 4 + q.len());
+    let mut out = SendOptionsFingerprint::with_capacity(43 + queue_bytes);
     match &item.queue_override {
         None => out.push(0),
         Some(queue) => {
             out.push(1);
-            out.extend_from_slice(&(queue.len() as u32).to_be_bytes());
-            out.extend_from_slice(queue.as_bytes());
+            out.extend(&(queue.len() as u32).to_be_bytes());
+            out.extend(queue.as_bytes());
         }
     }
-    push_given_option(&mut out, item.priority, item.priority_source);
-    push_given_option(&mut out, item.retention_class_id, item.retention_source);
+    out.push_given_option(item.priority, item.priority_source);
+    out.push_given_option(item.retention_class_id, item.retention_source);
     match item.due {
         TaskSendDue::Immediate => out.push(0),
         TaskSendDue::At(at) => {
             out.push(1);
-            out.extend_from_slice(&at.timestamp_micros().to_be_bytes());
+            out.extend(&at.timestamp_micros().to_be_bytes());
         }
         TaskSendDue::AfterDelay(delay) => {
             out.push(2);
-            out.extend_from_slice(&delay.as_micros().to_be_bytes());
+            out.extend(&delay.as_micros().to_be_bytes());
         }
     }
     match item.deadline {
         None => out.push(0),
         Some(TaskSendDeadline::At { instant, scope }) => {
             out.push(1);
-            out.extend_from_slice(&scope.to_db_code().to_be_bytes());
-            out.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
+            out.extend(&scope.to_db_code().to_be_bytes());
+            out.extend(&instant.timestamp_micros().to_be_bytes());
         }
         Some(TaskSendDeadline::AfterDue { duration, scope }) => {
             out.push(2);
-            out.extend_from_slice(&scope.to_db_code().to_be_bytes());
-            out.extend_from_slice(&duration.as_micros().to_be_bytes());
+            out.extend(&scope.to_db_code().to_be_bytes());
+            out.extend(&duration.as_micros().to_be_bytes());
         }
     }
     out
@@ -876,16 +950,17 @@ pub(crate) fn prepare_enqueue_facts_with_lineage(
     let retention_class_key = resolve_retention_class_key(retention_class_key).to_owned();
     // The version-1 command fingerprint keeps Python's field list. The one
     // input text takes the keyword slot and the positional slot is null: the
-    // field values a Python send fingerprints for its keyword input.
-    let command = EnqueueCommandV1::new(
+    // field values a Python send fingerprints for its keyword input. Streamed
+    // directly into SHA-256 without copying `input_json` or building a JSON DOM.
+    let command_fingerprint = fingerprint_enqueue_command_v1(
         task_name,
         queue_name,
         priority,
         None,
-        Some(input_json.to_owned()),
+        Some(input_json),
         good_until,
         enqueue_delay_seconds,
-        task_options_json.map(str::to_owned),
+        task_options_json,
         &retention_class_key,
         retain_rerun_input,
         rerun_of_task_id,
@@ -897,7 +972,7 @@ pub(crate) fn prepare_enqueue_facts_with_lineage(
 
     Ok(PreparedEnqueueFacts {
         command_fingerprint_version: COMMAND_FINGERPRINT_VERSION,
-        command_fingerprint: command.fingerprint()?,
+        command_fingerprint,
         retention_class_key,
         idempotency_key_digest,
         retain_rerun_input,
@@ -961,17 +1036,18 @@ pub(crate) fn parse_optional_object(
     if holds_integer_out_of_range(value) {
         return Err(EnqueuePreparationError::OptionsIntegerOutOfRange);
     }
-    // The core's strict reader gives the decode 300 levels of room (Python
-    // `core/codec/json_value.py:54-75`).
-    let parsed: Value = crate::core::codec::from_json_str(value).map_err(|error| match error {
-        JsonReadError::Refused(source) => EnqueuePreparationError::StrictJson {
-            field: SendPart::TaskOptions,
-            source,
-        },
-        JsonReadError::Decode(source) => EnqueuePreparationError::Json {
-            field: SendPart::TaskOptions,
-            source,
-        },
+    // `check_json_text` above already validated strict JSON and bounded depth,
+    // so decode directly with serde_json's recursion limit disabled without
+    // running a second strict-read pass.
+    let mut deserializer = serde_json::Deserializer::from_str(value);
+    deserializer.disable_recursion_limit();
+    let parsed = Value::deserialize(&mut deserializer).and_then(|val| {
+        deserializer.end()?;
+        Ok(val)
+    });
+    let parsed: Value = parsed.map_err(|source| EnqueuePreparationError::Json {
+        field: SendPart::TaskOptions,
+        source,
     })?;
     match parsed {
         Value::Object(object) => Ok(Some(object)),
@@ -1538,5 +1614,23 @@ mod tests {
             stored_code_in_test(batch_err, CallName::Send),
             Some(StoredRefusalCode::Deploy(DeployCode::BatchTooLarge))
         );
+    }
+
+    #[test]
+    fn send_options_fingerprint_makes_zero_heap_allocs_for_normal_queue_names() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut item = TaskSendItem::new("orders.charge", 50, 3, 1, br#"{"id":1}"#.to_vec());
+        item.queue_override = Some("payments".to_owned());
+        item.due = TaskSendDue::AfterDelay(Duration::from_secs(30));
+
+        let before = alloc_count_of_this_thread();
+        let fp = encode_send_options_fingerprint(&item);
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "encode_send_options_fingerprint must use stack storage with 0 heap allocs, got {allocs}"
+        );
+        assert!(!fp.is_empty());
     }
 }

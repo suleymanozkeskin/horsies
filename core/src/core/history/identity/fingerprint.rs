@@ -1,7 +1,7 @@
 //! Request digests and version-1 canonical enqueue-command fingerprint.
 
-use chrono::{DateTime, Utc};
-use serde_json::Value;
+use chrono::{DateTime, Datelike, Timelike, Utc};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -44,26 +44,39 @@ pub fn schedule_task_request_digest(
     deadline_after_us: Option<i64>,
     retention_class_id: i16,
 ) -> Uuid {
-    let mut opts = Vec::with_capacity(14);
-    opts.push(1_u8); // target_kind = task
-    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    let mut opts = [0_u8; 15];
+    let mut len = 0;
+    opts[len] = 1_u8; // target_kind = task
+    len += 1;
+    opts[len..len + 2].copy_from_slice(&retention_class_id.to_be_bytes());
+    len += 2;
     match priority {
         Some(p) => {
-            opts.push(1);
-            opts.extend_from_slice(&p.to_be_bytes());
+            opts[len] = 1;
+            len += 1;
+            opts[len..len + 2].copy_from_slice(&p.to_be_bytes());
+            len += 2;
         }
-        None => opts.push(0),
+        None => {
+            opts[len] = 0;
+            len += 1;
+        }
     }
     match deadline_after_us {
         Some(us) => {
-            opts.push(1);
-            opts.extend_from_slice(&us.to_be_bytes());
+            opts[len] = 1;
+            len += 1;
+            opts[len..len + 8].copy_from_slice(&us.to_be_bytes());
+            len += 8;
         }
-        None => opts.push(0),
+        None => {
+            opts[len] = 0;
+            len += 1;
+        }
     }
     digest_plain_bytes(
         DOMAIN_SCHEDULE_REQUEST_DIGEST,
-        &[task_name.as_bytes(), plain_input_bytes, &opts],
+        &[task_name.as_bytes(), plain_input_bytes, &opts[..len]],
     )
 }
 
@@ -75,9 +88,8 @@ pub fn schedule_workflow_request_digest(
     plain_input_bytes: &[u8],
     retention_class_id: i16,
 ) -> Uuid {
-    let mut opts = Vec::with_capacity(3);
-    opts.push(2_u8); // target_kind = workflow
-    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    let [hi, lo] = retention_class_id.to_be_bytes();
+    let opts = [2_u8, hi, lo]; // target_kind = workflow
     digest_plain_bytes(
         DOMAIN_SCHEDULE_REQUEST_DIGEST,
         &[workflow_name.as_bytes(), plain_input_bytes, &opts],
@@ -269,40 +281,205 @@ impl EnqueueCommandV1 {
 
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, FingerprintError> {
         self.validate()?;
-        serde_json::to_vec(&Value::Array(vec![
-            Value::from(COMMAND_FINGERPRINT_VERSION),
-            Value::from(self.task_name.clone()),
-            Value::from(self.queue_name.clone()),
-            Value::from(self.priority),
-            option_string_value(&self.positional_args_json),
-            option_string_value(&self.input_json),
-            self.good_until
-                .map(|value| Value::from(value.format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string()))
-                .unwrap_or(Value::Null),
-            self.enqueue_delay_seconds
-                .map(Value::from)
-                .unwrap_or(Value::Null),
-            option_string_value(&self.task_options_json),
-            Value::from(self.retention_class_key.clone()),
-            Value::from(self.retain_rerun_input),
-            self.rerun_of_task_id
-                .map(|value| Value::from(value.to_string()))
-                .unwrap_or(Value::Null),
-            self.rerun_root_task_id
-                .map(|value| Value::from(value.to_string()))
-                .unwrap_or(Value::Null),
-        ]))
-        .map_err(FingerprintError::from)
+        let mut out = Vec::new();
+        write_canonical_command(
+            &mut out,
+            &self.task_name,
+            &self.queue_name,
+            self.priority,
+            self.positional_args_json.as_deref(),
+            self.input_json.as_deref(),
+            self.good_until,
+            self.enqueue_delay_seconds,
+            self.task_options_json.as_deref(),
+            &self.retention_class_key,
+            self.retain_rerun_input,
+            self.rerun_of_task_id,
+            self.rerun_root_task_id,
+        )?;
+        Ok(out)
     }
 
     pub fn fingerprint(&self) -> Result<[u8; 32], FingerprintError> {
-        let digest = Sha256::digest(self.canonical_bytes()?);
-        Ok(digest.into())
+        fingerprint_enqueue_command_v1(
+            &self.task_name,
+            &self.queue_name,
+            self.priority,
+            self.positional_args_json.as_deref(),
+            self.input_json.as_deref(),
+            self.good_until,
+            self.enqueue_delay_seconds,
+            self.task_options_json.as_deref(),
+            &self.retention_class_key,
+            self.retain_rerun_input,
+            self.rerun_of_task_id,
+            self.rerun_root_task_id,
+        )
     }
 }
 
-fn option_string_value(value: &Option<String>) -> Value {
-    value.clone().map(Value::from).unwrap_or(Value::Null)
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<OkType> {
+        Ok(())
+    }
+}
+
+type OkType = ();
+
+struct StackUtcTimestamp(DateTime<Utc>);
+
+impl Serialize for StackUtcTimestamp {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let dt = self.0;
+        let year = dt.year();
+        if (0..=9999).contains(&year) {
+            let mut buf = [0_u8; 32];
+            let y = year as u32;
+            let m = dt.month();
+            let d = dt.day();
+            let h = dt.hour();
+            let min = dt.minute();
+            let sec = dt.second();
+            let micros = dt.timestamp_subsec_micros();
+            buf[0] = b'0' + ((y / 1000) % 10) as u8;
+            buf[1] = b'0' + ((y / 100) % 10) as u8;
+            buf[2] = b'0' + ((y / 10) % 10) as u8;
+            buf[3] = b'0' + (y % 10) as u8;
+            buf[4] = b'-';
+            buf[5] = b'0' + (m / 10) as u8;
+            buf[6] = b'0' + (m % 10) as u8;
+            buf[7] = b'-';
+            buf[8] = b'0' + (d / 10) as u8;
+            buf[9] = b'0' + (d % 10) as u8;
+            buf[10] = b'T';
+            buf[11] = b'0' + (h / 10) as u8;
+            buf[12] = b'0' + (h % 10) as u8;
+            buf[13] = b':';
+            buf[14] = b'0' + (min / 10) as u8;
+            buf[15] = b'0' + (min % 10) as u8;
+            buf[16] = b':';
+            buf[17] = b'0' + (sec / 10) as u8;
+            buf[18] = b'0' + (sec % 10) as u8;
+            buf[19] = b'.';
+            buf[20] = b'0' + ((micros / 100_000) % 10) as u8;
+            buf[21] = b'0' + ((micros / 10_000) % 10) as u8;
+            buf[22] = b'0' + ((micros / 1_000) % 10) as u8;
+            buf[23] = b'0' + ((micros / 100) % 10) as u8;
+            buf[24] = b'0' + ((micros / 10) % 10) as u8;
+            buf[25] = b'0' + (micros % 10) as u8;
+            buf[26..32].copy_from_slice(b"+00:00");
+            let text = std::str::from_utf8(&buf).expect("UTC timestamp is ASCII");
+            serializer.serialize_str(text)
+        } else {
+            serializer.serialize_str(&dt.format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string())
+        }
+    }
+}
+
+struct StackUuid(Uuid);
+
+impl Serialize for StackUuid {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut buf = [0_u8; 36];
+        let text = self.0.hyphenated().encode_lower(&mut buf);
+        serializer.serialize_str(text)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_canonical_command<W: std::io::Write>(
+    writer: W,
+    task_name: &str,
+    queue_name: &str,
+    priority: i32,
+    positional_args_json: Option<&str>,
+    input_json: Option<&str>,
+    good_until: Option<DateTime<Utc>>,
+    enqueue_delay_seconds: Option<i64>,
+    task_options_json: Option<&str>,
+    retention_class_key: &str,
+    retain_rerun_input: bool,
+    rerun_of_task_id: Option<Uuid>,
+    rerun_root_task_id: Option<Uuid>,
+) -> Result<(), FingerprintError> {
+    let tuple = (
+        COMMAND_FINGERPRINT_VERSION,
+        task_name,
+        queue_name,
+        priority,
+        positional_args_json,
+        input_json,
+        good_until.map(StackUtcTimestamp),
+        enqueue_delay_seconds,
+        task_options_json,
+        retention_class_key,
+        retain_rerun_input,
+        rerun_of_task_id.map(StackUuid),
+        rerun_root_task_id.map(StackUuid),
+    );
+    serde_json::to_writer(writer, &tuple).map_err(FingerprintError::from)
+}
+
+/// Validates and streams the SHA-256 fingerprint of an enqueue command
+/// directly from borrowed fields with zero payload copies and zero heap
+/// allocations.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fingerprint_enqueue_command_v1(
+    task_name: &str,
+    queue_name: &str,
+    priority: i32,
+    positional_args_json: Option<&str>,
+    input_json: Option<&str>,
+    good_until: Option<DateTime<Utc>>,
+    enqueue_delay_seconds: Option<i64>,
+    task_options_json: Option<&str>,
+    retention_class_key: &str,
+    retain_rerun_input: bool,
+    rerun_of_task_id: Option<Uuid>,
+    rerun_root_task_id: Option<Uuid>,
+) -> Result<[u8; 32], FingerprintError> {
+    if task_name.is_empty() {
+        return Err(FingerprintError::EmptyTaskName);
+    }
+    if queue_name.is_empty() {
+        return Err(FingerprintError::EmptyQueueName);
+    }
+    if !(1..=100).contains(&priority) {
+        return Err(FingerprintError::InvalidPriority);
+    }
+    if enqueue_delay_seconds.is_some_and(|seconds| seconds < 0) {
+        return Err(FingerprintError::InvalidEnqueueDelay);
+    }
+    if retention_class_key.is_empty() {
+        return Err(FingerprintError::EmptyRetentionClass);
+    }
+    if rerun_of_task_id.is_some() != rerun_root_task_id.is_some() {
+        return Err(FingerprintError::IncompleteRerunLineage);
+    }
+    let mut writer = Sha256Writer(Sha256::new());
+    write_canonical_command(
+        &mut writer,
+        task_name,
+        queue_name,
+        priority,
+        positional_args_json,
+        input_json,
+        good_until,
+        enqueue_delay_seconds,
+        task_options_json,
+        retention_class_key,
+        retain_rerun_input,
+        rerun_of_task_id,
+        rerun_root_task_id,
+    )?;
+    Ok(writer.0.finalize().into())
 }
 
 #[cfg(test)]
@@ -467,6 +644,69 @@ mod tests {
                 &options_fingerprint
             ),
             Uuid::parse_str("c82c76fb-8dd0-50ab-f4d2-962e5996ee5b").unwrap()
+        );
+    }
+
+    #[test]
+    fn streaming_enqueue_command_fingerprint_and_schedule_digests_make_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let large_input = format!(r#"{{"payload":"{}"}}"#, "x".repeat(128 * 1024));
+        let good_until = DateTime::parse_from_rfc3339("2026-08-07T12:00:00.123456Z")
+            .expect("rfc3339")
+            .with_timezone(&Utc);
+        let source = Uuid::from_u128(11);
+        let root = Uuid::from_u128(22);
+
+        let owned_cmd = EnqueueCommandV1::new(
+            "orders.charge",
+            "default",
+            50,
+            None,
+            Some(large_input.clone()),
+            Some(good_until),
+            Some(15),
+            Some("{}".to_owned()),
+            "finite",
+            true,
+            Some(source),
+            Some(root),
+        )
+        .expect("valid command");
+        let expected: [u8; 32] = Sha256::digest(owned_cmd.canonical_bytes().expect("bytes")).into();
+
+        let before = alloc_count_of_this_thread();
+        let streamed = fingerprint_enqueue_command_v1(
+            "orders.charge",
+            "default",
+            50,
+            None,
+            Some(&large_input),
+            Some(good_until),
+            Some(15),
+            Some("{}"),
+            "finite",
+            true,
+            Some(source),
+            Some(root),
+        )
+        .expect("streamed fingerprint");
+        let owned_fp = owned_cmd.fingerprint().expect("owned fingerprint");
+        let _d1 = schedule_task_request_digest(
+            "orders.charge",
+            large_input.as_bytes(),
+            Some(5),
+            Some(1000),
+            1,
+        );
+        let _d2 = schedule_workflow_request_digest("orders.flow", large_input.as_bytes(), 1);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(streamed, expected);
+        assert_eq!(owned_fp, expected);
+        assert_eq!(
+            allocs, 0,
+            "streaming EnqueueCommandV1 fingerprint and schedule digests must make 0 heap allocs, got {allocs}"
         );
     }
 }
