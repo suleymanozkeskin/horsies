@@ -638,7 +638,7 @@ impl DurableContext {
                     outcome_kind: 2,
                     error_code_id: code_ids.get(refusal.code).copied(),
                     error_code: Some(refusal.code.to_owned()),
-                    envelope: Some(refusal.envelope.clone()),
+                    envelope: Some(refusal.envelope.clone().into()),
                     signal: None,
                 };
                 let rank = Some(refusal.ended_rank);

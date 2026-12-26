@@ -168,7 +168,7 @@ mod tests {
             outcome_kind: 1,
             error_code_id: None,
             error_code: None,
-            envelope: Some(step_seq.to_be_bytes().to_vec()),
+            envelope: Some(step_seq.to_be_bytes().to_vec().into()),
             signal: None,
         }
     }
@@ -217,5 +217,64 @@ mod tests {
         assert!(kept.outcomes_with(5, Vec::new()).is_empty());
         kept.keep(5, 6, &[step(6, ENDED)], &[outcome(6)]);
         assert_eq!(kept.steps_with(5, Vec::new()), [step(6, ENDED)]);
+    }
+
+    #[test]
+    fn linger_turns_share_outcome_envelopes_and_signals_without_copying() {
+        use chrono::{DateTime, Utc};
+
+        use crate::workflow_engine::durable::replay::{OutcomeSignal, StoredSignal};
+
+        let kept = KeptFront::default();
+        let mut steps = Vec::with_capacity(51);
+        let mut outcomes = Vec::with_capacity(51);
+        let mut expected_ptrs = Vec::with_capacity(50);
+        for seq in 1..=50_i32 {
+            steps.push(step(seq, ENDED));
+            let payload = vec![u8::try_from(seq).expect("seq fits u8"); 64 * 1024];
+            let shared = crate::workflow_engine::durable::replay::SharedBytes::new(payload);
+            expected_ptrs.push(shared.as_ptr());
+            outcomes.push(RecordedStepOutcomeRow {
+                step_seq: seq,
+                outcome_kind: 1,
+                error_code_id: None,
+                error_code: None,
+                envelope: Some(shared),
+                signal: None,
+            });
+        }
+        let signal = Arc::new(StoredSignal {
+            signal_seq: 99,
+            name: "paid".to_owned(),
+            payload: vec![b's'; 64 * 1024],
+            match_key_text: None,
+            match_key_digest: None,
+            arrived_at: DateTime::<Utc>::UNIX_EPOCH,
+            dedup_digest: uuid::Uuid::nil(),
+        });
+        let expected_signal_ptr = signal.payload.as_ptr();
+        steps.push(step(51, ENDED));
+        outcomes.push(RecordedStepOutcomeRow {
+            step_seq: 51,
+            outcome_kind: 1,
+            error_code_id: None,
+            error_code: None,
+            envelope: None,
+            signal: Some(OutcomeSignal::Read(signal)),
+        });
+
+        kept.keep(0, 51, &steps, &outcomes);
+        for _linger_turn in 0..5 {
+            let replayed = kept.outcomes_with(0, Vec::new());
+            assert_eq!(replayed.len(), 51);
+            for (index, expected_ptr) in expected_ptrs.iter().enumerate() {
+                let env = replayed[index].envelope.as_ref().expect("outcome envelope");
+                assert_eq!(env.as_ptr(), *expected_ptr);
+            }
+            let Some(OutcomeSignal::Read(ref replayed_signal)) = replayed[50].signal else {
+                panic!("expected OutcomeSignal::Read");
+            };
+            assert_eq!(replayed_signal.payload.as_ptr(), expected_signal_ptr);
+        }
     }
 }

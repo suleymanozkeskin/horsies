@@ -1974,7 +1974,7 @@ impl DurableContext {
                                 outcome_kind: 2,
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
-                                envelope: Some(env),
+                                envelope: Some(env.into()),
                                 signal: None,
                             }),
                             starts_hooks,
@@ -2472,7 +2472,7 @@ impl DurableContext {
                         outcome_kind: 2,
                         error_code_id: Some(err_id),
                         error_code: Some(code.to_owned()),
-                        envelope: Some(env),
+                        envelope: Some(env.into()),
                         signal: None,
                     }),
                     starts_hooks,
@@ -2641,7 +2641,7 @@ impl DurableContext {
                                 outcome_kind: 2,
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
-                                envelope: Some(env),
+                                envelope: Some(env.into()),
                                 signal: None,
                             }),
                             starts_hooks,
@@ -4156,7 +4156,7 @@ impl DurableContext {
                     outcome_kind: 1,
                     error_code_id: None,
                     error_code: None,
-                    envelope: Some(envelope),
+                    envelope: Some(envelope.into()),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
@@ -4366,7 +4366,7 @@ impl DurableContext {
                     outcome_kind: 1,
                     error_code_id: None,
                     error_code: None,
-                    envelope: Some(stored_envelope),
+                    envelope: Some(stored_envelope.into()),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
@@ -4408,7 +4408,7 @@ impl DurableContext {
                     outcome_kind: 2,
                     error_code_id: None,
                     error_code: Some(error_code),
-                    envelope: Some(stored_envelope),
+                    envelope: Some(stored_envelope.into()),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
@@ -4456,7 +4456,7 @@ impl DurableContext {
                                 .as_str()
                                 .to_owned(),
                         ),
-                        envelope: Some(env),
+                        envelope: Some(env.into()),
                         signal: None,
                     });
                     self.cursor.register_persisted_step(step_row, out_row);
@@ -4689,7 +4689,7 @@ impl DurableContext {
                     outcome_kind: 1,
                     error_code_id: None,
                     error_code: None,
-                    envelope: Some(stored_envelope),
+                    envelope: Some(stored_envelope.into()),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
@@ -4731,7 +4731,7 @@ impl DurableContext {
                     outcome_kind: 2,
                     error_code_id: None,
                     error_code: Some(error_code),
-                    envelope: Some(stored_envelope),
+                    envelope: Some(stored_envelope.into()),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
@@ -5619,7 +5619,7 @@ impl DurableContext {
             outcome_kind: 2,
             error_code_id: Some(error_code_id),
             error_code: Some(ended.code.to_owned()),
-            envelope: Some(envelope),
+            envelope: Some(envelope.into()),
             signal: None,
         };
         Ok((step, outcome))
@@ -5926,7 +5926,7 @@ impl DurableContext {
                             outcome_kind: 1,
                             error_code_id: None,
                             error_code: None,
-                            envelope: Some(stored_bytes),
+                            envelope: Some(stored_bytes.into()),
                             signal: None,
                         },
                         DurableStepOutcome::Succeeded(plain_bytes.to_vec()),
@@ -5979,7 +5979,7 @@ impl DurableContext {
                             outcome_kind: 2,
                             error_code_id: Some(err_id),
                             error_code: Some(code.to_owned()),
-                            envelope: Some(env),
+                            envelope: Some(env.into()),
                             signal: None,
                         },
                         DurableStepOutcome::Failed {
@@ -8456,7 +8456,7 @@ fn outcome_signal_of(
     let Some(name) = get_col::<Option<String>>(row, statement, "signal_name")? else {
         return Ok(Some(OutcomeSignal::Named { signal_seq }));
     };
-    Ok(Some(OutcomeSignal::Read(Box::new(StoredSignal {
+    Ok(Some(OutcomeSignal::Read(Arc::new(StoredSignal {
         signal_seq,
         name,
         payload: get_col(row, statement, "payload")?,
@@ -8525,7 +8525,12 @@ async fn load_active_segment_outcomes_in(
             outcome_kind: get_col(row, "durable_load_active_segment_outcomes", "outcome_kind")?,
             error_code_id: get_col(row, "durable_load_active_segment_outcomes", "error_code_id")?,
             error_code: get_col(row, "durable_load_active_segment_outcomes", "error_code")?,
-            envelope: get_col(row, "durable_load_active_segment_outcomes", "envelope")?,
+            envelope: get_col::<Option<Vec<u8>>>(
+                row,
+                "durable_load_active_segment_outcomes",
+                "envelope",
+            )?
+            .map(Into::into),
             signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
         });
     }

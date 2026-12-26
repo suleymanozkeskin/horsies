@@ -758,10 +758,10 @@ impl DurableContext {
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let signal = taken.map(|signal| OutcomeSignal::Read(Box::new(signal)));
+        let signal = taken.map(|signal| OutcomeSignal::Read(std::sync::Arc::new(signal)));
         let envelope = match answer {
             WaitOutcomeValue::TakenSignal { .. } => None,
-            WaitOutcomeValue::Framed(envelope) => Some(envelope),
+            WaitOutcomeValue::Framed(envelope) => Some(envelope.into()),
         };
         let mut row = wait_step_row(facts);
         row.state = DurableStepState::Succeeded;

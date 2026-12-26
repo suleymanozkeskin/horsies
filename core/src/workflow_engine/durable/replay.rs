@@ -231,13 +231,47 @@ pub struct RecordedStepRow {
 }
 
 /// Persisted outcome row loaded from `horsies_workflow_run_step_outcomes_<leaf>`.
+/// Immutable shared byte buffer for recorded step outcomes so linger turns
+/// clone a reference count rather than copying multi-kilobyte payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedBytes(std::sync::Arc<Vec<u8>>);
+
+impl SharedBytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(std::sync::Arc::new(bytes))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedStepOutcomeRow {
     pub step_seq: i32,
     pub outcome_kind: i16,
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
-    pub envelope: Option<Vec<u8>>,
+    pub envelope: Option<SharedBytes>,
     /// The signal that answered the wait; `None` for an outcome in `envelope`.
     pub signal: Option<OutcomeSignal>,
 }
@@ -247,7 +281,7 @@ pub struct RecordedStepOutcomeRow {
 pub enum OutcomeSignal {
     /// Read together with the outcome row, in the statement that loads the
     /// record of the segment, or by the write that took it from the buffer.
-    Read(Box<StoredSignal>),
+    Read(std::sync::Arc<StoredSignal>),
     /// Only its sequence is known: the load found no signal row of this sequence, so
     /// the record is unreadable.
     Named { signal_seq: i64 },

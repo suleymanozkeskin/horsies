@@ -726,7 +726,7 @@ fn recorded_rows(
             outcome_kind,
             error_code_id,
             error_code,
-            envelope: Some(envelope),
+            envelope: Some(envelope.into()),
             signal: None,
         },
     )
