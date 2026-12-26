@@ -4,6 +4,7 @@
 
 import type { WireCall } from "../_catalog/wire_common.ts";
 import type { NativeWireReply } from "./bridge.ts";
+import { UTF8_ENCODER } from "./ids.ts";
 import { unknownOption } from "./option_keys.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import type { CallName } from "./types.ts";
@@ -68,11 +69,11 @@ export function refusedReply(call: CallName, refused: RefusedArgument): NativeWi
     field: refused.field,
   };
 
-  return { answered: false, meta: new TextEncoder().encode(JSON.stringify(record)), values: new Uint8Array(0) };
+  return { answered: false, meta: UTF8_ENCODER.encode(JSON.stringify(record)), values: new Uint8Array(0) };
 }
 
 /** The call that tells the core that the client refused `call` of a caller transaction itself, so that the transaction
  * can only roll back, as after a refusal of the core. Its reply is empty. Pure. */
 export function callRefusedHere(call: CallName): WireCall {
-  return { meta: new TextEncoder().encode(JSON.stringify({ refused_by_client: call })), values: new Uint8Array(0) };
+  return { meta: UTF8_ENCODER.encode(JSON.stringify({ refused_by_client: call })), values: new Uint8Array(0) };
 }

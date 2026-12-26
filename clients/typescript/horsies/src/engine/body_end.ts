@@ -15,6 +15,7 @@ import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { thrownText } from "../thrown-facts.ts";
+import { UTF8_ENCODER } from "./ids.ts";
 import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
 import { isInstant } from "./value_kinds.ts";
 
@@ -332,7 +333,7 @@ function encodedEnvelope(envelope: object): EncodedReturnedCause {
     return { kind: "ABOVE_STORED_MAXIMUM" };
   }
 
-  const data = new TextEncoder().encode(text);
+  const data = UTF8_ENCODER.encode(text);
 
   return data.length > STORED_VALUE_MAXIMUM ? { kind: "ABOVE_STORED_MAXIMUM" } : { kind: "GIVEN", data };
 }
