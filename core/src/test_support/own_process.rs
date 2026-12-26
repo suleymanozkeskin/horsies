@@ -25,6 +25,20 @@ const OWN_PROCESS_VARIABLE: &str = "HORSIES_TEST_OWN_PROCESS_MODULE";
 /// not depend on the number.
 const OWN_PROCESS_TEST_THREADS: &str = "--test-threads=4";
 
+/// Asserts that this process was started for one test module. `state` is what the caller is about to
+/// change for the whole process: in the shared process the tests beside it would meet the change.
+///
+/// # Panics
+///
+/// In a process that the tests of several modules share.
+pub(crate) fn assert_no_test_shares_the_process(state: &str) {
+    assert!(
+        std::env::var_os(OWN_PROCESS_VARIABLE).is_some(),
+        "a test installs {state} for the whole process, which other tests share: give its module a \
+         process of its own (`OwnProcess`)"
+    );
+}
+
 /// A test module that runs in a process of its own.
 pub(crate) struct OwnProcess {
     /// The path of the module in the library, as a test name begins it
@@ -116,7 +130,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::passed_tests;
+    use super::{assert_no_test_shares_the_process, passed_tests, OwnProcess};
 
     /// The call that gives a module its process, as a source file writes it.
     const CALL: &str = "OwnProcess::of_module(";
@@ -250,5 +264,20 @@ mod tests {
         ] {
             assert_eq!(passed_tests(&report), passed, "{report}");
         }
+    }
+
+    /// A module that was renamed, and whose name here was not: its process runs no test, and that is
+    /// no success.
+    #[test]
+    #[should_panic(expected = "no test of test_support::no_such_module ran beside its spawner")]
+    fn a_module_that_does_not_exist_is_refused() {
+        OwnProcess::of_module("test_support::no_such_module", "nm_").run_module();
+    }
+
+    /// The process of this test is shared with the tests of other modules.
+    #[test]
+    #[should_panic(expected = "a test installs a state of this test for the whole process")]
+    fn a_state_for_the_whole_process_is_refused_in_a_shared_process() {
+        assert_no_test_shares_the_process("a state of this test");
     }
 }
