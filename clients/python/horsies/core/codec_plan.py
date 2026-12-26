@@ -372,7 +372,7 @@ class _PlanBuilder:
             inner = self.compile(args[0] if args else object)
             return self._add({'kind': 'completed', 'inner': inner})
 
-        # Hook inputs & standalone outcomes -> delegate to exact Python reader
+        # Hook inputs -> delegate to exact Python reader
         if (
             tp is RunEndHookInput
             or tp is StepEndHookInput
@@ -384,12 +384,6 @@ class _PlanBuilder:
                 reader = support.hook_input_reader(cls_obj, args)
                 if reader is not None:
                     return self._add({'kind': 'py_delegate', 'reader': reader, 'name': cls_obj.__name__})
-
-        if tp is NotCompleted or tp is NodeNotEnded or origin is NotCompleted or origin is NodeNotEnded:
-            reader = support.reader_of(tp)
-            owner = origin if isinstance(origin, type) else tp
-            owner_name = owner.__name__ if isinstance(owner, type) else 'Outcome'
-            return self._add({'kind': 'py_delegate', 'reader': reader, 'name': owner_name})
 
         # Run refs
         if tp is TaskRunRef or origin is TaskRunRef:
@@ -444,16 +438,17 @@ class _PlanBuilder:
         return self._add({'kind': 'py_delegate', 'reader': support.unsupported_reader(tp), 'name': str(tp)})
 
     def _precompile_items(self, items: Sequence[object]) -> list[tuple[bytes, object, int, object]]:
-        from horsies.core import codec as _codec
-
         out: list[tuple[bytes, object, int, object]] = []
         for item in items:
-            native = _codec.to_json_native(item)
-            if not isinstance(native, Ok):
+            encoded = encode_value_native(item)
+            if not isinstance(encoded, Ok):
                 continue
-            raw = _core.encode_user_value(native.value)
-            bit = _json_kind_bit(native.value)
-            out.append((raw, item, bit, native.value))
+            raw = encoded.value
+            ok, parsed = _core.parse_json_bytes(raw)
+            if not ok:
+                continue
+            bit = _json_kind_bit(parsed)
+            out.append((raw, item, bit, parsed))
         return out
 
     def _compile_literal(self, allowed: tuple[object, ...]) -> int:

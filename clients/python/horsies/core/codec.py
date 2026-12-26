@@ -660,11 +660,22 @@ def _not_completed_to_json(reason: object, *, depth: int) -> Ok[object] | Err[En
     return _known_not_completed_to_json(known, depth=depth)
 
 
+def _utc_iso_or_err(value: datetime) -> Ok[str] | Err[EncodeFailure]:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return Err(DatetimeNotTimezoneAware())
+    try:
+        in_utc = value.astimezone(timezone.utc)
+    except OverflowError:
+        return Err(DatetimeOutsideUtcYears())
+    return Ok(in_utc.isoformat())
+
+
 def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    _ = depth
     if isinstance(reason, NodeSkipped):
         return Ok({'kind': 'skipped', 'code': 'NODE_SKIPPED', 'node_id': reason.node})
     if isinstance(reason, Cancelled):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -677,7 +688,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, DeadlinePassed):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -690,7 +701,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, ChildStepReleased):
-        released_at = to_json_native(reason.released_at, depth=depth)
+        released_at = _utc_iso_or_err(reason.released_at)
         if isinstance(released_at, Err):
             return released_at
         return Ok(
@@ -702,7 +713,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, BuiltInFailure):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -715,7 +726,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, EndJoinNotMet):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -730,7 +741,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'ended_at': ended_at.value,
             }
         )
-    ended_at = to_json_native(reason.ended_at, depth=depth)
+    ended_at = _utc_iso_or_err(reason.ended_at)
     if isinstance(ended_at, Err):
         return ended_at
     return Ok(
@@ -3435,7 +3446,6 @@ class CodecPlanSupport:
     refusal_of_class: Callable[[type[object], BaseException], DecodeFailure]
     encode_not_completed: Callable[..., Ok[object] | Err[EncodeFailure]]
     hook_input_reader: Callable[[type[object], tuple[object, ...]], _Reader | None]
-    reader_of: Callable[[object], _Reader]
     unsupported_reader: Callable[[object], _Reader]
     types_of_fields: Callable[[type[object], tuple[object, ...]], _FieldTypes]
     is_literal: Callable[[object], bool]
@@ -3462,7 +3472,6 @@ def codec_plan_support() -> CodecPlanSupport:
         refusal_of_class=_refusal_of_a_class,
         encode_not_completed=_not_completed_to_json,
         hook_input_reader=_hook_input_reader,
-        reader_of=_reader_of,
         unsupported_reader=_unsupported_reader,
         types_of_fields=_types_of_fields,
         is_literal=_is_literal,

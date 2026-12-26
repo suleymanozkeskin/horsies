@@ -165,9 +165,19 @@ impl OutputBlocks {
         }
     }
 
-    /// Convert the blocks into `horsies_core::host::ResultBlocks`.
-    /// Single-block outputs move with zero copy; multi-block outputs transfer
-    /// block-by-block freeing each 1 MiB source block immediately.
+    /// Convert the blocks into `horsies_core::host::ResultBlocks` marked as
+    /// already proven under `TextRule::UserValue`. Moves the 1 MiB blocks with
+    /// zero copies and zero re-read in release builds (debug builds verify the
+    /// mark).
+    pub(super) fn into_proven_result_blocks(mut self) -> ResultBlocks {
+        if !self.current.is_empty() {
+            self.full.push(std::mem::take(&mut self.current));
+        }
+        ResultBlocks::from_proven_blocks(self.full)
+    }
+
+    /// Convert the blocks into `horsies_core::host::ResultBlocks` (unread,
+    /// judged by `ResultBlocks::check_output`).
     pub(super) fn into_result_blocks(mut self) -> ResultBlocks {
         if self.full.is_empty() {
             return ResultBlocks::from_vec(self.current);

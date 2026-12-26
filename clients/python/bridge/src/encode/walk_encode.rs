@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike, Utc};
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_core::values::MAX_VALUE_JSON_DEPTH;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -40,6 +40,9 @@ use super::walk_decode::{decode_slice_node, py_int_max_str_digits};
 /// Check the time budget every N encoded items inside the main loop.
 const STEP_CHECK_MASK: u32 = 1023;
 
+/// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
+const CORE_MAX_INT_DIGITS: usize = 4300;
+
 // --- Public one-shot entry points ---
 
 pub(super) fn encode_one_shot_bytes<'py>(
@@ -59,7 +62,7 @@ pub(super) fn encode_one_shot_bytes<'py>(
         max_int_digits,
     );
     match state.run_until(py, None) {
-        Ok(EncodeStepOutcome::Done(blocks)) => {
+        Ok(EncodeStepOutcome::Done { blocks, .. }) => {
             let py_bytes = blocks.into_pybytes(py)?;
             Ok((true, py_bytes).into_pyobject(py)?.into_any())
         }
@@ -92,11 +95,13 @@ pub(super) fn encode_one_shot_output<'py>(
         max_int_digits,
     );
     match state.run_until(py, None) {
-        Ok(EncodeStepOutcome::Done(blocks)) => {
-            let output = Py::new(
-                py,
-                EncodedOutput::from_result_blocks(blocks.into_result_blocks()),
-            )?;
+        Ok(EncodeStepOutcome::Done { blocks, proven }) => {
+            let result_blocks = if proven {
+                blocks.into_proven_result_blocks()
+            } else {
+                blocks.into_result_blocks()
+            };
+            let output = Py::new(py, EncodedOutput::from_result_blocks(result_blocks))?;
             Ok((true, output).into_pyobject(py)?.into_any())
         }
         Ok(EncodeStepOutcome::Paused) => Err(PyRuntimeError::new_err(
@@ -172,12 +177,14 @@ impl EncodeStepper {
                 *guard = Some(state);
                 Ok(py.None().into_bound(py))
             }
-            Ok(EncodeStepOutcome::Done(blocks)) => {
+            Ok(EncodeStepOutcome::Done { blocks, proven }) => {
                 if self.as_output {
-                    let output = Py::new(
-                        py,
-                        EncodedOutput::from_result_blocks(blocks.into_result_blocks()),
-                    )?;
+                    let result_blocks = if proven {
+                        blocks.into_proven_result_blocks()
+                    } else {
+                        blocks.into_result_blocks()
+                    };
+                    let output = Py::new(py, EncodedOutput::from_result_blocks(result_blocks))?;
                     Ok((true, output).into_pyobject(py)?.into_any())
                 } else {
                     let py_bytes = blocks.into_pybytes(py)?;
@@ -185,7 +192,7 @@ impl EncodeStepper {
                 }
             }
             Err(WalkError::Failure(failure)) => {
-                let phase = phase_str(failure.phase);
+                let phase = failure_phase_str(&failure);
                 let py_fail = failure.to_py_failure(py, helpers)?;
                 Ok((false, (phase, py_fail)).into_pyobject(py)?.into_any())
             }
@@ -205,7 +212,7 @@ const fn failure_phase_str(failure: &WalkFailure) -> &'static str {
 }
 
 enum EncodeStepOutcome {
-    Done(OutputBlocks),
+    Done { blocks: OutputBlocks, proven: bool },
     Paused,
 }
 
@@ -273,6 +280,11 @@ struct EncodeState {
     frames: Vec<EncodeFrame>,
     max_int_digits: usize,
     ops: u32,
+    /// True while every byte written into `out` was proven to satisfy
+    /// `TextRule::UserValue` (strict JSON, depth <= 200, no engine key,
+    /// no duplicate key). Cleared if a raw `EncodedValue` or non-`dict`
+    /// custom `Mapping` or cross-representation path runs.
+    proven_user_value: bool,
 }
 
 impl EncodeState {
@@ -293,6 +305,7 @@ impl EncodeState {
             frames: Vec::new(),
             max_int_digits,
             ops: 0,
+            proven_user_value: true,
         }
     }
 
@@ -360,7 +373,10 @@ impl EncodeState {
         }
 
         let blocks = std::mem::replace(&mut self.out, OutputBlocks::new(0));
-        Ok(EncodeStepOutcome::Done(blocks))
+        Ok(EncodeStepOutcome::Done {
+            blocks,
+            proven: self.proven_user_value,
+        })
     }
 
     fn step_top_frame(
@@ -454,6 +470,8 @@ impl EncodeState {
                 let i = *index;
                 let fnode = spec.fields[i].node;
                 let py_name = spec.fields[i].py_name.clone_ref(py);
+                check_not_engine_key(&spec.fields[i].name, self.out.len() + usize::from(i > 0))
+                    .map_err(|e| attach_encode_path(self, e))?;
                 let key_bytes = if i == 0 {
                     &spec.fields[i].key_first
                 } else {
@@ -491,6 +509,8 @@ impl EncodeState {
                 };
                 let field = &spec.fields[fidx];
                 let fnode = field.node;
+                check_not_engine_key(&field.name, self.out.len() + usize::from(i > 0))
+                    .map_err(|e| attach_encode_path(self, e))?;
                 let key_bytes = if i == 0 {
                     &field.key_first
                 } else {
@@ -512,6 +532,8 @@ impl EncodeState {
                 let i = *index;
                 let fnode = spec.fields[i].node;
                 let py_name = spec.fields[i].py_name.clone_ref(py);
+                check_not_engine_key(&spec.fields[i].name, self.out.len() + usize::from(i > 0))
+                    .map_err(|e| attach_encode_path(self, e))?;
                 let key_bytes = if i == 0 {
                     &spec.fields[i].key_first
                 } else {
@@ -567,7 +589,7 @@ impl EncodeState {
                             .with_path(&path),
                     ));
                 };
-                write_py_str(k_str, &mut self.out, self.out.bound())
+                write_py_object_key(k_str, &mut self.out, self.out.bound())
                     .map_err(|e| attach_encode_path(self, e))?;
                 self.out.push_byte(b':').map_err(|_| self.over_bound())?;
                 self.encode_any_step(py, helpers, v.bind(py))
@@ -585,6 +607,8 @@ impl EncodeState {
                 if i > 0 {
                     self.out.push_byte(b',').map_err(|_| self.over_bound())?;
                 }
+                check_not_engine_key(&name, self.out.len())
+                    .map_err(|e| attach_encode_path(self, e))?;
                 text::push_json_str(&mut self.out, &name).map_err(|_| self.over_bound())?;
                 self.out.push_byte(b':').map_err(|_| self.over_bound())?;
                 self.encode_any_step(py, helpers, v.bind(py))
@@ -994,6 +1018,7 @@ impl EncodeState {
             }
             PlanNode::EncodedValue => {
                 if val.is_instance(helpers.py_encoded_value.bind(py))? {
+                    self.proven_user_value = false;
                     let text_obj = val.getattr(helpers.attr_text.bind(py))?;
                     let text_str = text_obj.cast::<PyString>()?.to_str().map_err(|_| {
                         WalkError::Failure(
@@ -1106,7 +1131,8 @@ impl EncodeState {
                         self.max_int_digits,
                     );
                     match sub.run_until(py, None) {
-                        Ok(EncodeStepOutcome::Done(blocks)) => {
+                        Ok(EncodeStepOutcome::Done { blocks, proven }) => {
+                            self.proven_user_value &= proven;
                             scratch
                                 .push_blocks(&blocks)
                                 .map_err(|_| self.over_bound())?;
@@ -1146,6 +1172,7 @@ impl EncodeState {
         node_id: NodeId,
         val: &Bound<'_, PyAny>,
     ) -> Result<(), WalkError> {
+        self.proven_user_value = false;
         let remaining = self.out.remaining();
         let depth = self.frames.len();
         let mut scratch = OutputBlocks::new(remaining);
@@ -1191,7 +1218,7 @@ impl EncodeState {
             if idx > 0 {
                 self.out.push_byte(b',').map_err(|_| self.over_bound())?;
             }
-            write_py_str(k_str, &mut self.out, self.out.bound()).map_err(|e| match e {
+            write_py_object_key(k_str, &mut self.out, self.out.bound()).map_err(|e| match e {
                 WalkError::Failure(f) => {
                     let mut p = self.current_path();
                     p.push(PathSeg::Entry(idx));
@@ -1285,12 +1312,13 @@ impl EncodeState {
             ));
         };
         if key_is_plain_str {
-            return write_py_str(k_str, &mut self.out, self.out.bound())
+            return write_py_object_key(k_str, &mut self.out, self.out.bound())
                 .map_err(|e| attach_encode_path(self, e));
         }
         // Validate key against narrower key type (`Literal`, `StrEnum`, `UUID`, etc.).
+        let key_offset = self.out.len();
         let mut key_buf = OutputBlocks::new(self.out.remaining());
-        write_py_str(k_str, &mut key_buf, self.out.remaining())
+        write_py_object_key_at(k_str, &mut key_buf, self.out.remaining(), key_offset)
             .map_err(|e| attach_encode_path(self, e))?;
         let key_bytes = key_buf.into_bytes();
         let _ = decode_slice_node(
@@ -1341,7 +1369,10 @@ impl EncodeState {
             // Preserve nesting depth so `depth + 1` applies inside set items!
             // Set elements are at `depth + 1`.
             let bytes = match encode_sub_at_depth(py, helpers, &mut sub, depth + 1) {
-                Ok(b) => b,
+                Ok(b) => {
+                    self.proven_user_value &= sub.proven_user_value;
+                    b
+                }
                 Err(WalkError::Failure(f)) => {
                     let mut path = self.current_path();
                     path.push(PathSeg::Index(idx));
@@ -1384,8 +1415,16 @@ impl EncodeState {
                 },
             )));
         }
-        if try_encode_any_scalar(py, helpers, val, &mut self.out, depth, self.max_int_digits)
-            .map_err(|e| attach_encode_path(self, e))?
+        if try_encode_any_scalar(
+            py,
+            helpers,
+            val,
+            &mut self.out,
+            depth,
+            self.max_int_digits,
+            &mut self.proven_user_value,
+        )
+        .map_err(|e| attach_encode_path(self, e))?
         {
             return Ok(());
         }
@@ -1420,6 +1459,7 @@ impl EncodeState {
                     },
                 )));
             }
+            self.proven_user_value = false;
             return encode_any_set(py, helpers, val, &mut self.out, depth, self.max_int_digits)
                 .map_err(|e| attach_encode_path(self, e));
         }
@@ -1451,6 +1491,7 @@ impl EncodeState {
             return Ok(());
         }
         if val.is_instance(helpers.py_mapping.bind(py))? {
+            self.proven_user_value = false;
             if depth >= MAX_VALUE_JSON_DEPTH {
                 return Err(WalkError::Failure(WalkFailure::encode(
                     FailureKind::NestingTooDeep {
@@ -1871,6 +1912,7 @@ fn try_encode_flat_dataclass(
                     };
                     out.push_byte(b'{').map_err(|_| over())?;
                     for (i, f) in spec.fields.iter().enumerate() {
+                        check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
                         let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
                         out.push(key_bytes).map_err(|_| over())?;
                         // SAFETY: `ptrs[i]` is borrowed from `dict`, which stays alive for
@@ -1919,6 +1961,7 @@ fn try_encode_flat_dataclass(
         };
         out.push_byte(b'{').map_err(|_| over())?;
         for (i, f) in spec.fields.iter().enumerate() {
+            check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
             let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
             out.push(key_bytes).map_err(|_| over())?;
             let fv = vals[i].as_ref().expect("filled above");
@@ -2235,6 +2278,22 @@ fn match_literal_py_fast<'a>(spec: &'a LiteralSpec, val: &Bound<'_, PyAny>) -> O
 // --- Scalar formatting helpers ---
 
 #[inline]
+fn check_not_engine_key(key: &str, offset: usize) -> Result<(), WalkError> {
+    if key.as_bytes().starts_with(b"__")
+        && (key.starts_with("__h_")
+            || key.starts_with("__horsies_")
+            || key == "__builtin_task_code__")
+    {
+        return Err(WalkError::Failure(WalkFailure::encode(
+            FailureKind::CoreRefusedValue {
+                detail: format!("JSON object holds a reserved engine key at byte {offset}"),
+            },
+        )));
+    }
+    Ok(())
+}
+
+#[inline]
 fn write_py_int(value: &Bound<'_, PyInt>, out: &mut OutputBlocks) -> Result<(), WalkError> {
     let over = || {
         WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
@@ -2247,13 +2306,63 @@ fn write_py_int(value: &Bound<'_, PyInt>, out: &mut OutputBlocks) -> Result<(), 
     if let Ok(v) = value.extract::<u64>() {
         return text::push_u64(out, v).map_err(|_| over());
     }
-    let text_obj = value.str()?;
+    let offset = out.len();
+    let text_obj = match value.str() {
+        Ok(s) => s,
+        Err(err) if err.is_instance_of::<PyValueError>(value.py()) => {
+            return Err(WalkError::Failure(WalkFailure::encode(
+                FailureKind::CoreRefusedValue {
+                    detail: format!(
+                        "JSON integer at byte {offset} has more than {CORE_MAX_INT_DIGITS} digits"
+                    ),
+                },
+            )));
+        }
+        Err(err) => return Err(WalkError::Py(err)),
+    };
     let decimal = text_obj.to_str().map_err(|_| {
         WalkError::Failure(WalkFailure::encode(FailureKind::CoreRefusedValue {
             detail: "integer string representation is not valid UTF-8".to_owned(),
         }))
     })?;
+    let digits = decimal.strip_prefix('-').unwrap_or(decimal);
+    if digits.len() > CORE_MAX_INT_DIGITS {
+        return Err(WalkError::Failure(WalkFailure::encode(
+            FailureKind::CoreRefusedValue {
+                detail: format!(
+                    "JSON integer at byte {offset} has more than {CORE_MAX_INT_DIGITS} digits"
+                ),
+            },
+        )));
+    }
     out.push(decimal.as_bytes()).map_err(|_| over())
+}
+
+#[inline]
+fn write_py_object_key(
+    value: &Bound<'_, PyString>,
+    out: &mut OutputBlocks,
+    bound: usize,
+) -> Result<(), WalkError> {
+    write_py_object_key_at(value, out, bound, out.len())
+}
+
+#[inline]
+fn write_py_object_key_at(
+    value: &Bound<'_, PyString>,
+    out: &mut OutputBlocks,
+    bound: usize,
+    offset: usize,
+) -> Result<(), WalkError> {
+    let text_str = value.to_str().map_err(|_| {
+        WalkError::Failure(WalkFailure::encode(FailureKind::CoreRefusedValue {
+            detail: "string contains a lone UTF-16 surrogate".to_owned(),
+        }))
+    })?;
+    check_not_engine_key(text_str, offset)?;
+    text::push_json_str(out, text_str).map_err(|_| {
+        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound { limit: bound }))
+    })
 }
 
 #[inline]
@@ -2600,6 +2709,7 @@ fn try_encode_any_scalar(
     out: &mut OutputBlocks,
     depth: usize,
     max_int_digits: usize,
+    proven_user_value: &mut bool,
 ) -> Result<bool, WalkError> {
     let over = || {
         WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
@@ -2644,6 +2754,7 @@ fn try_encode_any_scalar(
                 },
             )));
         }
+        *proven_user_value = false;
         let inner = val.getattr(helpers.attr_value.bind(py))?;
         encode_any_into_at_depth(py, helpers, &inner, out, depth + 1, max_int_digits)?;
         return Ok(true);
@@ -2672,6 +2783,7 @@ fn try_encode_any_scalar(
         }
     }
     if val.is_instance(helpers.py_encoded_value.bind(py))? {
+        *proven_user_value = false;
         let text_obj = val.getattr(helpers.attr_text.bind(py))?;
         let text_str = text_obj.cast::<PyString>()?.to_str().map_err(|_| {
             WalkError::Failure(WalkFailure::encode(FailureKind::CoreRefusedValue {
@@ -2834,7 +2946,16 @@ fn encode_any_into_at_depth(
                 },
             )));
         }
-        if try_encode_any_scalar(py, helpers, val, out, depth, max_int_digits)? {
+        let mut ignored_proven = false;
+        if try_encode_any_scalar(
+            py,
+            helpers,
+            val,
+            out,
+            depth,
+            max_int_digits,
+            &mut ignored_proven,
+        )? {
             return Ok(());
         }
         if depth >= MAX_VALUE_JSON_DEPTH {
@@ -3093,7 +3214,7 @@ fn encode_any_into_at_depth(
                 if i > 0 {
                     out.push_byte(b',').map_err(|_| over())?;
                 }
-                write_py_str(k.bind(py).cast::<PyString>()?, out, out.bound())
+                write_py_object_key(k.bind(py).cast::<PyString>()?, out, out.bound())
                     .and_then(|()| out.push_byte(b':').map_err(|_| over()))
                     .and_then(|()| push_val(v.bind(py), out, &mut stack))
             }
@@ -3110,8 +3231,8 @@ fn encode_any_into_at_depth(
                 if i > 0 {
                     out.push_byte(b',').map_err(|_| over())?;
                 }
-                text::push_json_str(out, &name)
-                    .map_err(|_| over())
+                check_not_engine_key(&name, out.len())
+                    .and_then(|()| text::push_json_str(out, &name).map_err(|_| over()))
                     .and_then(|()| out.push_byte(b':').map_err(|_| over()))
                     .and_then(|()| push_val(v.bind(py), out, &mut stack))
             }
@@ -3310,7 +3431,7 @@ pub(super) fn encode_json_native_into(
                         FailureKind::ObjectKeyNotText { key_type },
                     )));
                 };
-                write_py_str(k_str, out, out.bound())?;
+                write_py_object_key(k_str, out, out.bound())?;
                 out.push_byte(b':').map_err(|_| over())?;
                 emit(v.bind(py), out, &mut stack)?;
             }

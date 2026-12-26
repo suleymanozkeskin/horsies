@@ -37,6 +37,7 @@ use STORED_VALUE_WRAPPER_MARGIN
 use STORED_WRAPPER_MAXIMUM
 use StrictJsonError
 use SyntaxReason
+use TextRule
 use TypeNodeDesc
 use TypePlanDesc
 use TypePlanError

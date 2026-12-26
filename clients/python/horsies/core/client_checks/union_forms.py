@@ -40,13 +40,14 @@ from horsies.core.client_checks.record_unions import record_of_the_program
 from horsies.core.codec import (
     TypeWithNoEnd,
     decode_parsed,
+    encode_value,
     fields_of_record,
     is_never_type,
     is_none_type,
     is_record_class,
     is_same_json,
+    parse_json_bytes,
     required_members,
-    to_json_native,
     type_key,
     union_members,
     unwrap_type,
@@ -561,8 +562,11 @@ def _is_kind(written: object, kind: type) -> bool:
 # SAFETY: `value` is a value of any wire type; the result is its JSON form.
 def _native(value: object) -> object:
     """The JSON form of `value`, or `value` itself when it has none (a literal of a type that cannot cross the wire)."""
-    native = to_json_native(value)
-    return native.value if isinstance(native, Ok) else value
+    encoded = encode_value(value)
+    if not isinstance(encoded, Ok):
+        return value
+    parsed = parse_json_bytes(encoded.value)
+    return parsed.value if isinstance(parsed, Ok) else value
 
 
 _PLAIN_JSON_CLASSES: Final[tuple[type, ...]] = (str, int, float, bool)

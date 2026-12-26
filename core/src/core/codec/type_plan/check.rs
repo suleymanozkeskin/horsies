@@ -625,7 +625,7 @@ impl<'p> ByteChecker<'p> {
                     }
                 }
             }
-            CompiledNode::Decimal { accept_int } => {
+            CompiledNode::Decimal => {
                 let kind = scanner.peek_kind().map_err(strict_error_to_check)?;
                 match kind {
                     JsonKind::String => {
@@ -638,7 +638,7 @@ impl<'p> ByteChecker<'p> {
                             Err(self.value_refused("invalid Decimal"))
                         }
                     }
-                    JsonKind::Number if *accept_int => {
+                    JsonKind::Number => {
                         let num = scanner.scan_number().map_err(strict_error_to_check)?;
                         if num.kind.is_float() {
                             return Err(self.wrong_kind("Decimal str", "float"));
@@ -2338,5 +2338,31 @@ mod tests {
             peak <= 8 * 1024,
             "typed check of 2,000 nested orders peaked at {peak} bytes (bound 8 KiB)"
         );
+    }
+
+    #[test]
+    fn decimal_node_has_one_rule_accepting_decimal_strings_and_integers_only() {
+        let plan = CompiledTypePlan::from_json(r#"{"root":0,"nodes":[{"kind":"decimal"}]}"#)
+            .expect("valid decimal plan");
+        let ok_str = plan
+            .check_bytes(br#""12.345""#, CheckMode::Stored)
+            .expect("decimal string accepted");
+        assert!(ok_str.hazards.is_empty());
+
+        let ok_int = plan
+            .check_bytes(b"42", CheckMode::Stored)
+            .expect("small integer accepted as decimal");
+        assert!(ok_int.hazards.is_empty());
+
+        let ok_big = plan
+            .check_bytes(b"9007199254740993", CheckMode::Stored)
+            .expect("big integer accepted as decimal with BIG_INT hazard");
+        assert_eq!(ok_big.hazards.len(), 1);
+        assert_eq!(ok_big.hazards[0].kind, JsonParseHazardKind::BigInt);
+
+        let err_float = plan
+            .check_bytes(b"12.34", CheckMode::Stored)
+            .expect_err("JSON float must be refused for decimal");
+        assert_eq!(err_float.code, CheckFailureCode::WrongKind);
     }
 }

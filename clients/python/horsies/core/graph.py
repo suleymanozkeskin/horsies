@@ -24,7 +24,7 @@ from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     NodeBindingPlaceholder,
     encode_value,
-    to_json_native,
+    parse_json_bytes,
     undeclared_member,
 )
 from horsies.core.codec_failures import MemberNotInType
@@ -52,13 +52,16 @@ def _timedelta_to_micros(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
-# SAFETY: `value` is a field of a user value of any type; `to_json_native` accepts any value and returns an error for one that cannot cross the wire.
+# SAFETY: `value` is a field of a user value of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.
 def _native_or_defect(value: object, field: str) -> object:
     """The JSON-native form of an input field of a node. A value that cannot cross the wire is a graph builder mistake."""
-    native = to_json_native(value)
-    if isinstance(native, Err):
-        raise HorsiesDefect('GraphBuilder', f'the input field {field!r} of a node cannot be encoded: {native.error.message}')
-    return native.value
+    encoded = encode_value(value)
+    if isinstance(encoded, Err):
+        raise HorsiesDefect('GraphBuilder', f'the input field {field!r} of a node cannot be encoded: {encoded.error.message}')
+    parsed = parse_json_bytes(encoded.value)
+    if isinstance(parsed, Err):
+        raise HorsiesDefect('GraphBuilder', f'the input field {field!r} of a node cannot be encoded: {parsed.error.message}')
+    return parsed.value
 
 
 # SAFETY: `value` is the input of a node, a user value of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.

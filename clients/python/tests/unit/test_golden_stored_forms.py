@@ -372,6 +372,21 @@ def test_result_envelope_ok_value_or_error_decodes(vector: Row) -> None:
             raise AssertionError(f'{_text(vector, "name")}: a vector holds ok or err')
 
 
+@pytest.mark.parametrize('output', _rows(_RESULT_ENVELOPE, 'returned_outputs'), ids=lambda row: _text(row, 'name'))
+def test_result_envelope_returned_outputs_match_core_verdict(output: Row) -> None:
+    """Every returned-output vector gets the same stored/refused verdict from the Python native walk as from the core."""
+    name = _text(output, 'name')
+    raw = _text(output, 'text').encode('utf-8')
+    expected = _text(output, 'judged')
+    decoded = decode_bytes(raw, object)
+    if isinstance(decoded, Err):
+        assert expected == 'refused', f'{name}: decode_bytes refused {decoded.error!r}'
+        return
+    encoded = encode_value(decoded.value)
+    got = 'stored' if isinstance(encoded, Ok) else 'refused'
+    assert got == expected, f'{name}: got {got}, expected {expected} ({encoded!r})'
+
+
 _ERROR_DATA = _load('stored_forms/error_data.json')
 
 

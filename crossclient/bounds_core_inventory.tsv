@@ -16,7 +16,9 @@ clients/python/bridge/src/encode/plan.rs	KIND_STR	u8	1 << 4	no
 clients/python/bridge/src/encode/text.rs	B64_ENC	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/encode/text.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+clients/python/bridge/src/encode/walk_decode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	1023	no
+clients/python/bridge/src/encode/walk_encode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_encode.rs	STEP_CHECK_MASK	u32	1023	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no

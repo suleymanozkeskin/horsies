@@ -655,3 +655,44 @@ def test_shared_realistic_corpus_round_trip() -> None:
             reencoded = encode_as_declared(decoded.value, model_cls)
             assert isinstance(reencoded, Ok), f'{dataset}_{size_name} re-encode failed: {reencoded}'
             assert reencoded.value == raw_bytes, f'{dataset}_{size_name} round-trip bytes differed!'
+
+
+def test_encode_two_fault_values_refuse_first_fault_in_text_order() -> None:
+    """When an encoded value has two faults, the single-pass native walk refuses the first fault in text order."""
+    # Lone surrogate before NaN -> lone surrogate wins (CoreRefusedValue, not NumberNotFinite)
+    r1 = encode_value(['\ud800', float('nan')])
+    assert isinstance(r1, Err) and isinstance(r1.error, CoreRefusedValue), r1
+    assert 'surrogate' in r1.error.detail
+
+    # NaN before lone surrogate -> NaN wins (NumberNotFinite)
+    r2 = encode_value([float('nan'), '\ud800'])
+    assert isinstance(r2, Err) and isinstance(r2.error, NumberNotFinite), r2
+
+    # >4300-digit integer before NaN -> integer digit limit wins in the same pass
+    r3 = encode_value([10**4300, float('nan')])
+    assert isinstance(r3, Err) and isinstance(r3.error, CoreRefusedValue), r3
+    assert '4300' in r3.error.detail
+
+    # NaN before >4300-digit integer -> NaN wins
+    r4 = encode_value([float('nan'), 10**4300])
+    assert isinstance(r4, Err) and isinstance(r4.error, NumberNotFinite), r4
+
+    # Even if Python's process-wide int digit limit is raised above 4300, the wire rule still refuses 10**4300 first
+    prev = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(5000)
+        r5 = encode_value([10**4300, float('nan')])
+        assert isinstance(r5, Err) and isinstance(r5.error, CoreRefusedValue), r5
+        assert '4300' in r5.error.detail
+    finally:
+        sys.set_int_max_str_digits(prev)
+
+    # Reserved engine key before NaN -> engine key wins (no user key leaked)
+    r6 = encode_value([{'__h_secret': 1}, float('nan')])
+    assert isinstance(r6, Err) and isinstance(r6.error, CoreRefusedValue), r6
+    assert 'reserved engine key' in r6.error.detail
+    assert '__h_secret' not in r6.error.detail
+
+    # NaN before reserved engine key -> NaN wins
+    r7 = encode_value([float('nan'), {'__h_secret': 1}])
+    assert isinstance(r7, Err) and isinstance(r7.error, NumberNotFinite), r7

@@ -162,10 +162,7 @@ pub enum TypeNodeDesc {
     Time,
     PlainDatetime,
     Duration,
-    Decimal {
-        #[serde(default)]
-        accept_int: bool,
-    },
+    Decimal,
     OpaqueId {
         id_kind: OpaqueIdKind,
     },
@@ -404,9 +401,7 @@ pub(crate) enum CompiledNode {
     Time,
     PlainDatetime,
     Duration,
-    Decimal {
-        accept_int: bool,
-    },
+    Decimal,
     OpaqueId(OpaqueIdKind),
     TaskRunRef,
     DurableRunRef,
@@ -506,7 +501,7 @@ impl CompiledTypePlan {
                 TypeNodeDesc::Time => CompiledNode::Time,
                 TypeNodeDesc::PlainDatetime => CompiledNode::PlainDatetime,
                 TypeNodeDesc::Duration => CompiledNode::Duration,
-                TypeNodeDesc::Decimal { accept_int } => CompiledNode::Decimal { accept_int },
+                TypeNodeDesc::Decimal => CompiledNode::Decimal,
                 TypeNodeDesc::OpaqueId { id_kind } => CompiledNode::OpaqueId(id_kind),
                 TypeNodeDesc::TaskRunRef => CompiledNode::TaskRunRef,
                 TypeNodeDesc::DurableRunRef => CompiledNode::DurableRunRef,

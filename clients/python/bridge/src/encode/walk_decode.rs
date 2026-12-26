@@ -31,12 +31,22 @@ use super::text::decode_base64_to_pybytes;
 /// Check the time budget every N decoded items inside the main loop.
 const STEP_CHECK_MASK: u32 = 1023;
 
-/// Read Python's active `sys.get_int_max_str_digits()` (default 4300, 0 = disabled).
+/// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
+const CORE_MAX_INT_DIGITS: usize = 4300;
+
+/// Read Python's active `sys.get_int_max_str_digits()`, capped at `CORE_MAX_INT_DIGITS`
+/// (4300) even if the process disables or raises Python's own limit.
 pub(super) fn py_int_max_str_digits(py: Python<'_>) -> usize {
-    py.import("sys")
+    let py_limit = py
+        .import("sys")
         .and_then(|sys| sys.call_method0("get_int_max_str_digits"))
         .and_then(|v| v.extract::<usize>())
-        .unwrap_or(4300)
+        .unwrap_or(CORE_MAX_INT_DIGITS);
+    if py_limit == 0 {
+        CORE_MAX_INT_DIGITS
+    } else {
+        py_limit.min(CORE_MAX_INT_DIGITS)
+    }
 }
 
 /// Result of a one-shot decode of UTF-8 JSON bytes into a Python value.
