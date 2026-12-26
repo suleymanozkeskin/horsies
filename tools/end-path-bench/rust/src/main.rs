@@ -690,7 +690,7 @@ fn install_notice_handler(app: &Client) {
             );
         }
         FeedEvent::ChildProcessIncident {
-            execution_mode,
+            execution,
             exit_kind,
             exit_value,
             ..
@@ -699,7 +699,7 @@ fn install_notice_handler(app: &Client) {
                 "events.jsonl",
                 &json!({
                     "ev": "replaced", "at": now_s(),
-                    "reason": format!("{execution_mode:?} {exit_kind:?} {exit_value:?}"),
+                    "reason": format!("{execution:?} {exit_kind:?} {exit_value:?}"),
                 }),
             );
         }

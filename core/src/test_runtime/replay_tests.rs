@@ -11,16 +11,18 @@
 )]
 
 use std::collections::BTreeSet;
+use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::tests::{
-    code_with, idle, runtime_on, start_flow, workflow_state, ReplayVariant, REPLAY_FLOW,
+    code_of, code_with, idle, runtime_on, start_flow, workflow_state, ReplayVariant, REPLAY_FLOW,
     REPLAY_FLOW_TWO, SLEEP_LENGTH,
 };
 use super::*;
 use crate::catalog::{InvalidCallCode, WorkflowRunState};
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::operations::ops::replay_test::{ReplayReport, REPLAY_RUNS_MAXIMUM};
 use crate::refusal::{CallField, RefusalKind};
 use crate::test_support::TestDatabase;
@@ -129,6 +131,51 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
         .collect();
     assert_eq!(sampled(&report), expected);
     assert!(!report.clean());
+    runtime.close().await.expect("close");
+}
+
+/// A body that asks for the code of its runtime when it is dropped, as a body
+/// of a host can.
+struct AsksForTheCodeAtItsDrop {
+    runtime: Weak<TestRuntime>,
+    was_free: Arc<OnceLock<bool>>,
+}
+
+impl DurableBody for AsksForTheCodeAtItsDrop {
+    fn run(&self, _context: DurableContextHandle) -> DurableBodyFuture {
+        unreachable!("the test starts no run of this body")
+    }
+}
+
+impl Drop for AsksForTheCodeAtItsDrop {
+    fn drop(&mut self) {
+        let runtime = self
+            .runtime
+            .upgrade()
+            .expect("the deploy runs on the runtime");
+        self.was_free
+            .set(runtime.code.try_lock().is_ok())
+            .expect("a body drops one time");
+    }
+}
+
+/// A deploy drops the bodies of the code before it when its lock is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deploy_drops_the_earlier_bodies_after_its_lock() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = Arc::new(runtime_on(&database).await);
+    let was_free = Arc::new(OnceLock::new());
+    runtime.deploy(code_of(
+        REPLAY_FLOW,
+        Arc::new(AsksForTheCodeAtItsDrop {
+            runtime: Arc::downgrade(&runtime),
+            was_free: Arc::clone(&was_free),
+        }),
+    ));
+    assert_eq!(was_free.get(), None, "the runtime holds the body");
+    runtime.deploy(code_with(ReplayVariant::Recorded, ReplayVariant::Recorded));
+    assert_eq!(was_free.get(), Some(&true));
+    let runtime = Arc::into_inner(runtime).expect("the test holds the runtime alone");
     runtime.close().await.expect("close");
 }
 

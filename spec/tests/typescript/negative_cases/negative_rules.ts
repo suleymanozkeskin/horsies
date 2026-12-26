@@ -364,9 +364,9 @@ export async function signalsOfTheWrongMatchKeyForm(app: Horsies, ctx: WorkflowC
   // @ts-expect-error NEG v10-38: a signal that takes no match key is sent with none.
   ignore(await app.signal(run, Ping, { at: 1 }, { matchKey: "o-1" }));
   // @ts-expect-error NEG v10-39: a wait for a signal that requires a match key gives one.
-  ignore(await ctx.waitFirst([KeyedPing.arrival()], { until: Duration.hours(1) }));
+  ignore(await ctx.wait(KeyedPing.arrival(), { until: Duration.hours(1) }));
   // @ts-expect-error NEG v10-40: a wait for a signal that takes no match key gives none.
-  ignore(await ctx.waitFirst([Ping.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  ignore(await ctx.wait(Ping.arrival({ matchKey: "o-1" }), { until: Duration.hours(1) }));
   // @ts-expect-error NEG v10-41: a recorded send of a signal that requires a match key gives one.
   ignore(await ctx.signal(run, KeyedPing, { at: 1 }));
 }
@@ -395,7 +395,7 @@ export async function signalsOfTheDeclaredMatchKeyForm(
     const again: "SAME_CALL_AGAIN" = keyed.reason.retry;
     void again;
   }
-  ignore(await ctx.waitFirst([Ping.arrival(), KeyedPing.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  ignore(await ctx.waitFirst({ ping: Ping.arrival(), keyed: KeyedPing.arrival({ matchKey: "o-1" }) }, { until: Duration.hours(1) }));
   ignore(await ctx.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1" }));
   g.signalWait("plain", Ping, { until: Duration.hours(1) });
   g.signalWait("keyed", KeyedPing, { until: Duration.hours(1), matchKey: "o-1" });

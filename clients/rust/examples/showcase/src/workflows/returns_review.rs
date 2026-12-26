@@ -69,11 +69,7 @@ impl DurableFunction for ReturnsReview {
             sku: params.sku,
             quantity: params.quantity,
         });
-        match ctx.run_step(receive).await {
-            Ok(_receipt) => {}
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
-        }
+        ctx.run_step(receive).await?;
 
         let inspect = InspectItem::step_call(InspectItemInput {
             return_id: return_id.clone(),
@@ -99,15 +95,10 @@ impl DurableFunction for ReturnsReview {
                     }
                 }
             }
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
+            Err(failure) => return Err(failure.into()),
         };
 
         let settle = RestockOrWriteoff::step_call(RestockOrWriteoffInput { return_id, action });
-        match ctx.run_step(settle).await {
-            Ok(decision) => Ok(decision),
-            Err(StepError::Failed(code)) => Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-        }
+        Ok(ctx.run_step(settle).await?)
     }
 }

@@ -282,8 +282,8 @@ function hookMalformed<T = never>(message: string): SchemaResult<T> {
 }
 
 /** The range of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`; the `i64` of the core). */
-const INT64_MINIMUM = -(2n ** 63n);
-const INT64_MAXIMUM = 2n ** 63n - 1n;
+export const INT64_MINIMUM: bigint = -(2n ** 63n);
+export const INT64_MAXIMUM: bigint = 2n ** 63n - 1n;
 
 /** What `h.json()` writes: finite numbers, texts that UTF-8 can encode, booleans, `null`, arrays and plain objects, with no
  * cycle. The walk is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */

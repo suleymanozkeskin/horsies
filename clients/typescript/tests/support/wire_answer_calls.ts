@@ -294,7 +294,7 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
   },
   task_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleTask, "k") },
   workflow_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleFlow, "k") },
-  held_answer: {
+  call_answer: {
     "app.held_answer send": held("SEND", RUNS_OF_TASK),
     "app.held_answer send_keyed": held("SEND_KEYED", RUNS_OF_TASK),
     "app.held_answer send_batch": held("SEND_BATCH", RUNS_OF_TASK),

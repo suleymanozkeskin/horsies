@@ -319,7 +319,7 @@ async fn a_wire_send_batch_with_a_refused_item_names_the_item_and_its_check_and_
     let client = client_on(fixture.pool.url());
     let input = b"{}";
     let deadline = json!({ "kind": "at", "at": DUE_MICROS, "scope": "first_attempt" });
-    for (members, code, field) in refused_item_members(&deadline) {
+    for (members, code, field) in refused_item_members(&deadline, "start_by") {
         let good = task_item(whole(input));
         let bad = with_members(good.clone(), &members);
         let args = json!({ "task": task("plain_task"), "items": [good, bad] });

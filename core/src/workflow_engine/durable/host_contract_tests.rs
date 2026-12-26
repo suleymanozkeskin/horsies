@@ -27,15 +27,20 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::QuarantineReason;
 use crate::core::value_codec::{
     CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
 };
+use crate::host::hosted_steps::CodeAccess;
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::workflow_engine::durable::frontier::dry_replay::{
+    dry_replay_hosted, DryReplayEnd, DryReplayInputs,
+};
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -516,6 +521,65 @@ async fn a_suspend_token_unwind_suspends_and_another_panic_quarantines_as_raised
     ));
     let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
     assert_eq!(quarantine_of(&fx, second_run).await, (3, Some(raised)));
+}
+
+/// A body whose start panics, before there is a future to run.
+fn start_that_panics(_context: DurableContextHandle) -> DurableBodyFuture {
+    std::panic::resume_unwind(Box::new("the start failed"))
+}
+
+/// The panic of the call that makes the future of a body is a panic of the body: the wake-up
+/// quarantines the run, and the panic does not leave the driver.
+#[tokio::test]
+async fn a_panic_at_the_start_of_a_body_quarantines_as_raised() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+
+    let report = run_hosted(&fx, &begin(&fx).await, &start_that_panics).await;
+
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+/// The dry replay reports the same panic as a difference of the code, with its text.
+#[tokio::test]
+async fn a_panic_at_the_start_of_a_body_is_a_difference_of_the_dry_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let inputs = DryReplayInputs {
+        pool: &fx.pool,
+        log: StatementLog::Off,
+        codec: options.codec,
+        notice_pump: options.notice_pump,
+        max_steps_per_segment: options.max_steps_per_segment,
+        run: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: fx.wf_rc_id,
+        },
+        code: CodeAccess::NoCode,
+    };
+
+    let end = dry_replay_hosted(&inputs, &start_that_panics)
+        .await
+        .expect("the dry replay");
+
+    let DryReplayEnd::Differs { reason, text, .. } = end else {
+        panic!("the panic is a difference: {end:?}");
+    };
+    assert_eq!(reason, QuarantineReason::WorkflowCodeRaised);
+    assert!(text.contains("the start failed"), "{text}");
 }
 
 /// The token with no suspend armed is the defect `SuspendTokenWithoutSuspend`:

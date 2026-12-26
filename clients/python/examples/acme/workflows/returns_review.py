@@ -99,21 +99,17 @@ def returns_review(
             quantity=params.quantity,
         ),
     )
-    match received:
+    match received.passed_up():
         case Completed():
             pass
-        case NotCompleted() as failure:
+        case failure:
             return failure
-        case StoreUnavailable() as declared:
-            return Err(declared)
 
     match ctx.run_step(inspect_item, InspectItemInput(return_id=return_id)):
         case Completed():
             action = SettleAction.RESTOCK
-        case NotCompleted() as failure:
-            return failure
-        case ReturnNotFound() | StoreUnavailable() as declared:
-            return Err(declared)
+        case NotCompleted() | ReturnNotFound() | StoreUnavailable() as failure:
+            return failure.passed_up()
         case DamagedItem():
             ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
             match ctx.wait(
@@ -130,10 +126,8 @@ def returns_review(
                     return Err(ReturnDecisionExpired(return_id=return_id))
 
     settle = RestockOrWriteoffInput(return_id=return_id, action=action)
-    match ctx.run_step(restock_or_writeoff, settle):
+    match ctx.run_step(restock_or_writeoff, settle).passed_up():
         case Completed(decision):
             return Ok(decision)
-        case NotCompleted() as failure:
+        case failure:
             return failure
-        case ReturnNotFound() | StoreUnavailable() as declared:
-            return Err(declared)

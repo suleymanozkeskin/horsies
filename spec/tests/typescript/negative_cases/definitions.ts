@@ -58,10 +58,10 @@ export const summarizeBody = implement(summarize, async (_attempt, input): Promi
 });
 
 export const orderBody = implement(order, async (ctx, input): Promise<OrderResult> => {
-  const event = await ctx.waitFirst([EndRequest.arrival()], { until: Duration.hours(1) });
+  const event = await ctx.wait(EndRequest.arrival(), { until: Duration.hours(1) });
   switch (event.kind) {
-    case "FIRST":
-      return event.value.endRunCancelled();
+    case "END_REQUESTED":
+      return event.endRunCancelled();
     case "TIME_REACHED":
       return input.amountCents > 0 ? ok({ chargeId: "c" }) : err(Rejected({ by: "finance" }));
     default:
