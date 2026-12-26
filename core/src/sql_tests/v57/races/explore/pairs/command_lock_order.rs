@@ -345,7 +345,7 @@ fn commands(
                 RecordedCall::Signal => {
                     let request = SignalSendRequest {
                         target,
-                        expected_workflow_name: Some(PEER.to_owned()),
+                        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(PEER.to_owned()),
                         signal_name: ASK.to_owned(),
                         payload: b"1".to_vec(),
                         match_key: SignalMatchKey::NoKey,

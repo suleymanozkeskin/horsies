@@ -29,7 +29,7 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
-use crate::refusal::RegisteredName;
+use crate::workflow_engine::durable::expected_run::DefinitionFit;
 use crate::workflow_engine::engine_clock::{read_run_locked_clock_and_limit_in, ClusterValueLimit};
 use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
@@ -174,14 +174,15 @@ pub(crate) async fn apply_signal_locked_in_tx(
         Ok(target) => target,
         Err(reason) => return Ok(SignalApplyOutcome::Absent(reason)),
     };
-    if let Some(expected) = &prepared.expected_workflow_name {
-        if *expected != target.facts.workflow_name {
-            let found: RegisteredName = target
-                .facts
-                .definition_name(prepared.target.workflow_run_id)?;
+    match prepared
+        .expected
+        .fit(&target.facts.workflow_name, target.facts.form)?
+    {
+        DefinitionFit::Fits => {}
+        DefinitionFit::AnotherDefinition { found } => {
             return Ok(SignalApplyOutcome::Refused(
                 SignalRefusal::RunOfAnotherDefinition { found },
-            ));
+            ))
         }
     }
     let name = lookup_signal_name(tx, log, &target.facts, &prepared.name, deadline).await?;

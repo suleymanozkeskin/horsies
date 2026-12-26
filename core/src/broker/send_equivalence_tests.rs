@@ -606,6 +606,40 @@ async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() 
     }
 }
 
+/// The statement sends a delay of 100 years. A longer one goes to the
+/// transaction, which sends it while every client reads the due time.
+#[tokio::test]
+async fn a_delay_above_a_hundred_years_is_sent_by_the_transaction() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let delayed = |years: u64| {
+        let delay = Duration::from_secs(years * 365 * 86_400);
+        let item = TaskSendItem {
+            due: TaskSendDue::AfterDelay(delay),
+            ..plain(&fx)
+        };
+        prepared(vec![item])
+    };
+    let at_the_border = try_statement(&fx, &delayed(100), None, None).await;
+    assert_eq!(sent(at_the_border).len(), 1);
+
+    let past_the_border = delayed(101);
+    let answer = try_statement(&fx, &past_the_border, None, None).await;
+    assert_eq!(
+        answer,
+        OneStatementSend::NotWritten(NotWritten::NotAsked(NotAsked::OutOfRange))
+    );
+    let items = send(&fx, Way::Transaction, &past_the_border).await;
+    let [SendItemOutcome::Sent { due_at, .. }] = items.as_slice() else {
+        panic!("one sent item: {items:?}");
+    };
+    let from_now = *due_at - Utc::now();
+    assert!(
+        from_now > chrono::Duration::days(100 * 365 + 364),
+        "due in {from_now}"
+    );
+}
+
 /// What the statement does at an isolation level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtTheLevel {

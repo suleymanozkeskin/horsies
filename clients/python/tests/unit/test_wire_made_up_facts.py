@@ -26,7 +26,6 @@ DECODER_MODULES: tuple[str, ...] = (
     'core/lost_calls.py',
     'core/outcome_map.py',
     'core/refusals.py',
-    'core/wire_conv.py',
     'core/wire_reads.py',
     'core/wire_sends.py',
 )

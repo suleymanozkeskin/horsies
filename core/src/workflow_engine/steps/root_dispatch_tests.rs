@@ -759,3 +759,75 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
     assert_eq!(past_state, 5, "past-deadline task step failed immediately");
     h.teardown().await;
 }
+
+/// A graph of one node whose deadline ends 300 years after its start: a time
+/// that not every client reads.
+fn late_node_blueprint(is_child: bool) -> GraphBlueprint {
+    use std::time::Duration;
+
+    use crate::core::history::enqueue::TaskSendDeadline;
+    use crate::core::task::DeadlineScope;
+    use crate::workflow_engine::start::ChildRunDeadline;
+
+    let length = Duration::from_secs(300 * 366 * 86_400);
+    let node = if is_child {
+        let mut spec = GraphChildNodeSpec::new("wf.child");
+        spec.deadline = ChildRunDeadline::AfterDue(length);
+        GraphNodeSpec::child(1, "late", spec, vec![])
+    } else {
+        let mut spec = GraphTaskNodeSpec::new("t.a");
+        spec.deadline = Some(TaskSendDeadline::AfterDue {
+            duration: length,
+            scope: DeadlineScope::BeforeEveryAttempt,
+        });
+        GraphNodeSpec::task(1, "late", spec, vec![])
+    };
+    GraphBlueprint {
+        nodes: vec![node],
+        end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]),
+    }
+}
+
+/// A task node and a child node whose deadline is later than each client reads
+/// quarantine their run with `GRAPH_BUILD_REFUSED` and the code
+/// `DUE_TIME_OVER_MAXIMUM`, and start nothing. The node does not fail as one
+/// whose deadline passed.
+#[tokio::test]
+async fn a_node_with_a_deadline_that_no_client_reads_quarantines_its_run() {
+    use crate::catalog::{QuarantineReason, WorkflowRunState};
+    use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+
+    for (workflow, is_child) in [("wf.late_task", false), ("wf.late_child", true)] {
+        let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph(workflow));
+        let mut h = GraphTestHarness::new(cfg).await;
+        h.register_builder(workflow, 1, move |_| Ok(late_node_blueprint(is_child)));
+        let run = h.start_graph(workflow, 1, b"{}").await;
+        let _ = h.drive_until_quiescent(None, 20).await;
+
+        let read = h.read_run(run, None).await;
+        assert_eq!(read.run.state, WorkflowRunState::Quarantined, "{workflow}");
+        assert_eq!(
+            read.run.quarantine_reason,
+            Some(QuarantineReason::GraphBuildRefused),
+            "{workflow}"
+        );
+        let row =
+            h.db.connect()
+                .await
+                .query_one(
+                    "SELECT quarantine_detail, \
+                        (SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1) \
+                        + (SELECT count(*) FROM horsies.horsies_workflow_runs \
+                           WHERE parent_workflow_run_id = $1) \
+                     FROM horsies.horsies_workflow_runs WHERE id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("read the run");
+        let detail = QuarantineDetail::decode(row.get(0)).expect("the detail reads");
+        let text = render_quarantine_detail(&detail);
+        assert!(text.contains("DUE_TIME_OVER_MAXIMUM"), "{workflow}: {text}");
+        assert_eq!(row.get::<_, i64>(1), 0, "{workflow}: the node started");
+        h.teardown().await;
+    }
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs each native test file of tests/integration in a Bun process of its own, several at the same time.
-#   native_tests.sh [files at once, default 4]
+#   native_tests.sh [files at once, default 4] [test files, default every file of tests/integration]
 #
 # Each test makes databases of its own, so the files do not meet. The output of a file is printed in one piece when the
 # file ends. The exit code is 1 when a file failed, or when there is no file.
@@ -21,7 +21,8 @@ fi
 
 at_once="${1:-4}"
 shopt -s nullglob
-files=(tests/integration/*.test.ts)
+files=("${@:2}")
+[ "${#files[@]}" -gt 0 ] || files=(tests/integration/*.test.ts)
 [ "${#files[@]}" -gt 0 ] || { echo "no test file in tests/integration" >&2; exit 1; }
 outputs="$(mktemp -d)"
 

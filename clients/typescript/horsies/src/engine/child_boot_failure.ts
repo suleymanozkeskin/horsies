@@ -85,6 +85,25 @@ export function reportThrownAtBoot(child: ChildProcessState, error: ThrownValue)
   return report(child, { errorName: name, detail: message, errno: errnoOf(error) }, `the program threw before app.serve(): ${errorText(error, short)}`);
 }
 
+/** The exit code of a child whose host ended with a defect after it started: the worker reads the exit of a running child. */
+const HOST_DEFECT_EXIT_CODE = 1;
+
+/** Ends the process of `child`, whose child host ended with the defect `error`. The handler for detached failures would take
+ * the error, and the process would end with 0, as a child whose program ended by itself. The cause goes to stderr, and to
+ * the worker when the child is not ready yet. */
+export function endAtHostDefect(child: ChildProcessState, error: ThrownValue): never {
+  const { name, message } = thrownFacts(error);
+  const short = `${name}: ${message}`;
+  const text = `the host of this child ended with a defect: ${errorText(error, short)}`;
+  const exitCode = report(child, { errorName: name, detail: message, errno: errnoOf(error) }, text);
+
+  if (exitCode === undefined) {
+    writeLastWords(text);
+  }
+
+  process.exit(exitCode ?? HOST_DEFECT_EXIT_CODE);
+}
+
 /** Reports that `child` cannot serve because of `detail`, which no error names: its program ended, or its module exports
  * too little. See `report` for the answer. */
 export function reportRefusedAtBoot(child: ChildProcessState, errorName: "ProgramEnded" | "MissingExport", detail: string): number | undefined {

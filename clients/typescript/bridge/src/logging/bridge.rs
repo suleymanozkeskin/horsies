@@ -54,7 +54,7 @@ const HIGH_RECORD_ATTEMPTS: u128 =
     HIGH_RECORD_WAIT.as_millis() / HIGH_RECORD_RETRY_PAUSE.as_millis();
 
 /// The pause between two reads of the channel count while a drain wait runs.
-const DRAIN_POLL_PAUSE: Duration = Duration::from_millis(5);
+pub(super) const DRAIN_POLL_PAUSE: Duration = Duration::from_millis(5);
 
 /// Largest text of one record, in bytes: its message and its text field
 /// values together. A text that reaches the bound is cut at a character
@@ -254,7 +254,7 @@ pub struct LogSink {
     /// counts a record before it sends it and uncounts it when the send
     /// fails, so the forwarder never uncounts a record that was not counted.
     in_channel: AtomicU64,
-    /// The forwarder thread runs its service loop.
+    /// The forwarder is started and has not ended. It is set before the thread starts.
     forwarder_running: AtomicBool,
     /// The forwarder ran and left its service loop (a panic in it): no
     /// thread takes records from the channel any more, so every later push
@@ -345,11 +345,30 @@ impl LogSink {
     /// only a full or closed channel pays for the box.
     fn try_enqueue(&self, record: CoreLogRecord) -> Result<(), Box<TrySendError<CoreLogRecord>>> {
         let _previous = self.in_channel.fetch_add(1, Ordering::SeqCst);
-        let sent = self.sender.try_send(record);
+        // Read after the count. A push that finds the channel closed takes its
+        // count back. For a push that finds it open, the forwarder sees the
+        // count after its close, and waits for the record.
+        let sent = match self.forwarder_ended.load(Ordering::SeqCst) {
+            true => Err(TrySendError::Disconnected(record)),
+            false => self.sender.try_send(record),
+        };
         if sent.is_err() {
             let _previous = self.in_channel.fetch_sub(1, Ordering::SeqCst);
         }
         sent.map_err(Box::new)
+    }
+
+    /// Refuse every later push: it writes its record to stderr. A push that
+    /// began before can still send its record, and its count stands until the
+    /// record is handled. So a forwarder that ends closes the channel, and then
+    /// takes records until [`Self::holds_records`] is false: no record stays.
+    pub fn close_to_pushes(&self) {
+        self.forwarder_ended.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the channel holds a record, or a push is under way.
+    pub fn holds_records(&self) -> bool {
+        self.in_channel.load(Ordering::SeqCst) > 0
     }
 
     /// The forwarder handled `count` records: they reached the sink or
@@ -358,7 +377,7 @@ impl LogSink {
         let _previous = self.in_channel.fetch_sub(count as u64, Ordering::SeqCst);
     }
 
-    /// The forwarder thread entered its service loop.
+    /// The forwarder thread is about to start: a drain wait counts on it from now on, also before its first record.
     pub fn mark_forwarder_running(&self) {
         self.forwarder_running.store(true, Ordering::SeqCst);
     }
@@ -612,6 +631,29 @@ mod tests {
             1,
             "only the push before the end"
         );
+    }
+
+    /// The push counted its record before the close and sends it after the
+    /// forwarder looked into the empty channel.
+    #[test]
+    fn a_forwarder_that_ends_waits_for_a_push_that_is_under_way() {
+        let (sink, receiver) = LogSink::new(4);
+        let sink = Arc::new(sink);
+        let _previous = sink.in_channel.fetch_add(1, Ordering::SeqCst);
+        let forwarder_sink = Arc::clone(&sink);
+        let forwarder = std::thread::spawn(move || {
+            forwarder::spill_the_rest(&[], &receiver, &forwarder_sink);
+        });
+        while !sink.forwarder_ended.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(DRAIN_POLL_PAUSE * 5);
+        assert!(!forwarder.is_finished(), "the push is still under way");
+        sink.sender
+            .try_send(record(RecordLevel::Error))
+            .expect("the channel has space, and its receiver is there");
+        forwarder.join().expect("the forwarder ends");
+        assert!(!sink.holds_records(), "the record was written");
     }
 
     #[test]

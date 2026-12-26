@@ -217,14 +217,15 @@ impl RefusalOf for ReplyWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention) => {
+            // A wait of a durable body gives the same reason for both.
+            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
+            | ReplyWaitError::SignalNotFound => {
                 Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
             }
             ReplyWaitError::ReceiverAbsent(
                 WorkflowAbsenceReason::RunNotFound
                 | WorkflowAbsenceReason::RunNotFoundMayStillCommit,
-            )
-            | ReplyWaitError::SignalNotFound => read_contract_broken(),
+            ) => read_contract_broken(),
             ReplyWaitError::ReplyNotDecodable(codec) => codec_failure(&codec),
             ReplyWaitError::Broker(broker) => broker.failure(site),
         }
