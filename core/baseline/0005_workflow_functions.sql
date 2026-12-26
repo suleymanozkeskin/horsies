@@ -313,7 +313,7 @@ END;
 $horsies$;
 
 -- How many wake-ups of a run directly before the wake-up p_claim_generation ended with an engine that stopped (ended_how
--- 26, 28 or 29), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it. Only
+-- 26, 28, 29 or 30), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it. Only
 -- the delay of the next wake-up reads this row: the crash limit counts by wake_up_crash_count of the run.
 CREATE FUNCTION horsies_failed_wake_ups_in_a_row(
     p_workflow_run_id uuid,
@@ -339,7 +339,7 @@ BEGIN
     EXECUTE format(
         'SELECT count(*)::integer
          FROM (
-             SELECT bool_and(r.ended_how IN (26, 28, 29)) OVER (ORDER BY r.wake_up_generation DESC) AS is_in_the_row
+             SELECT bool_and(r.ended_how IN (26, 28, 29, 30)) OVER (ORDER BY r.wake_up_generation DESC) AS is_in_the_row
              FROM (
                  SELECT wake_up_generation, ended_how
                  FROM %I
@@ -358,29 +358,37 @@ END;
 $horsies$;
 
 -- The delay before the next wake-up of a run whose wake-up p_claim_generation ended with an engine that stopped: a failed
--- database call (ended_how 26), a refused statement (28) or an unreadable record (29). The first such wake-up in a row
--- gives none, the next one 1 s, and each further one twice as much, up to 30 s. A wake-up that ended in another way starts
+-- database call (ended_how 26), a refused statement (28), an unreadable record (29) or a value codec that failed on the end
+-- of the run (30). The first such wake-up in a row gives none, the next one 1 s, and each further one twice as much, up to
+-- the longest delay. A failed codec gives the longest delay each time: its key service can be away for some time, and its
+-- ends count toward the crash limit, so short delays would quarantine the run in seconds. A wake-up that ended in another way starts
 -- the row again. For a cause that can clear (26) the run is retried for as long as the failure lasts: the largest delay
 -- only bounds the load on a database in trouble (engine tuning: a larger one finds the healthy database later, a smaller
 -- one asks more often).
 CREATE FUNCTION horsies_database_failure_delay(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
-    p_claim_generation bigint
+    p_claim_generation bigint,
+    p_ended_how smallint
 ) RETURNS interval
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
+    c_longest_delay CONSTANT interval := interval '30 seconds';
     v_failures_before integer;
 BEGIN
+    IF p_ended_how = 30 THEN
+        RETURN c_longest_delay;
+    END IF;
+
     -- Six failures before this one give the largest delay already, so no more records are read.
     v_failures_before := horsies_failed_wake_ups_in_a_row(
         p_workflow_run_id, p_retention_class_id, p_claim_generation, 6
     );
     RETURN CASE v_failures_before
         WHEN 0 THEN interval '0'
-        ELSE least(interval '1 second' * power(2, v_failures_before - 1), interval '30 seconds')
+        ELSE least(interval '1 second' * power(2, v_failures_before - 1), c_longest_delay)
     END;
 END;
 $horsies$;
@@ -1378,9 +1386,9 @@ $horsies$;
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
 -- and the record of a begun wake-up gets the count of horsies_steps_recorded_since.
--- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up whose engine stopped (26, 28, 29) names none: this
+-- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up whose engine stopped (26, 28, 29, 30) names none: this
 -- function gives its delay, for each writer of such an end.
--- p_crash_limit: the count at which a blamed end (8, 9, 13, 14) quarantines the run. The ends 28 and 29 count too, but they
+-- p_crash_limit: the count at which a blamed end (8, 9, 13, 14) quarantines the run. The ends 28, 29 and 30 count too, but they
 -- quarantine nothing here: the engine writes that quarantine, with its cause, in place of the end that reaches the limit.
 CREATE FUNCTION horsies_release_wake_up(
     p_workflow_run_id uuid,
@@ -1578,13 +1586,13 @@ BEGIN
             IF NOT p_keep_crash_count THEN
                 v_new_crash_count := 0;
             END IF;
-        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN
+        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN
             -- An ending runs none of the run's code. A wake-up that began before the ending of its run ran that code, so
             -- its end does not count against the wake-ups of the ending.
             IF v_run.ending_started_at IS NULL OR v_began_at >= v_run.ending_started_at THEN
                 v_new_crash_count := v_run.wake_up_crash_count + 1;
             END IF;
-            -- The culprit of 28 and 29 is no child process, so the run keeps its route.
+            -- The culprit of 28, 29 and 30 is no child process, so the run keeps its route.
             IF p_ended_how IN (8, 9, 13, 14) THEN
                 v_new_placement := 2::smallint;
             END IF;
@@ -1835,13 +1843,15 @@ BEGIN
             THEN least(v_now, coalesce(p_next_due_at, v_now))
         WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
-        WHEN p_ended_how IN (26, 28, 29)
-            THEN v_now + horsies_database_failure_delay(p_workflow_run_id, p_retention_class_id, p_claim_generation)
+        WHEN p_ended_how IN (26, 28, 29, 30)
+            THEN v_now + horsies_database_failure_delay(
+                p_workflow_run_id, p_retention_class_id, p_claim_generation, p_ended_how
+            )
         ELSE coalesce(p_next_due_at, v_now)
     END;
     -- The delay after an engine that stopped never hides the deadline or the end window of the run. One that passed is no
     -- reason to ask a database in trouble at once: the next wake-up acts on it.
-    IF p_ended_how IN (26, 28, 29) AND v_timer > v_now THEN
+    IF p_ended_how IN (26, 28, 29, 30) AND v_timer > v_now THEN
         v_next_due := least(v_next_due, v_timer);
     END IF;
 
@@ -2978,7 +2988,7 @@ DECLARE
     v_next_priority smallint;
     v_rowcount integer;
 BEGIN
-    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 23 THEN
+    IF p_quarantine_reason IS NULL OR NOT (p_quarantine_reason BETWEEN 1 AND 23 OR p_quarantine_reason = 25) THEN
         RAISE EXCEPTION 'horsies_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
     END IF;
     IF p_quarantine_detail IS NULL OR octet_length(p_quarantine_detail) NOT BETWEEN 1 AND 65536 THEN

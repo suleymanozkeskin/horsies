@@ -11,6 +11,14 @@ export class SchemaValidationError extends Error {
   }
 }
 
+/** The stored form of `value` as `JSON.parse` reads it: for a value whose numbers that reader keeps. */
+export function toWireJsonValue<T>(schema: Parameters<typeof encodeSchemaBytesResult<T>>[0], value: unknown): SchemaResult<unknown> {
+  // SAFETY: the encode checks the value against the schema, so a value of another type gives a refusal.
+  const encoded = encodeSchemaBytesResult(schema, value as T);
+
+  return encoded.ok ? { ok: true, value: JSON.parse(new TextDecoder().decode(encoded.value)) as unknown } : encoded;
+}
+
 function unwrap<T>(result: SchemaResult<T>): T {
   if (!result.ok) {
     throw new SchemaValidationError(result.error.message);

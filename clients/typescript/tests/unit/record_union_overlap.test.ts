@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { Definitions, defineTask, implement, Queue } from "../../horsies/src/engine/definitions.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
-import { h, unionSchema } from "../../horsies/src/engine/schema.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import type { Schema } from "../../horsies/src/engine/types.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
@@ -43,7 +43,7 @@ function checkInput(name: string, input: Schema<unknown>) {
 
 describe("record union overlap", () => {
   it("refuses a union of two object schemas that accept the same fields", () => {
-    const overlap = unionSchema<unknown>([
+    const overlap = h.union([
       h.object({ path: h.string() }),
       h.object({ path: h.string() }),
     ]);
@@ -60,7 +60,7 @@ describe("record union overlap", () => {
   });
 
   it("accepts object schemas whose required fields differ", () => {
-    const disjoint = unionSchema<unknown>([
+    const disjoint = h.union([
       h.object({ path: h.string() }),
       h.object({ path: h.string(), entries: h.array(h.string()) }),
     ]);
@@ -69,7 +69,7 @@ describe("record union overlap", () => {
   });
 
   it("accepts object schemas told apart by a required literal enum field of different values", () => {
-    const tagged = unionSchema<unknown>([
+    const tagged = h.union([
       h.object({ kind: h.enumOf(["a"]), x: h.int() }),
       h.object({ kind: h.enumOf(["b"]), x: h.int() }),
     ]);

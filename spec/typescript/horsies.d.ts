@@ -1292,7 +1292,10 @@ export type QuarantineReason =
   /** The function returned a value, or the data of a declared error, of the declared type that has no stored form. */
   | "RETURN_VALUE_NOT_STORABLE"
   /** The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run. */
-  | "RETURN_TEXT_NOT_JSON";
+  | "RETURN_TEXT_NOT_JSON"
+  /** The value codec of the app failed on the value that ends the run, in the wake-up that reached `wakeUpCrashLimit`.
+   * The detail names what the codec did. `unblock` completes the run when the codec works again. */
+  | "RESULT_REFUSED_BY_VALUE_CODEC";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {
@@ -1911,7 +1914,11 @@ export type WakeUpEndCode =
   /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
    * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
    * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
-  | "RECORD_UNREADABLE";
+  | "RECORD_UNREADABLE"
+  /** The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
+   * due again after 30 seconds. This end counts toward `wakeUpCrashLimit`. At the limit the run is quarantined with this
+   * reason. */
+  | "RESULT_REFUSED_BY_VALUE_CODEC";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -3454,6 +3461,13 @@ export declare const h: {
   object<S extends { readonly [field: string]: Schema<unknown> }>(
     fields: S,
   ): Schema<{ readonly [K in keyof S]: SchemaValue<S[K]> }>;
+  /** One of these records: `h.object`, or `h.recursive` of an object. The members are told apart by a required literal
+   * field (`h.enumOf(["card"])`) with different values, or by required field names that the other member does not take;
+   * `check` refuses members that overlap (`RECORD_UNION_MEMBERS_OVERLAP`). The stored form is the fields of the member. */
+  union<M extends readonly [Schema<object>, Schema<object>, ...Schema<object>[]]>(members: M): Schema<SchemaValue<M[number]>>;
+  /** A schema that holds itself. `body` runs one time, at the call, and `self` stands for the schema that it builds.
+   * TypeScript infers no recursive type, so the program writes `T`. A value of more than 200 JSON levels does not fit. */
+  recursive<T>(name: string, body: (self: Schema<T>) => Schema<T>): Schema<T>;
   /** The outcome of a graph node of this task or child workflow, for a field of the input of another node. */
   nodeOutcome<I, O, E>(task: TaskDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
   nodeOutcome<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
