@@ -77,7 +77,7 @@ fn a_value_that_the_codec_refuses_is_left_out() {
         storable_end(completed(Some(b"13")), fault, DETAIL, None),
         Some(with_failure(
             &completed(None),
-            BuiltInCode::ResultRefusedByStorage,
+            BuiltInCode::ResultRefusedByValueCodec,
             "the result is not stored: the value codec refused it: the row is refused",
         ))
     );
@@ -132,8 +132,9 @@ fn a_failure_with_an_unregistered_code_names_it_in_its_message() {
             None,
         ))
     );
-    let own_code = BuiltInCode::ResultRefusedByStorage.as_str();
-    for code in [mismatch, own_code] {
+    let codec_code = BuiltInCode::ResultRefusedByValueCodec.as_str();
+    let db_code = BuiltInCode::ResultRefusedByDatabase.as_str();
+    for code in [mismatch, codec_code, db_code] {
         assert_eq!(
             storable_end(failed(code, None, None), fault, DETAIL, None),
             None,
@@ -156,7 +157,7 @@ fn an_end_with_other_refused_content_keeps_only_the_cause() {
     stopped.seat_end = Some(SeatEndCode::StoppedAtStopRequest);
     let least = with_failure(
         &completed(None),
-        BuiltInCode::ResultRefusedByStorage,
+        BuiltInCode::ResultRefusedByDatabase,
         "the end of the attempt is not stored: the database refused it: the row is refused",
     );
 
@@ -177,31 +178,44 @@ fn an_end_with_other_refused_content_keeps_only_the_cause() {
 /// left out, and after that nothing is left out.
 #[test]
 fn an_end_that_takes_the_place_has_the_retry_of_the_policy_until_it_is_refused_too() {
-    let retry_of = |end: &EndTaskRunItem| match &end.kind {
+    let retry_of = |end: &EndTaskRunItem, expected_code: BuiltInCode| match &end.kind {
         EndTaskRunKind::Failed {
             error_code, retry, ..
-        } if error_code == BuiltInCode::ResultRefusedByStorage.as_str() => *retry,
+        } if error_code == expected_code.as_str() => *retry,
         EndTaskRunKind::Failed { .. }
         | EndTaskRunKind::Completed { .. }
         | EndTaskRunKind::Cancelled { .. }
         | EndTaskRunKind::DeadlinePassed { .. } => {
-            panic!("a failure that names the storage: {end:?}")
+            panic!("a failure that names {expected_code:?}: {end:?}")
         }
     };
-    for (reported, fault) in [
-        (completed(Some(b"13")), RowFault::ValueRefusedByCodec),
-        (completed(Some(b"13")), RowFault::ContentRefused),
+    for (reported, fault, expected_code) in [
+        (
+            completed(Some(b"13")),
+            RowFault::ValueRefusedByCodec,
+            BuiltInCode::ResultRefusedByValueCodec,
+        ),
+        (
+            completed(Some(b"13")),
+            RowFault::ContentRefused,
+            BuiltInCode::ResultRefusedByDatabase,
+        ),
         (
             failed("DECLINED", None, Some(b"{}")),
             RowFault::ContentRefused,
+            BuiltInCode::ResultRefusedByDatabase,
         ),
     ] {
         let first = storable_end(reported, fault, DETAIL, Some(RETRY)).expect("an end");
-        assert_eq!(retry_of(&first), Some(RETRY), "{fault:?}");
+        assert_eq!(retry_of(&first, expected_code), Some(RETRY), "{fault:?}");
 
         let again = RowFault::ContentRefused;
         let second = storable_end(first, again, DETAIL, Some(RETRY)).expect("an end");
-        assert_eq!(retry_of(&second), None, "{fault:?}");
+        assert_eq!(
+            retry_of(&second, BuiltInCode::ResultRefusedByDatabase),
+            None,
+            "{fault:?}"
+        );
         assert_eq!(storable_end(second, again, DETAIL, Some(RETRY)), None);
     }
 }
@@ -335,6 +349,6 @@ async fn an_end_that_breaks_a_constraint_of_the_end_table_ends_its_run_with_the_
     let written = write_held_end(&batcher, &ends, end).await;
 
     let texts = ["is not stored", "horsies_task_run_ends_stop_ends_cancelled"];
-    let code = BuiltInCode::ResultRefusedByStorage;
+    let code = BuiltInCode::ResultRefusedByDatabase;
     assert_replaced(&fx, &written, stopped, code, texts).await;
 }
