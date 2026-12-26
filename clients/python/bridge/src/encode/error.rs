@@ -81,6 +81,18 @@ impl From<PyErr> for WalkError {
     }
 }
 
+impl From<std::convert::Infallible> for WalkError {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
+impl From<pyo3::CastError<'_, '_>> for WalkError {
+    fn from(err: pyo3::CastError<'_, '_>) -> Self {
+        Self::Py(err.into())
+    }
+}
+
 impl From<WalkFailure> for WalkError {
     fn from(failure: WalkFailure) -> Self {
         Self::Failure(failure)

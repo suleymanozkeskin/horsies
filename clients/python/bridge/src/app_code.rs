@@ -1637,9 +1637,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             None => stand_in_unhandled("stand-in OK missing 'output'"),
         },
         "OVER_BOUND" => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::WorkerSerializationError
-                .as_str()
-                .to_owned(),
+            error_code: OperationalCode::WorkerSerializationError.to_string(),
             error_message: Some(format!(
                 "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
             )),
@@ -1699,9 +1697,7 @@ fn decode_db_step_result(
             )),
         },
         "OVER_BOUND" => Err(DatabaseStepBodyError::Declared {
-            error_code: OperationalCode::WorkerSerializationError
-                .as_str()
-                .to_owned(),
+            error_code: OperationalCode::WorkerSerializationError.to_string(),
             error_message: Some(format!(
                 "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
             )),

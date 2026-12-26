@@ -28,13 +28,13 @@ use pyo3::types::{
     PyTuple,
 };
 
-use super::blocks::{OutputBlocks, OverBound};
+use super::blocks::OutputBlocks;
 use super::error::{FailureKind, FailurePhase, PathSeg, WalkError, WalkFailure};
 use super::json_scan::{canonicalize_json_into, CanonicalizeError};
 use super::output::EncodedOutput;
 use super::plan::{
     resolve_tp_traverse, CodecHelpers, DataclassSpec, EnumSpec, LiteralSpec, NodeId, OpaqueIdKind,
-    PlanNode, PydanticSpec, TypePlan, TypedDictSpec, UnionSpec,
+    PlanNode, PydanticSpec, TypePlan,
 };
 use super::text::{self, FloatStop};
 use super::walk_decode::{decode_slice_node, py_int_max_str_digits};
@@ -44,6 +44,12 @@ const STEP_CHECK_MASK: u32 = 3;
 
 /// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
 const CORE_MAX_INT_DIGITS: usize = 4300;
+
+#[cold]
+#[inline]
+fn over_bound_err(limit: usize) -> WalkError {
+    WalkError::Failure(WalkFailure::encode(FailureKind::OverBound { limit }))
+}
 
 // --- Public one-shot entry points ---
 
@@ -369,7 +375,8 @@ impl EncodeState {
         py: Python<'_>,
         deadline: Option<Instant>,
     ) -> Result<EncodeStepOutcome, WalkError> {
-        let helpers = self.helpers.bind(py).get();
+        let helpers_py = self.helpers.clone_ref(py);
+        let helpers = helpers_py.bind(py).get();
 
         if let Some(val) = self.root_val.take() {
             self.encode_value_step(py, helpers, self.root, val.bind(py))?;
@@ -502,6 +509,9 @@ impl EncodeState {
                     return Ok(());
                 }
                 let i = *index;
+                let obj_ref = obj.clone_ref(py);
+                let dict_ref = dict.as_ref().map(|d| d.clone_ref(py));
+                *index += 1;
                 let fnode = spec.fields[i].node;
                 let py_name = spec.fields[i].py_name.clone_ref(py);
                 check_not_engine_key(&spec.fields[i].name, self.out.len() + usize::from(i > 0))
@@ -512,15 +522,14 @@ impl EncodeState {
                     &spec.fields[i].key_next
                 };
                 self.out.push(key_bytes).map_err(|_| self.over_bound())?;
-                let val_bound: Bound<'_, PyAny> = if let Some(d) = dict {
+                let val_bound: Bound<'_, PyAny> = if let Some(d) = dict_ref {
                     match d.bind(py).get_item(py_name.bind(py))? {
                         Some(v) => v,
-                        None => obj.bind(py).getattr(py_name.bind(py))?,
+                        None => obj_ref.bind(py).getattr(py_name.bind(py))?,
                     }
                 } else {
-                    obj.bind(py).getattr(py_name.bind(py))?
+                    obj_ref.bind(py).getattr(py_name.bind(py))?
                 };
-                *index += 1;
                 self.encode_value_step(py, helpers, fnode, &val_bound)
             }
             EncodeFrame::TypedDict {
@@ -564,6 +573,8 @@ impl EncodeState {
                     return Ok(());
                 }
                 let i = *index;
+                let obj_ref = obj.clone_ref(py);
+                *index += 1;
                 let fnode = spec.fields[i].node;
                 let py_name = spec.fields[i].py_name.clone_ref(py);
                 check_not_engine_key(&spec.fields[i].name, self.out.len() + usize::from(i > 0))
@@ -574,8 +585,7 @@ impl EncodeState {
                     &spec.fields[i].key_next
                 };
                 self.out.push(key_bytes).map_err(|_| self.over_bound())?;
-                let val_bound = obj.bind(py).getattr(py_name.bind(py))?;
-                *index += 1;
+                let val_bound = obj_ref.bind(py).getattr(py_name.bind(py))?;
                 self.encode_value_step(py, helpers, fnode, &val_bound)
             }
             EncodeFrame::AnyList {
@@ -643,7 +653,7 @@ impl EncodeState {
                             .with_path(&path),
                     ));
                 };
-                write_py_object_key(k_str, &mut self.out, self.out.bound())
+                write_py_object_key(k_str, &mut self.out)
                     .map_err(|e| attach_encode_path(self, e))?;
                 self.out.push_byte(b':').map_err(|_| self.over_bound())?;
                 self.encode_any_step(py, helpers, v.bind(py))
@@ -1283,7 +1293,7 @@ impl EncodeState {
             if idx > 0 {
                 self.out.push_byte(b',').map_err(|_| self.over_bound())?;
             }
-            write_py_object_key(k_str, &mut self.out, self.out.bound()).map_err(|e| match e {
+            write_py_object_key(k_str, &mut self.out).map_err(|e| match e {
                 WalkError::Failure(f) => {
                     let mut p = self.current_path();
                     p.push(PathSeg::Entry(idx));
@@ -1377,7 +1387,7 @@ impl EncodeState {
             ));
         };
         if key_is_plain_str {
-            return write_py_object_key(k_str, &mut self.out, self.out.bound())
+            return write_py_object_key(k_str, &mut self.out)
                 .map_err(|e| attach_encode_path(self, e));
         }
         // Validate key against narrower key type (`Literal`, `StrEnum`, `UUID`, etc.).
@@ -1677,8 +1687,7 @@ impl EncodeState {
             self.out
                 .push(br#"{"kind":"not_ended","node_id":"#)
                 .map_err(|_| self.over_bound())?;
-            write_py_str(node_s, &mut self.out, self.out.bound())
-                .map_err(|e| attach_encode_path(self, e))?;
+            write_py_str(node_s, &mut self.out).map_err(|e| attach_encode_path(self, e))?;
             return self.out.push_byte(b'}').map_err(|_| self.over_bound());
         }
         if val.is_instance(helpers.py_not_completed.bind(py))? {
@@ -1963,11 +1972,8 @@ fn try_encode_flat_dataclass(
                 if !can_fast_encode_fields(py, helpers, nodes, spec, &ptrs[..n]) {
                     return Ok(false);
                 }
-                let over = || {
-                    WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                        limit: out.bound(),
-                    }))
-                };
+                let bound = out.bound();
+                let over = || over_bound_err(bound);
                 out.push_byte(b'{').map_err(|_| over())?;
                 for (i, f) in spec.fields.iter().enumerate() {
                     check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
@@ -2022,11 +2028,8 @@ fn try_encode_flat_dataclass(
                     if !saved_check {
                         return Ok(false);
                     }
-                    let over = || {
-                        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                            limit: out.bound(),
-                        }))
-                    };
+                    let bound = out.bound();
+                    let over = || over_bound_err(bound);
                     out.push_byte(b'{').map_err(|_| over())?;
                     for (i, f) in spec.fields.iter().enumerate() {
                         check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
@@ -2071,11 +2074,8 @@ fn try_encode_flat_dataclass(
             }
             vals[i] = Some(fv);
         }
-        let over = || {
-            WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                limit: out.bound(),
-            }))
-        };
+        let bound = out.bound();
+        let over = || over_bound_err(bound);
         out.push_byte(b'{').map_err(|_| over())?;
         for (i, f) in spec.fields.iter().enumerate() {
             check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
@@ -2176,11 +2176,8 @@ fn try_encode_inline_scalar(
     out: &mut OutputBlocks,
     depth: usize,
 ) -> Result<bool, WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     match &nodes[node_id] {
         PlanNode::None => {
             if val.is_none() {
@@ -2241,7 +2238,7 @@ fn try_encode_inline_scalar(
                 // Exact `str` fast path (avoid `Enum` subclass depth check corner case when depth == MAX).
                 if unsafe { ffi::Py_TYPE(val.as_ptr()) == py.get_type::<PyString>().as_type_ptr() }
                 {
-                    write_py_str(s, out, out.bound())?;
+                    write_py_str(s, out)?;
                     return Ok(true);
                 }
             }
@@ -2289,7 +2286,7 @@ fn try_encode_inline_scalar(
             } {
                 let iso_obj = val.call_method0("isoformat")?;
                 let iso_str = iso_obj.cast::<PyString>()?;
-                write_py_str(iso_str, out, out.bound())?;
+                write_py_str(iso_str, out)?;
                 return Ok(true);
             }
             Ok(false)
@@ -2412,11 +2409,8 @@ fn check_not_engine_key(key: &str, offset: usize) -> Result<(), WalkError> {
 
 #[inline]
 fn write_py_int(value: &Bound<'_, PyInt>, out: &mut OutputBlocks) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     if let Ok(v) = value.extract::<i64>() {
         return text::push_i64(out, v).map_err(|_| over());
     }
@@ -2459,9 +2453,10 @@ fn write_py_int(value: &Bound<'_, PyInt>, out: &mut OutputBlocks) -> Result<(), 
 fn write_py_object_key(
     value: &Bound<'_, PyString>,
     out: &mut OutputBlocks,
-    bound: usize,
 ) -> Result<(), WalkError> {
-    write_py_object_key_at(value, out, bound, out.len())
+    let bound = out.bound();
+    let offset = out.len();
+    write_py_object_key_at(value, out, bound, offset)
 }
 
 #[inline]
@@ -2477,25 +2472,18 @@ fn write_py_object_key_at(
         }))
     })?;
     check_not_engine_key(text_str, offset)?;
-    text::push_json_str(out, text_str).map_err(|_| {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound { limit: bound }))
-    })
+    text::push_json_str(out, text_str).map_err(|_| over_bound_err(bound))
 }
 
 #[inline]
-fn write_py_str(
-    value: &Bound<'_, PyString>,
-    out: &mut OutputBlocks,
-    bound: usize,
-) -> Result<(), WalkError> {
+fn write_py_str(value: &Bound<'_, PyString>, out: &mut OutputBlocks) -> Result<(), WalkError> {
+    let bound = out.bound();
     let text_str = value.to_str().map_err(|_| {
         WalkError::Failure(WalkFailure::encode(FailureKind::CoreRefusedValue {
             detail: "string contains a lone UTF-16 surrogate".to_owned(),
         }))
     })?;
-    text::push_json_str(out, text_str).map_err(|_| {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound { limit: bound }))
-    })
+    text::push_json_str(out, text_str).map_err(|_| over_bound_err(bound))
 }
 
 fn encode_py_datetime(
@@ -2504,11 +2492,8 @@ fn encode_py_datetime(
     val: &Bound<'_, PyAny>,
     out: &mut OutputBlocks,
 ) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     // Fast path: PyO3's chrono extractor handles aware `datetime` with fixed/ZoneInfo offset.
     if let Ok(dt) = val.extract::<DateTime<FixedOffset>>() {
         let utc: DateTime<Utc> = dt.with_timezone(&Utc);
@@ -2553,28 +2538,22 @@ fn encode_py_datetime(
         Err(err) => return Err(WalkError::Py(err)),
     };
     let iso = in_utc.call_method0("isoformat")?;
-    write_py_str(iso.cast::<PyString>()?, out, out.bound())
+    write_py_str(iso.cast::<PyString>()?, out)
 }
 
 fn encode_py_date(val: &Bound<'_, PyAny>, out: &mut OutputBlocks) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     if let Ok(d) = val.extract::<NaiveDate>() {
         return text::push_date_json_str(out, d.year(), d.month(), d.day()).map_err(|_| over());
     }
     let iso = val.call_method0("isoformat")?;
-    write_py_str(iso.cast::<PyString>()?, out, out.bound())
+    write_py_str(iso.cast::<PyString>()?, out)
 }
 
 fn encode_py_timedelta(val: &Bound<'_, PyAny>, out: &mut OutputBlocks) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     if let Ok(td) = val.extract::<chrono::TimeDelta>() {
         if let Some(us) = td.num_microseconds() {
             return text::push_i64(out, us).map_err(|_| over());
@@ -2597,7 +2576,7 @@ fn encode_py_decimal(val: &Bound<'_, PyAny>, out: &mut OutputBlocks) -> Result<(
         )));
     }
     let s = val.str()?;
-    write_py_str(&s, out, out.bound())
+    write_py_str(&s, out)
 }
 
 fn is_exact_opaque_id(helpers: &CodecHelpers, kind: OpaqueIdKind, val: &Bound<'_, PyAny>) -> bool {
@@ -2620,11 +2599,8 @@ fn encode_opaque_id(
     val: &Bound<'_, PyAny>,
     out: &mut OutputBlocks,
 ) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     match kind {
         OpaqueIdKind::TaskRunId => {
             let u = val.getattr(helpers.attr_uuid.bind(py))?;
@@ -2656,7 +2632,7 @@ fn encode_opaque_id(
         | OpaqueIdKind::ChangeToken
         | OpaqueIdKind::PageCursor => {
             let txt = val.call_method0("to_text")?;
-            write_py_str(txt.cast::<PyString>()?, out, out.bound())
+            write_py_str(txt.cast::<PyString>()?, out)
         }
     }
 }
@@ -2667,11 +2643,8 @@ fn encode_task_run_ref(
     val: &Bound<'_, PyAny>,
     out: &mut OutputBlocks,
 ) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     let id_obj = val.getattr(helpers.attr_id.bind(py))?;
     let task_name = val.getattr(helpers.attr_task_name.bind(py))?;
     out.push(br#"{"id":"#).map_err(|_| over())?;
@@ -2680,7 +2653,7 @@ fn encode_task_run_ref(
     if task_name.is_none() {
         out.push(b"null").map_err(|_| over())?;
     } else {
-        write_py_str(task_name.cast::<PyString>()?, out, out.bound())?;
+        write_py_str(task_name.cast::<PyString>()?, out)?;
     }
     out.push_byte(b'}').map_err(|_| over())
 }
@@ -2692,11 +2665,8 @@ fn encode_workflow_run_ref(
     val: &Bound<'_, PyAny>,
     out: &mut OutputBlocks,
 ) -> Result<(), WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     let id_obj = val.getattr(helpers.attr_id.bind(py))?;
     let wf_name = val.getattr(helpers.attr_workflow_name.bind(py))?;
     let wf_ver = val.getattr(helpers.attr_workflow_version.bind(py))?;
@@ -2708,7 +2678,7 @@ fn encode_workflow_run_ref(
     if wf_name.is_none() {
         out.push(b"null").map_err(|_| over())?;
     } else {
-        write_py_str(wf_name.cast::<PyString>()?, out, out.bound())?;
+        write_py_str(wf_name.cast::<PyString>()?, out)?;
     }
     out.push(br#","workflow_version":"#).map_err(|_| over())?;
     if wf_ver.is_none() {
@@ -3121,7 +3091,7 @@ fn check_pydantic_undeclared(
 
 #[inline]
 fn check_not_placeholder(
-    py: Python<'_>,
+    _py: Python<'_>,
     helpers: &CodecHelpers,
     val: &Bound<'_, PyAny>,
 ) -> Result<(), WalkError> {
@@ -3143,18 +3113,15 @@ fn try_encode_any_scalar(
     max_int_digits: usize,
     proven_user_value: &mut bool,
 ) -> Result<bool, WalkError> {
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     if val.is_none() {
         out.push(b"null").map_err(|_| over())?;
         return Ok(true);
     }
     let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
     if ty_ptr == py.get_type::<PyString>().as_type_ptr() {
-        write_py_str(val.cast::<PyString>()?, out, out.bound())?;
+        write_py_str(val.cast::<PyString>()?, out)?;
         return Ok(true);
     }
     if ty_ptr == py.get_type::<PyBool>().as_type_ptr() {
@@ -3194,7 +3161,7 @@ fn try_encode_any_scalar(
     // `str` / `int` / `float` subclasses (e.g. `StrEnum` handled above, user subclasses here).
     if val.is_instance_of::<PyString>() {
         let base_s = py.get_type::<PyString>().call_method1("__str__", (val,))?;
-        write_py_str(base_s.cast::<PyString>()?, out, out.bound())?;
+        write_py_str(base_s.cast::<PyString>()?, out)?;
         return Ok(true);
     }
     if val.is_instance_of::<PyInt>() {
@@ -3264,7 +3231,7 @@ fn try_encode_any_scalar(
     }
     if val.is_instance(helpers.py_time.bind(py))? {
         let iso = val.call_method0("isoformat")?;
-        write_py_str(iso.cast::<PyString>()?, out, out.bound())?;
+        write_py_str(iso.cast::<PyString>()?, out)?;
         return Ok(true);
     }
     if val.is_instance(helpers.py_decimal.bind(py))? {
@@ -3302,11 +3269,8 @@ fn encode_any_set(
     max_int_digits: usize,
 ) -> Result<(), WalkError> {
     let remaining = out.remaining();
-    let over = || {
-        WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-            limit: out.bound(),
-        }))
-    };
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
     let mut encoded_items: Vec<Vec<u8>> = Vec::with_capacity(val.len()?);
     let mut total_bytes = 2usize;
     for (idx, item_res) in val.try_iter()?.enumerate() {
@@ -3397,11 +3361,8 @@ fn encode_any_into_at_depth(
                 },
             )));
         }
-        let over = || {
-            WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                limit: out.bound(),
-            }))
-        };
+        let bound = out.bound();
+        let over = || over_bound_err(bound);
         if val.cast::<PyList>().is_ok() || val.cast::<PyTuple>().is_ok() {
             let is_pylist = val.cast::<PyList>().is_ok();
             let len = val.len()?;
@@ -3486,7 +3447,7 @@ fn encode_any_into_at_depth(
             let node_obj = val.getattr(helpers.attr_node.bind(py))?;
             out.push(br#"{"kind":"not_ended","node_id":"#)
                 .map_err(|_| over())?;
-            write_py_str(node_obj.cast::<PyString>()?, out, out.bound())?;
+            write_py_str(node_obj.cast::<PyString>()?, out)?;
             return out.push_byte(b'}').map_err(|_| over());
         }
         if val.is_instance(helpers.py_not_completed.bind(py))? {
@@ -3583,11 +3544,8 @@ fn encode_any_into_at_depth(
     push_val(val, out, &mut stack)?;
 
     while let Some(frame) = stack.last_mut() {
-        let over = || {
-            WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                limit: out.bound(),
-            }))
-        };
+        let bound = out.bound();
+        let over = || over_bound_err(bound);
         let res: Result<(), WalkError> = match frame {
             AnyFrame::List {
                 seq,
@@ -3623,7 +3581,7 @@ fn encode_any_into_at_depth(
                 if i > 0 {
                     out.push_byte(b',').map_err(|_| over())?;
                 }
-                write_py_object_key(k.bind(py).cast::<PyString>()?, out, out.bound())
+                write_py_object_key(k.bind(py).cast::<PyString>()?, out)
                     .and_then(|()| out.push_byte(b':').map_err(|_| over()))
                     .and_then(|()| push_val(v.bind(py), out, &mut stack))
             }
@@ -3721,11 +3679,8 @@ pub(super) fn encode_json_native_into(
                 FailureKind::NestingTooDeep { limit: max_depth },
             )));
         }
-        let over = || {
-            WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                limit: out.bound(),
-            }))
-        };
+        let bound = out.bound();
+        let over = || over_bound_err(bound);
         if val.is_none() {
             return out.push(b"null").map_err(|_| over());
         }
@@ -3745,7 +3700,7 @@ pub(super) fn encode_json_native_into(
             };
         }
         if let Ok(s) = val.cast::<PyString>() {
-            return write_py_str(s, out, out.bound());
+            return write_py_str(s, out);
         }
         if val.cast::<PyList>().is_ok() || val.cast::<PyTuple>().is_ok() {
             if depth >= max_depth {
@@ -3793,11 +3748,8 @@ pub(super) fn encode_json_native_into(
     emit(value, out, &mut stack)?;
 
     while let Some(frame) = stack.last_mut() {
-        let over = || {
-            WalkError::Failure(WalkFailure::encode(FailureKind::OverBound {
-                limit: out.bound(),
-            }))
-        };
+        let bound = out.bound();
+        let over = || over_bound_err(bound);
         match frame {
             NativeFrame::Seq {
                 seq,
@@ -3840,7 +3792,7 @@ pub(super) fn encode_json_native_into(
                         FailureKind::ObjectKeyNotText { key_type },
                     )));
                 };
-                write_py_object_key(k_str, out, out.bound())?;
+                write_py_object_key(k_str, out)?;
                 out.push_byte(b':').map_err(|_| over())?;
                 emit(v.bind(py), out, &mut stack)?;
             }

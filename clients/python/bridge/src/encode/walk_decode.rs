@@ -23,8 +23,8 @@ use super::error::{FailureKind, PathSeg, WalkError, WalkFailure};
 use super::json_scan::{JsonKind, JsonScanner, NumToken, ScanError, MAX_STORED_JSON_DEPTH};
 use super::plan::{
     CodecHelpers, DataclassSpec, DefaultKind, EnumSpec, LiteralSpec, NodeId, OpaqueIdKind,
-    PlanNode, PrimKey, PydanticSpec, TypePlan, TypedDictSpec, UnionSpec, KIND_BOOL, KIND_DICT,
-    KIND_FLOAT, KIND_INT, KIND_LIST, KIND_NONE, KIND_STR,
+    PlanNode, PrimKey, PydanticSpec, TypePlan, UnionSpec, KIND_BOOL, KIND_DICT, KIND_FLOAT,
+    KIND_INT, KIND_LIST, KIND_NONE, KIND_STR,
 };
 use super::text::decode_base64_to_pybytes;
 
@@ -471,7 +471,8 @@ impl DecodeState {
         // for the whole slice duration while `&mut self` mutates fields cleanly.
         let raw_bound = self.raw.bind(py).clone();
         let bytes = raw_bound.as_bytes();
-        let helpers = self.helpers.bind(py).get();
+        let helpers_py = self.helpers.clone_ref(py);
+        let helpers = helpers_py.bind(py).get();
         let mut scanner = JsonScanner::from_utf8_at(bytes, self.pos, self.max_int_digits);
 
         let result = self.run_loop(py, helpers, &mut scanner, deadline);
@@ -847,7 +848,6 @@ impl DecodeState {
                 val_node,
                 key_is_plain_str,
                 entry_pos,
-                pending_key,
                 need_comma,
                 ..
             } => {
@@ -917,8 +917,6 @@ impl DecodeState {
                         ))));
                     }
                     *pk = Some(key_py);
-                } else {
-                    let _ = pending_key;
                 }
                 Ok(FrameStep::DecodeChild(v_node))
             }
@@ -3429,7 +3427,7 @@ fn decode_workflow_run_ref(
         return Err(WalkError::Failure(
             WalkFailure::decode(FailureKind::ValueRefused {
                 target: cls_name.to_owned(),
-                detail: format!("a {cls_name} needs form {expected_form!r}, got another form"),
+                detail: format!("a {cls_name} needs form '{expected_form}', got another form"),
             })
             .under("form"),
         ));
@@ -3896,7 +3894,7 @@ fn call_py_reader(
 }
 
 /// Unwrap a Python `Ok(v)` / `Err(failure)` returned by a cold-path Python helper.
-fn unwrap_py_ok_err(py: Python<'_>, res: &Bound<'_, PyAny>) -> Result<Py<PyAny>, WalkError> {
+fn unwrap_py_ok_err(_py: Python<'_>, res: &Bound<'_, PyAny>) -> Result<Py<PyAny>, WalkError> {
     let ty_name = res.get_type().name()?;
     if ty_name == "Ok" {
         return Ok(res.getattr("value")?.unbind());
