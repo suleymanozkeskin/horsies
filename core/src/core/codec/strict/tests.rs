@@ -398,6 +398,26 @@ fn a_refusal_has_the_words_and_the_place_of_the_oracle() {
     assert_refused(&("before", raw));
 }
 
+/// A value with two faults has the refusal of the first one in the order of its text, as a text with two faults has. The
+/// oracle finds a float that is not finite before every other fault, so it does not judge this.
+#[test]
+fn of_two_faults_the_first_in_the_order_of_the_text_is_the_refusal() {
+    let refusal = |value: &dyn Fn() -> Result<(String, TextShape), JsonTextRefused>| {
+        value().expect_err("two faults").to_string()
+    };
+    let repeated = || Members(vec![("a", 1), ("a", 2)]);
+    let deep = || nested(MAX_JSON_DEPTH);
+
+    let first = refusal(&|| strict_text_of(&(repeated(), f64::NAN)));
+    assert!(first.contains("repeats the key at byte 8"), "{first}");
+    let first = refusal(&|| strict_text_of(&(f64::NAN, repeated())));
+    assert!(first.contains("non-finite f64 float"), "{first}");
+    let first = refusal(&|| strict_text_of(&(deep(), f64::NAN)));
+    assert!(first.contains("nested deeper than 300 levels"), "{first}");
+    let first = refusal(&|| strict_text_of(&(f64::NAN, deep())));
+    assert!(first.contains("non-finite f64 float"), "{first}");
+}
+
 /// Two keys with equal hashes are no repeated key: a read of the object tells.
 #[test]
 fn a_key_with_the_hash_of_another_key_is_no_repeat() {
