@@ -565,7 +565,6 @@ before you upgrade a 0.8 deployment.
 - **`horsies --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
-
 - **`RETURN_VALUE_NOT_STORABLE`.** A returned value of the declared type that
   breaks a rule of a stored value, such as `NaN` in a float field, ends a task
   run or a step with this code. A value of another type keeps
