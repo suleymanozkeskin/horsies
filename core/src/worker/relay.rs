@@ -77,7 +77,6 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
@@ -94,14 +93,13 @@ use crate::broker::outbox::{
     DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
+use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 #[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::{
-      TaskAbsenceReason,
-};
+use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 #[cfg(test)]
 use crate::db::IsolationLevel;
@@ -1142,7 +1140,12 @@ async fn verify_rerun_source_in_tx(
 
     let mut ranges = Vec::with_capacity(range_rows.len());
     for row in &range_rows {
-        ranges.push(RangeSeen::of_row(row, &RELAY_PROBE_COVERING_RANGES, source_id, |class_id| { missing_leaf_classes.contains(&class_id) })?);
+        ranges.push(RangeSeen::of_row(
+            row,
+            &RELAY_PROBE_COVERING_RANGES,
+            source_id,
+            |class_id| missing_leaf_classes.contains(&class_id),
+        )?);
     }
 
     match absence_in(tx, log, &ranges, deadline).await? {
