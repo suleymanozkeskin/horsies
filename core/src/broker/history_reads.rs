@@ -37,6 +37,7 @@ use crate::broker::published_values::{
     read_published_value, PublishedValueError, ReadPublishedValueOutcome,
 };
 use crate::broker::registries::RetentionFamily;
+use crate::broker::retention_class_cache::CachedClass;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
     owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
@@ -447,6 +448,16 @@ pub(crate) async fn load_candidate_classes_in(
     known_class_id: Option<i16>,
     deadline: WorkDeadline,
 ) -> Result<Vec<(i16, RetentionClassMeta)>, BrokerError> {
+    if let Some(class_id) = known_class_id {
+        let (found, _) = tx.retention_class_cache().find(&[class_id]);
+        if let Some(cached) = found.get(&class_id) {
+            if cached.family == family {
+                return Ok(vec![(class_id, cached.meta)]);
+            }
+            return Ok(Vec::new());
+        }
+    }
+
     let family_code = family.as_i16();
     let rows = query_in(
         tx,
@@ -461,6 +472,7 @@ pub(crate) async fn load_candidate_classes_in(
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
+    let mut cached = Vec::with_capacity(rows.len());
     for row in &rows {
         let class_id: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "retention_class_id")?;
         let kind: i16 = column(row, &LOAD_FAMILY_RETENTION_CLASSES, "kind")?;
@@ -487,6 +499,12 @@ pub(crate) async fn load_candidate_classes_in(
             }
         };
         out.push((class_id, meta));
+        cached.push((class_id, CachedClass { family, meta }));
+    }
+    if known_class_id.is_none() {
+        tx.retention_class_cache().remember_family(family, &cached);
+    } else if !cached.is_empty() {
+        tx.retention_class_cache().remember(&cached);
     }
     Ok(out)
 }
@@ -4007,5 +4025,60 @@ mod tests {
             raw_error_data.expect("borrowed error_data").as_ptr(),
             expected_error_ptr
         );
+    }
+
+    /// A warm `load_candidate_classes_in` lookup with `known_class_id: Some(..)`
+    /// serves the class from `RetentionClassCache` with 0 SQL statements.
+    #[tokio::test]
+    async fn load_candidate_classes_in_with_known_class_hits_cache_without_query() {
+        let fx = TaskSendFixture::new().await;
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(crate::db::IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin tx");
+
+        // First call populates the pool's RetentionClassCache.
+        let first = load_candidate_classes_in(
+            &mut tx,
+            StatementLog::Off,
+            RetentionFamily::Task,
+            Some(fx.period_14d_class),
+            deadline,
+        )
+        .await
+        .expect("first class load");
+        assert_eq!(first.len(), 1);
+
+        // Second call hits cache with zero SQL statements.
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let second = load_candidate_classes_in(
+            &mut tx,
+            StatementLog::Info,
+            RetentionFamily::Task,
+            Some(fx.period_14d_class),
+            deadline,
+        )
+        .await
+        .expect("cached class load");
+        assert_eq!(second, first);
+
+        let sql_calls = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.field("statement") == Some("history_reads_load_family_classes"))
+            .count();
+        assert_eq!(
+            sql_calls, 0,
+            "warm known-class lookup must not query horsies_retention_classes"
+        );
+        let _ = tx.rollback(deadline).await;
     }
 }

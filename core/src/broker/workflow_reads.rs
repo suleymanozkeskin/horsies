@@ -3057,6 +3057,12 @@ async fn read_run_extras_in(
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<RunExtras, WorkflowReadError> {
+    if run.end_window_ends_at.is_none() && run.end_kind.is_none() {
+        return Ok(RunExtras {
+            end_requested_at: None,
+            end_cause: None,
+        });
+    }
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
         return Ok(RunExtras {
             end_requested_at: None,
@@ -5459,5 +5465,63 @@ mod tests {
             compute_limit_place(Some(2), S::Active, None),
             LimitPlace::HoldsPlace
         );
+    }
+
+    /// Reading an open workflow run with no end request and no end kind skips
+    /// `workflow_reads_hold_leaf` (0 hold-leaf statements instead of 1).
+    #[tokio::test]
+    async fn read_open_workflow_run_skips_hold_leaf_statement() {
+        let fx = setup_reads_fixture().await;
+        let dur_item = WorkflowStartItem::new(
+            "reads.durable",
+            Some(1),
+            fx.period_class_id,
+            br#"{}"#.to_vec(),
+        );
+        let cfg = PrepareWorkflowStartConfig::default();
+        let pd = prepare_workflow_start(&dur_item, &cfg).unwrap();
+        let dur_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pd,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started durable run, got {other:?}"),
+        };
+
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let outcome = read_workflow_run(
+            &fx.pool,
+            StatementLog::Info,
+            dur_id,
+            Some(fx.period_class_id),
+            None,
+        )
+        .await
+        .expect("read open workflow run");
+        assert!(matches!(outcome, WorkflowReadOutcome::Found(_)));
+
+        let hold_leaf_statements = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.field("statement") == Some("workflow_reads_hold_leaf"))
+            .count();
+        assert_eq!(
+            hold_leaf_statements, 0,
+            "open workflow run with no end request must not call workflow_reads_hold_leaf"
+        );
+
+        fx.pool.close();
+        fx.db.drop().await;
     }
 }
