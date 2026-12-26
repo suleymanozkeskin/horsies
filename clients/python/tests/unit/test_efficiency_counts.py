@@ -629,19 +629,30 @@ def test_f_i08_start_steps_formats_no_item_labels_and_builds_among_once(monkeypa
 
     spy_names, among_calls = _count_calls(durable._names_of)
     eager_labels = 0
-    orig_enc = durable.encoded_or_defect
+    orig_enc = durable.encoded_step_input
+    orig_limit = durable._step_limit_key
 
-    # SAFETY: matches `durable.encoded_or_defect` signature to count eagerly formatted item labels.
-    def spy_enc(value: object, where: str, what: str, *, declared: object) -> bytes:
+    # SAFETY: matches `durable.encoded_step_input` signature to count eagerly formatted item labels.
+    def spy_enc(
+        value: object, where: str, what: str, *, declared: object
+    ) -> wire_context.CtxRunStepReqPlainInput:
         nonlocal eager_labels
-        if 'item ' in where:
-            eager_labels += 1
         if 'item ' in what:
             eager_labels += 1
         return orig_enc(value, where, what, declared=declared)
 
+    # SAFETY: matches `durable._step_limit_key` signature to count eagerly formatted item subject labels.
+    def spy_limit(
+        run_limit: horsies.RunLimit | horsies.KeyedRunLimit | None, input_val: object, subject: str
+    ) -> bytes | None:
+        nonlocal eager_labels
+        if 'item ' in subject:
+            eager_labels += 1
+        return orig_limit(run_limit, input_val, subject)
+
     monkeypatch.setattr(durable, '_names_of', spy_names)
-    monkeypatch.setattr(durable, 'encoded_or_defect', spy_enc)
+    monkeypatch.setattr(durable, 'encoded_step_input', spy_enc)
+    monkeypatch.setattr(durable, '_step_limit_key', spy_limit)
     # SAFETY: `_FakeCoreCtx` provides the origin fields read by `DurableContextEngine.__init__`.
     engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _FakeCoreCtx()), 'eff_df')
     items = [horsies.StepItem(_SamplePayload(i, 'a', [i])) for i in range(1_005)]
