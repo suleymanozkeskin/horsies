@@ -38,8 +38,9 @@ mod tests {
         TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
     };
     use crate::broker::repeat::{
-        repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
-        OutcomeUnknownWorkflowStartBatch, RemovedRecord, RepeatOutcome,
+        repeat_workflow_start, repeat_workflow_start_batch, NotCommittedCause,
+        OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RemovedRecord,
+        RepeatOutcome,
     };
     use crate::broker::run_limits::{read_next_arrival, run_workflow_arrival_pass};
     use crate::broker::workflow_reads::{
@@ -1607,8 +1608,10 @@ mod tests {
         assert_eq!(
             rep_closed,
             RepeatOutcome::RefusedFirstCallNotCommitted {
-                retention_class_id: fx.period_class_id,
-                range_id: covered.range_id,
+                cause: NotCommittedCause::RangeClosed {
+                    retention_class_id: fx.period_class_id,
+                    range_id: covered.range_id,
+                },
             }
         );
 

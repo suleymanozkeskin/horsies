@@ -7,7 +7,7 @@ use super::{runs_of_text, LostCallRuns, LostCallSubtag};
 use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    encode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    encode_text_form, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -52,7 +52,12 @@ fn a_lost_task_send_names_its_run() {
     let send = prepare_task_send(&task_send_item(b"{}"), &PrepareSendConfig::default())
         .expect("a send prepares");
     let run = send.task_run_id;
-    let text = OutcomeUnknownTaskSend { send }.to_text().expect("text");
+    let text = OutcomeUnknownTaskSend {
+        send,
+        options: OptionsOfLostSend::AsTheCallReadThem,
+    }
+    .to_text()
+    .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
         LostCallRuns::Task {
@@ -77,9 +82,12 @@ fn a_lost_task_send_batch_names_its_runs_in_call_order() {
         total_stored_bytes: items.iter().map(|item| item.encoded_input.len()).sum(),
         items,
     };
-    let text = OutcomeUnknownTaskSendBatch { batch }
-        .to_text()
-        .expect("text");
+    let text = OutcomeUnknownTaskSendBatch {
+        batch,
+        options: OptionsOfLostSend::AsTheCallReadThem,
+    }
+    .to_text()
+    .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
         LostCallRuns::Task {

@@ -1085,6 +1085,14 @@ mod tests {
                     refusal: ReasonCode::RunLimitFull,
                 },
             ),
+            (
+                CoreWhyUnknown::RepeatRefusedFirstStillRuns {
+                    refusal: core_refusal::RefusalCode::OptionsOfDefinitionDiffer,
+                },
+                WhyUnknown::RepeatRefusedFirstStillRuns {
+                    refusal: ReasonCode::OptionsOfDefinitionDiffer,
+                },
+            ),
         ];
         for (of_the_core, of_the_client) in cases {
             assert_eq!(why_unknown_of(&of_the_core), of_the_client);

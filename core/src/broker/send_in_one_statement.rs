@@ -625,16 +625,25 @@ impl<'a> TargetColumns<'a> {
     /// The targets of `items`, which were made with `made_with`. Pure.
     fn of(items: &'a [PreparedTaskSend], made_with: Option<&TaskSendDefaults>) -> Self {
         let Targets { names, of_item } = targets_of(items);
-        let priority_of = |(_, queue): &(&str, Option<&str>)| {
-            made_with.map(|made_with| made_with.queue_priority(*queue))
-        };
-        let class = made_with.and_then(|made_with| made_with.retention_class_id);
+        let compared: Vec<_> = names
+            .iter()
+            .map(|(_, queue)| made_with.map(|made_with| made_with.compared_facts(*queue)))
+            .collect();
         Self {
             of_item,
             queues: names.iter().map(|(_, queue)| *queue).collect(),
-            options: vec![made_with.map(|made_with| made_with.options_id); names.len()],
-            priorities: names.iter().map(priority_of).collect(),
-            classes: vec![class; names.len()],
+            options: compared
+                .iter()
+                .map(|facts| facts.map(|facts| facts.options_id))
+                .collect(),
+            priorities: compared
+                .iter()
+                .map(|facts| facts.map(|facts| facts.queue_priority))
+                .collect(),
+            classes: compared
+                .iter()
+                .map(|facts| facts.and_then(|facts| facts.retention_class_id))
+                .collect(),
             names: names.iter().map(|(name, _)| *name).collect(),
         }
     }
