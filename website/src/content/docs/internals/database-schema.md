@@ -1793,7 +1793,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 127 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
+The schema has 128 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 70 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1843,6 +1843,7 @@ The schema has 127 functions. A function that a client calls is part of the inst
 - `horsies_reset_installation`
 - `horsies_return_attempt_permits`
 - `horsies_return_permits`
+- `horsies_return_permits_of_entries`
 - `horsies_return_wake_up_permits`
 - `horsies_run_limit_arrive_attempt_locked`
 - `horsies_run_limit_arrive_locked`

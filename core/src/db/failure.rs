@@ -604,6 +604,22 @@ impl StatementFailure {
         }
     }
 
+    /// Whether the database answered and the same send can work: the statement
+    /// waited in the server ([`Self::waited_in_the_server`]), or PostgreSQL
+    /// ended its transaction to break a deadlock (`40P01`) or for a
+    /// serialization failure (`40001`). No other code of class 40 is in the
+    /// answer: after `40003` the outcome of the statement is unknown. Pure.
+    pub fn database_answered_and_same_send_can_work(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => {
+                self.waited_in_the_server()
+                    || *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED
+                    || *cause.server_error().code() == SqlState::T_R_SERIALIZATION_FAILURE
+            }
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
     /// Whether the server refused the statement because it names a function
     /// or a table that the database does not have (SQLSTATE `42883` or
     /// `42P01`), or names it in a schema that the database does not have
@@ -1085,6 +1101,60 @@ mod tests {
         };
         assert_eq!(failure.transience(), Transience::Transient);
         assert_eq!(failure.statement(), "probe");
+    }
+
+    /// A statement that the server refused with the SQLSTATE `code`.
+    async fn refused_with(code: &str) -> StatementFailure {
+        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        StatementFailure::StatementRefused {
+            statement: "probe",
+            cause: RefusalCause::Server(Box::new(error)),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict() {
+        let canceled = crate::test_support::raised_server_error("57014", "canceled").await;
+        let cancelled_after_bound = StatementFailure::StatementRefused {
+            statement: "probe",
+            cause: RefusalCause::CancelledAfterBound {
+                bound: Duration::from_secs(1),
+                error: Box::new(canceled),
+            },
+        };
+        assert!(cancelled_after_bound.database_answered_and_same_send_can_work());
+        for (code, can_work) in [
+            ("55P03", true),
+            ("40P01", true),
+            ("40001", true),
+            ("40003", false),
+            ("23505", false),
+        ] {
+            assert_eq!(
+                refused_with(code)
+                    .await
+                    .database_answered_and_same_send_can_work(),
+                can_work,
+                "{code}"
+            );
+        }
+        let not_sent = StatementFailure::NotSent {
+            statement: "probe",
+            cause: NotSentCause::ConnectionClosed,
+        };
+        assert!(!not_sent.database_answered_and_same_send_can_work());
+        let outcome_unknown = StatementFailure::OutcomeUnknown {
+            statement: "probe",
+            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+        };
+        assert!(!outcome_unknown.database_answered_and_same_send_can_work());
+    }
+
+    /// The begin of a wake-up chooses its give-back by this question: a
+    /// deadlock is not a wait.
+    #[tokio::test]
+    async fn a_deadlock_is_not_a_wait_in_the_server() {
+        assert!(!refused_with("40P01").await.waited_in_the_server());
     }
 
     #[test]

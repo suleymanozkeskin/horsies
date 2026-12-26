@@ -1201,6 +1201,7 @@ function horsies_reset_installation(p_current uuid) -> TABLE(outcome text, insta
 function horsies_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function horsies_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function horsies_return_permits(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
+function horsies_return_permits_of_entries(p_route_ids integer[], p_queue_stripes smallint[], p_cluster_stripes smallint[]) -> void
 function horsies_return_wake_up_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function horsies_route_priorities_row_rules(priority smallint) -> boolean
 function horsies_run_change_notices_row_rules(value_name_id integer, target_kind smallint, fact_kind smallint) -> boolean
