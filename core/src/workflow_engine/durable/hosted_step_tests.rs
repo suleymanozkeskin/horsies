@@ -33,7 +33,7 @@ use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::db::{CommandCount, ParameterType, StatementFailure, ToSql};
+use crate::db::{CommandCount, ParameterType, SizedValue, StatementFailure};
 use crate::host::step_statements::run_step_statement;
 use crate::host::{
     current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
@@ -833,7 +833,7 @@ impl DatabaseStepBody for EachWayToRunAStatement {
     ) -> DatabaseStepFuture<'a> {
         Box::pin(async move {
             let types = [ParameterType::Text];
-            let values: [&(dyn ToSql + Sync); 1] = [&PARAMETER_VALUE];
+            let values: [&(dyn SizedValue); 1] = [&PARAMETER_VALUE];
             tx.execute_sql("first", "SELECT $1 AS way_1", &types, &values)
                 .await?;
             let _count = tx

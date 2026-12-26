@@ -26,8 +26,6 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio_postgres::types::ToSql;
-
 use crate::broker::core_rows::{checkout_batch, query_leaf_on, query_on, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{
@@ -165,7 +163,7 @@ pub(super) struct LeafRead<'a> {
     pub(super) label: &'static str,
     pub(super) sql: &'a str,
     pub(super) types: &'a [ParameterType],
-    pub(super) values: &'a [&'a (dyn ToSql + Sync)],
+    pub(super) values: &'a [&'a (dyn crate::db::SizedValue)],
 }
 
 impl ContextDatabase {

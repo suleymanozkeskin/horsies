@@ -137,7 +137,7 @@ async fn query_rows(
     name: &'static str,
     sql: &str,
     types: &[ParameterType],
-    values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    values: &[&(dyn crate::db::SizedValue)],
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, BrokerError> {
     tx.query_unnamed(name, sql, types, values, deadline)

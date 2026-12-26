@@ -27,7 +27,8 @@ use crate::broker::workflow_reads::{WorkflowReadError, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Row, ToSql, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, Row, SizedValue, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 
@@ -196,7 +197,7 @@ impl TimedRun<'_> {
             ParameterType::Int2,
             ParameterType::Int4,
         ];
-        let mut values: Vec<&(dyn ToSql + Sync)> = vec![
+        let mut values: Vec<&(dyn SizedValue)> = vec![
             &self.location.workflow_run_id,
             &self.location.retention_class_id,
             &self.steps_after,

@@ -164,9 +164,14 @@ pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
 }
 
 /// The declared types and the values of `params`, in order. Pure.
-fn bound_params(params: &[StepParam]) -> (Vec<ParameterType>, Vec<Box<dyn ToSql + Sync + Send>>) {
+fn bound_params(
+    params: &[StepParam],
+) -> (
+    Vec<ParameterType>,
+    Vec<Box<dyn crate::db::SizedValue + Send>>,
+) {
     let mut types = Vec::with_capacity(params.len());
-    let mut values: Vec<Box<dyn ToSql + Sync + Send>> = Vec::with_capacity(params.len());
+    let mut values: Vec<Box<dyn crate::db::SizedValue + Send>> = Vec::with_capacity(params.len());
     for param in params {
         match param {
             StepParam::Null => {
@@ -232,6 +237,13 @@ impl ToSql for JsonText {
     }
 
     tokio_postgres::types::to_sql_checked!();
+}
+
+impl crate::db::SizedValue for JsonText {
+    /// The version byte and the text.
+    fn encoded_bytes(&self) -> usize {
+        1 + self.0.len()
+    }
 }
 
 /// The text of a `json` or `jsonb` column as the server sends it. The text is
@@ -376,10 +388,15 @@ pub async fn answer_step_statement(
         ));
     }
     let (types, values) = bound_params(&statement.params);
-    let parameters: Vec<(ParameterType, &(dyn ToSql + Sync))> = types
+    let parameters: Vec<(ParameterType, &(dyn crate::db::SizedValue))> = types
         .into_iter()
         .zip(&values)
-        .map(|(parameter_type, value)| (parameter_type, value.as_ref() as &(dyn ToSql + Sync)))
+        .map(|(parameter_type, value)| {
+            (
+                parameter_type,
+                value.as_ref() as &(dyn crate::db::SizedValue),
+            )
+        })
         .collect();
     let answer = tx
         .query_first_rows_sql(

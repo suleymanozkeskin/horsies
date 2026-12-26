@@ -62,7 +62,7 @@ use crate::core::value_codec::{
 };
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
-    PooledConnection, StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
+    PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 
@@ -1541,7 +1541,7 @@ pub(crate) struct WritesWithTheEnd<'a> {
     /// the end function has the 26 parameters before them.
     pub(crate) parameter_types: &'a [ParameterType],
     /// One value for each of `parameter_types`.
-    pub(crate) values: &'a [&'a (dyn ToSql + Sync)],
+    pub(crate) values: &'a [&'a (dyn SizedValue)],
 }
 
 /// As [`end_direct_step_task_in_tx`], with the writes `writes` in the same

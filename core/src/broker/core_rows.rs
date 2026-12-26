@@ -9,8 +9,8 @@ use std::pin::Pin;
 use crate::broker::error::BrokerError;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, Followed, FromSql, NotSentCause,
-    ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SqlScript,
-    StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
+    ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 /// Whether the broker logs each core statement it runs
@@ -249,7 +249,7 @@ pub(crate) fn query_unnamed_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -269,7 +269,7 @@ pub(crate) fn execute_unnamed_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
     let run = query_unnamed_in(
@@ -291,7 +291,7 @@ pub(crate) fn query_unnamed_on<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -313,7 +313,7 @@ pub(crate) fn query_leaf_on<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -335,7 +335,7 @@ pub(crate) fn query_leaf_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
@@ -358,7 +358,7 @@ pub(crate) fn execute_leaf_in<'a>(
     name: &'static str,
     sql: &'a str,
     parameter_types: &'a [ParameterType],
-    values: &'a [&'a (dyn ToSql + Sync)],
+    values: &'a [&'a (dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
     let run = query_leaf_in(

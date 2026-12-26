@@ -32,6 +32,7 @@ use tokio_postgres::{Row, RowStream, Statement};
 
 use crate::core::width::u64_of_usize;
 use crate::core::ByteSize;
+use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
 
 /// The time the core waits for the reply of a cancelled statement after its
 /// cancel request. When it passes, the connection is discarded and the
@@ -207,7 +208,7 @@ impl TypedStatement {
 /// binder panics with the statement name, the position and both types.
 pub struct ParameterBinder<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a (dyn ToSql + Sync)>,
+    values: Vec<&'a dyn SizedValue>,
 }
 
 impl<'a> ParameterBinder<'a> {
@@ -216,7 +217,7 @@ impl<'a> ParameterBinder<'a> {
     /// Panics when the statement declares no further parameter, or when `T`
     /// does not encode as the declared type.
     #[must_use]
-    pub fn value<T: ToSql + Sync>(mut self, value: &'a T) -> ParameterBinder<'a> {
+    pub fn value<T: SizedValue>(mut self, value: &'a T) -> ParameterBinder<'a> {
         let position = self.values.len() + 1;
         let declared = match self.statement.parameter_types.get(position - 1) {
             Some(declared) => *declared,
@@ -259,7 +260,7 @@ impl<'a> ParameterBinder<'a> {
 /// A statement with one value per declared parameter.
 pub struct BoundStatement<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a (dyn ToSql + Sync)>,
+    values: Vec<&'a dyn SizedValue>,
 }
 
 impl<'a> BoundStatement<'a> {
@@ -269,20 +270,14 @@ impl<'a> BoundStatement<'a> {
 
     /// The values, one for each declared parameter, in order: for a longer
     /// statement whose first part is the text of this one.
-    pub(crate) fn values(&self) -> &[&'a (dyn ToSql + Sync)] {
+    pub(crate) fn values(&self) -> &[&'a dyn SizedValue] {
         &self.values
     }
 
     /// The values, in order, each adding the bytes of its encoding to
     /// `meter` when the driver encodes it.
     fn metered_values<'m>(&'m self, meter: &'m ParameterBytes) -> Vec<MeteredValue<'m>> {
-        self.values
-            .iter()
-            .map(|value| MeteredValue {
-                value: *value,
-                meter,
-            })
-            .collect()
+        metered(self.values.iter().copied(), meter)
     }
 
     fn postgres_types(&self) -> Vec<Type> {
@@ -316,14 +311,56 @@ impl ParameterBytes {
     }
 }
 
+/// The bytes that the driver writes after the last value of a statement, into
+/// the same buffer, by the messages of the protocol: one format of the results
+/// (4), a Describe (7) and an Execute (10) with empty names, and a Sync (5).
+const BYTES_AFTER_THE_VALUES: usize = 26;
+
+/// Whether a value makes the room of its statement in the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoomFirst {
+    /// The first value: the bytes from its own start to the end of the statement.
+    Bytes(usize),
+    /// Each later value: the first one made its room.
+    MadeByTheFirstValue,
+}
+
+/// The values of one statement for the driver, each adding its encoded bytes to
+/// `meter`. The first one makes the room for all of them, so the buffer of the
+/// connection grows at most once, and keeps the bytes of the statement and not
+/// twice that. Reads the size of each value once.
+fn metered<'v>(
+    values: impl ExactSizeIterator<Item = &'v dyn SizedValue>,
+    meter: &'v ParameterBytes,
+) -> Vec<MeteredValue<'v>> {
+    let mut bytes = BYTES_AFTER_THE_VALUES;
+    let mut metered: Vec<MeteredValue<'v>> = values
+        .map(|value| {
+            bytes += VALUE_LENGTH_BYTES + value.encoded_bytes();
+            MeteredValue {
+                value,
+                meter,
+                room: RoomFirst::MadeByTheFirstValue,
+            }
+        })
+        .collect();
+    if let Some(first) = metered.first_mut() {
+        // The driver has written the length of the first value already.
+        first.room = RoomFirst::Bytes(bytes - VALUE_LENGTH_BYTES);
+    }
+    metered
+}
+
 /// One parameter value of a run, whose encoding adds its bytes to `meter`.
 /// The driver encodes each value once, with `to_sql_checked`, when it
 /// writes the Bind message of the run; the 4-byte length of a value is not
 /// counted.
 #[derive(Debug)]
 struct MeteredValue<'v> {
-    value: &'v (dyn ToSql + Sync),
+    value: &'v dyn SizedValue,
     meter: &'v ParameterBytes,
+    /// The room that the buffer gets before this value is written.
+    room: RoomFirst,
 }
 
 impl ToSql for MeteredValue<'_> {
@@ -345,6 +382,10 @@ impl ToSql for MeteredValue<'_> {
         ty: &Type,
         out: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        match self.room {
+            RoomFirst::Bytes(bytes) => out.reserve(bytes),
+            RoomFirst::MadeByTheFirstValue => {}
+        }
         let before = out.len();
         let encoded = self.value.to_sql_checked(ty, out);
         self.meter.add(out.len().saturating_sub(before));
@@ -795,7 +836,7 @@ pub(crate) async fn query_rows_unnamed(
     client: &ClientWrapper,
     sql: &str,
     parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    values: &[&dyn SizedValue],
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<CountedRows, AttemptError> {
@@ -806,13 +847,7 @@ pub(crate) async fn query_rows_unnamed(
         parameter_types.len(),
         values.len(),
     );
-    let metered: Vec<MeteredValue<'_>> = values
-        .iter()
-        .map(|value| MeteredValue {
-            value: *value,
-            meter: sent,
-        })
-        .collect();
+    let metered = metered(values.iter().copied(), sent);
     let postgres_types: Vec<Type> = parameter_types
         .iter()
         .map(|parameter_type| parameter_type.postgres_type())
@@ -851,7 +886,7 @@ pub(crate) async fn query_rows_leaf(
     leaf: LeafRun<'_>,
     sql: &str,
     parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    values: &[&dyn SizedValue],
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<CountedRows, AttemptError> {
@@ -878,13 +913,7 @@ pub(crate) async fn query_rows_leaf(
             prepared
         }
     };
-    let metered: Vec<MeteredValue<'_>> = values
-        .iter()
-        .map(|value| MeteredValue {
-            value: *value,
-            meter: sent,
-        })
-        .collect();
+    let metered = metered(values.iter().copied(), sent);
     let rows = client
         .query_raw(&statement, metered.iter().map(as_parameter))
         .await
@@ -897,18 +926,12 @@ pub(crate) async fn query_rows_leaf(
 pub(crate) async fn query_first_rows_unnamed(
     client: &ClientWrapper,
     sql: &str,
-    parameters: &[(ParameterType, &(dyn ToSql + Sync))],
+    parameters: &[(ParameterType, &dyn SizedValue)],
     most: usize,
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<CountedFirstRows, AttemptError> {
-    let metered: Vec<MeteredValue<'_>> = parameters
-        .iter()
-        .map(|(_type, value)| MeteredValue {
-            value: *value,
-            meter: sent,
-        })
-        .collect();
+    let metered = metered(parameters.iter().map(|(_type, value)| *value), sent);
     let postgres_types = parameters
         .iter()
         .map(|(parameter_type, _value)| parameter_type.postgres_type());
@@ -931,7 +954,7 @@ pub(crate) async fn execute_count_unnamed(
     client: &ClientWrapper,
     sql: &str,
     parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    values: &[&dyn SizedValue],
     sent: &ParameterBytes,
 ) -> Result<u64, AttemptError> {
     assert_eq!(
@@ -941,13 +964,7 @@ pub(crate) async fn execute_count_unnamed(
         parameter_types.len(),
         values.len(),
     );
-    let metered: Vec<MeteredValue<'_>> = values
-        .iter()
-        .map(|value| MeteredValue {
-            value: *value,
-            meter: sent,
-        })
-        .collect();
+    let metered = metered(values.iter().copied(), sent);
     let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
         .iter()
         .map(as_parameter)
@@ -1180,6 +1197,29 @@ mod tests {
 
     /// A value whose type the declared type refuses writes nothing and
     /// counts nothing.
+    /// The buffer of the driver as the values of a statement find it: the length of
+    /// a value stands there before the value, and more messages follow the last one.
+    #[test]
+    fn the_first_value_makes_the_room_of_the_whole_statement() {
+        let (large, small, text) = (vec![1_u8; 100_000], 2_i32, "after the large value");
+        let types = [Type::BYTEA, Type::INT4, Type::TEXT];
+        let values: [&dyn SizedValue; 3] = [&large, &small, &text];
+        let meter = ParameterBytes::default();
+        let metered = metered(values.into_iter(), &meter);
+
+        let mut out = BytesMut::new();
+        let mut after_the_first = None;
+        for (value, ty) in metered.iter().zip(&types) {
+            out.extend_from_slice(&[0; VALUE_LENGTH_BYTES]);
+            let _null = value.to_sql_checked(ty, &mut out).expect("it encodes");
+            let _capacity = after_the_first.get_or_insert(out.capacity());
+        }
+        out.extend_from_slice(&[0; BYTES_AFTER_THE_VALUES]);
+
+        assert_eq!(Some(out.capacity()), after_the_first, "it grew once");
+        assert_eq!(out.capacity(), out.len(), "the room is exact");
+    }
+
     #[test]
     fn a_value_refused_by_its_type_counts_nothing() {
         let meter = ParameterBytes::default();

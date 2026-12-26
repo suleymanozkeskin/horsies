@@ -32,7 +32,6 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, StatementLog};
@@ -237,7 +236,7 @@ impl Keyset {
 
 /// The bound values of a [`Keyset`] condition, after the run id, the class
 /// and the limit.
-fn keyset_values(keyset: &Keyset) -> Vec<Box<dyn ToSql + Sync + Send>> {
+fn keyset_values(keyset: &Keyset) -> Vec<Box<dyn crate::db::SizedValue + Send>> {
     match keyset {
         Keyset::Start => Vec::new(),
         Keyset::AfterTime(at) | Keyset::FromTime(at) => vec![Box::new(*at)],
@@ -397,7 +396,7 @@ async fn run_keyset_query(
     ];
     types.extend(keyset_types);
     let keyset_bound = keyset_values(keyset);
-    let mut values: Vec<&(dyn ToSql + Sync)> = vec![
+    let mut values: Vec<&(dyn crate::db::SizedValue)> = vec![
         &location.workflow_run_id,
         &location.retention_class_id,
         &limit,

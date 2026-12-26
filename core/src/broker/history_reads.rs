@@ -64,8 +64,8 @@ use crate::core::value_codec::{
     ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, ToSql, Transaction,
-    TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SizedValue, SqlScript,
+    Transaction, TypedStatement, WorkDeadline,
 };
 use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
@@ -525,7 +525,7 @@ async fn probe_with_savepoint(
     stmt_name: &'static str,
     sql: &str,
     types: &[ParameterType],
-    params: &[&(dyn ToSql + Sync)],
+    params: &[&(dyn SizedValue)],
     deadline: WorkDeadline,
 ) -> Result<LeafQueryOutcome, BrokerError> {
     log.log_script(&SAVEPOINT_LEAF_PROBE);

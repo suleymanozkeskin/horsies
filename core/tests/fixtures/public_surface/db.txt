@@ -111,6 +111,7 @@ use STATEMENT_POOLING_CHECK_BOUND
 use ServerVerification
 use SessionEnd
 use SessionLockFailure
+use SizedValue
 use SocketSettings
 use SqlIdentifier
 use SqlIdentifierError

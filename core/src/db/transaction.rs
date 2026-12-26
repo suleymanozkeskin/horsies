@@ -533,7 +533,7 @@ impl Transaction<'_> {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        values: &[&(dyn crate::db::SizedValue)],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
@@ -554,7 +554,7 @@ impl Transaction<'_> {
         &mut self,
         name: &'static str,
         sql: &str,
-        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        parameters: &[(ParameterType, &(dyn crate::db::SizedValue))],
         most: usize,
         deadline: WorkDeadline,
     ) -> Result<CountedFirstRows, StatementFailure> {
@@ -577,7 +577,7 @@ impl Transaction<'_> {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        values: &[&(dyn crate::db::SizedValue)],
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         self.ensure_open(name)?;
@@ -602,7 +602,7 @@ impl Transaction<'_> {
         name: &'static str,
         sql: &str,
         parameter_types: &[ParameterType],
-        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        values: &[&(dyn crate::db::SizedValue)],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;

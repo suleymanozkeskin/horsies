@@ -53,7 +53,7 @@ use crate::core::history::reads::{
 };
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
-use crate::db::{ParameterType, Row, ToSql, Transaction, WorkDeadline};
+use crate::db::{ParameterType, Row, SizedValue, Transaction, WorkDeadline};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::hooks::resolve::StoredHookInput;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
@@ -478,7 +478,7 @@ async fn end_row_in(
     let rows = match leaf {
         EndsLeaf::Exists => {
             let types = [ParameterType::Uuid, ParameterType::Int2];
-            let values: [&(dyn ToSql + Sync); 2] = [&task_run_id, &class_id];
+            let values: [&(dyn SizedValue); 2] = [&task_run_id, &class_id];
             query_unnamed_in(tx, log, END_READ, &sql, &types, &values, deadline).await?
         }
         EndsLeaf::MayBeMissing => {

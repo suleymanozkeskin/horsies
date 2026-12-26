@@ -3,8 +3,9 @@
 //! The driver keeps the buffers of a connection at their largest size until
 //! the connection closes: the client buffer that it encodes each statement
 //! into, and the write and read buffers of its socket. After a statement of
-//! `S` bytes the connection holds about `2 x S`; after a row of `S` bytes its
-//! read buffer holds about `S`.
+//! `S` bytes the connection holds about `S`, because the statement makes the
+//! room for all its values before the first one (`super::sized_value`); after a
+//! row of `S` bytes its read buffer holds about `S`.
 //!
 //! - A connection on which one statement sent more than [`PAYLOAD_LIMIT`]
 //!   of parameters, or read one row of more than it, leaves its pool when its
@@ -13,7 +14,7 @@
 //! - Inside a transaction the connection stays usable: the guard drops after
 //!   the commit or the rollback.
 //! - A connection whose payloads stayed within the limit goes back to its
-//!   pool, and keeps up to about `2 x PAYLOAD_LIMIT` until it closes
+//!   pool, and keeps up to about `PAYLOAD_LIMIT` for each of the two until it closes
 //!   (`pool_recycle`).
 //!
 //! The two payloads that the core measures, at the two runs that carry them
@@ -37,9 +38,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::core::ByteSize;
 
 /// The most bytes that one statement may send as parameters, and one row of
-/// a result may carry, on a connection that goes back to its pool: the byte
-/// cap of one batched plain-success write (8 MiB). A payload of exactly the
-/// limit keeps the connection.
+/// a result may carry, on a connection that goes back to its pool. A payload of
+/// exactly the limit keeps the connection.
+///
+/// Engine tuning. A lower limit closes more connections, and the next large
+/// send pays for a new one; a higher limit lets the pool keep more memory.
+/// Correctness does not depend on it.
+///
+/// What a kept connection saves (PostgreSQL 18.7 on the same Linux x86_64 host,
+/// one `bytea` parameter, median): the first send of 5 MiB takes 10 to 11 ms and
+/// a later one 2 ms, of 7.5 MiB 13 to 19 ms and 3 ms. A new connection takes 5 ms
+/// more.
 pub(crate) const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
 
 /// One payload that a run carried on its connection.
