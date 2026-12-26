@@ -90,7 +90,29 @@ export function requireRecordMember(schema: SchemaInternal<unknown>): void {
       kind.recursion.requireRecord();
 
       return;
-    default:
+    case "array":
+    case "bool":
+    case "bytes":
+    case "decimal":
+    case "enum":
+    case "float":
+    case "instant":
+    case "int":
+    case "int64":
+    case "intEnum":
+    case "json":
+    case "map":
+    case "nodeOutcome":
+    case "none":
+    case "optional":
+    case "plainDate":
+    case "plainDateTime":
+    case "plainTime":
+    case "runEndHookInput":
+    case "stepEndHookInput":
+    case "string":
+    case "union":
+    case "uuid":
       throw new HorsiesDefect("h.union", `a member is h.object or h.recursive of an object, not ${kind.tag}`);
   }
 }
