@@ -67,8 +67,9 @@
 //! - Every end of an attempt retries by one rule: the retry policy of the step
 //!   names the code of the end, and attempts are left. A stop is no exception.
 //! - When a later wake-up recovers a lost inline attempt whose owning wake-up
-//!   ended with `ended_how = 26` (a failed database call), the attempt ends
-//!   with code **`27`** ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
+//!   ended with `ended_how IN (26, 28, 29)` (a failed database call, a refused
+//!   statement, an unreadable record), the attempt ends with code **`27`**
+//!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
@@ -3534,8 +3535,9 @@ enum LostInlineEnd {
 
 /// The end of an inline attempt lost in a wake-up whose record ends with
 /// `record` (design 2.3 item 5): a loss or a kill keeps the code of the
-/// record and its error code; a time limit of the wake-up is code 22, and a
-/// failed database call of the wake-up is code 27. Pure.
+/// record and its error code; a time limit of the wake-up is code 22, and an
+/// engine that stopped at a database call, at a refused statement or at an
+/// unreadable record is code 27. Pure.
 fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
     let same = |code: BuiltInCode| LostInlineEnd::Recorded {
         seat_end: record,
@@ -3565,7 +3567,9 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
             seat_end: SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
             code: BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
         },
-        SeatEndCode::DatabaseCallFailed => LostInlineEnd::Recorded {
+        SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable => LostInlineEnd::Recorded {
             seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
@@ -3755,13 +3759,20 @@ mod lost_attempt_tests {
                 "{record:?}"
             );
         }
-        assert_eq!(
-            lost_inline_end(SeatEndCode::DatabaseCallFailed),
-            LostInlineEnd::Recorded {
-                seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
-                code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
-            }
-        );
+        for record in [
+            SeatEndCode::DatabaseCallFailed,
+            SeatEndCode::DatabaseStatementRefused,
+            SeatEndCode::RecordUnreadable,
+        ] {
+            assert_eq!(
+                lost_inline_end(record),
+                LostInlineEnd::Recorded {
+                    seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
+                    code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
+                },
+                "{record:?}"
+            );
+        }
         assert_eq!(
             lost_inline_end(SeatEndCode::EndNotRecorded),
             LostInlineEnd::EndNotRecorded
