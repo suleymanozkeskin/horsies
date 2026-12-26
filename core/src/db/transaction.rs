@@ -437,11 +437,7 @@ impl PooledConnection {
         &mut self,
         isolation: IsolationLevel,
         name: &'static str,
-        (sql, parameter_types, values): (
-            &str,
-            &[ParameterType],
-            &[&(dyn tokio_postgres::types::ToSql + Sync)],
-        ),
+        (sql, parameter_types, values): (&str, &[ParameterType], &[&dyn crate::db::SizedValue]),
         deadline: WorkDeadline,
     ) -> Result<(Transaction<'_>, Result<CountedRows, StatementFailure>), StatementFailure> {
         #[cfg(test)]

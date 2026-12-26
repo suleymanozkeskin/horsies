@@ -1615,7 +1615,7 @@ pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
     log: StatementLog,
     item: &DirectStepTaskEnd,
     statement: &'static str,
-    (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&(dyn ToSql + Sync)]),
+    (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&dyn SizedValue]),
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     let columns = DirectEndColumns::of(item)?;

@@ -933,7 +933,7 @@ pub(crate) async fn begin_and_query_rows_leaf(
     client: &ClientWrapper,
     begin_sql: &str,
     prepared: &Statement,
-    (sql, parameter_types, values): (&str, &[ParameterType], &[&(dyn ToSql + Sync)]),
+    (sql, parameter_types, values): (&str, &[ParameterType], &[&dyn SizedValue]),
     sent: &ParameterBytes,
     read: &LargestRow,
 ) -> Result<Result<CountedRows, AttemptError>, AttemptError> {
@@ -944,13 +944,7 @@ pub(crate) async fn begin_and_query_rows_leaf(
         parameter_types.len(),
         values.len(),
     );
-    let metered: Vec<MeteredValue<'_>> = values
-        .iter()
-        .map(|value| MeteredValue {
-            value: *value,
-            meter: sent,
-        })
-        .collect();
+    let metered = metered(values.iter().copied(), sent);
     let run_query = async {
         let rows = client
             .query_raw(prepared, metered.iter().map(as_parameter))

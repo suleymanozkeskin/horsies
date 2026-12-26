@@ -2602,7 +2602,7 @@ impl PooledConnection {
             &'static str,
             &str,
             &[ParameterType],
-            &[&(dyn tokio_postgres::types::ToSql + Sync)],
+            &[&dyn crate::db::SizedValue],
         ),
         deadline: WorkDeadline,
     ) -> Option<Result<Result<CountedRows, StatementFailure>, StatementFailure>> {
