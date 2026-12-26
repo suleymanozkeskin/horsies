@@ -159,10 +159,10 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         left = inv.SignalResolution.NOT_CONSUMED_AT_END
         await inv.check_signals_once(
             app, crash_seller,
-            [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)],
+            [(crash_signal.sent.delivery, consumed), (second_quote.sent.delivery, consumed)],
         )
         await inv.check_signals_once(
-            app, two, [(horsies.SignalDelivery.BUFFERED, consumed), (horsies.SignalDelivery.DELIVERED, consumed)]
+            app, two, [(one.sent.delivery, consumed), (two_more.sent.delivery, consumed)]
         )
         await inv.check_signals_once(
             app, unasked, [(horsies.SignalDelivery.BUFFERED, left)]
