@@ -13,7 +13,7 @@ use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{
     import_types, import_values, module_text, pascal_case_of_snake, string_literal,
 };
-use crate::wire_shape::{decode_expr, encode_expr, expr_uses_dec, Direction, ShapeEmitter};
+use crate::wire_shape::{encode_expr, expr_uses_dec, Direction, ShapeEmitter};
 
 /// The stem of the generated durable context wire module.
 pub const WIRE_CONTEXT_MODULE: &str = "wire_context";
@@ -61,6 +61,7 @@ pub fn render_wire_context_module() -> String {
 
     let mut sections = vec![imports];
     sections.extend(emitter.type_sections);
+    sections.extend(emitter.choice_sections);
     sections.extend(emitter.helper_sections);
     sections.extend(public_fns);
     module_text(&sections)
@@ -103,7 +104,7 @@ fn emit_context_call(
     ));
 
     let path_lit = string_literal(&format!("ctx.{}.answer", schema.name));
-    let dec_call = decode_expr("rawAnswer", &ans_root, &schema.answer, &path_lit, 0);
+    let dec_call = emitter.decode_expr("rawAnswer", &ans_root, &schema.answer, &path_lit, 0);
     let (values_param, dec_init) = match expr_uses_dec(&dec_call) {
         true => (
             "values: Uint8Array",
@@ -124,7 +125,7 @@ fn emit_unanswered_decoder(emitter: &mut ShapeEmitter, public_fns: &mut Vec<Stri
     let shape = <UnansweredReply as WireShape>::SHAPE;
     let reply_ty = emitter.emit_type("CtxUnansweredReply", &shape, Direction::Decode);
     let path_lit = string_literal("ctx.unanswered");
-    let dec_call = decode_expr("parsed", "CtxUnansweredReply", &shape, &path_lit, 0);
+    let dec_call = emitter.decode_expr("parsed", "CtxUnansweredReply", &shape, &path_lit, 0);
     public_fns.push(format!(
         "export function decodeCtxUnanswered(meta: Uint8Array): {reply_ty} {{\n\
          \x20 const parsed = parseWireJson(meta, \"context reply metadata\");\n\
