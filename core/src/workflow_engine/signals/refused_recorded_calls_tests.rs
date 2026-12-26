@@ -306,7 +306,9 @@ async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_is_made_again
     let peer = h.start_graph(PEER, 1, b"{}").await;
     let signal = SignalSendRequest {
         target: at(&h, peer),
-        expected_workflow_name: Some(PEER.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            PEER.to_owned(),
+        ),
         signal_name: "ask".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

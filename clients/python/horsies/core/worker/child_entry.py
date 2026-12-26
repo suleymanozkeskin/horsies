@@ -1,7 +1,8 @@
 """A child of a worker that the user's own program started with `app.serve()`.
 
 The worker starts each child as `python <interpreter options> -m horsies.core.worker.child_launch script <path>
-<arguments> <socket descriptor> <worker pid>` (or `module <name> ...`). `child_launch` records the child start here, then
+<arguments> <socket descriptor> <worker pid>` (or `module <name> ...`; `import_path` has the form for a program that changed
+`sys.path`). `child_launch` records the child start here, then
 runs the program of the worker again with its own arguments (`runpy`, `__main__`). When that program reaches `app.serve()`,
 `serve()` finds the child start and serves as the child. A program that ends without reaching `serve()` ends the child
 without a handshake; the worker reports the exit.
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, NoReturn
 from horsies._codes import ServeInvalid
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies.core.settings import app_locator_of_this_process
+from horsies.core.worker.import_path import module_arguments
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
     NotRerunnableEntry,
@@ -74,9 +76,9 @@ def current_child_start() -> ChildStart | None:
 def _child_start_arguments(entry: WorkerEntry, module_of_horsies: str) -> list[str] | None:
     match entry:
         case ScriptEntry(interpreter_options=options, path=path, arguments=arguments):
-            return [*options, '-m', module_of_horsies, SCRIPT_KIND, path, *arguments]
+            return [*options, *module_arguments(module_of_horsies, [SCRIPT_KIND, path, *arguments])]
         case ModuleEntry(interpreter_options=options, module=module, arguments=arguments):
-            return [*options, '-m', module_of_horsies, MODULE_KIND, module, *arguments]
+            return [*options, *module_arguments(module_of_horsies, [MODULE_KIND, module, *arguments])]
         case NotRerunnableEntry():
             return None
 

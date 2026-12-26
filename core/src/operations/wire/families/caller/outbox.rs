@@ -67,6 +67,7 @@ use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
 use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RefusalOf, RunId, SubjectTarget};
 use crate::worker::from_manifest::AppDefinitions;
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{SignalSendRequest, SignalSender};
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
@@ -866,12 +867,13 @@ pub(crate) fn signal(
         })?,
     };
     let (match_key, dedup) = signal_keys(&request.signal);
+    let expected = ExpectedWorkflowRun::of_ref(Some(workflow), request.form);
     let operation = SignalWorkflow::prepare(SignalSendRequest {
         target: crate::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: request.run.uuid(),
             retention_class_id: 0,
         },
-        expected_workflow_name: Some(workflow.as_str().to_owned()),
+        expected: expected.clone(),
         signal_name: request.signal.name.0.clone(),
         payload: request.signal.payload.0.clone(),
         match_key,
@@ -891,15 +893,10 @@ pub(crate) fn signal(
     )
     .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Signal))))?;
     let target = signal_target_not_yet_located(request.run.uuid());
-    let payload = encode_outbox_signal_payload(
-        target,
-        Some(workflow.as_str()),
-        &values,
-        HeldCallOrigin::Caller,
-    )
-    .map_err(|error| {
-        BuildFailure::Failed(OutboxError::from(error).failure(&build_site(CallName::Signal)))
-    })?;
+    let payload = encode_outbox_signal_payload(target, &expected, &values, HeldCallOrigin::Caller)
+        .map_err(|error| {
+            BuildFailure::Failed(OutboxError::from(error).failure(&build_site(CallName::Signal)))
+        })?;
     Ok(OutboxRow {
         outbox: outbox.clone(),
         command_id,

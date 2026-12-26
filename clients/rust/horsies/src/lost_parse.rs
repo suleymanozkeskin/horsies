@@ -11,7 +11,7 @@ use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
 use crate::outcomes::{
     EncodedTaskRunRef, LostCall, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent,
-    MaybeSignaled, MaybeStarted,
+    MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
 };
 use crate::reasons::RunId;
 use crate::reasons::{
@@ -373,8 +373,34 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
                 }),
             })
         }
-        // A lost `signal_or_start` is a call with a key: the same call again repairs it, so it is no variant of
-        // `LostCall`.
+        (
+            RepeatedCall::SignalOrStart(_),
+            LostCallRuns::Workflow {
+                runs,
+                definition:
+                    RunDefinition::Workflow {
+                        workflow_name,
+                        version,
+                        form,
+                    },
+            },
+        ) => {
+            let run = workflow_ref(first_workflow_of(runs), workflow_name, version, form)?;
+            Ok(match run {
+                WorkflowRef::Durable(run) => {
+                    LostCall::SignalOrStartDurable(MaybeSignaledOrStarted {
+                        run,
+                        reason: reason(),
+                        reply: std::marker::PhantomData,
+                    })
+                }
+                WorkflowRef::Graph(run) => LostCall::SignalOrStartGraph(MaybeSignaledOrStarted {
+                    run,
+                    reason: reason(),
+                    reply: std::marker::PhantomData,
+                }),
+            })
+        }
         (
             other @ (RepeatedCall::TaskSend(_)
             | RepeatedCall::TaskSendBatch(_)

@@ -408,6 +408,11 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         'app.repeat.signal': _repeat_of(
             lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1)), horsies.CallName.SIGNAL, 'workflow'
         ),
+        'app.repeat.signal_or_start': _repeat_of(
+            lambda s: s.app.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY),
+            horsies.CallName.SIGNAL_OR_START,
+            'workflow',
+        ),
         'app.repeat.rerun_task': _repeat_of(
             lambda s: s.app.rerun(TASK_RUN, reason='r'), horsies.CallName.RERUN, 'task'
         ),

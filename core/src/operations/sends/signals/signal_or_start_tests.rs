@@ -160,9 +160,9 @@ async fn a_call_with_a_free_key_starts_a_run_and_its_repeat_finds_the_first_copy
     };
     assert_eq!(workflow_run_id, new_run);
     let repeat = run(&on, op.clone(), CallCopy::Repeat).await;
-    let Ok(SignalOrStartAnswer::SignaledOpenRun {
+    let Ok(SignalOrStartAnswer::StartedByEarlierCopy {
         workflow_run_id,
-        signal: SignalSendAnswer::AlreadyApplied { delivery, .. },
+        delivery,
         ..
     }) = repeat
     else {
@@ -225,6 +225,9 @@ async fn applied(h: &GraphTestHarness, op: &SignalOrStartWorkflow) -> Uuid {
         | SignalOrStartAnswer::SignaledOpenRun {
             workflow_run_id, ..
         } => workflow_run_id,
+        copy @ SignalOrStartAnswer::StartedByEarlierCopy { .. } => {
+            panic!("the first copy of a call found an earlier one: {copy:?}")
+        }
     }
 }
 
@@ -278,18 +281,28 @@ async fn assert_repeat_answers_the_first_copy(h: &GraphTestHarness, call: &Commi
     let before = (count_of(h, runs).await, count_of(h, signals).await);
     let repeat =
         repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, call.op.prepared()).await;
-    assert!(
-        matches!(
-            repeat,
-            Ok(SignalOrStartRepaired {
-                first_call_committed: true,
-                answer: SignalOrStartAnswer::SignaledOpenRun {
+    let started_by_the_first_copy = call.run == call.op.new_run_id();
+    let answers_the_first_copy = match &repeat {
+        Ok(SignalOrStartRepaired {
+            first_call_committed: true,
+            answer:
+                SignalOrStartAnswer::StartedByEarlierCopy {
+                    workflow_run_id, ..
+                },
+        }) => started_by_the_first_copy && *workflow_run_id == call.run,
+        Ok(SignalOrStartRepaired {
+            first_call_committed: true,
+            answer:
+                SignalOrStartAnswer::SignaledOpenRun {
                     workflow_run_id,
                     signal: SignalSendAnswer::AlreadyApplied { .. },
                     ..
                 },
-            }) if workflow_run_id == call.run
-        ),
+        }) => !started_by_the_first_copy && *workflow_run_id == call.run,
+        Ok(_) | Err(_) => false,
+    };
+    assert!(
+        answers_the_first_copy,
         "the first copy wrote its signal to {}, and its repeat answered {repeat:?}",
         call.run
     );
