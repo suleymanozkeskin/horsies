@@ -138,7 +138,9 @@ async fn send_the_signal(worker: &TestWorker, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: worker.class,
         },
-        expected_workflow_name: Some(SIGNAL_WAIT_FLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            SIGNAL_WAIT_FLOW.to_owned(),
+        ),
         signal_name: WAITED_SIGNAL.to_owned(),
         payload: PAYLOAD.to_vec(),
         match_key: SignalMatchKey::NoKey,

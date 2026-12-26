@@ -33,10 +33,16 @@ describe("the child host entry of the addon", () => {
     assert.equal(ended.status, 73);
   });
 
-  test("a second serve in a process is a defect", () => {
+  test("a second serve in a process is a defect that ends the process with its cause", () => {
     const ended = runChildCase(SCRIPT, "second-serve", CHILD_CASE_BOUND_MS);
 
-    assert.match(ended.stdout, /^exit 73 \| threw HorsiesDefect: serve_child: serveChild called more than once in the same process$/u, ended.stderr);
+    assert.equal(ended.signal, null, ended.stderr);
+    assert.notEqual(ended.status, 0, ended.stderr);
+    assert.equal(ended.stdout, "", "the second serve gives the program nothing back");
+    assert.match(
+      ended.stderr,
+      /the host of this child ended with a defect: HorsiesDefect: serve_child: serveChild called more than once in the same process/u,
+    );
   });
 
   test("a loop mark before the serve is a client defect, and the package raises it", () => {

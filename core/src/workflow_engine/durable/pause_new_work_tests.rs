@@ -253,7 +253,9 @@ pub(super) async fn invoke_signal(
             workflow_run_id: env.run,
             retention_class_id: env.wf_rc,
         },
-        expected_workflow_name: Some("dur.parent".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "dur.parent".to_owned(),
+        ),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
