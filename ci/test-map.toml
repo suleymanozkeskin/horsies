@@ -56,6 +56,14 @@ paths = [
 ]
 groups = ["rust-workspace-clippy"]
 
+# A retired public name must not come back in what a user reads or installs (spec/tools/retired_names.py).
+[[lint]]
+paths = [
+  "README.md", "clients/*/README.md", "clients/python/horsies/**", "clients/*/examples/**", "clients/typescript/horsies/**",
+  "clients/typescript/eslint-plugin/**", "clients/rust/horsies/**", "website/src/content/**", "website/public/**", "webui/src/**",
+]
+groups = ["spec-rules"]
+
 [[lint]]
 paths = ["clients/rust/**"]
 groups = ["rust-e2e-clippy"]
@@ -1134,7 +1142,7 @@ lane = "static"
 targets = []
 
 [groups.spec-rules]
-command = "python3 -I spec/tools/test_check_parity_rules.py && python3 -I spec/tools/set_names.py"
+command = "python3 -I spec/tools/test_check_parity_rules.py && python3 -I spec/tools/set_names.py && python3 -I spec/tools/test_retired_names.py && python3 -I spec/tools/retired_names.py"
 timeout_seconds = 120
 runner = "shell"
 lane = "static"
