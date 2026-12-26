@@ -49,6 +49,8 @@ The `HorsiesError` derive and the required `#[horsies::task]` attribute are sepa
 
 A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
+A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The closure of `ctx.record` can run after such a stop, and its value is dropped.
+
 ## Reading Failures and Reasons
 
 `reason.code()` returns the closed code of a reason; `reason.retry()` returns a `RetryCondition` that says what must change before a second try works; `reason.subject()` and `reason.detail()` give the subject and optional detail. Import the `Reason` trait to call them.
