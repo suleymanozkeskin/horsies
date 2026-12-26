@@ -1094,7 +1094,7 @@ fn end_of_returned_body(
         Err(refused) => InlineFailure::of_built_in(
             InlineFailureCause::BodyEnded,
             BuiltInCode::ResultNotStorable,
-            StorageRefusedBy::ValueCodec.message(&refused.to_string()),
+            StorageRefusedBy::ValueCodec.message(refused),
             AfterFailure::EndStep,
         ),
     };

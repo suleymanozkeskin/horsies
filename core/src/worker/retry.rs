@@ -688,9 +688,9 @@ impl RetryRule {
     /// code, and a stored policy can still name it.
     pub fn names_code(&self, error_code: &str) -> bool {
         !error_code.is_empty()
+            && self.retry_for.iter().any(|entry| entry == error_code)
             && BuiltInCode::from_str_code(error_code)
                 .is_none_or(BuiltInCode::is_retryable_by_policy)
-            && self.retry_for.iter().any(|entry| entry == error_code)
     }
 }
 

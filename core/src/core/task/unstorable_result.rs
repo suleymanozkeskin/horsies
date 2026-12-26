@@ -13,7 +13,7 @@ pub(crate) enum StorageRefusedBy {
 
 impl StorageRefusedBy {
     /// The message of the end: who refused, then `cause`. Pure.
-    pub(crate) fn message(self, cause: &str) -> String {
+    pub(crate) fn message(self, cause: impl std::fmt::Display) -> String {
         let refusal = match self {
             Self::JsonCheck => "the result is not stored: it is not valid JSON",
             Self::ValueCodec => "the result is not stored: the value codec refused it",

@@ -285,7 +285,7 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
             task_name,
             TaskError::built_in(
                 OperationalCode::ResultNotStorable,
-                StorageRefusedBy::JsonCheck.message(&error.to_string()),
+                StorageRefusedBy::JsonCheck.message(error),
             ),
         ),
     }
