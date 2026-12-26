@@ -405,23 +405,10 @@ jobs:
           shared-key: rust
           save-if: false
 
-      # The core tests run in parallel and can exceed the default
-      # max_connections of 100.
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for _ in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Create the core test database
         env:
@@ -490,6 +477,10 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
         image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
@@ -524,6 +515,11 @@ jobs:
           shared-key: rust
           save-if: false
 
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
       - name: Setup complete
         id: ready
         run: echo "setup complete"
@@ -545,9 +541,9 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
+        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
 
-      - name: Test the standard programs, acme-billing and the queue guard
+      - name: Test the standard programs and acme-billing
         id: client-programs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -556,7 +552,6 @@ jobs:
           group-verify-step.sh client-programs bash -euo pipefail -c '
             cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
             cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
-            cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
             cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
           '
       - name: Disk use
@@ -572,8 +567,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
-  # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker
+  # and support), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
     if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_e2e == 'true' }}

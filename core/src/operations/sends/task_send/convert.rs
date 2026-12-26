@@ -17,19 +17,23 @@
 
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::history_reads::TaskReadError;
-use crate::broker::repeat::RepeatOutcome;
+use crate::broker::repeat::{
+    NotCommittedCause, RepeatOutcome, RepeatSendError, UnsettledFirstCopy,
+    NOT_COMMITTED_AND_OPTIONS_DIFFER,
+};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::history::enqueue::SendValidationError;
 use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::history::rerun::{TaskRerunError, TaskRerunRefusal};
 use crate::core::value_codec::ValueCodecError;
 use crate::db::StatementFailure;
-use crate::operations::{CallCopy, CallName, CallSite};
+use crate::operations::{CallCopy, CallName, CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, StoredWhat,
-    TaskRunId,
+    NonEmptyRunIds, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile,
+    StoredWhat, TaskRunId,
 };
 
 /// An `InvalidCall` refusal of `code` at `field`.
@@ -257,6 +261,9 @@ impl RefusalOf for SendTaskError {
             SendTaskError::RunLimitOfDefinitionDiffers { .. } => {
                 deploy(DeployCode::RunLimitOfDefinitionDiffers, &detail)
             }
+            SendTaskError::OptionsOfDefinitionDiffer { .. } => {
+                deploy(DeployCode::OptionsOfDefinitionDiffer, &detail)
+            }
             SendTaskError::KeyConflict {
                 item_index,
                 existing_task_run_id,
@@ -280,11 +287,43 @@ impl RefusalOf for SendTaskError {
     }
 }
 
+impl RefusalOf for RepeatSendError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        let (refusal, first) = match self {
+            Self::Send(error) => return error.failure(site),
+            Self::RefusedWhileFirstCanCommit { refusal, first } => (refusal, first),
+        };
+        match (refusal.failure(site), &site.lost_reply) {
+            (Failure::Refused { kind, .. }, LostReplyRepair::Repeat(record)) => Failure::refused(
+                RefusalKind::OutcomeUnknown {
+                    lost_call: record.clone(),
+                    why: why_unknown(kind.code(), first),
+                },
+                &detail,
+            ),
+            (failure, _) => failure,
+        }
+    }
+}
+
+/// Why the outcome of a call is unknown whose repeat was refused for `refusal`. Pure.
+pub(crate) fn why_unknown(refusal: RefusalCode, first: UnsettledFirstCopy) -> WhyUnknown {
+    match first {
+        UnsettledFirstCopy::MayArrive { final_from } => WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal,
+            final_from,
+        },
+        UnsettledFirstCopy::StillRuns => WhyUnknown::RepeatRefusedFirstStillRuns { refusal },
+    }
+}
+
 /// The failure of a codec error of a stored value read for a rerun.
 fn codec_failure(error: &ValueCodecError) -> Failure {
     let detail = error.to_string();
     match error {
         ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. } => deploy(DeployCode::ValueCodecRefused, &detail),
         ValueCodecError::StoredSizeExceeded { .. } => {
@@ -440,7 +479,8 @@ pub(crate) fn rerun_refusal_failure(
 
 /// The answer of a repeat and whether the first call had committed, or the
 /// failure that the repeat answers when it found no first copy: the first
-/// call did not commit and its id window is closed, or the record is gone.
+/// call did not commit and its id window is closed or the options of its
+/// definition differ now, or the record is gone.
 pub(crate) fn repeated_answer<T>(
     outcome: RepeatOutcome<T>,
     run_ids: &[RunId],
@@ -450,9 +490,14 @@ pub(crate) fn repeated_answer<T>(
             answer,
             first_call_committed,
         } => Ok((answer, first_call_committed)),
-        RepeatOutcome::RefusedFirstCallNotCommitted { .. } => Err(Failure::refused(
+        RepeatOutcome::RefusedFirstCallNotCommitted { cause } => Err(Failure::refused(
             RefusalKind::RepeatRefusedFirstCallNotCommitted,
-            "the first call did not commit and the id window of its runs is closed",
+            match cause {
+                NotCommittedCause::RangeClosed { .. } => {
+                    "the first call did not commit and the id window of its runs is closed"
+                }
+                NotCommittedCause::OptionsOfDefinitionDiffer => NOT_COMMITTED_AND_OPTIONS_DIFFER,
+            },
         )),
         RepeatOutcome::OutcomeUnknowable { .. } => match NonEmptyRunIds::new(run_ids.to_vec()) {
             Ok(run_ids) => Err(Failure::refused(

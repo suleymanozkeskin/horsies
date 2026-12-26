@@ -178,8 +178,8 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
     ),
     CheckRule(
         code=CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER,
-        text='The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.',
-        replacement='write a name of ASCII letters, digits and _ that does not start with a digit',
+        text='The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _, and not _ alone.',
+        replacement='write a name of ASCII letters, digits and _ that does not start with a digit and is not _ alone',
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
@@ -286,8 +286,8 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
     ),
     CheckRule(
         code=CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
-        text='The data of a declared error has a member with the name of the fact that holds its code (`kind` in TypeScript, `code` in Python), so the member would replace the code.',
-        replacement='rename the member: its name belongs to the code of the error',
+        text='The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in TypeScript, `code` in Python) or the method `passed_up` in Python. The member would replace it.',
+        replacement='rename the member: its name belongs to a member that every declared error has',
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(

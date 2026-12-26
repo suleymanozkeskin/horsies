@@ -37,6 +37,7 @@ use crate::operations::sends::task_send::SendTask;
 use crate::operations::{
     sealed, CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use crate::test_runtime::CrashPoint;
 use crate::test_support::sql;
@@ -94,6 +95,7 @@ fn transient() -> Failure {
 fn lost_reply() -> Failure {
     Failure::refused(
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::ReplyLost,
             lost_call: record(),
         },
         "scripted lost reply",
@@ -111,6 +113,7 @@ fn read_only() -> Failure {
 /// The answer of a call that may have written.
 fn outcome_unknown() -> RefusalKind {
     RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::ReplyLost,
         lost_call: record(),
     }
 }
@@ -486,6 +489,7 @@ async fn the_bound_passed_after_a_lost_reply_of_an_unkeyed_call_answers_its_text
     assert_eq!(
         refusal.kind,
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::ReplyLost,
             lost_call: record()
         }
     );
@@ -852,6 +856,7 @@ impl FaultScript {
     fn lost(&self) -> Failure {
         Failure::refused(
             RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::ReplyLost,
                 lost_call: self.lost_call.clone(),
             },
             "scripted lost reply",
@@ -1355,4 +1360,43 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
         "the lost start made {run}, and the call again gave {answer:?}"
     );
     h.teardown().await;
+}
+
+// ---- A new build of the operation of a call ----
+
+/// A first copy asks for a new build after tries that wrote nothing, and a repeat asks
+/// after it settled the tries before it: the tries of the value end, and the call builds
+/// its operation again.
+#[test]
+fn a_new_build_ends_the_tries_of_a_value_that_no_copy_of_it_wrote() {
+    for (copy, reach) in [
+        (CallCopy::First, WriteReach::NothingWritten),
+        (CallCopy::Repeat, WriteReach::NothingWritten),
+        (CallCopy::Repeat, WriteReach::MayHaveWritten),
+    ] {
+        let end = new_build_after::<()>(copy, reach);
+        assert!(
+            matches!(end, TryEnd::BuildAgain),
+            "{copy:?} {reach:?}: {end:?}"
+        );
+    }
+}
+
+/// A first copy asks for a new build after a try that may have written. The new value
+/// would not find that copy, so the ask is a defect.
+#[test]
+fn a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect() {
+    let raised = std::panic::catch_unwind(|| {
+        let _end = new_build_after::<()>(CallCopy::First, WriteReach::MayHaveWritten);
+    });
+    let payload = raised.expect_err("the ask is a defect");
+    let defect = payload
+        .downcast::<crate::refusal::HorsiesDefect>()
+        .expect("a horsies defect");
+    assert_eq!(
+        defect.cause,
+        crate::refusal::DefectCause::ContractBroken {
+            what: crate::refusal::ContractDefect::NewBuildAskedWhereNoneFollows,
+        }
+    );
 }

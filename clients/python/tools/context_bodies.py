@@ -102,7 +102,11 @@ def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoSt
     request = core_attempt.stop_request()
     if request is None:
         return NoStopRequest()
-    raw_cause, micros = request
+    return _stop_requested_of(*request)
+
+
+def _stop_requested_of(raw_cause: str, micros: int) -> StopRequested:
+    """The stop request that the core names with its cause and its time in microseconds."""
     match raw_cause:
         case 'DEADLINE':
             cause = StopCause.TIMEOUT_PASSED
@@ -371,6 +375,7 @@ if self._root_origin is None:
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
+BODIES[(_ATT, 'wait_stop_request')] = 'return _stop_requested_of(*await self._core.wait_stop_request_async())'
 BODIES[(_ATT, 'publish')] = '''\
 retention_class = _attempt_retention_class(self._core, 'attempt.publish')
 built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
@@ -465,10 +470,11 @@ async def run_child(
     input: Any,
     *,
     deadline: timedelta | None = None,
+    priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+    meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
     return await self._eng._call_async(
         meta,
         values,
@@ -487,12 +493,13 @@ async def start_child(
     *,
     when_parent_ends: ChildAtParentEnd,
     deadline: timedelta | None = None,
+    priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
     from horsies._context import ChildPending
 
-    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
         ans = wc.decode_ctx_start_child_answer(m, v)

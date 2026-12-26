@@ -15,6 +15,9 @@ pub const STORED_VALUE_MIN_BYTES: u64 =
 /// Maximum encoded size of a single stored user value (256 MiB).
 pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
 
+/// The longest `give_up_after`, in whole microseconds: the core counts it in 64 bits.
+pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
+
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
 
@@ -488,6 +491,18 @@ pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 /// the body of a step apart from the body of the same run on a session that a
 /// lost worker left open.
 pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
+
+/// Class id of the call lock, the advisory lock (LOCK_NS_CALL, hashtext(id)) with the first run id
+/// of a call. Each copy of a send holds it to the end of its commit:
+/// - A copy that writes in one statement tries it. When another copy holds it, the statement
+///   writes nothing, and the send goes on in a transaction.
+/// - A copy in a transaction, a repeat too, waits for it in its first statement.
+/// - A repeat that was refused tries it after its rollback: a lock that is taken says that
+///   another copy runs and can still commit.
+///
+/// Two ids with one hash share a lock: then a copy waits for the end of another call, or a
+/// refused repeat cannot tell for a moment. Both answers stay right.
+pub const LOCK_NS_CALL: i32 = 1_213_354_836;
 
 #[cfg(test)]
 mod tests {

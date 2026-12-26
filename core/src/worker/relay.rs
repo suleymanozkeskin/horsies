@@ -82,7 +82,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, RerunLineage, SendMode,
+    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
     SendTaskError,
 };
 use crate::broker::error::BrokerError;
@@ -864,6 +864,7 @@ async fn apply_task_command_decoded(
                 std::slice::from_ref(item.as_ref()),
                 Some(&lineages),
                 SendMode::Repeat,
+                CallLock::NotAsked,
                 deadline,
             )
             .await
@@ -903,6 +904,7 @@ async fn apply_task_command_decoded(
                 &batch.items,
                 Some(&lineages),
                 SendMode::Repeat,
+                CallLock::NotAsked,
                 deadline,
             )
             .await
@@ -1237,7 +1239,8 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => send_refusal_by_code(other),
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }) => send_refusal_by_code(other),
     }
 }
 
@@ -1287,6 +1290,7 @@ fn item_index_of(err: &SendTaskError) -> u32 {
         SendTaskError::Validation(_)
         | SendTaskError::ClusterSettingsNotRegistered
         | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::TaskRunIdConflict { .. }
         | SendTaskError::OutcomeUnknown { .. }
         | SendTaskError::Broker(_) => 0,

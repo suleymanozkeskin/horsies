@@ -7,15 +7,15 @@ does not have, and it cannot lack one that the client has.
 Run with the Python of the client (no `uv run`: it would build the extension):
 
     clients/python/.venv/bin/python website/scripts/errors_reference.py --check
-    clients/python/.venv/bin/python website/scripts/errors_reference.py --write --reasons PATH/reasons.toml
+    clients/python/.venv/bin/python website/scripts/errors_reference.py --write
 
-`--check` compares the codes of each section of the page, and the number of codes
-that the page names, with the enum of the section, and the reason names of the table
-with the reason classes of the client.
-With `--reasons PATH` it also compares the whole page with the generated text.
-`--write` needs `--reasons`: the meanings and the `retry` condition of each reason
-come from the `reasons.toml` of the API model. The meanings of the codes of an
-enum are in this file; a code of an enum without a meaning stops the script.
+`--check` compares the whole page with the generated text, so a change by hand that
+this file does not hold is a difference. It also names each code that a section of the
+page lacks or has too many, against the enum of the section.
+The meanings and the `retry` condition of each reason come from the `reasons.toml` of
+the API model (`--reasons PATH` names another file). The meanings of the codes of an
+enum, and the other text of the page, are in this file; a code of an enum without a
+meaning stops the script.
 
 Exit codes: 0 the page matches, 1 the page differs, 2 the script cannot run.
 """
@@ -37,6 +37,7 @@ from horsies import _app  # noqa: E402  (the client of this checkout, not an ins
 from horsies import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
+REASONS: Final[Path] = REPOSITORY / 'spec' / 'model' / 'reasons.toml'
 
 # The reasons whose code comes from an end catalog, not from a call catalog.
 CODE_SOURCE: Final[dict[str, str]] = {
@@ -57,7 +58,7 @@ BUILT_IN = {
     "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
-    "STORED_INPUT_UNREADABLE": "The stored input could not be decoded into the input type.",
+    "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part.",
     "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
@@ -75,7 +76,7 @@ BUILT_IN = {
     "NEIGHBOUR_BLOCKED_LOOP": "Another task held the event loop of the shared async child process, and the child was killed with this run in it.",
     "NEIGHBOUR_STUCK": "The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed.",
     "TASK_BLOCKED_EVENT_LOOP": "The body held the event loop of its shared async child process for too long. The task is blamed.",
-    "STEP_INPUT_REFUSED": "The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back.",
+    "STEP_INPUT_REFUSED": "The input of a workflow step, a child or a graph node is over the size limit of a stored value. The step ends as failed at its start: the body, or the nodes after it, decide what follows. A replay gives the same end after the limit was raised.",
     "RUN_LIMIT_FULL": "A step or a child workflow of a workflow run met a full run limit with `WhenFull.REFUSE`.",
     "CHILD_DEPTH_LIMIT_REACHED": "A child workflow was not started: its nesting depth would pass 32.",
     "SIGNAL_WAIT_TIMED_OUT": "The `until` of a signal wait node of a graph passed before the signal came.",
@@ -83,7 +84,7 @@ BUILT_IN = {
     "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `cause` holds the returned outcome.",
     "UNHANDLED_MAYBE_OUTCOME": "The body returned while a `Maybe...` outcome of one of its calls was never looked at.",
     "WORKER_RESOLUTION_ERROR": "The child process has no body for the task.",
-    "WORKER_SERIALIZATION_ERROR": "The stored input is not valid JSON, the result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB).",
+    "WORKER_SERIALIZATION_ERROR": "The result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB).",
     "TASK_CANCELLED": "The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`.",
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
     "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish.",
@@ -115,22 +116,22 @@ DEADLINE = {
     "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED": "A workflow run: the deadline passed while its queue was paused.",
 }
 QUARANTINE = {
-    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step input above the stored value limit). The detail names the code of the refusal.",
+    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step deadline of zero length). The detail names the code of the refusal.",
     "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order. The detail has both calls.",
     "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input. The detail names the changed fields.",
-    "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times in a row.",
+    "WAKE_UP_CRASH_LIMIT_REACHED": "The count of failed wake-ups of the run reached `wake_up_crash_limit`, and the last one was a crash of its child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. A worker with a lower limit also gives this reason when it begins a wake-up of a run whose count is at its limit already, whatever counted before. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit).",
     "STEP_NOT_IN_DEFINITIONS": "A step or a child call names a target that is not registered, that the version does not list (the targets that its body names, plus `other_targets`), or that the `among` of the call does not list. No step was written.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made.",
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `other_targets` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
-    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. The detail names the record and the cause.",
+    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. A value that does not decode quarantines the run at once, at every limit. A row that breaks its contract quarantines the run in the wake-up that reaches `wake_up_crash_limit`; before that, the run tries again. The detail names the record and the cause.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
     "NEW_SEGMENT_VERSION_NOT_REGISTERED": "`ctx.new_segment` names a version that is not registered.",
     "DURABLE_SUSPEND_SWALLOWED": "A durable body went on after its suspend began (for example, a call on the context after an `except` that caught the suspend).",
     "STEP_START_DEPLOYMENT_PROBLEM": "A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. Repair the cause, then unblock the run.",
-    "DATABASE_STATEMENT_REFUSED": "The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.",
+    "DATABASE_STATEMENT_REFUSED": "The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. Before that, the run tries again. A failure that can clear, such as a deadlock (40P01) or a serialization failure (40001), does not count. The detail names the statement, the SQLSTATE and the text of the server.",
     "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL": "`ctx.new_segment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal.",
     "NEW_SEGMENT_CHANGES_RUN_LIMIT": "`ctx.new_segment` names a version with another run limit than the version of the run. A run keeps its limit place.",
 }
@@ -243,6 +244,22 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `SAME_CALL_READS_THE_STATE` | The write may have happened (a command, a schedule write, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](#the-same-call-again). |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
+
+### When a Repeat Is Refused
+
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, and so does a start of one workflow run, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why` says which case it is:
+
+| `reason.why` | What it means | What to do |
+|---|---|---|
+| `ReplyLost` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
+| `RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
+
+`final_from` is five minutes after the first call made its id.
+
+The `refusal` of a repeat can be `DeployCode.OPTIONS_OF_DEFINITION_DIFFER`: the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
+
+A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(maybe.run)`. It answers `RUN_NOT_FOUND_MAY_STILL_COMMIT` while the first call can still commit.
 
 ### The Same Call Again
 
@@ -387,32 +404,42 @@ def check_structure(page: str) -> list[str]:
     return problems
 
 
+def read_reasons(path: Path) -> dict[str, dict[str, object]]:
+    """The reasons of the API model, each under its name."""
+    return tomllib.loads(path.read_text())['reason']
+
+
+def check_page(page: str, reasons: dict[str, dict[str, object]]) -> list[str]:
+    """Compare the codes of the page with the client, and its whole text with the generated text. Return one line per
+    difference."""
+    problems = check_structure(page)
+    if generate(reasons) != page:
+        problems.append('the page differs from the generated text: change the text in this script and run --write')
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Generate or check tasks/errors.md.')
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='compare the page with the enums of the client')
-    mode.add_argument('--write', action='store_true', help='write the page (needs --reasons)')
-    parser.add_argument('--reasons', type=Path, help='path of reasons.toml of the API model')
+    mode.add_argument('--check', action='store_true', help='compare the page with the generated text and the enums of the client')
+    mode.add_argument('--write', action='store_true', help='write the page')
+    parser.add_argument('--reasons', type=Path, default=REASONS, help='path of reasons.toml of the API model')
     arguments = parser.parse_args()
-    reasons: dict[str, dict[str, object]] | None = None
-    if arguments.reasons is not None:
-        reasons = tomllib.loads(arguments.reasons.read_text())['reason']
+    try:
+        reasons = read_reasons(arguments.reasons)
+    except (OSError, tomllib.TOMLDecodeError) as problem:
+        print(f'errors_reference: the reasons of the model cannot be read: {arguments.reasons}: {problem}', file=sys.stderr)
+        return EXIT_CANNOT_RUN
     if arguments.write:
-        if reasons is None:
-            print('errors_reference: --write needs --reasons', file=sys.stderr)
-            return EXIT_CANNOT_RUN
         PAGE.write_text(generate(reasons))
         print(f'written {PAGE}')
         return EXIT_MATCHES
-    page = PAGE.read_text()
-    problems = check_structure(page)
-    if reasons is not None and generate(reasons) != page:
-        problems.append('the page differs from the generated text: run --write')
+    problems = check_page(PAGE.read_text(), reasons)
     for line in problems:
         print(f'errors_reference: {line}', file=sys.stderr)
     if problems:
         return EXIT_DIFFERS
-    print('errors_reference: the page matches the enums of the client')
+    print('errors_reference: the page matches the generated text and the enums of the client')
     return EXIT_MATCHES
 
 

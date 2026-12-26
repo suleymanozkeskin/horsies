@@ -65,7 +65,7 @@ impl DurableFunction for InvoiceLifecycle {
 
         // No charge without a notice. A failed notice ends the run as failed, and its cause names
         // this step. `?` compiles here only because the email task declares no error.
-        ctx.run_step(SendInvoiceEmail::call(charge_notice(&input)))
+        ctx.run_step(SendInvoiceEmail::step_call(charge_notice(&input)))
             .await?;
         ctx.publish(INVOICE_STAGE, InvoiceStage::ChargeNoticeSent)
             .await;
@@ -77,7 +77,7 @@ impl DurableFunction for InvoiceLifecycle {
             customer_id: input.customer_id.clone(),
             amount_cents: input.amount_cents,
         };
-        let receipt = match ctx.run_step(ChargeCard::call(charge)).await {
+        let receipt = match ctx.run_step(ChargeCard::step_call(charge)).await {
             Ok(receipt) => receipt,
             Err(StepError::Failed(ChargeError::CardDeclined { decline_code })) => {
                 ctx.publish(INVOICE_STAGE, InvoiceStage::Declined).await;
@@ -97,7 +97,7 @@ impl DurableFunction for InvoiceLifecycle {
             charge_id: receipt.charge_id.clone(),
             amount_cents: receipt.amount_cents,
         };
-        match ctx.run_step(PostPayment::call(posting)).await {
+        match ctx.run_step(PostPayment::step_call(posting)).await {
             Ok(_entry) => {}
             Err(StepError::Failed(LedgerPostError::LedgerRejected { reason })) => {
                 return Err(refund_unposted_charge(&ctx, &receipt, reason).await);
@@ -169,7 +169,7 @@ async fn refund_unposted_charge(
         charge_id: receipt.charge_id.clone(),
         reason: format!("the ledger refused the payment: {ledger_reason}"),
     };
-    match ctx.run_step(RefundCharge::call(refund)).await {
+    match ctx.run_step(RefundCharge::step_call(refund)).await {
         Ok(_refund) => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::Refunded).await;
             InvoiceError::PaymentReversed {

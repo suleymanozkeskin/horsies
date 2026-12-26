@@ -11,7 +11,7 @@ tags: [guides, durable function, crash recovery, retry, operation_key, idempoten
 A job with several effects (a reservation, a charge, a message) must survive the loss of a worker between two effects. Two facts make it safe:
 
 1. A workflow records each step that has ended. A replacement worker does not run a recorded step again.
-2. A step that was in flight when the worker died runs again, with the **same operation key**. The outside system keeps one effect per key.
+2. A step that was in flight when the worker died runs again when its retry policy lists `PROCESS_LOSS_CODES`, with the **same operation key**. The outside system keeps one effect per key.
 
 The first fact is the job of the engine. The second fact is the job of the task body.
 
@@ -19,7 +19,7 @@ A write to your own tables in the horsies database needs no key. A [database ste
 
 ## Why One Task Is Not Enough
 
-An attempt of a task runs its body from the first line. A task that makes three effects in one body, and loses its process after the second, runs all three again in the next attempt. The first two effects repeat unless each one is keyed. With one task per effect, the engine runs again only the effect that was in flight.
+An attempt of a task runs its body from the first line. A task that makes three effects in one body, and loses its process after the second, runs all three again in the next attempt (with a retry policy that allows one). The first two effects repeat unless each one is keyed. With one task per effect, the engine runs again only the effect that was in flight.
 
 ## An Example
 
@@ -210,9 +210,9 @@ The keys differ between steps and are equal between the attempts of one step.
 | A step that had ended | Nothing. The record holds its outcome. |
 | A step in flight | The attempt ends with a process-loss code. The retry policy decides: with `PROCESS_LOSS_CODES` in `on`, a new attempt runs on a live worker with the same operation key. |
 | The wake-up of the workflow | The next wake-up replays the record and goes on. |
-| A run that crashes its wake-ups `wake_up_crash_limit` times | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. |
+| A run whose own code ends its wake-ups `wake_up_crash_limit` times, with no wake-up between them that ran well | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear do not count. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
 
-A graph behaves the same way: each node is a recorded step, and each node that was in flight runs again.
+A graph behaves the same way: each node is a recorded step. The retry policy of its task decides whether a node that was in flight runs again.
 
 ## Timing
 

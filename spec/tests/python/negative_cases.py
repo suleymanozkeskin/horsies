@@ -701,6 +701,22 @@ def app_database_writes_no_call_now(app: AsyncHorsies, conn: AsyncDbConnection) 
     return app.transaction(conn, database='orders').now  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P63: every call of an app database is held
 
 
+async def passed_up_error_is_not_an_error_of_the_run(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
+    match (await ctx.run_step(notify_with_error, to)).passed_up():
+        case Completed():
+            return Ok("sent")
+        case failure:
+            return failure  # pyright: ignore[reportReturnType]  # NEG P66: the errors of the run do not include `MailRejected`
+
+
+async def passed_up_error_of_the_run(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str, MailRejected]:
+    match (await ctx.run_step(notify_with_error, to)).passed_up():
+        case Completed():
+            return Ok("sent")
+        case failure:
+            return failure
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)
 
@@ -723,12 +739,20 @@ def graph_end_of_a_join(g: GraphBuilder) -> object:
     return g.end(output=gate, completes_when=horsies.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value
 
 
+async def send_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+    return await app.send(pay, data, among=[pay])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P67: a send names one task, so it takes no `among`
+
+
+async def start_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+    return await app.start(order, data, among=[order])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P65: a start names one workflow, so it takes no `among`
+
+
 async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
     ping, end = horsies.Named("ping", Ping.arrival()), horsies.Named("end", horsies.EndRequest.arrival())
-    print(await ctx.wait_first(ping, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P64: a wait_first of one member (`wait` takes one)
-    print(horsies.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P65: the name of a member is a computed text
+    print(await ctx.wait_first(ping, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P68: a wait_first of one member (`wait` takes one)
+    print(horsies.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P69: the name of a member is a computed text
     match await ctx.wait_first(ping, end, until=timedelta(minutes=1)):
         case horsies.First("ping", _) | horsies.TimeReached():
             pass
         case forgotten:
-            assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P66: a match that forgets the member `end`
+            assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P70: a match that forgets the member `end`

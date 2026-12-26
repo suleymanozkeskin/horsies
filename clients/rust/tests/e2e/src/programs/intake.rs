@@ -150,7 +150,7 @@ impl DurableFunction for Fulfil {
                 panic!("{}: no Paid signal within the bound", input.order_id)
             }
         }
-        match ctx.run_step(Ship::call(input)).await {
+        match ctx.run_step(Ship::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(never)) => match never {},
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -177,7 +177,7 @@ impl Graph for Invoice {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderRef) -> GraphEnd<Done> {
-        let line = g.task("invoice_line", InvoiceLine::call(input));
+        let line = g.task("invoice_line", InvoiceLine::node_call(input));
         g.end(&line, AllOf::new().completed(&line))
     }
 }

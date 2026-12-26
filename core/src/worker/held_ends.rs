@@ -24,9 +24,13 @@
 //!   the claim gate counts them.
 //! - An end about which the database gave no answer for `T_self` asks the
 //!   same stop ([`HeldEnd::stop_past_self_stop`]). No end is dropped silently.
-//!   A send that waited in the database until it was cancelled is an answer
-//!   ([`HeldEnd::send_waited`]): a transaction that holds the workflow run of
+//!   A send that waited in the database until it was cancelled, that gave up its
+//!   wait for a lock, or that ended for a conflict with another transaction (a
+//!   deadlock, a serialization failure) is an answer
+//!   ([`HeldEnd::count_self_stop_again`]): a transaction that holds the workflow run of
 //!   the end, or a DDL statement on the table of the ends, stops no worker.
+//!   The same holds for an end that waits in the queue of the batcher behind
+//!   such sends ([`HeldEnd::waited_behind_others`]).
 //! - The claim gate ([`HeldEnds::claim_gate`]) lets no claim start while
 //!   the liveness gate of the worker is closed, while the held ends and the
 //!   ends in transit reach the claim budget of the worker
@@ -177,8 +181,8 @@ pub enum HoldTimeLeft {
     ReachedSelfStop,
 }
 
-/// Whether a hold passed one more `T_self` since the last send that waited in
-/// the database.
+/// Whether a hold passed one more `T_self` since its self-stop time started
+/// last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LongHold {
     NoneMore,
@@ -264,8 +268,10 @@ pub struct HeldEnd {
     subject: EndSubject,
     bytes: ByteSize,
     held_at: Instant,
-    /// The start of the self-stop time: the hold, or the last time that a
-    /// send waited in the database ([`Self::send_waited`]).
+    /// The start of the self-stop time: the hold, or the last answer of a
+    /// database that works, to a send of the end
+    /// ([`Self::count_self_stop_again`]) or to other ends while this one waited
+    /// in the queue ([`Self::waited_behind_others`]).
     counted_from: Mutex<Instant>,
 }
 
@@ -524,21 +530,39 @@ impl HeldEnd {
         self.ends.telemetry()
     }
 
-    /// A send of the end waited in the database until it was cancelled, and the
-    /// server said so at `now`: the self-stop time counts from `now` again. The
-    /// database works, so a stop of the worker would lose the end and all other
-    /// work of the worker, and no other worker could write the end sooner. Says
-    /// whether the hold passed one more `T_self`.
-    pub fn send_waited(&self, now: Instant) -> LongHold {
+    /// A send of the end waited in the database until it was cancelled, gave up
+    /// its wait for a lock, or ended for a conflict with another transaction (a
+    /// deadlock, a serialization failure), and the server said so at `now`: the
+    /// self-stop time counts from `now` again. The database works, so a stop of
+    /// the worker would lose the end and all other work of the worker, and no
+    /// other worker could write the end sooner. Says whether the hold passed one
+    /// more `T_self`.
+    pub fn count_self_stop_again(&self, now: Instant) -> LongHold {
+        self.count_again_from(now)
+    }
+
+    /// The end waited in the queue of the batcher and had no send, while the
+    /// database wrote a batch of other ends, held it back, or ended it for a
+    /// deadlock or a serialization failure at `answered_at`: the time of the
+    /// self-stop bound counts from then on, or from its present start when that
+    /// is later. Answers as [`Self::count_self_stop_again`].
+    pub fn waited_behind_others(&self, answered_at: Instant) -> LongHold {
+        let counted_from = *self.lock_counted_from();
+        self.count_again_from(answered_at.max(counted_from))
+    }
+
+    /// Start the time of the self-stop bound at `from`, and say whether the
+    /// hold passed one more `T_self` since the start before it.
+    fn count_again_from(&self, from: Instant) -> LongHold {
         let mut counted_from = self.lock_counted_from();
         let self_stop_times = |until: Instant| {
             self.held_for(until).as_nanos() / self.ends.0.self_stop_after.as_nanos().max(1)
         };
         let passed_before = self_stop_times(*counted_from);
-        *counted_from = now;
-        match self_stop_times(now) > passed_before {
+        *counted_from = from;
+        match self_stop_times(from) > passed_before {
             true => LongHold::PassedOneMore {
-                held_for: self.held_for(now),
+                held_for: self.held_for(from),
             },
             false => LongHold::NoneMore,
         }
@@ -558,7 +582,10 @@ impl HeldEnd {
     }
 
     /// The instant at which the end reaches its self-stop bound: `T_self`
-    /// after its hold, or after the last send that waited in the database.
+    /// after its hold, or after the last send that waited in the database or that
+    /// the database ended for a deadlock or a serialization failure
+    /// ([`Self::count_self_stop_again`]), or after the last answer to other ends
+    /// while this one waited in the queue ([`Self::waited_behind_others`]).
     pub fn self_stop_at(&self) -> Instant {
         *self.lock_counted_from() + self.ends.0.self_stop_after
     }

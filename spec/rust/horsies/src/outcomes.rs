@@ -28,7 +28,7 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputPosition, RunEndKind, RunRef, Seen,
     TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
@@ -440,7 +440,7 @@ pub enum AnyRunRef {
 impl serde::Serialize for AnyRunRef {}
 impl<'de> serde::Deserialize<'de> for AnyRunRef {}
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -455,10 +455,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    unimplemented!("API design crate")
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        unimplemented!("API design crate")
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -664,7 +667,6 @@ impl AnyHeldCall {
 
 impl std::str::FromStr for AnyHeldCall {
     type Err = InvalidCall<ParseHeldCallInvalid>;
-
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     fn from_str(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
@@ -946,15 +948,19 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// 4 MiB per read), the place where the output of the attempt was cut, no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone)]
-#[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
+#[must_use = "an output wait answers OutputRead, OutputCut, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
+    },
+    /// The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    /// Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run.
+    OutputCut {
+        position: OutputPosition,
     },
     OutputDone {
         end: RunEndKind,
@@ -1437,6 +1443,7 @@ pub enum OutcomeKind {
     NoMoreValues,
     NoNewValueYet,
     OutputRead,
+    OutputCut,
     OutputDone,
     NoOutputYet,
     RunEndedValueTooLarge,

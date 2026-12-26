@@ -20,11 +20,13 @@ The name of a worker is a free text of 1 to 255 bytes with no control character,
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    ChildProcessStart, ChildStartFailure, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
-pub fn warm_up() {}
+pub fn warm_up() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 pub fn build_worker() -> Worker {
     let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
@@ -46,7 +48,7 @@ pub fn build_worker() -> Worker {
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, count 1 to 1,024 |
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode.
-- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
+- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is the count of failed wake-ups that quarantines a run (1 to 1,000). These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stored value that does not decode into its declared type quarantines the run at once, at every limit. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `.parent_cpu(ParentCpu::Shared)` is the default. `ParentCpu::OwnCore` gives the parent process a CPU core of its own on Linux.
@@ -60,8 +62,9 @@ pub fn build_worker() -> Worker {
 ## Child Start Hook
 
 `ChildProcessStart::new(hook, max_duration)` registers one hook that runs in every child process when it starts. The
-hook does quick process-local setup only and must return before `max_duration`; a hook that fails or overruns fails
-the child start and the worker records the refusal. The child runs `main` of your binary first, so building the client
+hook does quick process-local setup only and must return before `max_duration`. It returns `Ok(())` when the child is
+ready, or `Err(ChildStartFailure { message })` when it is not. A hook that fails, panics or overruns fails the child
+start, and the worker records the refusal (`CHILD_START_HOOK_FAILED`) with the message. The child runs `main` of your binary first, so building the client
 in `main` prepares the child as every child does. See [Child-Process Hooks](/horsies/workers/child-process-hooks/).
 
 ## Run the Worker

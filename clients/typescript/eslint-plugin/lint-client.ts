@@ -31,7 +31,7 @@ const CLIENT_PROJECTS: readonly string[] = [
 
 /**
  * The boundary parsers of the client. Each one switches on a value of a set that the client does not own (a JSON
- * value, a `typeof` result, the platform and CPU of the host, the definition type of a zod schema, a TypeScript syntax
+ * value, a `typeof` result, the platform and CPU of the host, a TypeScript syntax
  * kind), names the members that it reads, and takes the others in `default`: a refusal, or the next reader, which gets
  * the narrowed rest. In these files a `default` makes a switch exhaustive. `oxlint.config.ts` has overrides for some
  * of the same files, for the same reason.

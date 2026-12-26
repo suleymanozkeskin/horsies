@@ -77,6 +77,25 @@ blocking = true
 outcomes = ["StopRequested", "NoStopRequest"]
 
 [[call]]
+id = "attempt.wait_stop_request"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "wait_stop_request"
+family = "answer"
+languages = ["python", "rust"]
+outcomes = ["StopRequested"]
+note = "It ends when the first stop request reaches the attempt, and at once when one reached it before. With no stop request it never ends: the caller runs it beside its work and cancels it. An async body only: a blocking body reads stop_request. The TypeScript form is attempt.stop_signal."
+
+[[call]]
+id = "attempt.stop_signal"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "stop_signal"
+family = "value"
+languages = ["typescript"]
+returns = "AbortSignal: it aborts when the first stop request reaches the attempt while its body runs; stop_request gives the request"
+
+[[call]]
 id = "attempt.spawn"
 capability = ["ATT-6"]
 surfaces = ["attempt"]
@@ -205,7 +224,7 @@ name = "run_child"
 family = "step"
 targets = ["durable"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction[In, T, E]", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction[In, T, E]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction[In, T, E]", default = "none" }]
 outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }]
 codes = ["child_end"]
 
@@ -217,7 +236,7 @@ name = "run_child"
 family = "step"
 targets = ["graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Graph[In, T]", default = "none" }]
+inputs = [{ name = "workflow", type = "Graph[In, T]" }, { name = "input", type = "In" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of Graph[In, T]", default = "none" }]
 outcomes = ["Completed", { name = "NotCompleted", reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }]
 codes = ["child_end"]
 
@@ -229,7 +248,7 @@ name = "start_child"
 family = "value"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
 returns = "ChildPending of the run_child outcome, with the typed run ref of the child"
 
 [[call]]
@@ -485,7 +504,8 @@ family = "work_or_fail"
 targets = ["durable"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction of the same name" }, { name = "input", type = "In" }]
-outcomes = ["Ok", { name = "Err", reasons = ["NewSegmentWithOpenSteps"] }]
+outcomes = ["Ok", { name = "Err", reasons = ["NewSegmentWithOpenSteps", "InvalidCall"] }]
+codes = ["recorded_value"]
 
 [[call]]
 id = "workflow_context.origin"

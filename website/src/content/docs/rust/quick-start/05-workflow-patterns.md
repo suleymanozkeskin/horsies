@@ -17,8 +17,8 @@ the form for control flow that depends on a result, a signal or a time. Both com
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError,
-    NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
+    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
+    NoError, NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,12 @@ pub struct SizesInput {
     pub sizes: Vec<NodeOutcomeValue<i64, NoError>>,
 }
 
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum SumError {
+    #[horsies(code = "SIZE_NOT_KNOWN")]
+    SizeNotKnown,
+}
+
 pub struct SumSizes;
 
 #[horsies::task]
@@ -52,18 +58,21 @@ impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
     type Output = i64;
-    type Error = NoError;
+    type Error = SumError;
 
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
 
-    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<NoError>> {
+    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<SumError>> {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
                 NodeOutcome::Completed(size) => total += size,
-                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {}
+                // a total without this size would look complete
+                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {
+                    return Err(SumError::SizeNotKnown.into());
+                }
             }
         }
         Ok(total)
@@ -88,13 +97,13 @@ impl Graph for TotalSizes {
             .into_iter()
             .enumerate()
             .map(|(index, sku)| {
-                let node = g.task(format!("stock_{index}"), CheckStock::call(sku));
+                let node = g.task(format!("stock_{index}"), CheckStock::node_call(sku));
                 node
             })
             .collect();
         let total = g.task_after(
             "total",
-            SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) }),
+            SumSizes::node_call(SizesInput { sizes: outcomes_of(&stock_nodes) }),
             AllOf::new().all_ended(&stock_nodes),
         );
         g.end(&total, AllOf::new().completed(&total))
@@ -143,7 +152,7 @@ impl DurableFunction for CollectionFlow {
     }
 
     async fn run(ctx: WorkflowContext, order_id: String) -> Result<String, RunStop<CollectionError>> {
-        let _reminder = ctx.run_step(SendReminder::call(order_id.clone())).await?;
+        let _reminder = ctx.run_step(SendReminder::step_call(order_id.clone())).await?;
         match ctx.wait(PAID.arrival(), Duration::from_secs(3_600)).await {
             BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, ()).await;
@@ -188,8 +197,8 @@ impl DurableFunction for ParallelFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<i64, RunStop<TimeoutError>> {
-        let first = ctx.start_step(CheckStock::call(input.clone())).await;
-        let second = ctx.start_step(ReserveStock::call(input)).await;
+        let first = ctx.start_step(CheckStock::step_call(input.clone())).await;
+        let second = ctx.start_step(ReserveStock::step_call(input)).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
             BoundedWaitAnswer::TimeReached(_) => Err(TimeoutError::TooSlow.into()),
             BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
@@ -211,8 +220,8 @@ durable function): a blocking durable body suspends by unwinding.
 
 ## Child Workflows and Versions
 
-- A durable function runs a graph or durable child with `ctx.run_child(Child::call(input)).await`. `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts a child with no wait; `ChildAtParentEnd::KeepRunning` lets it outlive the parent. Nesting depth is at most 32.
-- A graph runs a durable function or another graph as a node with `g.child(id, Child::call(input))` and `g.child_after(id, call, join)`.
+- A durable function runs a graph or durable child with `ctx.run_child(Child::child_call(input)).await`. `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts a child with no wait; `ChildAtParentEnd::KeepRunning` lets it outlive the parent. Nesting depth is at most 32.
+- A graph runs a durable function or another graph as a node with `g.child(id, Child::child_call(input))` and `g.child_after(id, call, join)`.
 - Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both in `Definitions`. A run keeps its version. Never remove a version with open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
 - Declare a `Patch::new("name")` constant, list it with `.patch(PATCH)` in the spec and branch on `ctx.patch_applies(PATCH).await` for a small change of an existing body.
 - `.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).

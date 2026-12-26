@@ -87,6 +87,7 @@ from horsies._outcomes import (
     Published,
     NotRead,
     NotTested,
+    OutputCut,
     OutputDone,
     OutputRead,
     ReaderAlreadyAbsent,
@@ -1362,6 +1363,8 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
         return NoOutputYet(state=TaskRunStateCode(ans.last_state))
     if isinstance(ans, wo.WaitOutputAnsDone):
         return OutputDone(end=run_end_kind_of(ans.end.outcome, 'wire.output'))
+    if isinstance(ans, wo.WaitOutputAnsCut):
+        return OutputCut(position=OutputPosition(attempt=ans.attempt, number=ans.seq))
     chunks: list[OutputChunk] = []
     for item in ans.chunks:
         match item.data:
@@ -1370,11 +1373,11 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
             case wo.WaitOutputAnsChunksChunksItemDataDecoded(bytes=data):
                 chunks.append(OutputChunk(number=item.seq, data=data))
             case wo.WaitOutputAnsChunksChunksItemDataEndMarker():
-                # The core gives the marker as `end_marker` of the answer.
+                # The core answers the marker as `WaitOutputAnsCut`, never as a chunk.
                 continue
             case _:
                 assert_never(item.data)
-    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks), end_marker=ans.end_marker)
+    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks))
 
 
 # --- Commands

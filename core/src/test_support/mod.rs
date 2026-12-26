@@ -3,9 +3,12 @@
 //! break their contract ([`broken_rows`]), the rules of a table where the
 //! schema keeps them ([`schema_rules`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
-//! drains of the owed notices ([`owed_notices`]), the
+//! drains of the owed notices ([`owed_notices`]), the listener on the
+//! doorbells of the claim routes ([`route_doorbells`]), the relay that holds
+//! the answers of the server ([`reply_relay`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
-//! telemetry of a worker under test ([`telemetry`]). The test binary
+//! telemetry of a worker under test ([`telemetry`]), and the record of the protocol
+//! messages of a connection ([`wire_recorder`]). The test binary
 //! allocates through [`allocator`], which counts the heap bytes of each
 //! thread.
 
@@ -15,25 +18,29 @@ pub(crate) mod commit_waits;
 mod database;
 pub(crate) mod isolation;
 pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
+pub(crate) mod reply_relay;
+pub(crate) mod route_doorbells;
 pub(crate) mod schema_rules;
 pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;
 pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
+pub(crate) mod wire_recorder;
 
 pub(crate) use database::{
     close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
     drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
-    resolve_server_url, server_url, set_death_spans, set_settle_spans, with_database,
-    PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
-    SERVER_URL_VARIABLE,
+    resolve_server_url, server_address, server_url, set_death_spans, set_settle_spans,
+    with_database, PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE,
+    DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 

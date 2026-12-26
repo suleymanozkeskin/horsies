@@ -398,7 +398,7 @@ async fn a_durable_suspend_that_waits_for_a_held_step_end_is_released_and_the_en
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let ender = pid_in(&mut tx, deadline).await;
@@ -688,7 +688,7 @@ async fn fast_graph_fixture() -> GraphTestHarness {
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
                     match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                    match_key_digest: None,
+                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(1)),
                     publish_as: None,
                 },

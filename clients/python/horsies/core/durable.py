@@ -150,7 +150,7 @@ from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limi
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedKeyedSendInvalid
+    from horsies._codes import RecordedKeyedSendInvalid, RecordedSendInvalid, RecordedValueInvalid
     from horsies._context import (
         ChildAtParentEnd,
         Named,
@@ -446,6 +446,8 @@ def _handle_unanswered(
                     match ref:
                         case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(open_steps=steps) if allow_new_segment_refusal:
                             return NewSegmentWithOpenSteps(open_steps=steps, subject=_subject(call), detail=detail)
+                        case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge() if allow_new_segment_refusal:
+                            return _make_invalid(call, InvalidCallCode.VALUE_TOO_LARGE.value, 'input', detail)
                         case (
                             wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
@@ -1728,6 +1730,7 @@ class DurableContextEngine:
         workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1740,7 +1743,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends='CANCEL',
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
             end_hooks=_encode_hooks_for(
@@ -1762,6 +1765,7 @@ class DurableContextEngine:
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1774,7 +1778,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends=when_parent_ends.value,
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
             end_hooks=_encode_hooks_for(
@@ -2546,7 +2550,7 @@ class DurableContextEngine:
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
-    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         from horsies._context import NewSegment
 
         if workflow.name != self._wf_name:
@@ -2564,7 +2568,8 @@ class DurableContextEngine:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
             if isinstance(res, NewSegmentWithOpenSteps):
                 return Err(res)
-            raise HorsiesDefect('ctx.new_segment', 'the core refused new_segment with a reason that is not a catalog entry')
+            # SAFETY: with `allow_new_segment_refusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
+            return Err(cast('InvalidCall[RecordedValueInvalid]', res))
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
         match ans:
             case wc.CtxNewSegmentAnsNewSegment(carry=recorded, target_version=version):

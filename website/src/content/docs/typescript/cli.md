@@ -40,13 +40,13 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
-| 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has no `app`. | all |
+| 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has `definitions` and no `app`. | all |
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
-- `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
+- `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
 - Start `horsies worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
 
-A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+A panic in a background thread of the core is a defect of horsies. `horsies worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
 ## What the Module Exports
 
@@ -62,7 +62,7 @@ Each command reads the export of the name above, and then the `default` export. 
 | Command | Missing export | Message | Exit code |
 |---------|----------------|---------|-----------|
 | `check` | `app` and `definitions` | `no 'definitions' export found` | 6 |
-| `check --live` | `app` | `no Horsies 'app' export found` | 64 |
+| `check --live` | `app` (the module has `definitions`) | `no Horsies 'app' export found` | 64 |
 | `worker` | `app` | `no Horsies 'app' export found` | 2 |
 
 A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 6.
@@ -75,7 +75,7 @@ A module that throws when it is imported writes its stack, and then the line `AP
 horsies check app.ts
 ```
 
-The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
+The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none), `cancel_grace` (5 s) and `output_limit` (1 GiB for each attempt).
 
 ```text
 check passed: 1 definitions, 0 builders
@@ -83,6 +83,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
 [DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
@@ -99,7 +100,7 @@ Each problem and each finding is three lines on stderr:
 ```
 
 1. The severity (`PROBLEM` or `FINDING`), the code, the subject in parentheses and the detail.
-2. The place where you change the code: `<file>:<line>:<column>`, with the file relative to the current directory when it is inside it. A problem with no place in the code gives `no source:` and its cause, for example `no source: a setting of the database server`. The problems that the client finds itself (a scan of a durable body or of a graph builder, a value that does not fit its type) give `no source: the client could not read the site`.
+2. The place where you change the code: `<file>:<line>:<column>`, with the file relative to the current directory when it is inside it. A problem with no place in the code gives `no source:` and its cause, for example `no source: a setting of the database server`. A problem of a scan of a body or a builder gives the place of the `implement(...)` call, and its detail gives the line in the body. A builder that throws gives the line that threw. `no source: the client could not read the site` comes when the runtime gives no call site.
 3. The suggested fix of the code.
 
 The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem.

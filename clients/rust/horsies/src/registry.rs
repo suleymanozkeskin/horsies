@@ -14,7 +14,7 @@ use horsies_core::host::{
 use crate::client::Cluster;
 use crate::definitions::BuiltInCode;
 use crate::definitions::{
-    ExecutionKind, OnStopRequest, PlaceReuseDelay, Queue, Retention, WhenFull,
+    ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Queue, Retention, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::{InputShape, MemberKind};
@@ -144,6 +144,8 @@ pub(crate) struct TaskSpecData {
     pub(crate) retry: RetryData,
     pub(crate) retry_set: bool,
     pub(crate) retention: DeclaredRetention,
+    /// None: the task names no output limit.
+    pub(crate) output_limit: Option<OutputLimit>,
     pub(crate) published: Vec<&'static str>,
     pub(crate) run_limit: Option<RunLimitData>,
 }
@@ -173,6 +175,7 @@ pub(crate) enum EndHookTargetData {
 pub(crate) struct SignalSpecData {
     pub(crate) name: &'static str,
     pub(crate) buffer_limit: u32,
+    pub(crate) match_key_rule: horsies_core::host::MatchKeyRule,
 }
 
 /// One declared wait target of a workflow version (`.other_target`).
@@ -567,6 +570,15 @@ impl CallSpecs {
     }
 }
 
+/// The options that a step call sets.
+#[derive(Debug, Default)]
+pub(crate) struct StepCallOptions {
+    pub(crate) start_by: Option<crate::definitions::StartBy<Bound>>,
+    pub(crate) priority: Option<u8>,
+    /// The names that `among` gave.
+    pub(crate) candidates: Option<Vec<&'static str>>,
+}
+
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {
@@ -575,8 +587,6 @@ pub(crate) struct TaskCallOptions {
     pub(crate) priority: Option<u8>,
     pub(crate) queue: Option<Queue>,
     pub(crate) retention: Option<Retention>,
-    /// The names that `among` gave.
-    pub(crate) candidates: Option<Vec<&'static str>>,
 }
 
 /// The distinct retention periods of the definitions, in whole days.
@@ -732,8 +742,6 @@ pub struct WorkflowCallOptions {
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) retention: Option<Retention>,
-    /// The names that `among` gave.
-    pub(crate) candidates: Option<Vec<&'static str>>,
 }
 
 /// What a schedule fires, as a schedule target call gives it.

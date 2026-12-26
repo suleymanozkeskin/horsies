@@ -42,7 +42,7 @@ use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 const OWN_PROCESS: OwnProcess =
-    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");
+    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");
 
 /// The error code of the bodies that fail. The fixture registers it, so no call
 /// registers it.
@@ -266,7 +266,7 @@ async fn counted_step(
 /// statement log on.
 async fn logged_turn<F>(fx: &DurableFixture, begun: &BegunWakeUp, body: F) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     logged_turn_on(&fx.pool, fx, begun, body).await
 }
@@ -279,7 +279,7 @@ async fn logged_turn_on<F>(
     body: F,
 ) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     run_durable_wake_up(
         Arc::clone(pool),

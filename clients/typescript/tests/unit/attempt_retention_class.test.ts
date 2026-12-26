@@ -9,12 +9,13 @@ import { Definitions } from "../../horsies/src/engine/definitions.ts";
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 import { createAttempt } from "../../horsies/src/engine/attempt.ts";
 import type { NativeCoreAttempt } from "../../horsies/src/engine/bridge.ts";
+import type { Attempt } from "../../horsies/src/index.ts";
 // The app module registers the factory of `attempt.app`.
 import "../../horsies/src/engine/app.ts";
 
 const TASK_RUN_UUID = "0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b";
 
-function attemptWithRetentionClass(retentionClassId: number): { readonly attempt: ReturnType<typeof createAttempt>; readonly wireCalls: () => number } {
+function attemptWithRetentionClass(retentionClassId: number): { readonly attempt: Attempt; readonly wireCalls: () => number } {
   let wireCalls = 0;
 
   const native = {
@@ -40,7 +41,7 @@ function attemptWithRetentionClass(retentionClassId: number): { readonly attempt
   };
 
   // SAFETY: the test fake holds only the two members that the attempt reads before the first call.
-  const attempt = createAttempt(native as unknown as NativeCoreAttempt, {
+  const { attempt } = createAttempt(native as unknown as NativeCoreAttempt, {
     ledger: new OutcomeLedger(),
     definitions: Definitions({}),
   });

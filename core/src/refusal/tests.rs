@@ -33,6 +33,7 @@ use crate::refusal::expected_lists::{
     EXPECTED_RETRY_CONDITIONS, EXPECTED_TRANSIENT_CODES,
 };
 use crate::refusal::AbortNotConfirmed;
+use crate::refusal::WhyUnknown;
 
 fn task_run() -> RunId {
     RunId::Task(TaskRunId::new(Uuid::nil()))
@@ -315,6 +316,7 @@ fn domain_classes_5() -> Vec<ClassSample> {
         (
             "OUTCOME_UNKNOWN",
             RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::ReplyLost,
                 lost_call: lost_record(),
             },
         ),
@@ -449,7 +451,7 @@ fn every_domain_class_has_the_code_and_the_retry_condition_of_its_expected_row()
     let classes = one_of_each_domain_class();
     assert_eq!(classes.len(), EXPECTED_DOMAIN_CLASSES.len());
     for ((code, kind), (expected_code, expected_retry)) in
-        classes.iter().zip(EXPECTED_DOMAIN_CLASSES)
+        classes.iter().zip(EXPECTED_DOMAIN_CLASSES.iter().copied())
     {
         assert_eq!(code, &expected_code);
         assert_eq!(kind.code().wire_value(), expected_code, "{kind:?}");
@@ -489,7 +491,6 @@ fn the_classes_are_the_three_groups_and_the_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 61);
 }
 
 #[test]
@@ -825,6 +826,7 @@ fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
         )
     };
     let kind = |keying| RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::ReplyLost,
         lost_call: record(keying),
     };
     assert_eq!(

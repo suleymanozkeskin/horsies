@@ -292,7 +292,6 @@ async fn the_end_that_the_host_writes_at_a_time_limit_counts_the_steps_of_the_wa
         next_due_at: None,
         next_route_id: None,
         crash_limit: 3,
-        is_transient_db_error: false,
     };
     let committed = committer.commit(&request).await.expect("the end commits");
     assert_eq!(

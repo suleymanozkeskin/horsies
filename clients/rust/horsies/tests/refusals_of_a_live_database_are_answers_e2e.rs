@@ -9,13 +9,13 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, BoundedWaitAnswer, CallName,
-    CancelScope, Client, CodecContext, Config, Database, Decoded, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
-    Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
-    PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
-    Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule,
-    SchedulePattern, SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
+    CancelScope, Client, CodecContext, CodecFailure, Config, Database, Decoded, Definitions,
+    DurableFunction, DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution,
+    FeedPosition, FeedStart, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError,
+    Once, PageCursor, PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake,
+    RerunOutcome, Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps,
+    Schedule, SchedulePattern, SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -49,15 +49,9 @@ impl Task for Echo {
 
 const PER_TENANT: RunLimit = RunLimit::new("live_per_tenant", 10, WhenFull::Refuse);
 
-/// An input whose JSON has no member `tenant` when it is `None`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ForTenant {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tenant: Option<String>,
-}
-
-fn tenant_of(input: &ForTenant) -> String {
-    input.tenant.clone().unwrap_or_else(|| "none".to_owned())
+    tenant: String,
 }
 
 /// A task whose run limit is keyed by the member `tenant` of its input.
@@ -77,7 +71,7 @@ impl Task for PerTenant {
             .run_limit(PER_TENANT.per_key("tenant"))
     }
     async fn run(_attempt: Attempt, input: ForTenant) -> Result<String, AttemptStop<NoError>> {
-        Ok(tenant_of(&input))
+        Ok(input.tenant)
     }
 }
 
@@ -142,7 +136,7 @@ impl Graph for OneNode {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Echo::call(input));
+        let node = g.task("node", Echo::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -180,7 +174,7 @@ impl Graph for NodeFails {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Panics::call(input));
+        let node = g.task("node", Panics::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -217,6 +211,16 @@ fn refused_with(answer: Result<String, String>, code: &str) {
         Ok(text) if text.contains(code) => {}
         Ok(text) => panic!("the answer does not name {code}: {text}"),
         Err(defect) => panic!("the call panicked in place of answering {code}: {defect}"),
+    }
+}
+
+/// Fails unless the debug text of the answer starts with the outcome `outcome` and holds each of `names`.
+#[track_caller]
+fn answered_as(answer: Result<String, String>, outcome: &str, names: &[&str]) {
+    match answer {
+        Ok(text) if text.starts_with(outcome) && names.iter().all(|name| text.contains(name)) => {}
+        Ok(text) => panic!("the answer is no {outcome} with {names:?}: {text}"),
+        Err(defect) => panic!("the call panicked in place of answering {outcome}: {defect}"),
     }
 }
 
@@ -310,7 +314,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed() {
+async fn a_refused_repeat_of_a_send_is_final_once_the_first_call_can_no_longer_arrive() {
     // The text of a lost send; the second database never saw its commit.
     let text = std::sync::Mutex::new(String::new());
     with_runtime(
@@ -340,15 +344,25 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
                 .expect("the time moves");
             let lost = Echo::parse_lost_send(&text).expect("the text reads back");
             let client = client_of(rt);
-            let answer = answered(async move { client.repeat(lost).await }).await;
-            refused_with(answer, "DeadlineNotAfterDueTime");
+            let early = answered(async move { client.repeat(lost).await }).await;
+            let may_arrive = ["RepeatRefusedFirstMayArrive", "DeadlineNotAfterDueTime"];
+            answered_as(early, "MaybeSent(", &may_arrive);
+            // With the two minutes before it, more than the five minutes in which a send can still arrive.
+            rt.clock()
+                .advance(4 * MINUTE)
+                .await
+                .expect("the time moves");
+            let lost = Echo::parse_lost_send(&text).expect("the text reads back");
+            let client = client_of(rt);
+            let last = answered(async move { client.repeat(lost).await }).await;
+            answered_as(last, "NotSent(", &["DeadlineNotAfterDueTime"]);
         },
     )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_passed() {
+async fn a_refused_repeat_of_a_batch_is_final_once_the_first_call_can_no_longer_arrive() {
     // The lost batch of the first database; the second one never saw its commit.
     let lost = std::sync::Mutex::new(None);
     with_runtime(
@@ -383,9 +397,22 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
                 .advance(2 * MINUTE)
                 .await
                 .expect("the time moves");
+            let (client, again) = (client_of(rt), lost.clone());
+            let early = answered(async move { client.repeat(again).await }).await;
+            let may_arrive = ["RepeatRefusedFirstMayArrive", "BatchItemRefused"];
+            answered_as(early, "MaybeBatchSent(", &may_arrive);
+            // With the two minutes before it, more than the five minutes in which a send can still arrive.
+            rt.clock()
+                .advance(4 * MINUTE)
+                .await
+                .expect("the time moves");
             let client = client_of(rt);
-            let answer = answered(async move { client.repeat(lost).await }).await;
-            refused_with(answer, "BatchItemRefused");
+            let last = answered(async move { client.repeat(lost).await }).await;
+            answered_as(
+                last,
+                "NotSent(",
+                &["BatchItemRefused", "DeadlineNotAfterDueTime"],
+            );
         },
     )
     .await;
@@ -667,7 +694,7 @@ async fn an_outbox_install_before_the_first_worker_installed_the_schema_is_refus
 async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
     with_runtime(
         definitions(),
-        async |rt: &TestRuntime, _database: &TestDatabase| {
+        async |rt: &TestRuntime, database: &TestDatabase| {
             let pattern = SchedulePattern::hourly(0, 0);
             let created = rt
                 .app()
@@ -675,7 +702,9 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 .create(
                     Schedule::new(
                         "keyed",
-                        PerTenant::call(ForTenant { tenant: None }),
+                        PerTenant::call(ForTenant {
+                            tenant: "acme".to_owned(),
+                        }),
                         pattern.clone(),
                         Tz::UTC,
                         1,
@@ -690,6 +719,18 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 ),
                 "{created:?}"
             );
+            // The input as an older definition of the task stored it: with no member `tenant`.
+            let stored = caller_connection(database.url())
+                .await
+                .execute(
+                    "UPDATE horsies.horsies_schedule_definitions d SET input = '\\x007b7d'::bytea
+                     FROM horsies.horsies_schedule_names n
+                     WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'keyed'",
+                    &[],
+                )
+                .await
+                .expect("the older input is stored");
+            assert_eq!(stored, 1, "the schedule has one definition");
             let now = rt.clock().now().await.expect("the time");
             let fire_time = pattern
                 .fire_times(Tz::UTC, now - chrono::Duration::hours(1), now, 1)
@@ -831,14 +872,14 @@ struct KeyedCodec {
 }
 
 impl ValueCodec for KeyedCodec {
-    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
-        data.iter().map(|byte| byte ^ 0x5a).collect()
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        Ok(data.iter().map(|byte| byte ^ 0x5a).collect())
     }
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
-        match self.key_destroyed {
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(match self.key_destroyed {
             true => Decoded::KeyDestroyed,
             false => Decoded::Bytes(data.iter().map(|byte| byte ^ 0x5a).collect()),
-        }
+        })
     }
 }
 
@@ -1025,7 +1066,7 @@ async fn the_text_of_a_lost_rerun_through_an_id_only_ref_reads_back() {
                 RerunOutcome::MaybeRerun(lost) => lost,
                 other => panic!("a lost rerun: {other:?}"),
             };
-            let read = horsies::parse_lost_call(&lost.to_text());
+            let read = lost.to_text().parse::<horsies::LostCall>();
             assert!(read.is_ok(), "{read:?}");
         },
     )

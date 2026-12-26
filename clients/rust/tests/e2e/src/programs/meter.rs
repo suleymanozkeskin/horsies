@@ -182,7 +182,7 @@ macro_rules! async_program {
                                 let usage_id = received.payload.usage_id.clone();
                                 let amount = received.payload.cents;
                                 let done = ctx
-                                    .run_step(BillUsage::call(BillIn {
+                                    .run_step(BillUsage::step_call(BillIn {
                                         customer: value.customer.clone(),
                                         usage_id,
                                         cents: amount,
@@ -286,7 +286,7 @@ macro_rules! async_program {
                                 let usage_id = received.payload.usage_id.clone();
                                 let amount = received.payload.cents;
                                 let done = ctx
-                                    .run_step(BillUsage::call(BillIn {
+                                    .run_step(BillUsage::step_call(BillIn {
                                         customer: value.customer.clone(),
                                         usage_id,
                                         cents: amount,
@@ -520,7 +520,7 @@ pub mod shared_thread {
                     BoundedWaitAnswer::Member(received) => {
                         let usage_id = received.payload.usage_id.clone();
                         let amount = received.payload.cents;
-                        match ctx.run_step(BillUsage::call(BillIn {
+                        match ctx.run_step(BillUsage::step_call(BillIn {
                             customer: value.customer.clone(),
                             usage_id,
                             cents: amount,
@@ -612,7 +612,7 @@ pub mod shared_thread {
                     BoundedWaitAnswer::Member(received) => {
                         let usage_id = received.payload.usage_id.clone();
                         let amount = received.payload.cents;
-                        match ctx.run_step(BillUsage::call(BillIn {
+                        match ctx.run_step(BillUsage::step_call(BillIn {
                             customer: value.customer.clone(),
                             usage_id,
                             cents: amount,

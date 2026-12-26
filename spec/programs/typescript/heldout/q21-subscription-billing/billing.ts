@@ -21,9 +21,11 @@ import {
 } from "horsies";
 import type {
   Err,
+  InvalidCall,
   NewSegment,
   NewSegmentWithOpenSteps,
   Reason,
+  RecordedValueInvalid,
   SignalOrStartOutcome as HorsiesSignalOrStartOutcome,
   TaskResult,
   TaskRunState,
@@ -248,7 +250,7 @@ function stateOfInput(input: SubscriptionStateWire): SubscriptionStateInput {
 function rollOverSegment(
   ctx: WorkflowContext,
   state: SubscriptionStateInput,
-): NewSegment | Err<NewSegmentWithOpenSteps> {
+): NewSegment | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>> {
   const segment = ctx.newSegment(customerSubscription, stateForInput(state));
   return segment.kind === "OK" ? segment.value : segment;
 }

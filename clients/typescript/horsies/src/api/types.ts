@@ -144,6 +144,9 @@ export type DeployCode =
   | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  /** The call left an option out, and the definition has another value for it now than when the call was made. The
+   * repeat wrote nothing. */
+  | "OPTIONS_OF_DEFINITION_DIFFER"
   | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -616,7 +619,28 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
  * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
  * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
  * schedule fire. */
-export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
+export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
+  /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
+  readonly why: WhyUnknown;
+}
+/** The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says. */
+export interface ReplyLost {
+  readonly kind: "REPLY_LOST";
+}
+/** The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can still
+ * arrive and write. A repeat at `finalFrom` or later gives a final answer. */
+export interface RepeatRefusedFirstMayArrive {
+  readonly kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE";
+  readonly refusal: AnyReasonCode;
+  readonly finalFrom: Instant;
+}
+/** The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again. */
+export interface RepeatRefusedFirstStillRuns {
+  readonly kind: "REPEAT_REFUSED_FIRST_STILL_RUNS";
+  readonly refusal: AnyReasonCode;
+}
+/** Why the outcome of a write is unknown. */
+export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
@@ -1168,7 +1192,9 @@ export type QuarantineReason =
   | "JOURNAL_MISMATCH"
   /** Replay supplied a different input to a previously recorded step. */
   | "STEP_INPUT_CHANGED"
-  /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
+  /** The count of failed wake-ups of the run reached `WorkflowPolicy.wakeUpCrashLimit` at a crash of the child process
+   * alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker
+   * with a lower limit began a wake-up of the run, and the count was at that limit already. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow missing from `Definitions`. */
   | "STEP_NOT_IN_DEFINITIONS"
@@ -1194,8 +1220,8 @@ export type QuarantineReason =
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
   | "STEP_START_DEPLOYMENT_PROBLEM"
-  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
-   * The detail names the statement, the SQLSTATE and the text of the server. */
+  /** The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+   * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
   | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
@@ -1763,7 +1789,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (22 codes). */
+/** How a workflow wake-up ended. */
 export type WakeUpEndCode =
   /** The run waits, and only an event starts its next wake-up. Its deadline can still end it. */
   | "SUSPENDED"
@@ -1809,7 +1835,15 @@ export type WakeUpEndCode =
   | "SEAT_DEFECT"
   /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that
    * grows with each failure in a row, and nobody is blamed. */
-  | "DATABASE_CALL_FAILED";
+  | "DATABASE_CALL_FAILED"
+  /** The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+   * The run is due again after a delay that grows with each failure in a row. This end counts toward
+   * `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "DATABASE_STATEMENT_REFUSED"
+  /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+   * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+   * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -2588,11 +2622,16 @@ export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode
   readonly state: S;
 }
 /** (`waitOutput`) Chunks of live output of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB per
- * read). `endMarker`: the output of the attempt stopped at its storage bound at this chunk number. */
+ * read). */
 export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
-  readonly endMarker?: number | undefined;
+}
+/** (`waitOutput`) The output of the attempt of `position` reached the output limit of its task, and every stored chunk
+ * was read. Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the
+ * run. */
+export interface OutputCut extends Outcome<"OUTPUT_CUT"> {
+  readonly position: OutputPosition;
 }
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
@@ -3558,6 +3597,19 @@ export type CapApi = {
 };
 
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export interface OutputLimit {
+  readonly [brand]: "OutputLimit";
+}
+export type OutputLimitApi = {
+  /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
+  readonly UNLIMITED: OutputLimit;
+  /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
+  atMost(limit: number): OutputLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -3618,10 +3670,25 @@ export type DeclaredError<C extends string, D = Record<never, never>> = { readon
 /** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 
-/** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
- * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
- * `create` refuses it too, as `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, for a policy that the type did not see). */
-export type RetryableBuiltInCode = Exclude<BuiltInCode, "UNHANDLED_MAYBE_OUTCOME">;
+/** The built-in codes that a retry policy can name. The type leaves out the codes that no policy retries:
+ *
+ * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
+ * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
+ *   of a workflow ends with them, and no attempt of a task does.
+ *
+ * `create` and `horsies check` refuse them too, for a policy that the type did not see:
+ * `RETRY_ON_UNHANDLED_MAYBE_OUTCOME` for the first code, `RETRY_CODE_NOT_DECLARED_BY_TASK` for the others. */
+export type RetryableBuiltInCode = Exclude<
+  BuiltInCode,
+  | "UNHANDLED_MAYBE_OUTCOME"
+  | "STORED_INPUT_UNREADABLE"
+  | "TASK_RUN_RECORD_UNREADABLE"
+  | "STEP_INPUT_REFUSED"
+  | "RUN_LIMIT_FULL"
+  | "CHILD_DEPTH_LIMIT_REACHED"
+  | "SIGNAL_WAIT_TIMED_OUT"
+>;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
  * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
@@ -3870,6 +3937,8 @@ export interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly retry?: Retry<NoInfer<X>> | undefined;
   /** Absent: the `defaultRetention` of `Definitions`. */
   readonly retention?: Retention | undefined;
+  /** How much live output one attempt stores. Absent: 1 GiB. */
+  readonly outputLimit?: OutputLimit | undefined;
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
 }
@@ -4473,6 +4542,11 @@ export interface Attempt {
   /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
    * `StopRequested` (see `TaskResult`). */
   stopRequest(): StopRequested | NoStopRequest;
+  /** Aborts when the first stop request reaches this attempt while its body runs; aborted already when one reached it
+   * before. Give it to a call that takes an `AbortSignal`, such as `fetch`: the call then rejects with an `AbortError`.
+   * Catch that error, and return the `StopRequested` that `stopRequest()` gives. Each read gives the same signal. A body
+   * that blocks its thread gets no event: it reads `stopRequest()`. */
+  readonly stopSignal: AbortSignal;
   /** Publishes the latest value of a declared name of this task run. No outcome: horsies records a failure, and the
    * run goes on. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
@@ -4519,6 +4593,13 @@ export type StepOutcome<O, E> = Completed<O> | E | NotCompleted<StepEndReason>;
 export type DurableChildOutcome<O, E> = Completed<O> | E | NotCompleted<ChildEndReason>;
 /** `ctx.runChild` of a graph. */
 export type GraphChildOutcome<O> = Completed<O> | NotCompleted<ChildEndReason | EndJoinNotMet>;
+/** What `passedUp` gives for the outcome `S` of a step or a child: `COMPLETED` and `NOT_COMPLETED` as they are, and each
+ * declared error `E` as `Err<E>`. */
+export type PassedUp<S> = S extends Completed | NotCompleted ? S : Err<S>;
+/** `S`, when it is the outcome of a step or a child. `never` for an outcome with another kind of horsies (`NOT_SENT`,
+ * `STILL_OPEN`, ...), which is no declared error. */
+export type StepOutcomeOnly<S extends { readonly kind: string }> =
+  [Extract<S["kind"], Exclude<OutcomeKind, "COMPLETED" | "NOT_COMPLETED">>] extends [never] ? S : never;
 
 /** The context of a durable body. Every call is recorded; a replay gives the recorded answer. A recorded call answers
  * no passing fault and no lost reply (a replay handles them), so it has no `MAYBE_…` outcome. The body must not read
@@ -4533,7 +4614,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
-   * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
+   * pass them to `waitAllList`. An item that a full run limit or a passed start bound refuses is a step that failed; the
    * other items start. */
   startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -4703,11 +4784,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
   /** Goes on with this run in a fresh segment with the same run id: return the `NewSegment` value. `workflow` has the
-   * name of this run (another name is a defect) and may name another registered version. */
+   * name of this run (another name is a defect) and may name another registered version. An input over the stored
+   * value limit gives `VALUE_TOO_LARGE`; return the segment right after this call: with another `ctx` call between them,
+   * such an input holds the run (`WORKFLOW_CODE_RAISED`). */
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>>;
   /** The origin of this workflow run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
@@ -4921,8 +5004,11 @@ export interface Cluster {
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
- * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
- *   It also limits the wake-ups in a row of a run whose statement the database refuses.
+ * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
+ *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
+ *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
+ *   count. A wake-up that ran well starts the count again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up keeps its seat for a task step, a child run or a signal (0 to 60 s; default 2 s).
@@ -5007,12 +5093,96 @@ export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
 export type LogFormat = "TEXT" | "JSON";
-/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. `metricsPort`: TCP port for the
- * Prometheus-format metrics HTTP server (absent: metrics endpoint off). */
+/** Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+ *
+ * - `port`: a TCP port, 1 to 65,535.
+ * - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+ *   `"localhost"` (the default) only the same machine or container reaches it. `"0.0.0.0"` listens on every IPv4
+ *   address, for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication. */
+export interface MetricsEndpoint {
+  readonly port: number;
+  readonly host?: string | undefined;
+}
+/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. */
 export interface Telemetry {
   readonly logs?: LogFormat | undefined;
-  readonly metricsPort?: number | undefined;
+  readonly metrics?: MetricsEndpoint | undefined;
   readonly otlpTraceEndpoint?: string | undefined;
+}
+/** A logger of the core. The names are those of the Python client, so a record has the same logger in every client. */
+export type LoggerName =
+  | "horsies.app"
+  | "horsies.bridge"
+  | "horsies.broker"
+  | "horsies.cli"
+  | "horsies.codec"
+  | "horsies.core"
+  | "horsies.db"
+  | "horsies.lifecycle"
+  | "horsies.listener"
+  | "horsies.monitoring"
+  | "horsies.scheduler"
+  | "horsies.scheduler.state"
+  | "horsies.sql"
+  | "horsies.telemetry"
+  | "horsies.web"
+  | "horsies.worker"
+  | "horsies.workflow.engine"
+  | "horsies.workflow.handle"
+  | "horsies.workflow.recovery";
+/** A key of the thresholds: a logger, or a dotted parent of loggers. */
+export type LoggerKey = LoggerName | "horsies" | "horsies.workflow";
+/** The level of one record. */
+export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
+/** The lowest level that a logger forwards. `CRITICAL` forwards no record. */
+export type LogThreshold = LogLevel | "CRITICAL";
+/** The value of one field of a record. */
+export type LogFieldValue =
+  | { readonly kind: "FLAG"; readonly value: boolean }
+  | { readonly kind: "INTEGER"; readonly value: bigint }
+  | { readonly kind: "FLOAT"; readonly value: number }
+  | { readonly kind: "TEXT"; readonly text: string };
+/** One field of a record other than its message. */
+export interface LogField {
+  readonly name: string;
+  readonly value: LogFieldValue;
+}
+/** Where in the core's source a record was written. */
+export type LogSource =
+  | { readonly kind: "KNOWN"; readonly file: string; readonly line: number }
+  | { readonly kind: "UNKNOWN" };
+/** One log record of the core. */
+export interface LogRecord {
+  readonly logger: LoggerName;
+  readonly level: LogLevel;
+  readonly message: string;
+  readonly fields: readonly LogField[];
+  readonly time: Instant;
+  /** The name of the core thread that wrote the record. */
+  readonly thread: string;
+  readonly source: LogSource;
+}
+/** A sink of log records. It runs on the JavaScript thread, with one batch at a time, and returns when it took the
+ * batch. It is sync: its type refuses an async function. A batch that the sink throws on goes to stderr. */
+export type LogSink = (records: readonly LogRecord[]) => undefined;
+/** Where the log records go: one line per record on stderr (the default), or a sink function. */
+export type LogSinkSetting = { readonly kind: "STDERR" } | { readonly kind: "FUNCTION"; readonly sink: LogSink };
+/** A default threshold, and thresholds by key. A key applies to the logger of its name and to the loggers below it in
+ * the dotted names; the longest key that applies wins. */
+export interface LogLevels {
+  readonly default: LogThreshold;
+  readonly loggers?: Readonly<Partial<Record<LoggerKey, LogThreshold>>> | undefined;
+}
+/** What `configureLogging` changes. An absent member keeps its setting. */
+export interface LoggingOptions {
+  readonly sink?: LogSinkSetting | undefined;
+  readonly levels?: LogLevels | undefined;
+}
+export interface configureLoggingApi {
+  /** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
+   * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
+   * worker and its children write INFO and above, and another process writes WARNING and above. */
+  (options: LoggingOptions): void;
 }
 /** What a stored value is, for the value codec. */
 export type CodecRole =
@@ -5085,6 +5255,7 @@ export type CheckProblemCode =
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
   | "SIGNAL_MATCH_KEY_MISSING"
   | "SIGNAL_MATCH_KEY_NOT_TAKEN"
+  | "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
@@ -5110,6 +5281,7 @@ export type CheckProblemCode =
   | "QUEUE_NAME_REPEATED"
   | "SIGNAL_NAME_REPEATED"
   | "SIGNAL_BUFFER_LIMIT_CONFLICT"
+  | "SIGNAL_MATCH_KEY_RULE_CONFLICT"
   | "PUBLISHED_VALUE_NAME_REPEATED"
   | "RUN_LIMIT_NAME_REPEATED"
   | "SCHEDULE_NAME_REPEATED"
@@ -5126,6 +5298,7 @@ export type CheckProblemCode =
   | "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
   | "NODE_DEFINITION_NOT_IN_CANDIDATES"
+  | "NODE_QUEUE_NOT_IN_DEFINITIONS"
   | "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
   | "CHILD_NESTING_CANNOT_END"
   | "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -5158,6 +5331,7 @@ export type CheckProblemCode =
   | "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "STORED_OUTCOME_TYPE_CHANGED"
   | "AWAITED_SIGNAL_REMOVED"
+  | "SIGNAL_MATCH_KEY_RULE_CHANGED"
   | "REFERENCED_TASK_REMOVED"
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
@@ -5248,7 +5422,7 @@ export interface ConfigProblem {
   readonly location: ProblemLocation;
 }
 /** An option of a definition that has a default. */
-export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE";
+export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE" | "OUTPUT_LIMIT";
 /** A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
  * `none (at most one attempt)`, `7 days`, `forever`, `5 s`). */
 export interface UsedDefault {
@@ -5823,7 +5997,8 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   heldAnswer<R>(call: HeldKeyedRerun<R>): Promise<HeldKeyedRerunAnswer<R> | HeldAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
-   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
+   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. A part of `maxWait`
+   * below one microsecond is rounded up. */
   wait<I, O, E>(run: TaskRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<TaskWaitOutcome<O, E>>;
   wait<I, O, E>(run: DurableRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<DurableWaitOutcome<O, E>>;
   wait<I, O>(run: GraphRunRef<I, O>, options: { readonly maxWait: Duration }): Promise<GraphWaitOutcome<O>>;
@@ -5859,7 +6034,7 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<OutputWaitReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<OutputWaitReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReadReason>>;
@@ -5929,6 +6104,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
+  /** The same app with `giveUpAfter` as the bound of its calls (zero is one try), in place of the bound of the app. It
+   * shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+   * bound does not change it. Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative
+   * bound and a bound with a part below a microsecond. */
+  withGiveUpAfter(giveUpAfter: Duration): Horsies;
   /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
    * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
    * the block. */
@@ -6067,7 +6247,7 @@ export type OutcomeKind =
   | "READER_NOT_REGISTERED" | "READER_NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_MORE_VALUES" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET"
   | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_CUT" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
@@ -6105,9 +6285,9 @@ export type SendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type SendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6137,9 +6317,9 @@ export type KeyedSendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type KeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6170,9 +6350,9 @@ export type BatchSendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type BatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6204,9 +6384,9 @@ export type KeyedBatchSendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
 export type KeyedBatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6238,8 +6418,9 @@ export type StartDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF";
 export type StartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6269,8 +6450,9 @@ export type KeyedStartDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type KeyedStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6529,8 +6711,8 @@ export type KeyedWorkflowRerunFaults =
 export type RepeatSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
@@ -6538,17 +6720,17 @@ export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<Repea
 export type RepeatBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatBatchSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatBatchSendFaults = DeployError<RepeatBatchSendDeploy> | InvalidCall<RepeatBatchSendInvalid>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
@@ -6663,8 +6845,7 @@ export type VersionMoveDeploy =
 export type VersionMoveInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE";
 export type VersionMoveFaults =
-  | TransientError<VersionMoveTransient> | DeployError<VersionMoveDeploy>
-  | InvalidCall<VersionMoveInvalid>;
+  | TransientError<VersionMoveTransient> | DeployError<VersionMoveDeploy> | InvalidCall<VersionMoveInvalid>;
 
 // profile recorded_command
 export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
@@ -8404,6 +8585,15 @@ export type okApi = {
 export type errApi = {
   <E>(error: E): Err<E>;
 };
+export type passedUpApi = {
+  /** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+  <S extends { readonly kind: string }>(outcome: S & StepOutcomeOnly<S>): PassedUp<S>;
+};
 export type ignoreApi = {
   /** The one deliberate discard of an outcome. A failed outcome that a body never looked at ends the run as failed;
  * `ignore` marks that the code looked at it and drops it. A `Promise` has no `kind`, so an outcome must be awaited
@@ -8528,8 +8718,8 @@ export type ScheduleSetApi = {
 };
 export type DefinitionsApi = {
   (registry: {
-  readonly tasks?: readonly TaskImplementation[] | undefined;
-  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly tasks?: readonly (TaskImplementation | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown>)[] | undefined;
+  readonly workflows?: readonly (WorkflowImplementation | AnyWorkflowDefinition)[] | undefined;
   readonly schedules?: ScheduleSet | undefined;
   readonly defaultRetention?: Retention | undefined;
   readonly cluster?: Cluster | undefined;

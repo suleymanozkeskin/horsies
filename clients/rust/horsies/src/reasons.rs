@@ -138,6 +138,9 @@ pub enum DeployCode {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    /// The call left an option out, and the definition has another value for it now than when the call was made. The
+    /// repeat wrote nothing.
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -882,7 +885,7 @@ domain_reasons! {
     /// (`change`, `remove`) Only a code change changes a code schedule.
     ScheduleOwnedByCode {} => AfterCallChange;
     /// One item of a batch failed its check, so the batch wrote nothing. `item`: its 0-based index.
-    BatchItemRefused { item: u32, cause: InvalidCall } => AfterCallChange;
+    BatchItemRefused { item: u32, cause: Box<InvalidCall> } => AfterCallChange;
     /// The key of one item names a run of another request, so the batch wrote nothing. `item`: 0-based; `existing`:
     /// that run.
     BatchItemKeyConflict { item: u32, existing: RunId } => AfterCallChange;
@@ -945,7 +948,7 @@ domain_reasons! {
     /// No feed reader has this name.
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`held_answer`) The held call committed, and the deployment or the call check refused its apply.
-    ApplyRefused { cause: ApplyRefusedCause } => AfterDeploymentChange;
+    ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
     /// No call can tell whether the first call committed: retention removed the record that `repeat` or
     /// `held_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
     /// `subject`).
@@ -1008,6 +1011,21 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
     }
 }
 
+/// Why the outcome of a write is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WhyUnknown {
+    /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
+    ReplyLost,
+    /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    /// still arrive and write. A repeat at `final_from` or later gives a final answer.
+    RepeatRefusedFirstMayArrive {
+        refusal: ReasonCode,
+        final_from: Timestamp,
+    },
+    /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
+    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+}
+
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
 /// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
@@ -1024,6 +1042,7 @@ pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
     pub detail: String,
     retry: RetryCondition,
+    why: WhyUnknown,
     /// The stored text of the lost call, when the core gave one (`Maybe…::to_text`, `repeat`).
     lost_text: Option<String>,
     repair: std::marker::PhantomData<fn() -> K>,
@@ -1040,9 +1059,21 @@ impl<K> LostReply<K> {
             subject,
             detail,
             retry,
+            why: WhyUnknown::ReplyLost,
             lost_text: None,
             repair: std::marker::PhantomData,
         }
+    }
+
+    /// What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives
+    /// a final answer.
+    pub fn why(&self) -> &WhyUnknown {
+        &self.why
+    }
+
+    /// The same lost reply, for the reason `why`.
+    pub(crate) fn because(self, why: WhyUnknown) -> LostReply<K> {
+        LostReply { why, ..self }
     }
 
     /// The same lost reply, holding the stored text of the lost call.
@@ -1074,6 +1105,7 @@ impl<K> LostReply<K> {
             subject: self.subject,
             detail: self.detail,
             retry: RetryCondition::SameCallAgain,
+            why: self.why,
             lost_text: None,
             repair: std::marker::PhantomData,
         }
@@ -1095,6 +1127,7 @@ impl<K> LostReply<K> {
             subject: self.subject,
             detail: self.detail,
             retry: self.retry,
+            why: self.why,
             lost_text: self.lost_text,
             repair: std::marker::PhantomData,
         }
@@ -1554,7 +1587,7 @@ impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FailedOutcomeReturned {
-    pub cause: ReturnedOutcome,
+    pub cause: Box<ReturnedOutcome>,
     pub ended_at: Timestamp,
     pub subject: ReasonSubject,
     pub detail: String,
@@ -1574,7 +1607,7 @@ impl Reason for FailedOutcomeReturned {
         Some(&self.detail)
     }
     fn returned_outcome(&self) -> Option<ReturnedOutcome> {
-        Some(self.cause.clone())
+        Some(ReturnedOutcome::clone(&self.cause))
     }
 }
 
@@ -1617,7 +1650,7 @@ impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
             retry: String,
             subject: ReasonSubject,
             detail: String,
-            cause: ReturnedOutcome,
+            cause: Box<ReturnedOutcome>,
             ended_at: Timestamp,
         }
         let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;

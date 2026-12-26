@@ -1,8 +1,8 @@
 # horsies API v10: the definition kinds and the configuration kinds. A definition asks only for decisions: the
 # name, the types, the timeout (a task), the version and the deadline (a workflow), and the execution word. Every
 # other part has a stated default; `horsies check` prints every default that a definition uses.
-# Every length of time is whole microseconds; a length with a part below one microsecond is refused
-# (DURATION_NOT_WHOLE_MICROSECONDS).
+# Every length of time is whole microseconds. A length with a part below one microsecond is refused
+# (DURATION_NOT_WHOLE_MICROSECONDS), but the bound of a wait (`max_wait`), which nothing stores, rounds up to the next one.
 
 [definition.task]
 capability = ["DEF-1", "DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-9", "DEF-11", "DEF-15", "DEF-16"]
@@ -15,6 +15,7 @@ inputs = [
   { name = "retry", type = "Retry", default = "Retry.none(): at most one attempt" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "cancel_grace", type = "duration", default = "5 s", bound = "> 0, no maximum; an async body or ISOLATED only (CANCEL_GRACE_ON_BLOCKING_SHARED_TASK)" },
+  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
   { name = "on_stop_request", type = "OnStopRequest", default = "KILL_AFTER_GRACE", bound = "ISOLATED only" },
   { name = "published", type = "list of PublishedValue", default = "none" },
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
@@ -227,7 +228,8 @@ rule = "the option is the only switch that makes a worker fire schedules, the on
 
 [config.telemetry]
 capability = ["CFG-15", "CFG-16"]
-inputs = [{ name = "logs", type = "LogFormat", default = "TEXT" }, { name = "metrics_port", type = "count", default = "none" }, { name = "otlp_trace_endpoint", type = "text", default = "none" }]
+inputs = [{ name = "logs", type = "LogFormat", default = "TEXT" }, { name = "metrics", type = "MetricsEndpoint", default = "none" }, { name = "otlp_trace_endpoint", type = "text", default = "none" }]
+rule = "MetricsEndpoint is one value of a port (1..65,535) and a host (1..253 bytes, localhost when not given): the worker serves its metrics and its health probes there"
 
 [config.value_codec]
 capability = ["CFG-17"]

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch,
-    PublishedValue, SignalCall, StartCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError, InlineStepCall,
+    NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
@@ -276,8 +276,16 @@ impl Attempt {
     }
 }
 
-// The blocking attempt has no `spawn`: the work of a thread belongs to no attempt.
+// The blocking attempt has no `spawn` (the work of a thread belongs to no attempt) and no `wait_stop_request` (the wait
+// would hold the thread of the body).
 impl Attempt {
+    /// Waits until a stop request reaches the attempt, and gives it; at once when one reached it before. An attempt that
+    /// no stop request reaches never ends this wait, so wait beside the work with `tokio::select!`. The end of the body
+    /// follows [`Attempt::stop_request`]: return the request with `Err(requested.into())`.
+    pub async fn wait_stop_request(&self) -> StopRequested {
+        unimplemented!("API design crate")
+    }
+
     /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
     ///
     /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
@@ -832,7 +840,7 @@ call_failure!(
     ChangeOfPublishedAfter(ChangeOfPublishedAfterReason),
     ChangeOfReply(ChangeOfReplyReason),
     Record(InvalidCall<RecordedValueInvalid>),
-    NewSegment(NewSegmentWithOpenSteps),
+    NewSegment(NewSegmentReason),
 );
 
 /// Why a task body gives no output. The body returns `Result<T, AttemptStop<E>>`: a declared error becomes a stop
@@ -1023,8 +1031,10 @@ attempt_read_failure_from!(
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
 /// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
 /// the run with `FailedOutcomeReturned`.
-/// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
-/// compile, so a declared error that a task adds later fails the build on that line.
+/// `?` passes the failure of a step or a child up unchanged: a declared error ends the run with that error, and a step
+/// that did not complete is the cause of the end of the run. It compiles when the step declares the error type of the
+/// run, or no error. For another error type `?` does not compile: the author maps the error, and a declared error that a
+/// task adds later fails the build on that line.
 #[derive(Debug, Clone)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
@@ -1055,11 +1065,12 @@ macro_rules! step_stop_from {
                 RunStop::StepNotCompleted(StepNotCompleted::$variant(failure))
             }
         }
-        /// `?` on a step or a child with no declared error. A step with a declared error has no conversion.
-        impl<E> From<StepError<NoError, $reason>> for RunStop<E> {
-            fn from(failure: StepError<NoError, $reason>) -> RunStop<E> {
+        /// `?` on a step or a child whose declared error is the error of the run, or that has none. A step with another
+        /// declared error has no conversion.
+        impl<E, S: ErrorOfRun<E>> From<StepError<S, $reason>> for RunStop<E> {
+            fn from(failure: StepError<S, $reason>) -> RunStop<E> {
                 match failure {
-                    StepError::Failed(never) => match never {},
+                    StepError::Failed(error) => RunStop::Failed(error.into_error_of_run()),
                     StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::$variant(failure)),
                 }
             }
@@ -1088,14 +1099,14 @@ pub enum ChildAtParentEnd {
 
 /// A call of `start_steps_with_end_hooks`: the call, with 0 to 8 hooks that start when its step ends.
 pub type CallWithEndHooks<In, T, E> =
-    (TaskCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
+    (StepCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
 
 /// The input of a step end hook of a child step of `S`.
 pub type ChildStepEndHookInput<S> = StepEndHookInput<
-    <<S as StartCall>::Run as RunRef>::Input,
-    <<S as StartCall>::Run as RunRef>::Output,
-    <<S as StartCall>::Run as RunRef>::Error,
-    <<S as StartCall>::Run as RunRef>::ChildEndReason,
+    <<S as ChildCall>::Run as RunRef>::Input,
+    <<S as ChildCall>::Run as RunRef>::Output,
+    <<S as ChildCall>::Run as RunRef>::Error,
+    <<S as ChildCall>::Run as RunRef>::ChildEndReason,
 >;
 
 /// What a wait does with its members that have not finished when its answer comes, also when `until` passes.
@@ -1108,7 +1119,8 @@ pub enum Unfinished {
     Stop,
 }
 
-/// The wait of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+/// The waits of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`,
+/// and `.wait_first_list(members, until)`.
 #[derive(Debug)]
 #[must_use = "the option belongs to the wait that comes after it"]
 pub struct UnfinishedWait<'c> {
@@ -1124,6 +1136,15 @@ impl UnfinishedWait<'_> {
     ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// The context of an `async fn` durable body. Every call is recorded; a replay gives the recorded answer. The body
@@ -1134,17 +1155,17 @@ pub struct WorkflowContext {
 }
 
 impl WorkflowContext {
-    /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
+    /// Runs a task as a queued step (its call carries the start bound and the priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub async fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
@@ -1152,24 +1173,24 @@ impl WorkflowContext {
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub async fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
         unimplemented!("API design crate")
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub async fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
         unimplemented!("API design crate")
     }
     /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
-    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed start bound refuses
     /// is a step that failed; the other calls start.
     pub async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         &self,
-        calls: Vec<TaskCall<In, T, E>>,
+        calls: Vec<StepCall<In, T, E>>,
     ) -> Vec<Pending<StepOutcome<T, E>>> {
         unimplemented!("API design crate")
     }
@@ -1213,11 +1234,11 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub async fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
+    pub async fn run_child<S: ChildCall>(&self, call: S) -> ChildOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// As `run_child`, with 1 to 8 end hooks.
-    pub async fn run_child_with_end_hooks<S: StartCall>(
+    pub async fn run_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
@@ -1226,7 +1247,7 @@ impl WorkflowContext {
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
-    pub async fn start_child<S: StartCall>(
+    pub async fn start_child<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1234,7 +1255,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
-    pub async fn start_child_with_end_hooks<S: StartCall>(
+    pub async fn start_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1331,17 +1352,8 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        unimplemented!("API design crate")
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
-    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,
@@ -1434,11 +1446,13 @@ impl WorkflowContext {
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
-    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
+    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`), right
+    /// after this call: an input over the stored value limit gives `InvalidCall` (`ValueTooLarge`), but with another
+    /// `ctx` call between the two it holds the run (`WorkflowCodeRaised`).
     pub fn new_segment<D: DurableFunction>(
         &self,
         input: D::Input,
-    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    ) -> Result<NewSegment, NewSegmentReason> {
         unimplemented!("API design crate")
     }
     /// What made this run.

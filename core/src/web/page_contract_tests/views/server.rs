@@ -20,7 +20,7 @@ use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
-use crate::web::common::{ApiCode, ErrorBody};
+use crate::web::common::{ApiCode, ErrorBody, RefusalFacts, RefusedQueryValue};
 use crate::web::due_history::{DueCountsView, DueHistoryView, DuePointView};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
 use crate::web::fleet_now::{
@@ -543,6 +543,20 @@ pub(super) fn examples() -> Vec<Example> {
             &ErrorBody {
                 code: ApiCode::RunAlreadyEnded,
                 detail: "the run ended before the command".to_owned(),
+                facts: RefusalFacts::NoMoreFields {},
+            },
+        ),
+        Example::of(
+            "queryValueRefusal",
+            "ErrorBody",
+            &ErrorBody {
+                code: ApiCode::QueryValueNotAccepted,
+                detail: "owner \"LOST\" is not accepted; accepted values: CODE, DATA".to_owned(),
+                facts: RefusalFacts::QueryValue(RefusedQueryValue {
+                    parameter: "owner",
+                    value: "LOST".to_owned(),
+                    accepted: vec!["CODE", "DATA"],
+                }),
             },
         ),
     ]

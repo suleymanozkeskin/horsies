@@ -8,7 +8,7 @@ tags: [guides, workflows, keys, idempotency, start_keyed, signal_or_start]
 
 # Start a Workflow Once
 
-`app.start_keyed(workflow, input, key=Once(...))` starts a run once for one key. A second start with the same key and the same input makes no second run. It gives the first run. A second start with the same key and another input is refused with `KeyConflict`.
+`app.start_keyed(workflow, input, key=Once(...))` starts a run once for one key. A second start with the same key, the same input and the same options (`priority`, `delay`, `deadline`, `retention`) makes no second run. It gives the first run. Another input or another option is refused with `KeyConflict`. Give `delay` and `deadline` as a `timedelta`: a `datetime` from the clock differs in each call.
 
 ## When to Use It
 
@@ -217,12 +217,15 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] retry (task create_profile): none (at most one attempt)
 [DEFAULT] retention (task create_profile): 7 days
 [DEFAULT] cancel_grace (task create_profile): 5 s
+[DEFAULT] output_limit (task create_profile): 1 GiB
 [DEFAULT] queue (task send_welcome): default (priority 50)
 [DEFAULT] retry (task send_welcome): none (at most one attempt)
 [DEFAULT] retention (task send_welcome): 7 days
 [DEFAULT] cancel_grace (task send_welcome): 5 s
+[DEFAULT] output_limit (task send_welcome): 1 GiB
 [DEFAULT] queue (workflow onboard_customer version 1): default (priority 50)
 [DEFAULT] retention (workflow onboard_customer version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 started a new run
 the key names the run of an earlier start
 same run: True

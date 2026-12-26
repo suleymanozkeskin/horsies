@@ -63,19 +63,15 @@ impl DurableFunction for ReturnsReview {
         params: ReturnsParams,
     ) -> Result<RestockDecision, RunStop<AcmeCode>> {
         let return_id = params.return_id.clone();
-        let receive = ReceiveReturn::call(ReceiveReturnInput {
+        let receive = ReceiveReturn::step_call(ReceiveReturnInput {
             return_id: params.return_id,
             order_id: params.order_id,
             sku: params.sku,
             quantity: params.quantity,
         });
-        match ctx.run_step(receive).await {
-            Ok(_receipt) => {}
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
-        }
+        ctx.run_step(receive).await?;
 
-        let inspect = InspectItem::call(InspectItemInput {
+        let inspect = InspectItem::step_call(InspectItemInput {
             return_id: return_id.clone(),
         });
         let action = match ctx.run_step(inspect).await {
@@ -99,15 +95,10 @@ impl DurableFunction for ReturnsReview {
                     }
                 }
             }
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
+            Err(failure) => return Err(failure.into()),
         };
 
-        let settle = RestockOrWriteoff::call(RestockOrWriteoffInput { return_id, action });
-        match ctx.run_step(settle).await {
-            Ok(decision) => Ok(decision),
-            Err(StepError::Failed(code)) => Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-        }
+        let settle = RestockOrWriteoff::step_call(RestockOrWriteoffInput { return_id, action });
+        Ok(ctx.run_step(settle).await?)
     }
 }

@@ -30,7 +30,7 @@ use crate::operations::wire::families::attempts::app::run_app_here;
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::operation::{
-    AttemptAppOperation, BuildCaller, BuildContext, BuildFacts,
+    AttemptAppOperation, BuildCaller, BuildContext, BuildFacts, DefaultsFrom,
 };
 use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
@@ -142,6 +142,7 @@ impl AttemptAppFacts {
             connected,
             facts: self.build,
             caller: BuildCaller::Attempt { origin },
+            defaults: DefaultsFrom::TheRegistry,
         }
     }
 

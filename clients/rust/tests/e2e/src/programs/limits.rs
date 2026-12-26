@@ -144,13 +144,13 @@ macro_rules! async_program {
                     input: OrchestrateIn,
                 ) -> Result<Refusals, RunStop<NoError>> {
                     let step = ctx
-                        .run_step(CallVendor::call(CallIn {
+                        .run_step(CallVendor::step_call(CallIn {
                             r#ref: format!("{}-step", input.r#ref),
                             hold: false,
                         }))
                         .await;
                     let child = ctx
-                        .run_child(VendorSession::call(SessionIn {
+                        .run_child(VendorSession::child_call(SessionIn {
                             r#ref: format!("{}-child", input.r#ref),
                         }))
                         .await;
@@ -189,13 +189,13 @@ macro_rules! async_program {
                     // The first step takes the only place and keeps it at the gate, so the full limit refuses the
                     // second step.
                     let first = ctx
-                        .start_step(CallVendor::call(CallIn {
+                        .start_step(CallVendor::step_call(CallIn {
                             r#ref: format!("{}-first", input.r#ref),
                             hold: true,
                         }))
                         .await;
                     let second = ctx
-                        .run_step(CallVendor::call(CallIn {
+                        .run_step(CallVendor::step_call(CallIn {
                             r#ref: format!("{}-second", input.r#ref),
                             hold: false,
                         }))
@@ -224,7 +224,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: SessionIn) -> GraphEnd<SessionOut> {
-                    let session = g.child("session", VendorSession::call(value));
+                    let session = g.child("session", VendorSession::child_call(value));
                     g.end(&session, AllOf::new().completed(&session))
                 }
             }

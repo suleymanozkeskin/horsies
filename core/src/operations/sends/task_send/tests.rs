@@ -23,7 +23,9 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::broker::pools::open_pools_for_test_url;
-use crate::broker::repeat::{OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch};
+use crate::broker::repeat::{
+    OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+};
 use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::history::commands::CloseOptions;
@@ -39,6 +41,7 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{CallField, Failure};
 use crate::refusal::{Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, TaskRunId};
 use crate::test_support::sql;
@@ -340,6 +343,7 @@ async fn a_send_that_gets_its_answer_writes_no_letter_of_its_lost_call_text() {
     let text = lost_text_of(op.lost_reply());
     let expected = OutcomeUnknownTaskSend {
         send: op.prepared().clone(),
+        options: OptionsOfLostSend::AsTheCallReadThem,
     }
     .to_text()
     .expect("a short text");
@@ -356,7 +360,11 @@ fn retry_of_lost_reply(repair: LostReplyRepair) -> RetryCondition {
     let LostReplyRepair::Repeat(record) = repair else {
         panic!("the call is repaired by a repeat");
     };
-    RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::ReplyLost,
+        lost_call: record,
+    }
+    .retry()
 }
 
 #[tokio::test]
@@ -881,6 +889,7 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
             &config(),
         )
         .expect("prepares"),
+        options: OptionsOfLostSend::AsTheCallReadThem,
     }
     .to_text()
     .expect("encodes");

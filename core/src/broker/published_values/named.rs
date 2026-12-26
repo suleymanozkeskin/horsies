@@ -26,6 +26,7 @@ use crate::broker::core_rows::{checkout_batch, query_unnamed_in, query_unnamed_o
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot};
 use crate::db::{CorePool, ParameterType, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::signals::WorkflowRunLeaves;
@@ -212,8 +213,12 @@ fn task_values_sql(values_leaf: &str) -> String {
 }
 
 fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
-        "SELECT v.name, v.publish_count, v.published_at, v.step_seq, v.step_kind, \
+        "{in_drop_order}\
+         SELECT v.name, v.publish_count, v.published_at, v.step_seq, v.step_kind, \
                 octet_length(v.value) AS stored_bytes, \
                 CASE WHEN octet_length(v.value) <= $3 THEN v.value END AS stored_value \
          FROM (SELECT vn.name, pv.publish_count, pv.set_at AS published_at, pv.step_seq, \
@@ -223,6 +228,12 @@ fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
                {publishing_step} \
                WHERE pv.workflow_run_id = $1 AND pv.retention_class_id = $2) v \
          ORDER BY v.name",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_run_steps", &leaves.steps),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("horsies_workflow_run_signals", &leaves.signals),
+            ("horsies_workflow_run_published_values", &leaves.published),
+        ]),
         published = leaves.published,
         publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),
     )

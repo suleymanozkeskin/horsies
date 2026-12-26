@@ -16,8 +16,10 @@
 
 use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
+use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     HorsiesDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
@@ -32,6 +34,27 @@ pub(crate) enum Applied<A> {
     Failed(Failure),
 }
 
+/// How one try of an operation ended under the fault seam.
+#[derive(Debug)]
+pub(crate) enum TryEnd<A> {
+    /// The apply ended; the shared steps judge it.
+    Applied(Applied<A>),
+    /// The try wrote nothing, and the call builds its operation again
+    /// ([`Tried::BuildAgain`]).
+    BuildAgain,
+}
+
+/// How a dispatched call ended.
+#[derive(Debug)]
+pub(crate) enum Dispatched<A> {
+    /// The call ended with its answer or its refusal.
+    Ended(Result<A, Refusal>),
+    /// Nothing is written, and no try is left open. The call builds its
+    /// operation again, with a read of the registry, and dispatches that value
+    /// as a new first copy ([`Tried::BuildAgain`]).
+    BuildAgain,
+}
+
 /// The detail of the answer that a lost reply gives.
 const LOST_REPLY_DETAIL: &str = "the reply of the call was lost";
 
@@ -42,6 +65,7 @@ pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
         LostReplyRepair::ReadsTheState => RefusalKind::OutcomeUnknownReadsTheState,
         LostReplyRepair::Repeat(record) => RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::ReplyLost,
             lost_call: record.clone(),
         },
     }
@@ -64,6 +88,24 @@ fn dispatch_defect(cause: DefectCause) -> ! {
     .raise()
 }
 
+/// The end of a try that gave `tried`. A crash point that the plan of `faults`
+/// arms after the commit of the call takes the place of an answer. A try that
+/// asks for a new build committed nothing, so no such point follows it.
+fn end_of_try<O: CoreOperation>(tried: Tried<O::Answer>, faults: &FaultSeam) -> TryEnd<O::Answer> {
+    match (tried, faults) {
+        (Tried::BuildAgain, _) => TryEnd::BuildAgain,
+        (Tried::Answered(answer), FaultSeam::Production) => {
+            TryEnd::Applied(Applied::Answered(answer))
+        }
+        (Tried::Answered(answer), FaultSeam::TestRuntime(hooks)) => {
+            match hooks.crash_after_commit(O::CALL) {
+                Some(point) => TryEnd::Applied(Applied::Crashed(point)),
+                None => TryEnd::Applied(Applied::Answered(answer)),
+            }
+        }
+    }
+}
+
 /// Runs `op` once, under the fault seam. A crash is caught by the seam and
 /// reported as [`Applied::Crashed`].
 pub(crate) async fn apply_under_seam<O: CoreOperation>(
@@ -71,26 +113,26 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     op: O,
     mode: CallMode,
     faults: &FaultSeam,
-) -> Applied<O::Answer> {
+) -> TryEnd<O::Answer> {
     match faults {
-        FaultSeam::Production => match op.apply(on, mode).await {
-            Ok(answer) => Applied::Answered(answer),
-            Err(failure) => Applied::Failed(failure),
+        FaultSeam::Production => match op.apply_or_build_again(on, mode).await {
+            Ok(tried) => end_of_try::<O>(tried, faults),
+            Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
-            let erased = Box::pin(async move { op.apply(on, mode).await.map(AnyAnswer::new) });
+            let erased =
+                Box::pin(
+                    async move { op.apply_or_build_again(on, mode).await.map(AnyAnswer::new) },
+                );
             match hooks.guard_crash(erased).await {
-                Ok(CrashOr::Completed(erased)) => match erased.downcast::<O::Answer>() {
-                    Ok(answer) => match hooks.crash_after_commit(O::CALL) {
-                        Some(point) => Applied::Crashed(point),
-                        None => Applied::Answered(answer),
-                    },
+                Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<O::Answer>>() {
+                    Ok(tried) => end_of_try::<O>(tried, faults),
                     Err(_) => dispatch_defect(DefectCause::ContractBroken {
                         what: ContractDefect::FaultSeamChangedAnswer,
                     }),
                 },
-                Ok(CrashOr::Crashed(point)) => Applied::Crashed(point),
-                Err(failure) => Applied::Failed(failure),
+                Ok(CrashOr::Crashed(point)) => TryEnd::Applied(Applied::Crashed(point)),
+                Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
             }
         }
     }
@@ -98,23 +140,28 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
 
 /// Runs `op` once, under the fault seam, for the in-call repair: a reply that
 /// the test runtime armed as lost is lost here, so the repair judges it as it
-/// judges a real one. The commit of the call stays.
+/// judges a real one. The commit of the call stays. A try that asks for a new
+/// build has no reply to lose: the arm stays for the try that answers.
 pub(crate) async fn apply_losing_armed_reply<O: CoreOperation>(
     on: &Connected,
     op: O,
     mode: CallMode,
     faults: &FaultSeam,
-) -> Applied<O::Answer> {
+) -> TryEnd<O::Answer> {
     let lost_kind = lost_reply_kind(&op.lost_reply());
     match apply_under_seam(on, op, mode, faults).await {
-        Applied::Answered(answer) => match faults.take_lost_reply(O::CALL) {
-            LostReplyArm::NotArmed => Applied::Answered(answer),
+        TryEnd::Applied(Applied::Answered(answer)) => match faults.take_lost_reply(O::CALL) {
+            LostReplyArm::NotArmed => TryEnd::Applied(Applied::Answered(answer)),
             LostReplyArm::ArmedForNextTry | LostReplyArm::ArmedUntilGiveUp => {
                 drop(answer);
-                Applied::Failed(Failure::refused(lost_kind, LOST_REPLY_DETAIL))
+                TryEnd::Applied(Applied::Failed(Failure::refused(
+                    lost_kind,
+                    LOST_REPLY_DETAIL,
+                )))
             }
         },
-        other @ (Applied::Crashed(_) | Applied::Failed(_)) => other,
+        other
+        @ (TryEnd::Applied(Applied::Crashed(_) | Applied::Failed(_)) | TryEnd::BuildAgain) => other,
     }
 }
 
@@ -266,6 +313,10 @@ pub(crate) fn first_copy_of_a_clock_behind<A>(
 /// looked for its lost call answers that the outcome of that call is unknown
 /// ([`beside_earlier_call`]). Writes nothing itself. A defect panics with a
 /// [`HorsiesDefect`] payload; the process never returns it.
+///
+/// This is the one try of a call that cannot build its operation again (a call
+/// of an attempt). Its caller builds `op` with a read of the registry, so a try
+/// that asks for a new build is the defect `NewBuildAskedWhereNoneFollows`.
 pub(crate) async fn dispatch<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -279,12 +330,10 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     let repair = op.lost_reply();
     let earlier = op.earlier_call();
     let lost_kind = lost_reply_kind(&repair);
-    let applied = first_copy_of_a_clock_behind(
-        apply_under_seam(on, op, mode, faults).await,
-        O::CALL,
-        mode,
-        &repair,
-    );
+    let applied = match apply_under_seam(on, op, mode, faults).await {
+        TryEnd::BuildAgain => new_build_asked_where_none_follows(),
+        TryEnd::Applied(applied) => first_copy_of_a_clock_behind(applied, O::CALL, mode, &repair),
+    };
     let answered = settle(
         applied,
         O::CALL,
@@ -299,4 +348,12 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     #[cfg(test)]
     crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
     answered
+}
+
+/// The defect of a new build that an operation asked for in a call that builds
+/// none.
+pub(crate) fn new_build_asked_where_none_follows() -> ! {
+    dispatch_defect(DefectCause::ContractBroken {
+        what: ContractDefect::NewBuildAskedWhereNoneFollows,
+    })
 }

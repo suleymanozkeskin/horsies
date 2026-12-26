@@ -169,6 +169,7 @@ NAMES: dict[str, str] = {
     "app.move_to_version:NotApplied": "VersionMoveReason",
     "no_wait_app.move_to_version:NotApplied": "NoWaitVersionMoveReason",
     "workflow_context.move_to_version:NotApplied": "RecordedVersionMoveReason",
+    "workflow_context.new_segment:Err": "NewSegmentReason",
     "schedules.create:ScheduleNotCreated": "ScheduleCreateReason",
     "schedules.change:NotApplied": "ScheduleChangeReason",
     "schedules.remove:NotApplied": "ScheduleRemoveReason",
@@ -474,7 +475,7 @@ def render_wire_impls(group: ReasonSet, refusals: dict[str, str]) -> list[str]:
             case "InvalidConfig":
                 continue
             case "LostReply":
-                lines.append(f"            AnyRefusal::LostReplyRepeatable {{ reply, .. }} => Ok({group.name}::LostReply(reply)),")
+                lines.append(f"            AnyRefusal::LostReplyRepeatable {{ reply, .. }} => Ok({group.name}::LostReply(*reply)),")
             case "CallerTransactionFailed":
                 lines += [f"            AnyRefusal::CallerTransactionFailed(found) => found", "                .narrow()",
                           f"                .map({group.name}::CallerTransactionFailed)",

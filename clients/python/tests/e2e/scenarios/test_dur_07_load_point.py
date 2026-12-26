@@ -1,8 +1,8 @@
 """Scenario DUR-07 (durable): the wait_all load point.
 
 One durable run starts 1,000 queued step members and waits on all of them with wait_all. The members stand at a gate
-until every member started; the test opens the gate and every member ends. The scenario asserts that the wait wakes
-the run once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
+until every member started; the test opens the gate and every member ends. The scenario asserts that no wake-up
+suspends early beside running members, that the wait is answered once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
 is left open, and that the history checks hold. A second variant starts two workers, has every member start at the
 gate, lets one member end, kills one worker while the other members wait, and opens the second gate: the run still
 wakes once and no member ends twice or applies its effect twice.
@@ -34,6 +34,7 @@ from tests.e2e.scenarios.programs.load_point import (
     FINISH_GATE,
     HOLD_GATE,
     MEMBER_COUNT,
+    WAKE_UP_LINGER,
     LoadDone,
     LoadIn,
     Member,
@@ -93,10 +94,13 @@ async def _check_load_end(
         for event in wake_ups
     )
     if ends_together:
+        assert len(wake_ups) >= 2, f'one wake-up opens the wait, a later one ends the run:\n{wake_details}'
+        # The member ends arm the run: a wake-up folds them and keeps its claim while members are in flight. It suspends
+        # with the wait still open only when its time slice (10 s) is over, or when no end came for the linger time. So a
+        # machine that needs longer for the 1,000 ends gives more wake-ups, and none of them is shorter than the linger
+        # time. A wake-up for each end, or one that suspends beside running members, is shorter.
         # guarantee: D15p
-        assert [event.ended_how for event in wake_ups] == [
-            horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED,
-        ], wake_details
+        assert all(event.ended_at - event.began_at >= WAKE_UP_LINGER for event in wake_ups[1:-1]), wake_details
     # guarantee: D15p
     assert [event.ended_how for event in wake_ups[:-1]] == [
         horsies.WakeUpEndCode.SUSPENDED for _ in wake_ups[:-1]

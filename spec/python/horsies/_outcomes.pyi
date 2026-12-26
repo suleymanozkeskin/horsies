@@ -8,7 +8,7 @@
 # - A call that can only work or fail gives `Ok(value)` or `Err(reason)`.
 
 from datetime import datetime
-from typing import LiteralString, Never, final
+from typing import LiteralString, Never, Self, final
 from uuid import UUID
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
@@ -73,7 +73,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputPosition, Page, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -717,6 +717,8 @@ class Completed[T = object]:
     __match_args__ = ("value",)
     @property
     def value(self) -> T: ...
+    def passed_up(self) -> Self:
+        """This outcome itself. See `NotCompleted.passed_up`."""
 
 @final
 class NotCompleted[R: RunEndReason = RunEndReason]:
@@ -725,6 +727,12 @@ class NotCompleted[R: RunEndReason = RunEndReason]:
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
+    def passed_up(self) -> Self:
+        """This outcome itself, for the body to return. Each member of the outcome of a step or a child has `passed_up`:
+        `Completed` and `NotCompleted` stay as they are, and a declared error `error` becomes `Err(error)`. So a durable
+        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome, and
+        neither is a `case Err(...)` on what it gives: handle a failure on the outcome itself. A failure that the body does
+        not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`."""
 
 @final
 class NodeNotEnded:
@@ -827,15 +835,20 @@ class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
 
 @final
 class OutputRead:
-    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB). `end_marker` is the
-    last chunk number when the output hit its bound."""
+    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB)."""
     __match_args__ = ("attempt", "chunks")
     @property
     def attempt(self) -> int: ...
     @property
     def chunks(self) -> tuple[OutputChunk, ...]: ...
+
+@final
+class OutputCut:
+    """The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run."""
+    __match_args__ = ("position",)
     @property
-    def end_marker(self) -> int | None: ...
+    def position(self) -> OutputPosition: ...
 
 @final
 class OutputDone:
@@ -1265,7 +1278,7 @@ type TokenPublishedWaitOutcome[V, S] = (
     | NotRead[TransientError[TokenPublishedWaitTransient]]
 )
 type OutputWaitOutcome = (
-    OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
+    OutputRead | OutputCut | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
     | NotRead[DeployError[OutputWaitDeploy]] | NotRead[TransientError[OutputWaitTransient]]
 )
 
@@ -1531,7 +1544,7 @@ type AnyOutcome = (
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
-    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
+    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputCut | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
     | First[LiteralString, object] | FirstOfList[object]

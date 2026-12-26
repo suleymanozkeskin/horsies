@@ -58,7 +58,7 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 - `app.ops().drain_worker(&worker_id, reason).await` asks a worker to finish its running work and claim nothing new.
   Running work finishes. An attempt is released with no failure and no retry only when its body ends with the
   `WorkerDraining` stop request (`AttemptStop::Stopped`). The command gives `CommandOutcome`.
-- `app.ops().registered_workflow(name, version).await` lists the registered versions of a workflow.
+- `app.ops().registered_workflow(name, None).await` lists every registered version of a workflow; `Some(version)` reads one.
 - `app.queues().state(name)`, `app.queues().pause(name, reason)` and `app.queues().resume(name, reason)` read and
   control the claim state of a queue. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
 

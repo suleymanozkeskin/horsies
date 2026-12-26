@@ -198,9 +198,12 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] queue (task echo): default (priority 50)
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
 [DEFAULT] queue (task single_flight): default (priority 50)
 [DEFAULT] retry (task single_flight): none (at most one attempt)
 [DEFAULT] cancel_grace (task single_flight): 5 s
+[DEFAULT] output_limit (task single_flight): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 sent echo
 delayed run completed: later
 keyed: first send
@@ -267,7 +270,7 @@ A key is the safe way to send from code that may run twice: a retried HTTP reque
 
 ## Run Limits
 
-A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its start bound. `limit.perKey({ field })` on a `RunLimit` value keeps one limit for each value of that input field.
+A run of a task that names a `runLimit` takes a place when it is sent, or, with a `delay`, when it is due. With `whenFull: "REFUSE"`, a send with no delay at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. A delayed run that finds the limit full when it is due ends `CANCELLED` with `REFUSED_BY_RUN_LIMIT`. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its start bound. `limit.perKey({ field })` on a `RunLimit` value keeps one limit for each value of that input field.
 
 ## When the Reply Is Lost
 

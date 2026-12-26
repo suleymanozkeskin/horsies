@@ -334,8 +334,8 @@ pub const RULES: [Rule; 46] = [
     ),
     rule(
         "ERROR_DATA_MEMBER_RESERVED",
-        "The data of a declared error has a member with the name of the fact that holds its code (`kind` in TypeScript, `code` in Python), so the member would replace the code.",
-        Replace("rename the member: its name belongs to the code of the error"),
+        "The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in TypeScript, `code` in Python) or the method `passed_up` in Python. The member would replace it.",
+        Replace("rename the member: its name belongs to a member that every declared error has"),
         NoFloorList,
         Clients::Only(&[Language::Python, Language::TypeScript]),
     ),

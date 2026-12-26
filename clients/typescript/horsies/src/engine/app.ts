@@ -180,6 +180,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { giveUpMicros } from "./give_up.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -258,6 +259,7 @@ import {
   durationToMicros,
   encodingDurations,
   MICROS_PER_SECOND,
+  waitBoundMicros,
   wholeMicrosOrRefusal,
 } from "./units.ts";
 import {
@@ -316,6 +318,7 @@ import type {
   InvalidConfig,
   KeyedRun,
   LogFormat,
+  MetricsEndpoint,
   Ok,
   Once,
   Origin,
@@ -475,11 +478,11 @@ const CONFIG_COUNTS: ReadonlySet<string> = new Set([
 
 /** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
  * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
- * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port. Pure. */
+ * set", so such a value must not reach it. `metricsEndpointProblems` judges the metrics port. Pure. */
 function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
   const field = path.slice(path.lastIndexOf(".") + 1);
   const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
-  const isJudgedElsewhere = field === "metricsPort";
+  const isJudgedElsewhere = path === "telemetry.metrics.port";
 
   if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
     return undefined;
@@ -656,9 +659,13 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   return found;
 }
 
-/** The bound of `telemetry.metricsPort`: the TCP ports. */
+/** The bounds of `telemetry.metrics`: the TCP ports, and the longest DNS name (RFC 1035) as the core bounds the host. */
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
+const METRICS_HOST_MAXIMUM_BYTES = 253;
+
+/** The host of a metrics endpoint that names none: only the same machine or container reaches it. */
+const DEFAULT_METRICS_HOST = "localhost";
 
 /** The bounds of an OTLP trace endpoint, an app database outbox schema and a relay poll interval that the client
  * checks before it hands the value to the native bridge. */
@@ -666,25 +673,46 @@ const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
 const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
 const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
 
-/** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
-function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  if (metricsPort === undefined) {
-    return undefined;
+/** The problems of a metrics endpoint: a port outside the TCP ports, and a host that is empty or too long. Empty when it
+ * has none. Pure. */
+function metricsEndpointProblems(metrics: MetricsEndpoint | undefined): readonly ConfigProblem[] {
+  if (metrics === undefined) {
+    return [];
   }
 
-  if (Number.isInteger(metricsPort) && metricsPort >= METRICS_PORT_MINIMUM && metricsPort <= METRICS_PORT_MAXIMUM) {
-    return undefined;
-  }
+  const found: ConfigProblem[] = [];
+  const { port, host } = metrics;
 
-  return [
-    {
+  if (!Number.isInteger(port) || port < METRICS_PORT_MINIMUM || port > METRICS_PORT_MAXIMUM) {
+    found.push({
       severity: "PROBLEM",
       location: { cause: "NOT_CAPTURED" },
       code: "VALUE_OUT_OF_BOUND",
-      subject: checkSubject("telemetry.metricsPort"),
-      detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
-    },
-  ];
+      subject: checkSubject("telemetry.metrics.port"),
+      detail: `telemetry.metrics.port ${String(port)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
+    });
+  }
+
+  if (typeof host === "string") {
+    const bytes = Buffer.byteLength(host, "utf8");
+
+    if (bytes === 0 || bytes > METRICS_HOST_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("telemetry.metrics.host"),
+        detail: `telemetry.metrics.host is ${String(bytes)} bytes; it is 1 to ${String(METRICS_HOST_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  return found;
+}
+
+/** The metrics endpoint as the bridge reads it, or `null` when the worker serves none. Pure. */
+function metricsDtoOf(metrics: MetricsEndpoint | undefined): { readonly port: number; readonly host: string } | null {
+  return metrics === undefined ? null : { port: metrics.port, host: metrics.host ?? DEFAULT_METRICS_HOST };
 }
 
 /** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
@@ -767,7 +795,11 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
+  const serialized = serializeDefinitions(definitions, {
+    bodies: "NOT_RUN_BY_THIS_PROCESS",
+    parseProgram: parseWithAcorn,
+    readSource: readSourceFile,
+  });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -1147,6 +1179,18 @@ function loggedCodecCall(arg: NativeCodecArg, call: () => NativeCodecAnswer): Na
   }
 }
 
+/** The body of the task of `impl`. A process that runs bodies refused a definition with no body at its check, so an
+ * absent body here is a defect of horsies. */
+function bodyOfTask(impl: TaskImplementationInternal): NonNullable<TaskImplementationInternal["_body"]> {
+  const body = impl._body;
+
+  if (body === undefined) {
+    throw new HorsiesDefect("taskBody", `the task ${JSON.stringify(impl.name)} has no body in a process that runs it`);
+  }
+
+  return body;
+}
+
 /** The task implementations of `definitions`, by task name. */
 export function taskImplementationsOf(definitions: Definitions): Map<string, TaskImplementationInternal> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1183,7 +1227,7 @@ export async function runTaskBodyAttempt(options: {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
-  const attempt = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
+  const { attempt, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
@@ -1193,7 +1237,7 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
+    const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value))).finally(bodyEnded);
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1331,7 +1375,7 @@ export function createHostCallbacks(
 
             // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
-            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
+            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -1836,15 +1880,6 @@ function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
   return cause instanceof DurationNotWholeMicroseconds
     ? makeInvalidCall(cause.code, call, cause.message, cause.field)
     : makeInvalidCall("INPUT_REFUSED", call, cause instanceof Error ? cause.message : String(cause), "input");
-}
-
-function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
-  return makeOutcome(
-    "NOT_READ",
-    { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", call, error.message, error.field) },
-    ledger,
-    subject,
-  );
 }
 
 /** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
@@ -2975,7 +3010,7 @@ export function serializeAppConfigForBridge(
 
   const telemetryDto = {
     logs: config.telemetry?.logs ?? "TEXT",
-    metrics_port: config.telemetry?.metricsPort ?? null,
+    metrics: metricsDtoOf(config.telemetry?.metrics),
     otlp_trace: config.telemetry?.otlpTraceEndpoint ?? null,
   };
 
@@ -3244,11 +3279,13 @@ export function createHorsiesApp(
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
+    /** The notice handlers of the app that `withGiveUpAfter` made this one from: the two apps share them. */
+    readonly noticeHandlers?: Map<string, (event: FeedEvent) => void> | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
-  const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
+  const noticeHandlers = options.noticeHandlers ?? new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
   const queues = createQueues(client, ledger);
   const limits = createLimits(client, ledger);
@@ -4231,12 +4268,7 @@ export function createHorsiesApp(
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
       // `maxWait` of zero reads the current answer once (the core gives that answer; the client sends it as it is).
-      const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT", "app.wait", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(waitOptions.maxWait);
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
@@ -4297,12 +4329,7 @@ export function createHorsiesApp(
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-      const maxWaitUs = wholeMicrosOrRefusal(changeOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_CHANGE", "app.waitChange", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(changeOptions.maxWait);
 
       const call =
         changeOptions.after === undefined
@@ -4352,12 +4379,7 @@ export function createHorsiesApp(
     ): Promise<never> {
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
-      const maxWaitUs = wholeMicrosOrRefusal(pubOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_PUBLISHED", "app.waitPublished", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(pubOptions.maxWait);
 
       const after = pubOptions.after;
 
@@ -4442,12 +4464,7 @@ export function createHorsiesApp(
       // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
-      const replyMaxWait = wholeMicrosOrRefusal(replyOptions.maxWait, "maxWait");
-
-      if (replyMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(replyMaxWait, "WAIT_REPLY", "app.waitReply", ledger) as never;
-      }
+      const replyMaxWait = waitBoundMicros(replyOptions.maxWait);
 
       const call = encodeWaitReply({
         sent: {
@@ -4498,12 +4515,7 @@ export function createHorsiesApp(
     async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
       const meta = getTaskRefMeta(run);
 
-      const outputMaxWait = wholeMicrosOrRefusal(outputOptions.maxWait, "maxWait");
-
-      if (outputMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(outputMaxWait, "WAIT_OUTPUT", "app.waitOutput", ledger) as never;
-      }
+      const outputMaxWait = waitBoundMicros(outputOptions.maxWait);
 
       const call = encodeWaitOutput({
         run: taskRunIdToUuid(run.id),
@@ -4534,6 +4546,11 @@ export function createHorsiesApp(
         return makeOutcome("OUTPUT_DONE", { end: ans.end.outcome }, undefined, "app.waitOutput") as never;
       }
 
+      if (ans.kind === "cut") {
+        // SAFETY: the answer is `OUTPUT_CUT` of the call.
+        return makeOutcome("OUTPUT_CUT", { position: { attempt: ans.attempt, number: ans.seq } }, undefined, "app.waitOutput") as never;
+      }
+
       const chunks: OutputChunk[] = [];
 
       for (const item of ans.chunks) {
@@ -4550,7 +4567,7 @@ export function createHorsiesApp(
       // SAFETY: the answer is `OUTPUT_READ` of the call.
       return makeOutcome(
         "OUTPUT_READ",
-        { attempt: ans.attempt, chunks, ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}) },
+        { attempt: ans.attempt, chunks },
         undefined,
         "app.waitOutput",
       ) as never;
@@ -5139,6 +5156,8 @@ export function createHorsiesApp(
         applyLogFormat(options.logs ?? "TEXT");
 
         const addon = getAddon();
+        // The worker writes INFO, as its children do, unless the program set the thresholds (`configureLogging`).
+        unwrapSync("setDefaultLogLevel", () => addon.setDefaultLogLevel("INFO"));
         const stopSignal = new addon.CoreStopSignal();
 
         const onStop = (): void => {
@@ -5180,6 +5199,13 @@ export function createHorsiesApp(
       });
     },
 
+    withGiveUpAfter(giveUpAfter: Duration): HorsiesApp {
+      const micros = giveUpMicros(giveUpAfter);
+      const bounded = unwrapSync("app.withGiveUpAfter", () => client.withGiveUpAfter(micros));
+
+      return createHorsiesApp(bounded, definitions, { ...options, noticeHandlers });
+    },
+
     async close() {
       await unwrapAsync("app.close", () => client.close());
     },
@@ -5217,7 +5243,7 @@ function problemsBeforeCreate(
   const unreadableDefinitions = problemsBeforeCore(definitions);
 
   const ofConfig = [
-    ...(metricsPortProblems(config.telemetry?.metricsPort) ?? []),
+    ...metricsEndpointProblems(config.telemetry?.metrics),
     // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
     ...configProblemsBeforeCore({ ...config, valueCodec: undefined }),
     ...(bridgeConfigProblems(config) ?? []),
@@ -5255,6 +5281,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     }
 
     const serialized = serializeDefinitions(definitions, {
+      bodies: config.worker === undefined ? "NOT_RUN_BY_THIS_PROCESS" : "RUN_BY_THIS_PROCESS",
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
       readSource: readSourceFile,

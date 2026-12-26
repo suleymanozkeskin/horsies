@@ -10,11 +10,12 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies._catalog.defaults import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS
 from horsies.core.bridge_dict import BridgeDict
-from horsies._class_markers import error_code_of, signal_buffer_limit_of
+from horsies._class_markers import MatchKeyRule, error_code_of, signal_buffer_limit_of, signal_match_key_rule_of
 from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
@@ -30,7 +31,7 @@ from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
+from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
         Graph,
         KeyedRunLimit,
         OnStopRequest,
+        OutputLimit,
         Queue,
         Retention,
         Retry,
@@ -96,6 +98,7 @@ if TYPE_CHECKING:
         Schedule,
         Task,
         WorkflowDefinition,
+        _NotSetType,
     )
 
 
@@ -243,6 +246,17 @@ def _declared_on_stop_request(
     return on_stop_request.value
 
 
+def _declared_output_limit(limit: OutputLimit | _NotSetType) -> dict[str, str | int] | None:
+    """The declared `output_limit` for the core check: `None` when omitted; the core applies the default."""
+    from horsies._definitions import _NotSetType
+
+    if isinstance(limit, _NotSetType):
+        return None
+    if limit._limit is None:
+        return {'kind': 'UNLIMITED'}
+    return {'kind': 'AT_MOST', 'bytes': limit._limit}
+
+
 def compile_app_definitions(
     definitions: Definitions,
 ) -> BridgeDict:
@@ -343,6 +357,7 @@ def compile_app_definitions(
                     'on_stop_request': _declared_on_stop_request(
                         t._execution._on_stop_request, t._execution._on_stop_request_is_set
                     ),
+                    'output_limit': _declared_output_limit(t._output_limit),
                     'retention': (
                         _retention_dict(t._retention) if isinstance(t._retention, Retention) else None
                     ),
@@ -392,7 +407,7 @@ def compile_app_definitions(
         )
         declaration.merge_version(
             [
-                (name, _declared_buffer_limit(s), _class_site_of(s))
+                _SignalDeclaration(name, _declared_buffer_limit(s), signal_match_key_rule_of(s), _class_site_of(s))
                 for name, s in zip(sig_names, wf_impl._signals, strict=True)
             ],
             [(p.name, p) for p in wf_impl._published],
@@ -453,6 +468,20 @@ def compile_app_definitions(
     return app_defs
 
 
+@dataclasses.dataclass(frozen=True)
+class _SignalDeclaration:
+    """One declaration of a signal in a workflow, with the site of its class."""
+
+    name: str
+    buffer_limit: int
+    match_key_rule: MatchKeyRule
+    site: BridgeDict | None
+
+    def facts(self) -> BridgeDict:
+        """The facts that the bridge reads (`parse_workflow`). Two declarations with equal facts are one. Pure."""
+        return {'name': self.name, 'buffer_limit': self.buffer_limit, 'match_key_rule': self.match_key_rule}
+
+
 @dataclasses.dataclass
 class _WorkflowDeclaration:
     """The one declaration of a workflow name, merged from its versions in the order of the definitions: the form of
@@ -461,29 +490,28 @@ class _WorkflowDeclaration:
     name: str
     form: str
     site: BridgeDict | None = None
-    signals: list[tuple[str, int, BridgeDict | None]] = dataclasses.field(
-        default_factory=list[tuple[str, int, BridgeDict | None]]
-    )
+    signals: list[_SignalDeclaration] = dataclasses.field(default_factory=list[_SignalDeclaration])
     published_values: list[tuple[str, object]] = dataclasses.field(default_factory=list[tuple[str, object]])
 
     def merge_version(
         self,
-        signals: list[tuple[str, int, BridgeDict | None]],
+        signals: list[_SignalDeclaration],
         published: list[tuple[str, object]],
     ) -> None:
         """Merges the signals and the published values of one version.
 
-        - `signals`: each distinct `(name, buffer_limit)` pair once, in the order of the versions. A name with two
-          limits is two entries, and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+        - `signals`: each distinct declaration (`_SignalDeclaration.facts`) once, in the order of the versions. A name
+          with two buffer limits or two match key rules is two entries, and the core reports
+          `SIGNAL_BUFFER_LIMIT_CONFLICT` or `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
         - `published`: a name is appended until the list holds it as many times as this version lists it. A
           version that lists a name twice gives two entries, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
           two versions that list it once each give one entry.
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
-        for pair in signals:
-            if all((pair[0], pair[1]) != (existing[0], existing[1]) for existing in self.signals):
-                self.signals.append(pair)
+        for signal in signals:
+            if all(signal.facts() != existing.facts() for existing in self.signals):
+                self.signals.append(signal)
         for index, entry in enumerate(published):
             value_name = entry[0]
             times_in_version = sum(1 for name, _ in published[: index + 1] if name == value_name)
@@ -495,8 +523,8 @@ class _WorkflowDeclaration:
         return {
             'name': self.name,
             'form': self.form,
-            'signals': [{'name': name, 'buffer_limit': limit} for name, limit, _ in self.signals],
-            'signal_sites': [site for _, _, site in self.signals],
+            'signals': [signal.facts() for signal in self.signals],
+            'signal_sites': [signal.site for signal in self.signals],
             'published_value_names': [name for name, _ in self.published_values],
             'published_value_sites': [_site_of(value) for _, value in self.published_values],
             'site': self.site,
@@ -583,7 +611,11 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 decoded_in = decode_bytes(raw_input, in_tp)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
-                res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                try:
+                    res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                finally:
+                    # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
+                    core_attempt.end_stop_waits()
                 return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(task_body(core_attempt), exc)
@@ -1095,9 +1127,11 @@ def compile_client_config(
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
     # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
+    endpoint = telemetry._metrics
+    metrics: MetricsEndpointWire | None = None if endpoint is None else {'port': endpoint._port, 'host': endpoint._host}
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
-        'metrics_port': telemetry._metrics_port,
+        'metrics': metrics,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
     return {
@@ -1426,8 +1460,6 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
 
 
-GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
-"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
 
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:

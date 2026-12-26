@@ -82,7 +82,7 @@ if (created.kind !== "OK") {
   for (const problem of created.error.problems) {
     console.error(`[${problem.severity}] ${problem.code} ${problem.subject.text}: ${problem.detail}`);
   }
-  process.exit(1);
+  throw new Error("the configuration is refused");
 }
 
 export { definitions };
@@ -101,6 +101,8 @@ horsies worker app.ts
 check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task build_report): none (at most one attempt)
 [DEFAULT] cancel_grace (task build_report): 5 s
+[DEFAULT] output_limit (task build_report): 1 GiB
+[WORKER] a lost worker is declared dead after 160 s (self_stop_after 120 s + beat_interval 5 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 185 s (+ beat_interval 5 s + kill of the children 5 s + 3 recovery turns of 5 s)
 ```
 
 - `Definitions` is the registry of the program. It lists each body with `implement(...)`. The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database). A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
@@ -158,7 +160,7 @@ The check reads the source files that declare the definitions, and no database. 
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
-| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. The worker process and a process that only sends do not write INFO records to stderr: see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`): see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
 
 horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
@@ -174,7 +176,7 @@ A definition names its queue with `queue:`. A definition that names none uses `Q
 
 `RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey({ field })` applies it for each value of the top-level input field `field`, a text or an integer. `perCreatingRun()` applies it for each creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
-- `whenFull: "REFUSE"`: a send or start gives `NOT_SENT` with `RUN_LIMIT_FULL`.
+- `whenFull: "REFUSE"`: a send gives `NOT_SENT` and a start gives `NOT_STARTED`, with `RUN_LIMIT_FULL`. A delayed run, or a run of a caller transaction, that finds the limit full when it arrives ends `CANCELLED` with `REFUSED_BY_RUN_LIMIT`.
 - `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
 - `placeReuseDelay`: the time for which a place stays closed. `PlaceReuseDelay.fromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
@@ -237,7 +239,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Telemetry
 
-`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metrics, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metrics: { port, host }` serves the metrics of the worker in the Prometheus text format, and its health probes. `host` is `"localhost"` when it is absent; `"0.0.0.0"` listens on every IPv4 address. With no `metrics` the worker serves no endpoint. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

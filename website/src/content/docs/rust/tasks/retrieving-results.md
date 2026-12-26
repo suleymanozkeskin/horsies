@@ -87,9 +87,11 @@ That are not the end of a run:
 | `app.wait_change(&run, max_wait)` and `app.wait_change_after(&run, &token, max_wait)` | A change of the state of a workflow run. |
 | `app.wait_published(&run, VALUE, max_wait)` and `app.wait_published_after(..)` | A newer published value of the run. `NoNewValueYet { state }`: `max_wait` passed and the run is open, so wait again. `NoMoreValues { end }`: the run ended and published no newer value, so leave the loop. A value from before the end that you have not seen comes first, as `Seen`. |
 | `app.wait_reply(&signaled, max_wait)` | The reply of a signal that has a reply type. Gives `ReplyWaitAnswer::Replied(value)` or a wait answer. |
-| `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. Chunks send no notice: a waiting call reads again each second and at the end of the task. |
+| `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. Chunks send no notice: a waiting call reads again each second and at the end of the task. `OutputCut { position }`: the output of the attempt reached the output limit of its task, and every stored chunk was read. A read after `position` waits for the next attempt or the end of the run. |
 
 A pause never ends a wait. `Duration::ZERO` reads the current answer once.
+
+A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 
 ## Read Reasons
 
@@ -116,7 +118,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes. A signal does not check the form.
 
-Inside a durable body, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing. A command of the app through an id-only ref checks no form.
+Inside a durable body, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing.
 
 ```rust
 use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};

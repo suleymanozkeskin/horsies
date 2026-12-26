@@ -300,6 +300,7 @@ pub(crate) fn definitions() -> DeclaredDefinitions {
             workflow.signals = vec![SignalDeclaration {
                 name: SIGNAL.to_owned(),
                 buffer_limit: 1,
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             }];
         }
     }

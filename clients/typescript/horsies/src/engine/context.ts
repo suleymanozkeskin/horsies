@@ -172,7 +172,6 @@ import type {
   DurableChildOutcome,
   DurableRunRef,
   Err,
-  First,
   FirstOf,
   FirstOfList,
   NamedWaitMembers,
@@ -919,6 +918,10 @@ function judgeFailedCall(
           }
         : { kind: "DEFECT", cause: `${err.code} (${callFieldOfWire(err.field)}): ${err.detail}` };
     case "new_segment":
+      if (allowNewSegmentRefusal && err.refusal.kind === "carry_value_too_large") {
+        return { kind: "REFUSED", refusal: makeInvalidCall("VALUE_TOO_LARGE", call, err.detail, "input") };
+      }
+
       return allowNewSegmentRefusal && err.refusal.kind === "new_segment_with_open_steps"
         ? {
             kind: "REFUSED",
@@ -3291,11 +3294,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   /** The answer of the core to a wait for the first of `members`, which the core knows by their positions. */
   async #waitFirstAt(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
     const unfinished = options.unfinished ?? DEFAULT_UNFINISHED;
+
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
       others: unfinished,
     });
+
     const ans = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
     if (unfinished === "STOP") {
@@ -3691,7 +3696,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> {
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
 
@@ -3712,8 +3717,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (!reply.answered) {
-      // SAFETY: with `allowNewSegmentRefusal` the unanswered reply that returns is `NewSegmentWithOpenSteps`.
-      return makeErr(handleUnanswered(reply.meta, "START", false, true) as NewSegmentWithOpenSteps, this.ledger, "ctx.newSegment");
+      const refusal = handleUnanswered(reply.meta, "START", false, true);
+
+      return refusal.kind === "NEW_SEGMENT_WITH_OPEN_STEPS"
+        ? makeErr(refusal, this.ledger, "ctx.newSegment")
+        : // SAFETY: with `allowNewSegmentRefusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
+          makeErr(refusal as InvalidCall<RecordedValueInvalid>, this.ledger, "ctx.newSegment");
     }
 
     const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);

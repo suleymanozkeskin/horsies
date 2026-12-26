@@ -13,6 +13,8 @@ use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
 use super::{Actions, WebHandlerConfig, WebUiConfig};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::output_chunks::cut_output_for_test;
+use crate::broker::output_chunks::tests::send_and_begin;
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
@@ -593,7 +595,7 @@ async fn the_key_whole_limit_is_refused_as_an_unknown_key_on_a_limit_of_every_sc
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{limit}: {body}");
-        assert_eq!(body["code"], "INVALID_INPUT", "{limit}: {body}");
+        assert_eq!(body["code"], "QUERY_VALUE_NOT_ACCEPTED", "{limit}: {body}");
     }
 }
 
@@ -856,4 +858,36 @@ fn the_routes_of_phase_two_need_the_verdicts_that_the_guards_read() {
         route_access(Actions::Disabled, &Method::POST, "/api/workers/3/drain").need,
         AccessNeed::View
     );
+}
+
+/// The output partition of a run is gone and the run is still there: the detail answers the run and
+/// its attempt, and only its output says that the partition is gone, with no cause.
+#[tokio::test]
+async fn the_detail_of_a_run_answers_it_when_its_output_partition_is_gone() {
+    let fx = TaskSendFixture::new().await;
+    let (run, fence) = send_and_begin(&fx, "web-no-leaf").await;
+    let _ = cut_output_for_test(&fx.core, fence, fx.period_14d_class)
+        .await
+        .expect("the output is cut");
+    let leaf: String = sql::query_scalar(
+        "SELECT tableoid::regclass::text FROM horsies.horsies_task_run_output \
+         WHERE task_run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the partition of the output");
+    sql::query(&format!("DROP TABLE {leaf}"))
+        .execute(&fx.pool)
+        .await
+        .expect("the partition is dropped");
+
+    let (status, body) = get(&handler_on(fx.pool.url()), &format!("/api/tasks/{run}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let partition = leaf.trim_start_matches("horsies.");
+    let gone = serde_json::json!({"kind": "gone", "partition": partition});
+    assert_eq!(body["output"], gone, "{body}");
+    assert_eq!(body["attempts"][0]["attempt"], 1, "{body}");
+    assert_eq!(body["attempts"][0]["status"]["kind"], "live", "{body}");
 }

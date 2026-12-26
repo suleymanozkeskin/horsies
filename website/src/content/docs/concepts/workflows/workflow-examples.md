@@ -30,6 +30,7 @@ from horsies import (
     Definitions,
     Err,
     Execution,
+    InvalidCall,
     NewSegmentWithOpenSteps,
     NotCompleted,
     Ok,
@@ -235,6 +236,8 @@ async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResul
             return next_segment
         case Err(NewSegmentWithOpenSteps()):
             raise AssertionError("every step of this segment ended before new_segment")
+        case Err(InvalidCall()):
+            raise AssertionError("the input is far below the size limit of a stored value")
 
 
 DEFINITIONS = Definitions(
@@ -395,32 +398,39 @@ check passed: 9 definitions, 0 builders
 [DEFAULT] retry (task reserve_stock): none (at most one attempt)
 [DEFAULT] retention (task reserve_stock): 7 days
 [DEFAULT] cancel_grace (task reserve_stock): 5 s
+[DEFAULT] output_limit (task reserve_stock): 1 GiB
 [DEFAULT] queue (task charge_card): default (priority 50)
 [DEFAULT] retry (task charge_card): none (at most one attempt)
 [DEFAULT] retention (task charge_card): 7 days
 [DEFAULT] cancel_grace (task charge_card): 5 s
+[DEFAULT] output_limit (task charge_card): 1 GiB
 [DEFAULT] queue (task ship_order): default (priority 50)
 [DEFAULT] retry (task ship_order): none (at most one attempt)
 [DEFAULT] retention (task ship_order): 7 days
 [DEFAULT] cancel_grace (task ship_order): 5 s
+[DEFAULT] output_limit (task ship_order): 1 GiB
 [DEFAULT] queue (task release_stock): default (priority 50)
 [DEFAULT] retry (task release_stock): none (at most one attempt)
 [DEFAULT] retention (task release_stock): 7 days
 [DEFAULT] cancel_grace (task release_stock): 5 s
+[DEFAULT] output_limit (task release_stock): 1 GiB
 [DEFAULT] queue (task notify): default (priority 50)
 [DEFAULT] retry (task notify): none (at most one attempt)
 [DEFAULT] retention (task notify): 7 days
 [DEFAULT] cancel_grace (task notify): 5 s
+[DEFAULT] output_limit (task notify): 1 GiB
 [DEFAULT] queue (task check_job): default (priority 50)
 [DEFAULT] retry (task check_job): none (at most one attempt)
 [DEFAULT] retention (task check_job): 7 days
 [DEFAULT] cancel_grace (task check_job): 5 s
+[DEFAULT] output_limit (task check_job): 1 GiB
 [DEFAULT] queue (workflow order_saga version 1): default (priority 50)
 [DEFAULT] retention (workflow order_saga version 1): 7 days
 [DEFAULT] queue (workflow expense_approval version 1): default (priority 50)
 [DEFAULT] retention (workflow expense_approval version 1): 7 days
 [DEFAULT] queue (workflow poll_job version 1): default (priority 50)
 [DEFAULT] retention (workflow poll_job version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 o-1: shipped o-1 from res-o-1
 o-2: card declined, stage compensated
 escalated past the manager

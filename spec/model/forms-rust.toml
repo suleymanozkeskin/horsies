@@ -77,6 +77,12 @@ text = "FromStr on every opaque id and on the trace link: `text.parse::<TaskRunI
 source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
+call = "module.parse_lost_call"
+kind = "feature"
+text = "FromStr on LostCall: `text.parse::<LostCall>()`. The text of a lost call holds the input of the request, so a lost call writes it with `to_text()` and has no Display"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
 call = "text_form.to_text"
 kind = "feature"
 text = "Display on each text form: `to_string()`"
@@ -299,9 +305,9 @@ source = "the Rust projection form of this call, as its kind and text state"
 call = "workflow_context.wait_first_list"
 kind = "input_method"
 input = "unfinished"
-names = ["wait_first_list", "wait_first_list_and_stop_others"]
+names = ["wait_first_list", "unfinished"]
 answers = { First = "FirstOfList" }
-text = "wait_first_list is Unfinished.LET_RUN, wait_first_list_and_stop_others is Unfinished.STOP; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
+text = "ctx.wait_first_list(members, until) is Unfinished.LET_RUN, ctx.unfinished(Unfinished::Stop).wait_first_list(members, until) states the option; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
@@ -379,8 +385,26 @@ source = "the Rust projection form of this call, as its kind and names state"
 [[member]]
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["call"]
-text = "Definition::call(input): the call value of a definition and its input, which every write, start and step takes; its optional inputs are builder methods"
+text = "Definition::call(input): the call value of a definition and its input, which every send, start and schedule takes; its optional inputs are builder methods"
 source = "a Rust language member, not a model call (Python and TypeScript pass the definition and the input as two arguments)"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["step_call"]
+text = "Task::step_call(input): the call value of a queued step (ctx.run_step, ctx.start_step, ctx.start_steps), which takes no delay, queue or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["node_call"]
+text = "Task::node_call(input): the call value of a graph node (g.task), which takes no delay or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["child_call"]
+text = "Definition::child_call(input): the call value of a child (ctx.run_child, ctx.start_child, g.child), which takes no delay or retention"
+source = "a Rust language member, not a model call"
 
 [[member]]
 owners = ["Task", "BlockingTask"]

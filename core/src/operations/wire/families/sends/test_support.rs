@@ -26,7 +26,7 @@ use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
-    LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
@@ -67,6 +67,7 @@ fn outbox_workflow() -> (
         signals: vec![SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 8,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }],
         published_value_names: Vec::new(),
     };
@@ -219,7 +220,7 @@ fn client_parts(
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec,
@@ -386,8 +387,12 @@ pub(crate) const DUE_MICROS: i64 = 4_102_444_800_000_000;
 
 /// The members that make an item of a batch refused, each with the code and
 /// the field of the check: a value outside its bound, and `deadline`, which is
-/// at the due time [`DUE_MICROS`] and so not after it.
-pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &'static str); 5] {
+/// at the due time [`DUE_MICROS`] and so not after it. `deadline_field` is the
+/// name that a refusal gives the member `deadline` of the item.
+pub(crate) fn refused_item_members(
+    deadline: &Value,
+    deadline_field: &'static str,
+) -> [(Value, &'static str, &'static str); 5] {
     [
         (json!({ "priority": 0 }), "COUNT_OUT_OF_RANGE", "priority"),
         (
@@ -411,7 +416,7 @@ pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &
                 "deadline": deadline,
             }),
             "DEADLINE_NOT_AFTER_DUE_TIME",
-            "deadline",
+            deadline_field,
         ),
     ]
 }

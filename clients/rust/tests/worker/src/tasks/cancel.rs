@@ -143,6 +143,57 @@ impl Task for CancelSharedAsync {
     }
 }
 
+/// Sleeps for [`CANCEL_WAIT`] in one piece beside a wait for the stop request, and returns the request that ends it.
+async fn sleep_until_a_stop(
+    attempt: &Attempt,
+    token: &str,
+) -> Result<String, AttemptStop<CancelCode>> {
+    note_pid(token, "started")?;
+    tokio::select! {
+        stop = attempt.wait_stop_request() => {
+            note_stop(token, StopRequestAnswer::StopRequested(stop.clone()))?;
+            Err(stop.into())
+        }
+        () = tokio::time::sleep(CANCEL_WAIT) => Ok("no stop came".to_owned()),
+    }
+}
+
+pub struct CancelWaitedShared;
+#[horsies::task]
+impl Task for CancelWaitedShared {
+    const NAME: &'static str = "e2e_cancel_waited_shared";
+    type Input = TokenInput;
+    type Output = String;
+    type Error = CancelCode;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<CancelCode>> {
+        sleep_until_a_stop(&attempt, &input.token).await
+    }
+}
+
+pub struct CancelWaitedIsolated;
+#[horsies::task]
+impl Task for CancelWaitedIsolated {
+    const NAME: &'static str = "e2e_cancel_waited_isolated";
+    type Input = TokenInput;
+    type Output = String;
+    type Error = CancelCode;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<CancelCode>> {
+        sleep_until_a_stop(&attempt, &input.token).await
+    }
+}
+
 pub struct CancelSharedThread;
 #[horsies::task]
 impl BlockingTask for CancelSharedThread {

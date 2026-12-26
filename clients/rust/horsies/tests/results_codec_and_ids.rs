@@ -7,10 +7,10 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use horsies::{
-    AnyHeldCall, Attempt, AttemptStop, CallName, ChangeToken, CodecContext, Config, Database,
-    Decoded, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError, PageCursor,
-    ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry, Task,
-    TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
+    AnyHeldCall, Attempt, AttemptStop, CallName, ChangeToken, CodecContext, CodecFailure, Config,
+    Database, Decoded, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError,
+    PageCursor, ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry,
+    Task, TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
 };
 use horsies_core::text_forms::TextFormKind;
 use serde::{Deserialize, Serialize};
@@ -213,7 +213,9 @@ fn a_lost_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
     let kind = TextFormKind::OutcomeUnknown;
     let size = kind.max_bytes() + 1;
     let text = filled(kind, size);
-    let refused = horsies::parse_lost_call(&text).expect_err("the text is no lost call");
+    let refused = text
+        .parse::<horsies::LostCall>()
+        .expect_err("the text is no lost call");
     assert_eq!(refused.code, ParseInvalid::TextFormMalformed);
     names_the_size(&refused.detail, kind, size);
     let refused = ChargeTask::parse_lost_send(&text).expect_err("the text is no lost send");
@@ -225,16 +227,16 @@ fn a_lost_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
 fn custom_value_codec_wires_into_client_config() {
     struct PrefixCodec;
     impl ValueCodec for PrefixCodec {
-        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
             let mut out = Vec::with_capacity(data.len() + 2);
             out.extend_from_slice(b"V1");
             out.extend_from_slice(data);
-            out
+            Ok(out)
         }
-        fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
             match data.strip_prefix(b"V1") {
-                Some(bytes) => Decoded::Bytes(bytes.to_owned()),
-                None => Decoded::KeyDestroyed,
+                Some(bytes) => Ok(Decoded::Bytes(bytes.to_owned())),
+                None => Ok(Decoded::KeyDestroyed),
             }
         }
     }

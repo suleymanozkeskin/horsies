@@ -4,11 +4,12 @@
 //! bounds of the held end store, the end that takes the place of one that
 //! cannot be stored, and the answer of each batcher outcome.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
+use futures::future::join_all;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -23,7 +24,7 @@ use crate::db::{
 };
 use crate::failure_cause::FailureCause;
 use crate::test_support::raised_server_error;
-use crate::worker::finalize_batch::EndBatch;
+use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
@@ -158,6 +159,7 @@ fn answered(batch: &EndBatch, outcome: &EndTaskRunItemOutcome) -> EndTaskRunBatc
             .iter()
             .map(|item| (item.task_run_id, outcome.clone()))
             .collect(),
+        held: Vec::new(),
         emitted_notices: false,
         waited_for_replication: false,
     }
@@ -657,6 +659,152 @@ async fn an_end_that_waits_for_a_lock_longer_than_t_self_is_sent_until_it_applie
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
+/// More ends than the flusher can send in `T_self`: the first batch is cancelled
+/// while it waits for the lock of the workflow run, then each end is sent alone
+/// and waits 5 s, so the ends behind them wait in the queue for more than
+/// `T_self` with no send of their own. The database answers the sends all the
+/// time, so the worker is not asked to stop, and each end is written once the
+/// lock is gone.
+#[tokio::test(start_paused = true)]
+async fn ends_that_queue_behind_sends_that_wait_for_a_lock_stop_no_worker() {
+    let lock_is_gone = Instant::now() + SELF_STOP_AFTER * 5;
+    let write = WriteBehindALock { lock_is_gone };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let written = join_all((0..8).map(|_| write_held_end(&batcher, &ends, item()))).await;
+
+    assert_eq!(written, vec![HeldEndWrite::Written(applied()); 8]);
+    assert!(Instant::now() >= lock_is_gone);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+}
+
+/// A batch write on a database that gives no answer: each send ends at its
+/// deadline with its outcome unknown.
+struct SilentDatabase;
+
+impl EndBatchWriter for SilentDatabase {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        _batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        tokio::time::sleep(deadline.bound()).await;
+        Err(EndBatchWriteError::OutcomeUnknown {
+            detail: "no reply".to_owned(),
+            cause: FailureCause::Connection,
+        })
+    }
+}
+
+/// The same queue on a database that gives no answer to any send: every end
+/// asks the worker to stop at `T_self`, those with no send of their own too.
+#[tokio::test(start_paused = true)]
+async fn ends_that_queue_behind_sends_with_no_answer_ask_the_worker_to_stop() {
+    let start = Instant::now();
+    let batcher = FinalizeBatcher::new(SilentDatabase, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let written = join_all((0..8).map(|_| write_held_end(&batcher, &ends, item()))).await;
+
+    assert!(
+        written
+            .iter()
+            .all(|end| matches!(end, HeldEndWrite::ReachedSelfStop { .. })),
+        "{written:?}"
+    );
+    assert_eq!(start.elapsed(), SELF_STOP_AFTER);
+    assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// How long a batch waits for a held lock in [`OneRunIsHeld`].
+const HELD_LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// A batch write in which another transaction holds the workflow run of the ends `held` until
+/// `lock_is_gone`. A batch with such an end that may wait takes [`HELD_LOCK_WAIT`]; one that only
+/// tries takes no time. The other rows are written.
+struct OneRunIsHeld {
+    held: HashSet<Uuid>,
+    lock_is_gone: Instant,
+}
+
+impl EndBatchWriter for OneRunIsHeld {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let mut outcome = answered(batch, &applied());
+        let ids = batch.items().iter().map(|item| item.task_run_id);
+        let held: Vec<Uuid> = ids.filter(|id| self.held.contains(id)).collect();
+        if Instant::now() >= self.lock_is_gone || held.is_empty() {
+            return Ok(outcome);
+        }
+        match batch.locks() {
+            BatchLocks::WaitShortly => tokio::time::sleep(HELD_LOCK_WAIT).await,
+            BatchLocks::OnlyTry => {}
+        }
+        outcome.results.retain(|(id, _)| !self.held.contains(id));
+        outcome.held = held;
+        Ok(outcome)
+    }
+}
+
+/// The run of 60 ends is held for five times `T_self`, and the worker has one flusher. Each held end
+/// waits for the lock with its first send only. So an end of another run that comes while they are sent
+/// again is written at once, at every moment of three times the longest wait between two sends. The
+/// held ends are sent again until the lock is gone, and each answer counts as an answer of the
+/// database, so the worker is not asked to stop.
+#[tokio::test(start_paused = true)]
+async fn many_ends_of_a_held_run_hold_up_no_end_of_another_run() {
+    let start = Instant::now();
+    let held: Vec<EndTaskRunItem> = (0..60).map(|_| item()).collect();
+    let lock_is_gone = start + SELF_STOP_AFTER * 5;
+    let write = OneRunIsHeld {
+        held: held.iter().map(|item| item.task_run_id).collect(),
+        lock_is_gone,
+    };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let free_ends = async {
+        // After the first sends of the held ends, which wait for the lock.
+        tokio::time::sleep(HELD_LOCK_WAIT * 3).await;
+        let mut longest = Duration::ZERO;
+        while start.elapsed() < HELD_LOCK_WAIT * 3 + END_RESEND_LONGEST_WAIT * 3 {
+            let sent = Instant::now();
+            let written = write_held_end(&batcher, &ends, item()).await;
+            assert_eq!(written, HeldEndWrite::Written(applied()));
+            longest = longest.max(sent.elapsed());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        longest
+    };
+    let held_ends = join_all(
+        held.into_iter()
+            .map(|item| write_held_end(&batcher, &ends, item)),
+    );
+    let (held_ends, longest_free_end) = tokio::join!(held_ends, free_ends);
+
+    assert_eq!(longest_free_end, Duration::ZERO);
+    assert_eq!(held_ends, vec![HeldEndWrite::Written(applied()); 60]);
+    assert!(Instant::now() >= lock_is_gone);
+    assert!(Instant::now() <= lock_is_gone + END_RESEND_LONGEST_WAIT);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
 /// A lock that lives for a while and a database that goes away after it: the
 /// self-stop time counts from the last send that waited.
 #[tokio::test(start_paused = true)]
@@ -683,6 +831,118 @@ async fn the_self_stop_time_counts_from_the_last_send_that_waited() {
     let last_that_waited = write.sends_after(start)[2];
     assert_eq!(start.elapsed(), last_that_waited + SELF_STOP_AFTER);
     assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// The refusal of an end batch that PostgreSQL ended to break a deadlock.
+fn deadlocked() -> Planned {
+    Planned::Fail(EndBatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "deadlock detected".to_owned(),
+        sqlstate: Some("40P01".to_owned()),
+        cause: FailureCause::Connection,
+    })
+}
+
+/// Sends that end in deadlocks and a database that goes away after them: the
+/// self-stop time counts from the last send that ended in a deadlock.
+#[tokio::test(start_paused = true)]
+async fn the_self_stop_time_counts_from_the_last_send_that_ended_in_a_deadlock() {
+    let write = ScriptedWrite::new(vec![deadlocked(), deadlocked(), deadlocked()], not_sent());
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert!(
+        matches!(written, HeldEndWrite::ReachedSelfStop { .. }),
+        "{written:?}"
+    );
+    let last_deadlock = write.sends_after(start)[2];
+    assert_eq!(start.elapsed(), last_deadlock + SELF_STOP_AFTER);
+    assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// How long a send of [`DeadlocksThenDown`] runs until the server ends it for a
+/// deadlock: shorter than the deadline of a send (5 s).
+const DEADLOCK_FOUND_AFTER: Duration = Duration::from_secs(4);
+
+/// A batch write whose sends end in a deadlock while they start before
+/// `down_at`. From `down_at` on, the database is away. `answers` keeps the ends
+/// and the instant of each answer.
+struct DeadlocksThenDown {
+    down_at: Instant,
+    answers: ScriptedWrite,
+}
+
+impl EndBatchWriter for DeadlocksThenDown {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        self.answers.end_write_deadline(span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        if Instant::now() < self.down_at {
+            tokio::time::sleep(DEADLOCK_FOUND_AFTER).await;
+        }
+        self.answers.write_batch(batch, deadline).await
+    }
+}
+
+/// An end waits in the queue for more than `T_self` (10 s) with no send of its
+/// own, while four sends before it end in deadlocks at 4, 8, 12 and 16 s. The
+/// database goes away after them. The self-stop time of the end counts from the
+/// last deadlock, and not from the start of its hold.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one() {
+    const DEADLOCKS: usize = 4;
+    let start = Instant::now();
+    let last_deadlock = DEADLOCK_FOUND_AFTER * 4;
+    let answers = ScriptedWrite::new(vec![deadlocked(); DEADLOCKS], not_sent());
+    let write = DeadlocksThenDown {
+        down_at: start + last_deadlock,
+        answers: answers.clone(),
+    };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+    let queued = item();
+    let queued_id = queued.task_run_id;
+
+    let sends_before = join_all(
+        (0..DEADLOCKS)
+            .map(|_| batcher.submit(item(), start + SELF_STOP_AFTER * 5, RowBatching::Alone)),
+    );
+    let (before, written) =
+        futures::future::join(sends_before, write_held_end(&batcher, &ends, queued)).await;
+
+    for answer in &before {
+        assert!(
+            matches!(
+                answer,
+                SubmitOutcome::Failed {
+                    error: EndBatchWriteError::Refused { sqlstate: Some(code), .. },
+                    ..
+                } if code == "40P01"
+            ),
+            "{answer:?}"
+        );
+    }
+    let first_send_of_the_end = answers
+        .sent()
+        .iter()
+        .position(|sent| sent.task_run_id == queued_id);
+    assert_eq!(first_send_of_the_end, Some(DEADLOCKS));
+    assert_eq!(answers.sends_after(start)[DEADLOCKS - 1], last_deadlock);
+    assert!(
+        matches!(written, HeldEndWrite::ReachedSelfStop { .. }),
+        "{written:?}"
+    );
+    assert_eq!(start.elapsed(), last_deadlock + SELF_STOP_AFTER);
 }
 
 /// Once a send may have committed, the state that the sends left stays
@@ -922,11 +1182,89 @@ async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
+/// A held statement has the rule of an attempt end: a send that PostgreSQL ended
+/// to break a deadlock starts the self-stop time again. The self-stop time is the
+/// shortest one that a worker takes, 2 s.
+#[tokio::test]
+async fn a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies() {
+    let mut deadlocks = Vec::new();
+    while deadlocks.len() < 4 {
+        let error = raised_server_error("40P01", "deadlock detected").await;
+        deadlocks.push(BrokerError::Statement(StatementFailure::StatementRefused {
+            statement: "a_held_statement",
+            cause: RefusalCause::Server(Box::new(error)),
+        }));
+    }
+    let self_stop_after = Duration::from_secs(2);
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), self_stop_after);
+    let subject = EndSubject::WakeUp(Uuid::new_v4());
+    let started = Instant::now();
+
+    let written = write_held_statement(&ends, subject, || {
+        let answer = deadlocks.pop().map_or(Ok(7), Err);
+        async move { answer }
+    })
+    .await;
+
+    assert!(
+        matches!(written, HeldStatementWrite::Written(7)),
+        "{written:?}"
+    );
+    assert!(started.elapsed() > self_stop_after);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// The warning of a long hold names what held the last send back.
+#[test]
+fn what_a_failed_send_says_of_the_database_follows_its_error() {
+    let conflict = EndBatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "could not serialize access".to_owned(),
+        sqlstate: Some("40001".to_owned()),
+        cause: FailureCause::Connection,
+    };
+    let seen = |error| ResendCause::Failed(error).database_seen();
+
+    assert_eq!(
+        seen(EndBatchWriteError::CancelledAtDeadline),
+        DatabaseSeen::Works(HeldBackBy::Wait)
+    );
+    assert_eq!(seen(conflict), DatabaseSeen::Works(HeldBackBy::Conflict));
+    assert_eq!(seen(refused_for_good()), DatabaseSeen::NoSuchAnswer);
+    assert_eq!(
+        ResendCause::QueueFull.database_seen(),
+        DatabaseSeen::NoSuchAnswer
+    );
+    assert!(HeldBackBy::Conflict.to_string().contains("deadlock"));
+    assert!(!HeldBackBy::Conflict.to_string().contains("DDL"));
+}
+
+/// A span that ended in the queue gives its end back, with the batching of the
+/// send and the last answer of the database.
+#[test]
+fn a_span_that_ended_in_the_queue_gives_its_end_back() {
+    assert!(matches!(
+        answer_of(
+            SubmitOutcome::SpanEndedInQueue {
+                item: item(),
+                last_answer: LastAnswer::NoneYet
+            },
+            RowBatching::Alone
+        ),
+        SendAnswer::SpanEndedInQueue {
+            batching: RowBatching::Alone,
+            last_answer: LastAnswer::NoneYet,
+            ..
+        }
+    ));
+}
+
 /// Each batcher outcome has its answer: a failure that may clear gives its
 /// item back with the state it left, a full queue gives the item back with
 /// the row unchanged, a refusal of the database for a cause that stays gives it
-/// back too, a failure that each send meets is refused, and a span that ended or
-/// a closed batcher end the sends.
+/// back too, a failure that each send meets is refused, and a closed batcher ends
+/// the sends.
 #[test]
 fn each_batcher_outcome_has_its_answer() {
     let may_clear = |submitted: SubmitOutcome| match answer_of(submitted, RowBatching::Batchable) {
@@ -939,7 +1277,7 @@ fn each_batcher_outcome_has_its_answer() {
         | SendAnswer::Unstorable { .. }
         | SendAnswer::RefusedByTheDatabase { .. }
         | SendAnswer::Refused(_)
-        | SendAnswer::ReachedSelfStop
+        | SendAnswer::SpanEndedInQueue { .. }
         | SendAnswer::BatcherClosed => None,
     };
     let failed = |error: EndBatchWriteError| SubmitOutcome::Failed {
@@ -961,6 +1299,10 @@ fn each_batcher_outcome_has_its_answer() {
         assert_eq!(may_clear(failed(error)), Some((RowBatching::Alone, left)));
     }
     assert_eq!(
+        may_clear(SubmitOutcome::LockHeld { item: item() }),
+        Some((RowBatching::AfterHeldLock, SpanEndState::RowUnchanged))
+    );
+    assert_eq!(
         may_clear(SubmitOutcome::QueueFull { item: item() }),
         Some((RowBatching::Batchable, SpanEndState::RowUnchanged))
     );
@@ -981,17 +1323,7 @@ fn each_batcher_outcome_has_its_answer() {
         SendAnswer::Refused(_)
     ));
     assert!(matches!(
-        answer_of(
-            SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue),
-            RowBatching::Batchable
-        ),
-        SendAnswer::ReachedSelfStop
-    ));
-    assert!(matches!(
-        answer_of(
-            SubmitOutcome::NotWritten(RowNotWritten::Closed),
-            RowBatching::Batchable
-        ),
+        answer_of(SubmitOutcome::Closed, RowBatching::Batchable),
         SendAnswer::BatcherClosed
     ));
     assert!(matches!(
@@ -1025,4 +1357,63 @@ fn an_end_that_cannot_be_stored_comes_back_with_its_fault() {
         ),
         "{answer:?}"
     );
+}
+
+/// A batch write that waits for a lock until `lock_is_gone`, with the part of
+/// `T_self` that one send of a worker has by default: one quarter (a beat
+/// interval of 30 s in a `T_self` of 120 s).
+struct WriteBehindALockForAQuarter {
+    lock_is_gone: Instant,
+}
+
+impl EndBatchWriter for WriteBehindALockForAQuarter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(SELF_STOP_AFTER / 4, span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let cancelled_at = Instant::now() + deadline.bound();
+        if self.lock_is_gone > cancelled_at {
+            tokio::time::sleep_until(cancelled_at).await;
+            return Err(EndBatchWriteError::CancelledAtDeadline);
+        }
+        tokio::time::sleep_until(self.lock_is_gone).await;
+        Ok(answered(batch, &applied()))
+    }
+}
+
+/// Twelve ends wait for one lock for five times `T_self`: the ends of the
+/// steps of one workflow run that another transaction holds. The worker has
+/// its two flushers. The database works, and it answers each send at its
+/// deadline. So the worker is not asked to stop, and each end is written once
+/// the lock is gone.
+#[tokio::test(start_paused = true)]
+async fn the_ends_of_one_locked_run_are_all_written_once_the_lock_is_gone() {
+    use crate::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
+
+    let lock_is_gone = Instant::now() + SELF_STOP_AFTER * 5;
+    let write = WriteBehindALockForAQuarter { lock_is_gone };
+    let flushers = NonZeroUsize::new(FINALIZE_BATCH_FLUSHERS as usize).expect("flushers");
+    let batcher = FinalizeBatcher::new(write, flushers, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let writes = (0..12).map(|_| write_held_end(&batcher, &ends, item()));
+    let written = futures::future::join_all(writes).await;
+
+    let not_written: Vec<&HeldEndWrite> = written
+        .iter()
+        .filter(|write| **write != HeldEndWrite::Written(applied()))
+        .collect();
+    assert!(
+        not_written.is_empty(),
+        "{} of 12 ends were not written; worker stop: {:?}; the ends: {not_written:?}",
+        not_written.len(),
+        state.end_path_stop(),
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }

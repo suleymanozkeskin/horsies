@@ -132,7 +132,7 @@ mod transaction_connection {
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
 /// on the calling thread, outside the runtime that drives the call, so that a driver may block on a runtime of its own.
 #[derive(Debug)]
-pub struct ConnectionAdapter<'c, C: TransactionConnection> {
+pub(crate) struct ConnectionAdapter<'c, C: TransactionConnection> {
     connection: &'c mut C,
 }
 
@@ -265,7 +265,7 @@ impl<'c> CallerTransaction<'c, StepConnection> {
 /// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: ConnectionAdapter<'c, C>,
-    shared: Arc<crate::client::ClientShared>,
+    shared: Arc<crate::client_shared::ClientShared>,
     app_database: String,
     runtime: BlockingRuntime,
 }
@@ -273,7 +273,7 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 /// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
 pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
     connection: ConnectionAdapter<'t, C>,
-    shared: Arc<crate::client::ClientShared>,
+    shared: Arc<crate::client_shared::ClientShared>,
     app_database: String,
     runtime: BlockingRuntime,
 }
@@ -1629,10 +1629,10 @@ impl Attempt {
 }
 
 impl WorkflowContext {
-    /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
+    /// Runs a task as a queued step (its call carries the start bound and the priority) and waits for its end.
     pub fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
         self.runtime
             .run("WorkflowContext::run_step", self.inner.run_step(call))
@@ -1640,7 +1640,7 @@ impl WorkflowContext {
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
         self.runtime.run(
@@ -1651,7 +1651,7 @@ impl WorkflowContext {
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
         self.runtime
             .run("WorkflowContext::start_step", self.inner.start_step(call))
@@ -1659,7 +1659,7 @@ impl WorkflowContext {
     /// As `start_step`, with 1 to 8 end hooks.
     pub fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
         self.runtime.run(
@@ -1668,11 +1668,11 @@ impl WorkflowContext {
         )
     }
     /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
-    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed start bound refuses
     /// is a step that failed; the other calls start.
     pub fn start_steps<In: Value, T: Value, E: HorsiesError>(
         &self,
-        calls: Vec<TaskCall<In, T, E>>,
+        calls: Vec<StepCall<In, T, E>>,
     ) -> Vec<Pending<StepOutcome<T, E>>> {
         self.runtime.run(
             "WorkflowContext::start_steps",
@@ -1734,7 +1734,7 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run>
+    pub fn run_child<S: ChildCall>(&self, call: S) -> ChildOutcome<S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1742,7 +1742,7 @@ impl WorkflowContext {
             .run("WorkflowContext::run_child", self.inner.run_child(call))
     }
     /// As `run_child`, with 1 to 8 end hooks.
-    pub fn run_child_with_end_hooks<S: StartCall>(
+    pub fn run_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
@@ -1757,7 +1757,7 @@ impl WorkflowContext {
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
-    pub fn start_child<S: StartCall>(
+    pub fn start_child<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1771,7 +1771,7 @@ impl WorkflowContext {
         )
     }
     /// As `start_child`, with 1 to 8 end hooks.
-    pub fn start_child_with_end_hooks<S: StartCall>(
+    pub fn start_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1900,7 +1900,7 @@ impl WorkflowContext {
         )
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -1909,18 +1909,6 @@ impl WorkflowContext {
         self.runtime.run(
             "WorkflowContext::wait_first_list",
             self.inner.wait_first_list(members, until),
-        )
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
-    pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        self.runtime.run(
-            "WorkflowContext::wait_first_list_and_stop_others",
-            self.inner.wait_first_list_and_stop_others(members, until),
         )
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
@@ -2037,11 +2025,13 @@ impl WorkflowContext {
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
-    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
+    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`), right
+    /// after this call: an input over the stored value limit gives `InvalidCall` (`ValueTooLarge`), but with another
+    /// `ctx` call between the two it holds the run (`WorkflowCodeRaised`).
     pub fn new_segment<D: BlockingDurableFunction>(
         &self,
         input: D::Input,
-    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    ) -> Result<NewSegment, NewSegmentReason> {
         crate::durable_calls::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)
     }
     /// What made this run.
@@ -2137,5 +2127,17 @@ impl UnfinishedWait<'_> {
     ) -> BoundedWaitAnswer<M::Answer> {
         self.runtime
             .run("UnfinishedWait::wait", self.inner.wait(member, until))
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        self.runtime.run(
+            "UnfinishedWait::wait_first_list",
+            self.inner.wait_first_list(members, until),
+        )
     }
 }

@@ -51,6 +51,7 @@ use DeclaredHookTarget
 use DeclaredMaxDelayMicros
 use DeclaredNumber
 use DeclaredOnStopRequest
+use DeclaredOutputLimit
 use DeclaredPlaceReuse
 use DeclaredPublishedValue
 use DeclaredQueue

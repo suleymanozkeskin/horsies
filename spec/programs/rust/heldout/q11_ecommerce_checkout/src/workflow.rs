@@ -47,7 +47,7 @@ async fn release_reserved_stock(
     reservation_id: &str,
     reason: &str,
 ) {
-    let call = ReleaseStock::call(ReleaseStockInput {
+    let call = ReleaseStock::step_call(ReleaseStockInput {
         order_id: order_id.to_string(),
         reservation_id: reservation_id.to_string(),
         reason: reason.to_string(),
@@ -90,7 +90,7 @@ impl DurableFunction for CheckoutWorkflow {
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::ReservingStock)
             .await;
 
-        let reserve_call = ReserveStock::call(ReserveStockInput {
+        let reserve_call = ReserveStock::step_call(ReserveStockInput {
             order_id: input.order_id.clone(),
             items: input.items.clone(),
         });
@@ -113,7 +113,7 @@ impl DurableFunction for CheckoutWorkflow {
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::AwaitingPayment)
             .await;
 
-        let pay_request_call = RequestPayment::call(RequestPaymentInput {
+        let pay_request_call = RequestPayment::step_call(RequestPaymentInput {
             order_id: input.order_id.clone(),
             customer_id: input.customer_id.clone(),
             total_cents: input.total_cents,
@@ -191,7 +191,7 @@ impl DurableFunction for CheckoutWorkflow {
 
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::Shipping).await;
 
-        let ship_call = ShipOrder::call(ShipOrderInput {
+        let ship_call = ShipOrder::step_call(ShipOrderInput {
             order_id: input.order_id.clone(),
             reservation_id: reservation.reservation_id.clone(),
             shipping_address: input.shipping_address.clone(),

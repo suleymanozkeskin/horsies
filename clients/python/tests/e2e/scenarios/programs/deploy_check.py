@@ -7,6 +7,8 @@
   tasks `lookup` and `file_permit`. `app` of this build has no worker.
 - build 3: `permit_review` as in build 1 without `isolated_report`, served by a worker with shared async children only
   (a worker whose definitions need an isolated child is refused at `create`). `app` of this build is a worker app.
+- another service: version 2 of `permit_review` that declares the signal `Verdict` with no match key
+  (`other_service_definitions`). It has no worker and no app module.
 
 `app` is the app of the build that `HORSIES_E2E_OBS02_BUILD` names, on the database `HORSIES_E2E_OBS02_URL`: the module
 that `horsies check <locator> --live` loads, and the worker app of build 3 (`horsies worker <locator>`). A URL that the
@@ -54,6 +56,14 @@ SHARED_SEATS: Final = 6
 @horsies.signal(VERDICT_SIGNAL, buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Verdict(horsies.Signal):
+    officer: str
+
+
+@horsies.signal(VERDICT_SIGNAL, buffer_limit=2)
+@dataclass(frozen=True)
+class VerdictWithNoKey(horsies.Signal):
+    """The signal as another service declares it: the same name, and no match key."""
+
     officer: str
 
 
@@ -162,6 +172,22 @@ def program(build: int) -> Program:
         build=build, definitions=definitions, permit_review=permit_review,
         isolated_report=isolated_report if build == PERMIT_BUILD else None, lookup=lookup, file_permit=file_permit,
     )
+
+
+def other_service_definitions() -> horsies.Definitions:
+    """The definitions of a service that declares the verdict signal with another match key rule."""
+
+    @horsies.durable_function(
+        PERMIT_WORKFLOW, version=2, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(VerdictWithNoKey,)
+    )
+    async def permit_review(ctx: horsies.AsyncWorkflowContext, value: Permit) -> horsies.WorkflowResult[Filed]:
+        match await ctx.wait(VerdictWithNoKey.arrival(), until=VERDICT_WINDOW):
+            case horsies.SignalReceived(payload=VerdictWithNoKey(officer=officer)):
+                return horsies.Ok(Filed(permit_id=value.permit_id, officer=officer))
+            case horsies.TimeReached():
+                raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')
+
+    return horsies.Definitions(workflows=(permit_review,))
 
 
 def shared_async_worker(name: str) -> horsies.Worker:

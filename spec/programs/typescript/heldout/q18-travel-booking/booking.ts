@@ -180,7 +180,8 @@ const cleanupRetry = Retry.exponential({
   base: Duration.seconds(2),
   maxDelay: Duration.minutes(2),
   jitterPct: 20,
-  on: ["TASK_TIMEOUT", ...PROCESS_LOSS_CODES],
+  // FAILED_OUTCOME_RETURNED: the clean-up could not read which seat to cancel.
+  on: ["TASK_TIMEOUT", "FAILED_OUTCOME_RETURNED", ...PROCESS_LOSS_CODES],
 });
 
 export const cancelExtraSeatTask = defineTask({
@@ -419,8 +420,9 @@ export function buildTravelDefinitions(
             await airlines.cancelSeat(pub.value.airline, pub.value.confirmationCode, attempt.operationKey);
             break;
           case "NOT_PUBLISHED_YET":
+            break; // no seat won, so there is none to cancel
           case "NOT_READ":
-            break;
+            return pub; // a seat can be booked: the attempt fails, and `cleanupRetry` runs it again
           default:
             return assertNever(pub);
         }

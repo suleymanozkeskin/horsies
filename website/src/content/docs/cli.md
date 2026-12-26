@@ -21,7 +21,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 
 The exit codes of all commands are in [one table](#exit-codes).
 
-The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics_port=...)`.
+The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
 ## The App Locator
 
@@ -46,7 +46,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
-| 64 | The arguments are wrong, or the command does not take the object of the locator. | all |
+| 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
@@ -153,7 +153,7 @@ A task `charge` that retries on an error that it does not declare gives:
 | `a setting of the build` | The build of the program causes it, for example the panic strategy of a Rust program. |
 | `the client could not read the site` | The place is not known. The problems that a client finds itself have this cause: a scan of a durable body or of a graph builder, or a value or type that does not fit. The subject and the detail name the definition and the call. |
 
-A definition uses a default when it does not set the option. A value that equals the default, set by the definition, is not a default. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`). A definition that uses no default has no line.
+A definition uses a default when it does not set the option. A value that equals the default, set by the definition, is not a default. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none), `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`) and `output_limit` (1 GiB for each attempt). A definition that uses no default has no line.
 
 ```text
 check passed: 2 definitions, 0 builders
@@ -161,6 +161,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
 [DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
 [DEFAULT] queue (workflow order version 1): default (priority 50)
 [DEFAULT] retention (workflow order version 1): 7 days
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
@@ -224,7 +225,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`horsies check` and `horsies installation reset` run to the end.
+`horsies check` and `horsies installation reset` handle no signal: a signal ends them.
 
 ## Module Entry
 

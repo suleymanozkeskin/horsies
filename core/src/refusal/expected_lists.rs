@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: &[&str] = &[
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -64,6 +64,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
     "RETENTION_CLASS_NOT_REGISTERED",
     "RUN_LIMIT_NOT_REGISTERED",
     "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+    "OPTIONS_OF_DEFINITION_DIFFER",
     "SCHEDULE_NOT_REGISTERED",
     "SCHEDULE_TARGET_NOT_REGISTERED",
     "CLUSTER_SETTINGS_NOT_REGISTERED",
@@ -232,7 +233,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: &[&str] = &[
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -259,6 +260,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
     "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
     "SIGNAL_MATCH_KEY_MISSING",
     "SIGNAL_MATCH_KEY_NOT_TAKEN",
+    "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE",
     "ERROR_CODE_TEXT_INVALID",
     "ERROR_CODE_REPEATED",
     "ERROR_CODE_RESERVED",
@@ -286,6 +288,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
     "QUEUE_NAME_REPEATED",
     "SIGNAL_NAME_REPEATED",
     "SIGNAL_BUFFER_LIMIT_CONFLICT",
+    "SIGNAL_MATCH_KEY_RULE_CONFLICT",
     "PUBLISHED_VALUE_NAME_REPEATED",
     "RUN_LIMIT_NAME_REPEATED",
     "SCHEDULE_NAME_REPEATED",
@@ -304,6 +307,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
     "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT",
     "NODE_DEFINITION_NOT_IN_DEFINITIONS",
     "NODE_DEFINITION_NOT_IN_CANDIDATES",
+    "NODE_QUEUE_NOT_IN_DEFINITIONS",
     "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR",
     "CHILD_NESTING_CANNOT_END",
     "RUN_LIMIT_SCOPE_INVALID",
@@ -346,6 +350,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
     "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT",
     "STORED_OUTCOME_TYPE_CHANGED",
     "AWAITED_SIGNAL_REMOVED",
+    "SIGNAL_MATCH_KEY_RULE_CHANGED",
     "REFERENCED_TASK_REMOVED",
     "BUILDER_WITH_PENDING_CHILD_CHANGED",
     "APP_DATABASE_OUTBOX_MISSING",
@@ -412,7 +417,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.
-pub(crate) const EXPECTED_CALL_NAMES: [&str; 63] = [
+pub(crate) const EXPECTED_CALL_NAMES: &[&str] = &[
     "SEND",
     "SEND_BATCH",
     "START",
@@ -479,7 +484,7 @@ pub(crate) const EXPECTED_CALL_NAMES: [&str; 63] = [
 ];
 
 /// The members of the v9 `RetryCondition`, in the order of the stub.
-pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 10] = [
+pub(crate) const EXPECTED_RETRY_CONDITIONS: &[&str] = &[
     "AFTER_CALL_CHANGE",
     "NEVER",
     "AFTER_DEPLOYMENT_CHANGE",
@@ -493,7 +498,7 @@ pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 10] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const EXPECTED_DOMAIN_CLASSES: [(&str, &str); 58] = [
+pub(crate) const EXPECTED_DOMAIN_CLASSES: &[(&str, &str)] = &[
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -567,7 +572,7 @@ pub(crate) const EXPECTED_DOMAIN_CLASSES: [(&str, &str); 58] = [
 ];
 
 /// The `TransientError` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_TRANSIENT_CODES: [&str; 30] = [
+pub(crate) const EXPECTED_TRANSIENT_CODES: &[&str] = &[
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -601,7 +606,7 @@ pub(crate) const EXPECTED_TRANSIENT_CODES: [&str; 30] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 75] = [
+pub(crate) const EXPECTED_DEPLOY_CODES: &[&str] = &[
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -623,6 +628,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 75] = [
     "RETENTION_CLASS_NOT_REGISTERED",
     "RUN_LIMIT_NOT_REGISTERED",
     "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+    "OPTIONS_OF_DEFINITION_DIFFER",
     "SCHEDULE_NOT_REGISTERED",
     "SCHEDULE_TARGET_NOT_REGISTERED",
     "CLUSTER_SETTINGS_NOT_REGISTERED",
@@ -680,7 +686,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 75] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 52] = [
+pub(crate) const EXPECTED_INVALID_CALL_CODES: &[&str] = &[
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
