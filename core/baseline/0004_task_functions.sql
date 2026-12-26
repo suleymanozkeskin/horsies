@@ -1015,6 +1015,9 @@ $horsies$;
 -- The batch writes one time. The end of a workflow step is written under the lock of its run, so a batch with a step
 -- reads the wall clock after it holds the lock: the start of the transaction can be before a command that held the lock
 -- first. A batch with no step takes no run lock and writes the start of its transaction.
+-- The shared lock S of the run of each queued step is held from before the first write until the commit. A change of the
+-- state of a run takes the exclusive lock, so it waits for the batch, and the state, the version, the placement, the
+-- priority and the limit of a run are read once for all its steps in the batch.
 -- p_run_locked_at: the time that a caller read under lock X of the run that owns every item, when the caller writes rows
 -- of its own in the same operation (a wake-up that ends its open steps).
 -- p_held_lock_wait_ms: how long the batch waits, in all, for the locks of workflow runs and of limit keys that other
@@ -1121,6 +1124,7 @@ DECLARE
     v_del_limit_ids integer[];
     v_del_limit_keys uuid[];
     v_del_wf_ids uuid[];
+    v_del_step_seqs integer[];
     v_del_task_name_ids integer[];
     v_del_deadlines timestamptz[];
     v_del_next_routes integer[];
@@ -1159,6 +1163,10 @@ DECLARE
     v_code_bytes bytea;
     v_msg_bytes bytea;
     v_envelope bytea;
+    -- The workflow runs of the ended steps, each once, and the state of each (NULL: its row is gone).
+    v_fact_run_ids uuid[] := '{}';
+    v_fact_states smallint[] := '{}';
+    v_fact integer;
     v_arm_wf_ids uuid[] := '{}';
     v_arm_classes smallint[] := '{}';
     v_arm_eff_versions integer[] := '{}';
@@ -1707,6 +1715,7 @@ BEGIN
         RETURNING
             q.task_run_id,
             q.workflow_run_id,
+            q.step_seq,
             q.limit_key_digest,
             q.claimed_at,
             q.begun_at,
@@ -1750,6 +1759,7 @@ BEGIN
         SELECT
             d.task_run_id,
             d.workflow_run_id,
+            d.step_seq,
             d.limit_key_digest,
             d.claimed_at,
             d.begun_at,
@@ -1814,6 +1824,7 @@ BEGIN
         SELECT
             inp.task_run_id,
             inp.direct_workflow_run_id AS workflow_run_id,
+            NULL::integer AS step_seq,
             NULL::uuid AS limit_key_digest,
             inp.direct_claimed_at AS claimed_at,
             greatest(inp.direct_began_at, inp.direct_claimed_at) AS begun_at,
@@ -1999,6 +2010,7 @@ BEGIN
         array_agg(c.run_limit_id ORDER BY c.task_run_id),
         array_agg(c.limit_key_digest ORDER BY c.task_run_id),
         array_agg(c.workflow_run_id ORDER BY c.task_run_id),
+        array_agg(c.step_seq ORDER BY c.task_run_id),
         array_agg(c.task_name_id ORDER BY c.task_run_id),
         array_agg(c.deadline ORDER BY c.task_run_id),
         array_agg(c.next_route_id ORDER BY c.task_run_id),
@@ -2044,6 +2056,7 @@ BEGIN
         v_del_limit_ids,
         v_del_limit_keys,
         v_del_wf_ids,
+        v_del_step_seqs,
         v_del_task_name_ids,
         v_del_deadlines,
         v_del_next_routes,
@@ -2104,7 +2117,7 @@ BEGIN
                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at,
                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq,
                 begun_at, stop_requested_at, deadline, route_id, worker_id,
-                task_name_id, run_limit_id, priority, state, attempt, claims,
+                task_name_id, run_limit_id, step_seq, priority, state, attempt, claims,
                 origin, suspect_count, failed_begins, stop_cause, retention_class_id,
                 queue_stripe, cluster_stripe
             )
@@ -2126,6 +2139,7 @@ BEGIN
                 NULL,
                 u.tname_id,
                 u.lim_id,
+                u.step_seq,
                 u.prio,
                 CASE WHEN u.parked THEN 4::smallint ELSE 1::smallint END,
                 u.next_att,
@@ -2140,12 +2154,12 @@ BEGIN
             FROM unnest(
                 v_del_will_retry, v_del_is_direct, v_del_ids, v_del_wf_ids, v_del_limit_keys,
                 v_del_retry_due_ats, v_del_deadlines, v_del_next_routes,
-                v_del_task_name_ids, v_del_limit_ids, v_del_priorities,
+                v_del_task_name_ids, v_del_limit_ids, v_del_step_seqs, v_del_priorities,
                 v_del_next_attempts, v_del_origins, v_del_next_suspects, v_del_failed_begins, v_del_classes,
                 v_retry_parked
             ) AS u(
                 will_retry, is_direct, tid, wf_id, lkey, due_at, dl, next_route,
-                tname_id, lim_id, prio, next_att, orig, next_susp, failed_begins, cls,
+                tname_id, lim_id, step_seq, prio, next_att, orig, next_susp, failed_begins, cls,
                 parked
             )
             WHERE u.will_retry AND NOT u.is_direct
@@ -2171,38 +2185,7 @@ BEGIN
                     CONTINUE;
                 END IF;
 
-                v_step_seq := NULL;
-                IF v_del_ended_bys[v_i] = 9 THEN
-                    -- The record of the task run could not be read: its step row names the step.
-                    v_leaf := horsies_workflow_fact_leaf_name(
-                        'horsies_workflow_run_steps', v_del_classes[v_i], v_del_wf_ids[v_i]
-                    );
-                ELSE
-                    v_leaf := horsies_task_fact_leaf_name(
-                        'horsies_task_runs', v_del_classes[v_i], v_del_ids[v_i]
-                    );
-                END IF;
-                IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
-                    EXECUTE format(
-                        CASE
-                            WHEN v_del_ended_bys[v_i] = 9 THEN
-                                'SELECT step_seq FROM %I WHERE task_run_id = $1 AND retention_class_id = $2
-                                 AND workflow_run_id = $3 AND kind = 1'
-                            ELSE 'SELECT step_seq FROM %I WHERE id = $1 AND retention_class_id = $2'
-                        END,
-                        v_leaf
-                    )
-                    INTO v_step_seq
-                    USING v_del_ids[v_i], v_del_classes[v_i], v_del_wf_ids[v_i];
-                    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
-                    IF v_rowcount = 0 THEN
-                        v_step_seq := NULL;
-                    END IF;
-                END IF;
-
-                IF v_step_seq IS NULL THEN
-                    CONTINUE;
-                END IF;
+                v_step_seq := v_del_step_seqs[v_i];
 
                 -- Cancelled step task ends (outcome = 3) write no step outcome row.
                 IF v_del_outcomes[v_i] IN (1, 2, 4) THEN
@@ -2264,69 +2247,79 @@ BEGIN
                     END IF;
                 END IF;
 
-                v_wf_leaf := horsies_workflow_fact_leaf_name(
-                    'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
-                );
-                IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
-                    EXECUTE format(
-                        'SELECT state, workflow_version_id, pending_version_id,
-                                wake_up_placement, start_priority, run_limit_id, limit_key_digest
-                         FROM %I WHERE id = $1 AND retention_class_id = $2',
-                        v_wf_leaf
-                    )
-                    INTO
-                        v_wf_state,
-                        v_wf_version_id,
-                        v_wf_pending_version_id,
-                        v_wf_placement,
-                        v_wf_start_priority,
-                        v_wf_limit_id,
-                        v_wf_limit_key
-                    USING v_del_wf_ids[v_i], v_del_classes[v_i];
-                    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
-
-                    IF v_rowcount > 0 AND v_wf_state NOT IN (7, 8, 9, 10) THEN
-                        INSERT INTO horsies_workflow_run_inbox (
-                            workflow_run_id, seq, other_run_id, signal_seq, step_seq,
-                            kind, outcome_kind, command, fact_kind, ending_task_policy
+                -- The facts of a workflow run are read once, at its first step of the batch. They stay until the
+                -- commit: this transaction holds the shared lock of the run, and a change of its state takes the
+                -- exclusive one.
+                v_fact := array_position(v_fact_run_ids, v_del_wf_ids[v_i]);
+                IF v_fact IS NULL THEN
+                    v_wf_state := NULL;
+                    v_wf_leaf := horsies_workflow_fact_leaf_name(
+                        'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
+                    );
+                    IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
+                        EXECUTE format(
+                            'SELECT state, workflow_version_id, pending_version_id,
+                                    wake_up_placement, start_priority, run_limit_id, limit_key_digest
+                             FROM %I WHERE id = $1 AND retention_class_id = $2',
+                            v_wf_leaf
                         )
-                        VALUES (
-                            v_del_wf_ids[v_i],
-                            nextval('horsies_workflow_run_inbox_seq'),
-                            NULL,
-                            NULL,
-                            v_step_seq,
-                            1::smallint,
-                            CASE v_del_outcomes[v_i]
-                                WHEN 1 THEN 1::smallint
-                                WHEN 3 THEN 3::smallint
-                                ELSE 2::smallint
-                            END,
-                            NULL,
-                            NULL,
-                            NULL
-                        );
-
-                        IF v_wf_state IN (1, 2, 4) THEN
-                            v_arm_wf_ids := array_append(v_arm_wf_ids, v_del_wf_ids[v_i]);
-                            v_arm_classes := array_append(v_arm_classes, v_del_classes[v_i]);
-                            v_arm_eff_versions := array_append(
-                                v_arm_eff_versions,
-                                coalesce(v_wf_pending_version_id, v_wf_version_id)
-                            );
-                            v_arm_placements := array_append(v_arm_placements, v_wf_placement);
-                            v_arm_start_priorities := array_append(v_arm_start_priorities, v_wf_start_priority);
-                            v_arm_limit_ids := array_append(v_arm_limit_ids, v_wf_limit_id);
-                            v_arm_limit_keys := array_append(v_arm_limit_keys, v_wf_limit_key);
-                        END IF;
+                        INTO
+                            v_wf_state,
+                            v_wf_version_id,
+                            v_wf_pending_version_id,
+                            v_wf_placement,
+                            v_wf_start_priority,
+                            v_wf_limit_id,
+                            v_wf_limit_key
+                        USING v_del_wf_ids[v_i], v_del_classes[v_i];
                     END IF;
+                    v_fact_run_ids := array_append(v_fact_run_ids, v_del_wf_ids[v_i]);
+                    v_fact_states := array_append(v_fact_states, v_wf_state);
+                    v_fact := cardinality(v_fact_run_ids);
+
+                    IF v_wf_state IN (1, 2, 4) THEN
+                        v_arm_wf_ids := array_append(v_arm_wf_ids, v_del_wf_ids[v_i]);
+                        v_arm_classes := array_append(v_arm_classes, v_del_classes[v_i]);
+                        v_arm_eff_versions := array_append(
+                            v_arm_eff_versions,
+                            coalesce(v_wf_pending_version_id, v_wf_version_id)
+                        );
+                        v_arm_placements := array_append(v_arm_placements, v_wf_placement);
+                        v_arm_start_priorities := array_append(v_arm_start_priorities, v_wf_start_priority);
+                        v_arm_limit_ids := array_append(v_arm_limit_ids, v_wf_limit_id);
+                        v_arm_limit_keys := array_append(v_arm_limit_keys, v_wf_limit_key);
+                    END IF;
+                END IF;
+
+                -- No state: the row of the run is gone. A run that has ended takes no item.
+                IF v_fact_states[v_fact] IS NOT NULL AND v_fact_states[v_fact] NOT IN (7, 8, 9, 10) THEN
+                    INSERT INTO horsies_workflow_run_inbox (
+                        workflow_run_id, seq, other_run_id, signal_seq, step_seq,
+                        kind, outcome_kind, command, fact_kind, ending_task_policy
+                    )
+                    VALUES (
+                        v_del_wf_ids[v_i],
+                        nextval('horsies_workflow_run_inbox_seq'),
+                        NULL,
+                        NULL,
+                        v_step_seq,
+                        1::smallint,
+                        CASE v_del_outcomes[v_i]
+                            WHEN 1 THEN 1::smallint
+                            WHEN 3 THEN 3::smallint
+                            ELSE 2::smallint
+                        END,
+                        NULL,
+                        NULL,
+                        NULL
+                    );
                 END IF;
             END LOOP;
 
-            -- Arm each distinct affected workflow run in ascending workflow_run_id order.
+            -- Arm each affected workflow run in ascending workflow_run_id order.
             IF cardinality(v_arm_wf_ids) > 0 THEN
                 FOR v_arm_rec IN
-                    SELECT DISTINCT ON (u.wf_id)
+                    SELECT
                         u.wf_id,
                         u.cls,
                         u.eff_ver,

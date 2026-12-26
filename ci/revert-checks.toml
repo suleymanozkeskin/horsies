@@ -111,11 +111,11 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedempty_" }
 
 [[check]]
-id = "owed-notices-write-end-pokes-the-pump"
-file = "core/src/broker/pools.rs"
-find = '        NoticePump::poke(&self.open);'
-replace = '        let _open = &self.open;'
-command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_end_of_a_write_sends_the_owed_notices --exact'
+id = "the-close-of-a-client-waits-for-a-send"
+file = "core/src/client/client_core/app_call.rs"
+find = '            let _until_the_answer = connected.register_call(&operation.lost_reply());'
+replace = '            let _until_the_answer = connected.register_call(&crate::operations::LostReplyRepair::ReadOnly);'
+command = 'cargo test -p horsies-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpoke_" }
@@ -2790,6 +2790,24 @@ file = "core/baseline/0005_workflow_functions.sql"
 find = "bool_and(r.ended_how IN (26, 28, 29)) OVER"
 replace = "bool_and(r.ended_how IN (26, 29)) OVER"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-batch-reads-the-facts-of-a-run-once"
+file = "core/baseline/0004_task_functions.sql"
+find = "                IF v_fact IS NULL THEN"
+replace = "                IF v_fact IS NULL OR v_fact > 0 THEN"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::step_end_read_tests::the_ends_of_many_steps_of_one_run_read_the_run_as_often_as_the_end_of_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-queue-entry-of-a-step-holds-the-number-of-its-task-run"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = "         u.task_name_id, u.run_limit_id, u.step_seq, u.priority,"
+replace = "         u.task_name_id, u.run_limit_id, 1 + 0 * u.step_seq, u.priority,"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::step_end_read_tests::each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number --exact'
 expect = "fail"
 timeout_minutes = 45
 

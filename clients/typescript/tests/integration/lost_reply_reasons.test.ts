@@ -110,8 +110,8 @@ describe("lost reply retry reasons", () => {
     );
 
     assert.throws(
-      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.read"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.read") && err.message.includes("ONLY_AS_REPEAT"),
+      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.acknowledgeAndRead"),
+      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.acknowledgeAndRead") && err.message.includes("ONLY_AS_REPEAT"),
     );
   });
 
@@ -229,8 +229,8 @@ describe("lost reply retry reasons", () => {
 
         rt.loseReplyUntilGiveUp("READ_FEED");
 
-        const read = await rt.app.feed.read("lr_ts_reader_live", {
-          after: registered.position,
+        const read = await rt.app.feed.acknowledgeAndRead("lr_ts_reader_live", {
+          acknowledgeTo: registered.position,
           maxWait: Duration.milliseconds(100),
         });
 

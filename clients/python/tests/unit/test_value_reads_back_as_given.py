@@ -13,11 +13,12 @@ import pytest
 import horsies
 from horsies import Err, Ok
 from horsies.core import read_back
-from horsies.core.codec import check_wire_type
+from horsies.core.codec import WalkWork, check_wire_type
 from horsies.core.codec_failures import ReadsBackAsAnother
-from horsies.core.compile import _encode_task_result  # pyright: ignore[reportPrivateUsage]  # SAFETY: the end of a task body has no public form without a worker
+from horsies.core.compile import _task_result_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the end of a task body has no public form without a worker
 from horsies.core.declared_members import encode_as_declared
-from horsies.core.durable import encode_durable_return_dict
+from horsies.core.durable import durable_return_in_pieces
+from horsies.core.pieces import at_once
 from horsies.core.read_back import read_can_differ
 
 
@@ -159,12 +160,12 @@ def test_a_plain_type_is_not_compared(declared: object, monkeypatch: pytest.Monk
     def _no_second_encode(_value: object) -> Ok[bytes]:  # SAFETY: takes the value of `encode_value`, of any type
         raise AssertionError('a plain type is not written a second time')
 
-    monkeypatch.setattr(read_back, 'encode_value', _no_second_encode)
+    monkeypatch.setattr(read_back, 'encode_in_pieces', _no_second_encode)
     assert read_back.difference_after_read(b'1', 1, declared) is None
 
 
 def test_a_task_body_that_returns_such_a_value_ends_with_the_code_that_names_it() -> None:
-    end = _encode_task_result(Ok(Doubled(3)), Doubled)
+    end = at_once(_task_result_in_pieces(Ok(Doubled(3)), Doubled, WalkWork(limit=None)), None)
     assert end['error_code'] == 'RESULT_DOES_NOT_READ_BACK', end
     message = str(end['error_message'])
     assert 'size: Doubled reads back with another value' in message, message
@@ -172,7 +173,7 @@ def test_a_task_body_that_returns_such_a_value_ends_with_the_code_that_names_it(
 
 
 def test_the_data_of_a_declared_error_has_the_same_rule() -> None:
-    end = _encode_task_result(Err(SizeRefused(3)), int)
+    end = at_once(_task_result_in_pieces(Err(SizeRefused(3)), int, WalkWork(limit=None)), None)
     assert end['error_code'] == 'RESULT_DOES_NOT_READ_BACK', end
     assert 'size: SizeRefused reads back' in str(end['error_message']), end
 
@@ -180,7 +181,7 @@ def test_the_data_of_a_declared_error_has_the_same_rule() -> None:
 @pytest.mark.parametrize(('result', 'text'), [(Ok(Doubled(3)), 'size: Doubled reads back'), (Err(SizeRefused(3)), 'size: SizeRefused reads back')])
 def test_a_durable_body_that_returns_such_a_value_is_a_defect_of_its_code(result: object, text: str) -> None:  # SAFETY: `Ok` or `Err` of a case
     with pytest.raises(horsies.HorsiesDefect, match=text):
-        encode_durable_return_dict(result, Doubled)
+        at_once(durable_return_in_pieces(result, Doubled), None)
 
 
 def test_a_tuple_with_an_unpacked_part_has_no_wire_form() -> None:

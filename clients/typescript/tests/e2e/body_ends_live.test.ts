@@ -28,6 +28,7 @@ import { besideOf, mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan, 
 import { BodyReader, processLives, tellOfTheStop, textOfBody, type BodyLife } from "../support/body_end_lines.ts";
 import { endedWithin, spawnWorker } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { whenRangeOpen } from "./scenarios/harness.ts";
 import type * as H from "../../horsies/src/index.ts";
 
 const LIST = path.resolve(import.meta.dirname, "../../../../core/tests/fixtures/body_ends/cases.toml");
@@ -60,6 +61,9 @@ const RUNS_THAT_WAIT: Readonly<Record<ExecutionKind, number>> = { SHARED_ASYNC: 
 
 /** A database step that goes on after its timeout sends no statement for 4 s. The time stays below the wake-up limit. */
 const IDLE_IN_TRANSACTION_TIMEOUT = "6s";
+
+/** The later starts that a failure text shows: two for each of the eight processes of the largest worker. */
+const STARTS_SHOWN = 16;
 
 /** The bodies that hold a seat for a time after their end, for the process with two seats. */
 const LEAVES_WORK_ID = "shared_async_task_leaves_work";
@@ -147,7 +151,7 @@ function sleep(milliseconds: number): Promise<void> {
 async function startRun(app: Horsies, { subject }: Program, place: Place): Promise<StartedRun> {
   switch (subject.kind) {
     case "TASK": {
-      const sent = await app.send(subject.task, place);
+      const sent = await whenRangeOpen(() => app.send(subject.task, place));
 
       assert.ok(sent.kind === "SENT", JSON.stringify(sent));
 
@@ -155,7 +159,7 @@ async function startRun(app: Horsies, { subject }: Program, place: Place): Promi
     }
 
     case "WORKFLOW": {
-      const started = await app.start(subject.workflow, place);
+      const started = await whenRangeOpen(() => app.start(subject.workflow, place));
 
       assert.ok(started.kind === "STARTED", JSON.stringify(started));
 
@@ -458,7 +462,7 @@ class WaitingRuns {
       this.#sentAt.set(run, Date.now());
     }
 
-    const outcomes = await Promise.all(runs.map((run) => this.#served.app.send(task, { directory: this.#served.directory, run })));
+    const outcomes = await Promise.all(runs.map((run) => whenRangeOpen(() => this.#served.app.send(task, { directory: this.#served.directory, run }))));
     const refused = outcomes.filter((outcome) => outcome.kind !== "SENT");
 
     assert.deepEqual(refused, [], "a waiting run was not sent");
@@ -490,7 +494,7 @@ async function startBeside(served: Served, bodyCase: BodyEndCase): Promise<RunBe
       return "NO_NEIGHBOUR";
     case "A_RUN_WITH_TIME": {
       const name = `beside ${bodyCase.id}`;
-      const sent = await served.app.send(taskBeside(seatKindOf(bodyCase)), { directory: served.directory, run: name });
+      const sent = await whenRangeOpen(() => served.app.send(taskBeside(seatKindOf(bodyCase)), { directory: served.directory, run: name }));
 
       assert.ok(sent.kind === "SENT", JSON.stringify(sent));
       await firstBody(served, name, () => true);
@@ -552,8 +556,18 @@ async function resultOf(served: Served, waiting: WaitingRuns, bodyCase: BodyEndC
       `ends: ${record.codes.join(", ")}`,
       `first end: ${String(record.firstEndedAt.toDate().getTime())}`,
       ...bodies.map((body) => textOfBody(body)),
+      ...startsAfter(first, allBodies),
     ].join("\n"),
   };
+}
+
+/** The first bodies of other runs that started after the last line of `body`, in every process: who took a seat, and when. Pure. */
+function startsAfter(body: BodyLife, bodies: readonly BodyLife[]): readonly string[] {
+  return bodies
+    .filter(({ run, startedAt }) => run !== body.run && startedAt >= body.lastLineAt)
+    .toSorted((one, other) => one.startedAt - other.startedAt)
+    .slice(0, STARTS_SHOWN)
+    .map((later) => `then: ${textOfBody(later)}`);
 }
 
 /** What a case has to show. Pure. */

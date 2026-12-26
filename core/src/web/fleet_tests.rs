@@ -1102,10 +1102,10 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     sql::query(
         "INSERT INTO horsies.horsies_attempt_queue ( \
              task_run_id, workflow_run_id, due_at, parked_at, route_id, task_name_id, priority, \
-             state, attempt, claims, origin, suspect_count, retention_class_id \
+             state, attempt, claims, origin, suspect_count, retention_class_id, step_seq \
          ) \
          SELECT gen_random_uuid(), gen_random_uuid(), horsies.horsies_now(), horsies.horsies_now(), \
-                $1, $2, 50, 4, 1, 0, 4, 0, $3 \
+                $1, $2, 50, 4, 1, 0, 4, 0, $3, 1 \
          FROM generate_series(1, 15000)",
     )
     .bind(default_route)

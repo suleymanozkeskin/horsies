@@ -870,7 +870,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
     let found: H.WorkflowRunEndedEvent | undefined;
 
     for (;;) {
-      const read = await app.feed.read(reader, { after: position, maxWait: FEED_READ_WAIT });
+      const read = await app.feed.acknowledgeAndRead(reader, { acknowledgeTo: position, maxWait: FEED_READ_WAIT });
 
       if (read.kind === "FEED_WINDOW") {
         position = read.lastPosition;

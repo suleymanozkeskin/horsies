@@ -14,8 +14,9 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import ClassVar, Final, Protocol, cast, get_args, get_origin, runtime_checkable
 
 from horsies._outcomes import Err
-from horsies.core.codec import TYPE_PARTS_MAXIMUM, TypeWithNoEnd, decode_bytes, encode_value, is_same_json, parse_json_bytes, place_in_record, wire_type_parts
+from horsies.core.codec import TYPE_PARTS_MAXIMUM, TypeWithNoEnd, WalkWork, decode_in_pieces, encode_in_pieces, is_same_json, parse_json_bytes, place_in_record, wire_type_parts
 from horsies.core.codec_failures import ReadsBackAsAnother
+from horsies.core.pieces import Pieces, at_once
 
 _ANSWERS_KEPT: Final[int] = 1_024
 """Engine tuning: the declared types whose answer is kept. A program declares far fewer. A type that is not kept is walked
@@ -129,9 +130,16 @@ def _holds_a_validator(field: _FieldInfo) -> bool:
 def difference_after_read(written: bytes, read: object, declared: object) -> ReadsBackAsAnother | None:
     """The first part of the value `written` that `read` does not have, or `None`. `written` is the encoded form of the given
     value, and `read` is what a reader decodes from it. The text of the failure holds no part of the value. Pure."""
+    return at_once(difference_after_read_in_pieces(written, read, declared), None)
+
+
+# SAFETY: as in `difference_after_read`.
+def difference_after_read_in_pieces(written: bytes, read: object, declared: object) -> Pieces[ReadsBackAsAnother | None]:
+    """`difference_after_read`, with a pause after a few milliseconds of the second encode. The search for the place of a
+    difference is one piece."""
     if not read_can_differ(declared):
         return None
-    again = encode_value(read)
+    again = yield from encode_in_pieces(read, WalkWork(limit=None))
     if isinstance(again, Err):
         return ReadsBackAsAnother('')
     if again.value == written:
@@ -180,11 +188,13 @@ def _different_member(given: object, got: object) -> tuple[object, object, objec
 
 
 # SAFETY: `error` is an instance of a declared error class of the user, of any type.
-def error_difference_after_read(error: object, data: bytes | None) -> ReadsBackAsAnother | None:
-    """The first part of the data of the declared error `error` that a reader does not get, or `None`. `data` is its encoded
-    form. Pure."""
+def error_difference_after_read_in_pieces(error: object, data: bytes | None) -> Pieces[ReadsBackAsAnother | None]:
+    """The first part of the data of the declared error `error` that a reader does not get, or `None`, with the pauses
+    of `difference_after_read_in_pieces`. `data` is its encoded form. Pure."""
     declared = type(error)
     if data is None or not read_can_differ(declared):
         return None
-    read = decode_bytes(data, declared)
-    return ReadsBackAsAnother(declared.__name__) if isinstance(read, Err) else difference_after_read(data, read.value, declared)
+    read = yield from decode_in_pieces(data, declared, WalkWork(limit=None))
+    if isinstance(read, Err):
+        return ReadsBackAsAnother(declared.__name__)
+    return (yield from difference_after_read_in_pieces(data, read.value, declared))

@@ -878,7 +878,7 @@ function heldCallDefinitionOf(definition: HeldCallDefinitionNotice): HeldCallDef
   }
 }
 
-/** Decode a JSON-encoded wire event (from `onNotice` or `feed.read`) into v9 `FeedEvent`. */
+/** Decode a JSON-encoded wire event (from `onNotice` or `feed.acknowledgeAndRead`) into v9 `FeedEvent`. */
 export function decodeFeedEventFromJson(jsonText: string): FeedEvent | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = parseExactJson(jsonText) as EventWireValue;

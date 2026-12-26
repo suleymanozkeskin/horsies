@@ -217,6 +217,8 @@ async fn rows_of(fx: &DurableFixture, run: Uuid) -> String {
                         to_jsonb(q) - '{task_run_id,workflow_run_id,due_at,deadline}'::text[] \
                         || jsonb_build_object( \
                             'due_as_run', q.due_at = t.due_at, \
+                            'step_as_run', q.step_seq IS NOT DISTINCT FROM \
+                                CASE WHEN t.origin = 4 THEN t.step_seq END, \
                             'deadline_as_run', q.deadline IS NOT DISTINCT FROM t.deadline) \
                         ORDER BY t.step_seq) \
                     FROM horsies.horsies_attempt_queue q \
@@ -268,6 +270,8 @@ async fn a_batch_writes_the_rows_of_a_loop_of_single_starts() {
         rows.push(rows_of(&fx, run).await);
     }
     assert_eq!(rows[0], rows[1], "the rows of the loop and of the batch");
+    assert!(rows[0].contains(r#""step_as_run": true"#), "{}", rows[0]);
+    assert!(!rows[0].contains(r#""step_as_run": false"#), "{}", rows[0]);
     assert_eq!(written[0], written[1], "the feed events and the hook runs");
     assert_eq!(
         written[0].1, 2,
