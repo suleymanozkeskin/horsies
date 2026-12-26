@@ -104,6 +104,8 @@ mod idle_count_tests;
 #[cfg(test)]
 mod isolated_timeout_tests;
 #[cfg(test)]
+mod kept_claim_tests;
+#[cfg(test)]
 mod killed_span_tests;
 #[cfg(test)]
 mod late_call_tests;
@@ -187,6 +189,8 @@ mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
 pub(crate) use serve::log_settlement;
+#[cfg(test)]
+pub(in crate::worker) use serve::reconcile_claimed_wake_ups_at_the_stop;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;

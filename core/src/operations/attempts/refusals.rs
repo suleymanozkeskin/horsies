@@ -73,6 +73,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::RetentionClassNotRegistered,
     RefusalCode::RunLimitNotRegistered,
     RefusalCode::RunLimitOfDefinitionDiffers,
+    RefusalCode::OptionsOfDefinitionDiffer,
     RefusalCode::ScheduleNotRegistered,
     RefusalCode::ScheduleTargetNotRegistered,
     RefusalCode::ClusterSettingsNotRegistered,

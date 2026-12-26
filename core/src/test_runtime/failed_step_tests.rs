@@ -188,6 +188,14 @@ async fn a_run_whose_end_the_server_refuses_is_quarantined_at_the_crash_limit() 
             Some(QuarantineReason::DatabaseStatementRefused.to_db_code()),
             "{flow}"
         );
+        let ends = wake_up_ends(&database, run).await;
+        let last_three = [
+            SeatEndCode::DatabaseStatementRefused,
+            SeatEndCode::DatabaseStatementRefused,
+            SeatEndCode::QuarantinedWorkflowRun,
+        ]
+        .map(SeatEndCode::to_db_code);
+        assert!(ends.ends_with(&last_three), "{flow}: {ends:?}");
         runtime.close().await.expect("close");
     }
 }

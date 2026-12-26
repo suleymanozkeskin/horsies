@@ -27,8 +27,8 @@
 \set ON_ERROR_STOP on
 
 -- every registered workflow has the reserved signal name of the end request (buffer 1).
-INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name)
-SELECT 900 + workflow_id, workflow_id, 1, 'horsies.end_request' FROM horsies_workflows
+INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, match_key_rule, name)
+SELECT 900 + workflow_id, workflow_id, 1, 1, 'horsies.end_request' FROM horsies_workflows
 ON CONFLICT (workflow_id, name) DO NOTHING;
 
 -- The hook targets of the cases: 1 task 1 with a 1 hour deadline, 2 task 1 with no deadline, 3 task 1 with a

@@ -200,7 +200,7 @@ fn a_hooked_task_and_a_wait_that_is_over() -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: "ping".to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-        match_key_digest: None,
+        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::Until(long_ago),
         publish_as: None,
     };

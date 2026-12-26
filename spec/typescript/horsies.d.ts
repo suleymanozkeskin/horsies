@@ -193,6 +193,9 @@ export type DeployCode =
   | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  /** The call left an option out, and the definition has another value for it now than when the call was made. The
+   * repeat wrote nothing. */
+  | "OPTIONS_OF_DEFINITION_DIFFER"
   | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -1228,7 +1231,9 @@ export type QuarantineReason =
   | "JOURNAL_MISMATCH"
   /** Replay supplied a different input to a previously recorded step. */
   | "STEP_INPUT_CHANGED"
-  /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
+  /** The count of failed wake-ups of the run reached `WorkflowPolicy.wakeUpCrashLimit` at a crash of the child process
+   * alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker
+   * with a lower limit began a wake-up of the run, and the count was at that limit already. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow that is not registered, or that the version does not list as a step
    * target (`otherTargets` adds a target that the body scan cannot see). */
@@ -1256,8 +1261,8 @@ export type QuarantineReason =
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
   | "STEP_START_DEPLOYMENT_PROBLEM"
-  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
-   * The detail names the statement, the SQLSTATE and the text of the server. */
+  /** The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+   * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
   | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
@@ -1811,7 +1816,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (22 codes). */
+/** How a workflow wake-up ended. */
 export type WakeUpEndCode =
   /** The run waits, and only an event starts its next wake-up. Its deadline can still end it. */
   | "SUSPENDED"
@@ -1857,7 +1862,15 @@ export type WakeUpEndCode =
   | "SEAT_DEFECT"
   /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that
    * grows with each failure in a row, and nobody is blamed. */
-  | "DATABASE_CALL_FAILED";
+  | "DATABASE_CALL_FAILED"
+  /** The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+   * The run is due again after a delay that grows with each failure in a row. This end counts toward
+   * `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "DATABASE_STATEMENT_REFUSED"
+  /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+   * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+   * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -4934,11 +4947,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
   /** Goes on with this run in a fresh segment with the same run id: return the `NewSegment` value. `workflow` has the
-   * name of this run (another name is a defect) and may name another registered version. */
+   * name of this run (another name is a defect) and may name another registered version. An input over the stored
+   * value limit gives `VALUE_TOO_LARGE`; return the segment right after this call: with another `ctx` call between them,
+   * such an input holds the run (`WORKFLOW_CODE_RAISED`). */
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>>;
   /** The origin of this workflow run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
@@ -5161,8 +5176,11 @@ export interface Cluster {
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
- * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
- *   It also limits the wake-ups in a row of a run whose statement the database refuses.
+ * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
+ *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
+ *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
+ *   count. A wake-up that ran well starts the count again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up keeps its seat for a task step, a child run or a signal (0 to 60 s; default 2 s).
@@ -5406,6 +5424,7 @@ export type CheckProblemCode =
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
   | "SIGNAL_MATCH_KEY_MISSING"
   | "SIGNAL_MATCH_KEY_NOT_TAKEN"
+  | "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
@@ -5431,6 +5450,7 @@ export type CheckProblemCode =
   | "QUEUE_NAME_REPEATED"
   | "SIGNAL_NAME_REPEATED"
   | "SIGNAL_BUFFER_LIMIT_CONFLICT"
+  | "SIGNAL_MATCH_KEY_RULE_CONFLICT"
   | "PUBLISHED_VALUE_NAME_REPEATED"
   | "RUN_LIMIT_NAME_REPEATED"
   | "SCHEDULE_NAME_REPEATED"
@@ -5480,6 +5500,7 @@ export type CheckProblemCode =
   | "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "STORED_OUTCOME_TYPE_CHANGED"
   | "AWAITED_SIGNAL_REMOVED"
+  | "SIGNAL_MATCH_KEY_RULE_CHANGED"
   | "REFERENCED_TASK_REMOVED"
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
@@ -6441,9 +6462,9 @@ export type SendDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type SendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6473,9 +6494,9 @@ export type SendKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type SendKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6506,9 +6527,9 @@ export type SendBatchDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type SendBatchInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6540,9 +6561,9 @@ export type SendBatchKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
 export type SendBatchKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6574,8 +6595,9 @@ export type StartDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF";
 export type StartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6605,8 +6627,9 @@ export type StartKeyedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type StartKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6865,8 +6888,8 @@ export type RerunWorkflowKeyedFaults =
 export type RepeatSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
@@ -6874,17 +6897,17 @@ export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<Repea
 export type RepeatSendBatchDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
-  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatSendBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy> | InvalidCall<RepeatSendBatchInvalid>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 

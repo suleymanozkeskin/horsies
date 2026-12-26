@@ -196,7 +196,9 @@ pub(crate) async fn count_failed_begin(
         .value(&error_message)
         .value(&delay_us)
         .finish();
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let rows = query_in(&mut tx, log, &bound, deadline).await?;
     let row = one_row(rows, statement)?;
     let answer: String = column(&row, statement, "outcome")?;

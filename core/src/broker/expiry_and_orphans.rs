@@ -24,7 +24,8 @@ use crate::catalog::{DeadlineCause, WorkflowRunState};
 pub use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_with_plan_in, read_run_hook_plan_in, EndLimitLocks, EndingWakeUp,
@@ -38,10 +39,15 @@ pub use crate::broker::run_limits::{
     ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
 };
 
-static LEASE_EXPIRY_PASS: TypedStatement = TypedStatement::new(
-    "expiry_lease_expiry_pass",
-    "SELECT horsies.horsies_lease_expiry_pass($1) \
-         + horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
+static EXPIRE_ATTEMPT_CLAIMS: TypedStatement = TypedStatement::new(
+    "expiry_expire_attempt_claims",
+    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
+    &[ParameterType::Int4],
+);
+
+static EXPIRE_WAKE_UP_CLAIMS: TypedStatement = TypedStatement::new(
+    "expiry_expire_wake_up_claims",
+    "SELECT horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
@@ -181,30 +187,53 @@ impl DeadlinePassReport {
     }
 }
 
-/// Runs one bounded claim-lease expiry pass (`horsies_lease_expiry_pass`,
-/// `horsies_wake_up_claim_expiry_pass`), one statement.
+/// Runs one bounded claim-lease expiry pass: first the claims of attempts
+/// (`horsies_lease_expiry_pass`), then the claims of wake-ups
+/// (`horsies_wake_up_claim_expiry_pass`).
 ///
 /// Returns expired claimed-not-begun (`state = 2`) attempts and wake-ups back
 /// to waiting (`state = 1`), at most `batch_size` of each, without ending a
 /// run or acquiring any run-limit key lock. The claim of a wake-up whose worker
-/// was declared dead is expired at once. Gives how many went back.
+/// was declared dead is expired at once. Gives how many went back, attempts and
+/// wake-ups together.
+///
+/// Each part is one statement in autocommit. The permits that a part returns are
+/// the last locks of its transaction, so the locks of the first part are gone
+/// before the second part takes one.
+///
+/// Errors: [`BrokerError`] of the first part that failed. When the attempts fail,
+/// the wake-ups are not sent. When the wake-ups fail, the attempts that went back
+/// stay back, and the error does not tell how many. The pass is safe to run
+/// again after each error: an entry that went back holds no claim.
 pub async fn run_lease_expiry_pass(
     pool: &CorePool,
     log: StatementLog,
     batch_size: PassBatchSize,
 ) -> Result<usize, BrokerError> {
-    let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_reserved(pool, &LEASE_EXPIRY_PASS, deadline).await?;
-    let stmt = LEASE_EXPIRY_PASS.bind().value(&batch_size_i32).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
-    let row = one_row(rows, &LEASE_EXPIRY_PASS)?;
-    let returned: i32 = column(&row, &LEASE_EXPIRY_PASS, "returned")?;
-    Ok(count_column(
-        LEASE_EXPIRY_PASS.name(),
-        "returned",
-        returned,
-    )?)
+    let mut conn = checkout_reserved(pool, &EXPIRE_ATTEMPT_CLAIMS, deadline).await?;
+    let attempts =
+        expire_claims_on(&mut conn, log, &EXPIRE_ATTEMPT_CLAIMS, batch_size, deadline).await?;
+    let wake_ups =
+        expire_claims_on(&mut conn, log, &EXPIRE_WAKE_UP_CLAIMS, batch_size, deadline).await?;
+    Ok(attempts + wake_ups)
+}
+
+/// Sends `statement`, one part of [`run_lease_expiry_pass`], in autocommit.
+/// Gives how many claims it gave back.
+async fn expire_claims_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    batch_size: PassBatchSize,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    let batch_size_i32 = batch_size.as_i32();
+    let bound = statement.bind().value(&batch_size_i32).finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    let row = one_row(rows, statement)?;
+    let returned: i32 = column(&row, statement, "returned")?;
+    Ok(count_column(statement.name(), "returned", returned)?)
 }
 
 /// Where a task run waited when its deadline passed: the end cause that the
@@ -250,7 +279,9 @@ pub async fn run_deadline_pass(
     let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
 
     let scan_stmt = SCAN_EXPIRED_DEADLINES
         .bind()
@@ -422,7 +453,9 @@ async fn run_limit_waiter_deadline_pass(
             workflow_run_id,
             retention_class_id,
         };
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         match settle_expired_waiter_in(&mut tx, log, location, deadline).await {
             Ok(WaiterSettlement::NothingToEnd) => {
                 roll_back(tx, deadline).await?;
@@ -1148,9 +1181,10 @@ mod tests {
     }
 
     /// A lease expiry pass returns at most its batch size of claimed
-    /// attempts to waiting, in one statement; the next pass returns the rest.
+    /// attempts to waiting; the next pass returns the rest. A pass is two
+    /// statements: one for the claims of attempts, one for those of wake-ups.
     #[tokio::test]
-    async fn a_lease_expiry_pass_returns_no_more_than_its_batch_in_one_statement() {
+    async fn a_lease_expiry_pass_returns_no_more_than_its_batch_in_two_statements() {
         let fx = TaskSendFixture::new().await;
         for tag in ["a", "b", "c"] {
             send_expiring(&fx, tag, 3_600).await;
@@ -1184,6 +1218,70 @@ mod tests {
         .unwrap();
 
         assert_eq!((first, rest), (2, 1));
-        assert_eq!(statements_of_one_pass, 1, "a pass is one statement");
+        assert_eq!(statements_of_one_pass, 2, "a pass is two statements");
+    }
+
+    /// Makes the function `part` of the lease expiry pass raise on each call.
+    async fn break_expiry_part(fx: &TaskSendFixture, part: &str) {
+        sql::raw_sql(&format!(
+            "CREATE OR REPLACE FUNCTION horsies.{part}(p_batch integer) RETURNS integer \
+             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the part is broken'; END $$"
+        ))
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    }
+
+    /// One claimed attempt whose lease passed, and a pass over it in which the
+    /// function `broken_part` raises. Gives the statements that the pass sent and
+    /// the state of the attempt after it.
+    async fn after_a_pass_with_a_broken_part(broken_part: &str) -> (Vec<String>, i16) {
+        let fx = TaskSendFixture::new().await;
+        send_expiring(&fx, "a", 3_600).await;
+        claim_one_each(&fx, 1).await;
+        fx.advance_clock(Duration::from_secs(31)).await;
+        break_expiry_part(&fx, broken_part).await;
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+
+        let failed = run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Info,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await;
+
+        assert!(failed.is_err(), "the broken part fails the pass");
+        let sent = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter_map(|event| event.field("statement").map(str::to_owned))
+            .collect();
+        let state = sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        (sent, state)
+    }
+
+    #[tokio::test]
+    async fn a_lease_expiry_pass_that_fails_on_the_attempts_does_not_send_the_wake_ups() {
+        let (sent, state) = after_a_pass_with_a_broken_part("horsies_lease_expiry_pass").await;
+
+        assert_eq!(sent, [EXPIRE_ATTEMPT_CLAIMS.name()]);
+        assert_eq!(state, 2, "the attempt is claimed as before");
+    }
+
+    #[tokio::test]
+    async fn a_lease_expiry_pass_that_fails_on_the_wake_ups_keeps_the_attempts_that_went_back() {
+        let (sent, state) =
+            after_a_pass_with_a_broken_part("horsies_wake_up_claim_expiry_pass").await;
+
+        assert_eq!(
+            sent,
+            [EXPIRE_ATTEMPT_CLAIMS.name(), EXPIRE_WAKE_UP_CLAIMS.name()]
+        );
+        assert_eq!(state, 1, "the attempt waits again");
     }
 }

@@ -38,7 +38,7 @@ fn wait_for(step_seq: i32, signal: &str) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: signal.to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-        match_key_digest: None,
+        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(WAIT_LIMIT),
         publish_as: None,
     };

@@ -1127,6 +1127,8 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "SEAT_DEFECT",
   "DATABASE_CALL_FAILED",
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+  "DATABASE_STATEMENT_REFUSED",
+  "RECORD_UNREADABLE",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1156,6 +1158,8 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "SEAT_OCCUPANT_LEASE_EXPIRED",
   "SEAT_DEFECT",
   "DATABASE_CALL_FAILED",
+  "DATABASE_STATEMENT_REFUSED",
+  "RECORD_UNREADABLE",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -1269,6 +1273,7 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "RETENTION_CLASS_NOT_REGISTERED",
   "RUN_LIMIT_NOT_REGISTERED",
   "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+  "OPTIONS_OF_DEFINITION_DIFFER",
   "SCHEDULE_NOT_REGISTERED",
   "SCHEDULE_TARGET_NOT_REGISTERED",
   "CLUSTER_SETTINGS_NOT_REGISTERED",

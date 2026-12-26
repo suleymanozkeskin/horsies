@@ -4511,6 +4511,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_OPTIONS_OF_DEFINITION_DIFFER",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "OPTIONS_OF_DEFINITION_DIFFER"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_QUEUE_NOT_REGISTERED",
       "wire": [
         "FeedNotice",
@@ -7409,6 +7439,25 @@
       ]
     },
     {
+      "name": "code_SeatEndCode_DATABASE_STATEMENT_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "DATABASE_STATEMENT_REFUSED",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_SeatEndCode_END_NOT_RECORDED",
       "wire": [
         "FeedNotice",
@@ -7571,6 +7620,25 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "QUARANTINED_WORKFLOW_RUN",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_SeatEndCode_RECORD_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RECORD_UNREADABLE",
             [
               "BuiltIn",
               "UNHANDLED_EXCEPTION"
@@ -7902,6 +7970,31 @@
       ]
     },
     {
+      "name": "code_WakeUpEndCode_DATABASE_STATEMENT_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "DATABASE_STATEMENT_REFUSED",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_WakeUpEndCode_END_NOT_RECORDED",
       "wire": [
         "FeedNotice",
@@ -8066,6 +8159,31 @@
             1,
             1,
             "QUARANTINED_WORKFLOW_RUN",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_RECORD_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "RECORD_UNREADABLE",
             [
               "Absent"
             ],

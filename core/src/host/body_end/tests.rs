@@ -336,12 +336,12 @@ fn kept_quarantine_of(
 fn a_refused_call_with_no_outcome_for_it_quarantines_the_run_as_code_that_raised() {
     for (call, cause, text) in [
         (
-            ContextCallName::StartStep,
-            InvalidDurableCall::StepInputTooLarge {
+            ContextCallName::Reply,
+            InvalidDurableCall::ReplyValueTooLarge {
                 actual: 9,
                 limit: 4,
             },
-            "ctx.start_step is refused: the step input of 9 bytes is above the limit of 4 bytes \
+            "ctx.reply is refused: the reply value of 9 bytes is above the limit of 4 bytes \
              (VALUE_TOO_LARGE)",
         ),
         (
