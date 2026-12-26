@@ -73,7 +73,6 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
-    TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
@@ -403,7 +402,7 @@ ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
 stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
 
 
-# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
+# SAFETY: `value` is a user value of any type: the native encoder checks its type and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
 
@@ -424,20 +423,19 @@ def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err
 
 # SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
 def encode_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
-    """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece.
+    """`encode_value_up_to` in ~5 ms pieces, with the limit of `work`.
 
     `depth`: the arrays and objects that the stored form puts around the value."""
     if isinstance(value, EncodedValue):
-        return Ok(value.text.encode('utf-8'))
-    native = yield from native_in_pieces(value, work, depth=depth)
-    if isinstance(native, Err):
-        return native
-    try:
-        return Ok(_core.encode_user_value(native.value))
-    except OverflowError:
-        return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
-    except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
+        raw = value.text.encode('utf-8')
+        if work.limit is not None and len(raw) > work.limit:
+            return Err(TextAboveLimit(work.limit))
+        if len(raw) > STORED_VALUE_MAXIMUM:
+            return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
+        return Ok(raw)
+    from horsies.core.codec_plan import encode_any_bytes_in_pieces
+
+    return (yield from encode_any_bytes_in_pieces(value, limit=work.limit, depth=depth))
 
 
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
@@ -807,11 +805,22 @@ def _not_completed_to_json(reason: object, *, depth: int) -> Ok[object] | Err[En
     return _known_not_completed_to_json(known, depth=depth)
 
 
+def _utc_iso_or_err(value: datetime) -> Ok[str] | Err[EncodeFailure]:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return Err(DatetimeNotTimezoneAware())
+    try:
+        in_utc = value.astimezone(timezone.utc)
+    except OverflowError:
+        return Err(DatetimeOutsideUtcYears())
+    return Ok(in_utc.isoformat())
+
+
 def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    _ = depth
     if isinstance(reason, NodeSkipped):
         return Ok({'kind': 'skipped', 'code': 'NODE_SKIPPED', 'node_id': reason.node})
     if isinstance(reason, Cancelled):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -824,7 +833,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, DeadlinePassed):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -837,7 +846,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, ChildStepReleased):
-        released_at = to_json_native(reason.released_at, depth=depth)
+        released_at = _utc_iso_or_err(reason.released_at)
         if isinstance(released_at, Err):
             return released_at
         return Ok(
@@ -849,7 +858,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, BuiltInFailure):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -862,7 +871,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, EndJoinNotMet):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -877,7 +886,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'ended_at': ended_at.value,
             }
         )
-    ended_at = to_json_native(reason.ended_at, depth=depth)
+    ended_at = _utc_iso_or_err(reason.ended_at)
     if isinstance(ended_at, Err):
         return ended_at
     return Ok(
@@ -894,14 +903,13 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
 def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     """Parse UTF-8 JSON bytes into Python primitives.
 
-    `Err`: bytes that are not UTF-8, a text that is not JSON, and an integer above the digit limit of Python
-    (`sys.get_int_max_str_digits`), which are all a `ValueError`; and a text that nests too deep for the parser."""
-    try:
-        return Ok(json.loads(raw.decode('utf-8')))
-    except UnicodeDecodeError as err:
-        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
-    except (ValueError, RecursionError) as err:
-        return Err(BytesNotJson(str(err)))
+    `Err`: bytes that are not UTF-8, a text that is not JSON, an integer above the digit limit of Python
+    (`sys.get_int_max_str_digits`), or nesting beyond `MAX_STORED_JSON_DEPTH`."""
+    ok, payload = _core.parse_json_bytes(raw)
+    if ok:
+        return Ok(payload)
+    # SAFETY: `_core.parse_json_bytes` returns `(False, detail_str)` when `ok` is `False`.
+    return Err(BytesNotJson(cast('str', payload)))
 
 
 # SAFETY: the function reads only the class name of the value, for an error message.
@@ -909,7 +917,7 @@ def _found(value: object) -> str:
     return type(value).__name__
 
 
-# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. The bytes are parsed to JSON and decoded by `decode_parsed`.
+# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the native compiled plan reads it directly from bytes.
 def decode_bytes(
     raw: bytes,
     target_type: object,
@@ -921,45 +929,20 @@ def decode_bytes(
     Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
-    return at_once(decode_in_pieces(raw, target_type, WalkWork(limit=None), error_map=error_map), None)
+    from horsies.core.codec_plan import decode_typed_bytes
+
+    return decode_typed_bytes(raw, target_type, error_map=error_map)
 
 
 # SAFETY: `target_type` is a Python type expression, as in `decode_bytes`; the value that comes out has that type, which is known only at run time.
 def decode_in_pieces(
     raw: bytes, target_type: object, work: WalkWork, *, error_map: Mapping[str, type] | None = None
 ) -> _ReadWalk:
-    """`decode_bytes` in pieces (`WalkWork`). The parse of the JSON text is one piece, and so is the check of a pydantic model."""
-    unwrapped = unwrap_type(target_type)
-    if unwrapped is EncodedValue:
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError as err:
-            return Err(TextNotUtf8(err.start))
-        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
-    parsed = parse_json_bytes(raw)
-    if isinstance(parsed, Err):
-        return parsed
-    try:
-        reader = _reader_of(unwrapped)
-        value = parsed.value
-        decoded = (
-            (yield from reader.in_pieces(value, error_map, work)) if isinstance(reader, _PausingReader) else reader(value, error_map)
-        )
-    except RecursionError:
-        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
-    if isinstance(decoded, Ok):
-        _keep_text_of_hook_input(decoded.value, raw)
-    return decoded
+    """`decode_bytes` in ~5 ms pieces (`WalkWork`)."""
+    _ = work
+    from horsies.core.codec_plan import decode_typed_bytes_in_pieces
 
-
-# SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
-def _keep_text_of_hook_input(value: object, text: bytes) -> None:
-    """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
-    segment of a run carries it on (`stored_text_of_hook_input`)."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
-        value._stored_text = text
+    return (yield from decode_typed_bytes_in_pieces(raw, target_type, error_map=error_map))
 
 
 # SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
@@ -971,7 +954,7 @@ def stored_text_of_hook_input(value: object) -> bytes | None:
     return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
 
 
-# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
+# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the native compiled plan checks the value before it uses a part of it.
 def decode_parsed(
     value: object,
     target_type: object,
@@ -979,7 +962,9 @@ def decode_parsed(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Decode an already-parsed JSON value into `target_type`."""
-    return _reader_of(target_type)(value, error_map)
+    from horsies.core.codec_plan import decode_typed_parsed
+
+    return decode_typed_parsed(value, target_type, error_map=error_map)
 
 
 # --- Readers: a reader is made once for a declared type, and then reads each value with no look at the type expression
@@ -3686,3 +3671,55 @@ class ValueCodecBridgeAdapter:
             log_codec_failure('decode', ctx, error)
             raise
         return decoded
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class CodecPlanSupport:
+    """Package-internal hooks from `codec` consumed once by `codec_plan` to build native `_core.TypePlan`s."""
+
+    decode_graph_outcome_union: Callable[[dict[str, object], tuple[object, ...], Mapping[str, type] | None], Ok[object] | Err[DecodeFailure] | None]
+    refusal_of_class: Callable[[ValueError, type[object], object], str]
+    encode_not_completed: Callable[..., Ok[object] | Err[EncodeFailure]]
+    hook_input_reader: Callable[[type[object], tuple[object, ...]], _Reader | None]
+    unsupported_reader: Callable[[object], _Reader]
+    reader_of: Callable[[object], _Reader]
+    types_of_fields: Callable[[type[object], tuple[object, ...]], _TypesOfFields]
+    is_literal: Callable[[object], bool]
+    model_reader_cls: type[_ModelReader]
+    is_outcome_union: Callable[[tuple[object, ...]], bool]
+    union_forms_of: Callable[[tuple[object, ...]], _UnionForms]
+    is_pydantic_model_class: Callable[[object], TypeIs[type[_PydanticModel]]]
+    place_of_non_utf8: Callable[[object], str]
+
+
+# SAFETY: `raw_obj` is a parsed JSON object dict handed from the Rust decoder for graph outcome union decoding.
+def _decode_graph_outcome_or_none(
+    raw_obj: dict[str, object],
+    members: tuple[object, ...],
+    error_map: Mapping[str, type] | None,
+) -> Ok[object] | Err[DecodeFailure] | None:
+    res = _try_decode_graph_outcome_union(raw_obj, members, error_map=error_map)
+    return None if isinstance(res, _Sentinel) else res
+
+
+def _encode_not_completed_at_depth(reason: RunEndReason, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    return _not_completed_to_json(reason, depth=depth)
+
+
+def codec_plan_support() -> CodecPlanSupport:
+    """Return the package-internal codec hooks for compiling native `_core.TypePlan`s."""
+    return CodecPlanSupport(
+        decode_graph_outcome_union=_decode_graph_outcome_or_none,
+        refusal_of_class=_refusal_of_a_class,
+        encode_not_completed=_encode_not_completed_at_depth,
+        hook_input_reader=_hook_input_reader,
+        unsupported_reader=_unsupported_reader,
+        reader_of=_reader_of,
+        types_of_fields=_types_of_fields,
+        is_literal=_is_literal,
+        model_reader_cls=_ModelReader,
+        is_outcome_union=_is_outcome_union,
+        union_forms_of=_UnionForms.of,
+        is_pydantic_model_class=_is_pydantic_model_class,
+        place_of_non_utf8=_place_of_a_text_that_is_not_utf8,
+    )

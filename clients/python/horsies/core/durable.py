@@ -125,8 +125,9 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_plan import decode_plan_bytes_in_pieces, encode_plan_bytes_in_pieces, plan_of
 from horsies.core.start_by import bounds_first_attempt_only
-from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
+from horsies.core.declared_members import encode_as_declared
 from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
@@ -137,7 +138,6 @@ from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
     WalkWork,
     decode_bytes,
-    decode_in_pieces,
     decode_error_outcome,
     deadline_passed_end,
     declared_error_payload_in_pieces,
@@ -2944,9 +2944,14 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
     _ = wc.decode_ctx_reply_answer(meta, values)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
+# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
 def durable_end_in_pieces(
-    result: object, ledger: LookedAtLedger, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM
+    result: object,
+    ledger: LookedAtLedger,
+    ok_type: object,
+    *,
+    text_limit: int = STORED_VALUE_MAXIMUM,
+    ok_plan: _core.TypePlan | None = None,
 ) -> Pieces[BridgeDict]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
@@ -2961,7 +2966,7 @@ def durable_end_in_pieces(
         case FailedOutcomeReturned() as returned:
             return returned_outcome_end(result, returned)
         case BodyEndClean():
-            return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit))
+            return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit, ok_plan=ok_plan))
 
 
 def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> BridgeDict:
@@ -2973,8 +2978,14 @@ def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> Bri
     return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM) -> Pieces[BridgeDict]:
+# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
+def durable_return_in_pieces(
+    result: object,
+    ok_type: object,
+    *,
+    text_limit: int = STORED_VALUE_MAXIMUM,
+    ok_plan: _core.TypePlan | None = None,
+) -> Pieces[BridgeDict]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A value or error
     data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`. Another return that the run cannot end
@@ -2982,8 +2993,9 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
-        encoded = yield from encode_as_declared_in_pieces(cast('Ok[object]', result).value, ok_type, text_limit=text_limit)
+        plan = plan_of(ok_type) if ok_plan is None else ok_plan
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and the native plan checks that it fits `ok_type`.
+        encoded = yield from encode_plan_bytes_in_pieces(plan, cast('Ok[object]', result).value, limit=text_limit)
         if isinstance(encoded, Ok):
             return {'kind': 'COMPLETED', 'output': encoded.value}
         if isinstance(encoded.error, (AboveStoredMaximum, TextAboveLimit)):
@@ -3058,16 +3070,27 @@ def wrap_async_durable_body(
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
             decoded_in = _decoded_or_unreadable(
-                await in_turns(decode_in_pieces(core_ctx.input_bytes, wf._input_type, WalkWork(limit=None)), None), 'RUN_INPUT', wf._input_type, 'the stored input'
+                await in_turns(decode_plan_bytes_in_pieces(in_plan, core_ctx.input_bytes), None),
+                'RUN_INPUT',
+                wf._input_type,
+                'the stored input',
             )
             res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type), None)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -3088,16 +3111,26 @@ def wrap_blocking_durable_body(
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
-            )
-            res = wf._body(ctx, decoded_in)
-            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type), None)
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
+            ok_in, val_in = in_plan.decode_bytes(core_ctx.input_bytes)
+            if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+                failure = cast('DecodeFailure', val_in)
+                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {failure.message}')
+            res = wf._body(ctx, val_in)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

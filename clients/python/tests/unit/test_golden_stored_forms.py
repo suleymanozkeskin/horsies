@@ -43,11 +43,13 @@ from horsies._reasons import BuiltInFailure, WorkflowFailureCause
 from horsies._runs import EncodedError
 from horsies._outcomes import Err, Ok
 from horsies.core.codec import (
+    decode_bytes,
     decode_error_outcome,
     decode_parsed,
     encode_value,
     parse_json_bytes,
 )
+from horsies.core.codec_failures import BytesNotJson
 # SAFETY: the test pins the private stored-bytes helpers; no public name exposes them
 from horsies.core.durable import _unwrap_stored_bytes, _workflow_state_enum  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.events_conv import decode_feed_event_raw
@@ -342,6 +344,29 @@ def test_task_input_text_that_does_not_fit_its_type_is_refused(refused: Row) -> 
     )
 
 
+@pytest.mark.parametrize('refused', _rows(_TASK_INPUT, 'refused_texts'), ids=lambda row: _text(row, 'name'))
+def test_task_input_strict_refused_text_is_refused_with_first_fault(refused: Row) -> None:
+    raw = _text(refused, 'text').encode('utf-8')
+    parsed = parse_json_bytes(raw)
+    assert isinstance(parsed, Err) and isinstance(parsed.error, BytesNotJson), (
+        f'{_text(refused, "name")}: parse_json_bytes accepted refused text'
+    )
+    decoded = decode_bytes(raw, object)
+    assert isinstance(decoded, Err) and isinstance(decoded.error, BytesNotJson), (
+        f'{_text(refused, "name")}: decode_bytes accepted refused text'
+    )
+    expected_text = _as_text_or_none(refused.get('refusal_text'))
+    if expected_text is not None:
+        assert parsed.error.detail == expected_text, f'{_text(refused, "name")}: {parsed.error.detail!r}'
+        assert decoded.error.detail == expected_text, f'{_text(refused, "name")}: {decoded.error.detail!r}'
+    if _text(refused, 'core_refusal') == 'DuplicateKey':
+        assert 'repeats the key at byte' in parsed.error.detail, parsed.error.detail
+        assert 'repeats the key at byte' in decoded.error.detail, decoded.error.detail
+    if _text(refused, 'core_refusal') == 'TooDeep':
+        assert '300' in parsed.error.detail, parsed.error.detail
+        assert '300' in decoded.error.detail, decoded.error.detail
+
+
 def _refuses(type_name: str, raw: object) -> bool:  # SAFETY: `raw` is a member of the parsed input, of any JSON type; the decode refuses a value that does not fit its type
     return isinstance(decode_parsed(raw, _annotation(type_name)), Err)
 
@@ -398,6 +423,21 @@ def test_result_envelope_ok_value_or_error_decodes(vector: Row) -> None:
             _check_decoded_error(_as_row(error), stored)
         case _:
             raise AssertionError(f'{_text(vector, "name")}: a vector holds ok or err')
+
+
+@pytest.mark.parametrize('output', _rows(_RESULT_ENVELOPE, 'returned_outputs'), ids=lambda row: _text(row, 'name'))
+def test_result_envelope_returned_outputs_match_core_verdict(output: Row) -> None:
+    """Every returned-output vector gets the same stored/refused verdict from the Python native walk as from the core."""
+    name = _text(output, 'name')
+    raw = _text(output, 'text').encode('utf-8')
+    expected = _text(output, 'judged')
+    decoded = decode_bytes(raw, object)
+    if isinstance(decoded, Err):
+        assert expected == 'refused', f'{name}: decode_bytes refused {decoded.error!r}'
+        return
+    encoded = encode_value(decoded.value)
+    got = 'stored' if isinstance(encoded, Ok) else 'refused'
+    assert got == expected, f'{name}: got {got}, expected {expected} ({encoded!r})'
 
 
 _ERROR_DATA = _load('stored_forms/error_data.json')
