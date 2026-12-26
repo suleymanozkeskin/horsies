@@ -161,7 +161,10 @@ mod tests {
             let text = String::from_utf8_lossy(&output).into_owned();
             match returned_workflow_output(output.clone()) {
                 HostBodyEnd::ReturnRefused { fault, .. } => assert_eq!(fault, expected, "{text}"),
-                other => panic!("{text}: {other:?}"),
+                other @ (HostBodyEnd::Returned(_)
+                | HostBodyEnd::Suspended
+                | HostBodyEnd::Raised { .. }
+                | HostBodyEnd::RecordUnreadable { .. }) => panic!("{text}: {other:?}"),
             }
             match returned_step_output(output) {
                 Err(DatabaseStepBodyError::Declared { error_code, .. }) => {
