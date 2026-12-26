@@ -250,6 +250,56 @@ async fn a_give_back_that_failed_with_no_wait_in_the_server_leaves_the_other_cla
     stop(worker, h).await;
 }
 
+/// Another session holds the entry of the claim that is due first, so its give-back
+/// ends at the lock bound of the server. The claim step then tries no other claim:
+/// the second one stays due for the next step. Asserts that the first give-back
+/// failed: its entry is still claimed.
+#[tokio::test]
+async fn a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step() {
+    let kept = kept_after_a_failed_give_back().await;
+    let other = WakeUpClaim {
+        run: Uuid::from_u128(2),
+        claim_generation: 1,
+    };
+    // Due after the kept claim, which the worker kept before this line.
+    let other_due_at = Instant::now() + FIRST_DELAY;
+    kept.worker.kept_claims.keep_until(other, other_due_at);
+    let holder = kept.h.db.connect().await;
+    holder.batch_execute("BEGIN").await.expect("begin");
+    let held = holder
+        .execute(
+            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+            &[&kept.run],
+        )
+        .await
+        .expect("the holder takes the entry");
+    assert_eq!(held, 1, "the entry of the kept claim");
+    tokio::time::sleep(FIRST_DELAY + READ_AGAIN_AFTER).await;
+
+    give_back_the_due(&kept.worker, &CancellationToken::new()).await;
+
+    assert_eq!(
+        entry_of(&kept.reader, kept.run).await.state,
+        CLAIMED,
+        "the give-back of the first claim failed"
+    );
+    assert_eq!(
+        kept.worker.kept_claims.first_due(Instant::now()),
+        Some(other),
+        "the second claim was not tried"
+    );
+    holder
+        .batch_execute("COMMIT")
+        .await
+        .expect("the holder commits");
+    kept.worker.kept_claims.forget(other);
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker);
+    tokio::time::timeout(STEP_WITHIN, at_the_stop)
+        .await
+        .expect("the reconcile ends within its bound");
+    stop(kept.worker, kept.h).await;
+}
+
 /// The stop of the worker began before the next try of the give-back: the claim
 /// step sends no try, and the stop releases the claim, due at once for any worker.
 #[tokio::test]
