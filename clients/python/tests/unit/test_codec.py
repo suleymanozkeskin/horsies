@@ -1341,7 +1341,7 @@ def test_the_end_kind_of_a_step_hook_agrees_with_its_end(
 )
 def test_a_returned_failed_outcome_keeps_the_microseconds_of_its_end(ended_at: datetime) -> None:
     data = encode_failed_outcome_error_data(cancelled_end(CancelCause.CANCELLED_BY_OPERATOR, ended_at))
-    assert data is not None
+    assert isinstance(data, bytes), data
     micros = json.loads(data)['ended_at_micros']
     assert datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=micros) == ended_at
 
