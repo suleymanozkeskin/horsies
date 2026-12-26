@@ -19,6 +19,7 @@ use super::{
 };
 use crate::broker::ops::health::whole_seconds;
 use crate::broker::ops::refused_calls::RefusedHeldCalls;
+use crate::broker::ops::value_compression::PglzCause;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
@@ -485,6 +486,21 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
                  when it names none; horsies sets the level of its own transactions",
                 level.setting_text()
             ),
+            server_setting(),
+        ),
+        LiveFinding::ValueCompressionWithoutLz4 { cause } => advice(
+            CheckProblemCode::ValueCompressionWithoutLz4,
+            "server",
+            &match cause {
+                PglzCause::ServerHasNoLz4 => "this server is built without lz4: long stored \
+                     values are compressed with pglz, which writes and reads them slower"
+                    .to_owned(),
+                PglzCause::ColumnsWithoutLz4 { columns } => format!(
+                    "{columns} value columns of the horsies schema have no lz4 setting, and this \
+                     server has lz4: their long values are compressed with pglz, which writes and \
+                     reads them slower"
+                ),
+            },
             server_setting(),
         ),
         LiveFinding::IdleTransactionTimeoutOff => problem(

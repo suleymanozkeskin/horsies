@@ -28,6 +28,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
+use super::value_compression::{read_value_compression, ValueCompression};
 use super::worker_facts::{
     read_worker_facts, WorkerFacts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
 };
@@ -306,8 +307,8 @@ fn named(names: &[String]) -> String {
 
 /// `Schema`: passes when the stored chain is this build's chain, or holds
 /// newer rows that admit this build.
-pub fn decide_schema(facts: &SchemaFacts) -> HealthCheck {
-    let (failing, detail) = match facts.admission {
+pub fn decide_schema(facts: &SchemaFacts, compression: ValueCompression) -> HealthCheck {
+    let (failing, versions) = match facts.admission {
         SchemaAdmission::Current => (
             false,
             format!("the schema is at version {}", facts.expected_version),
@@ -328,6 +329,7 @@ pub fn decide_schema(facts: &SchemaFacts) -> HealthCheck {
             ),
         ),
     };
+    let detail = format!("{versions}; long stored values are compressed with {compression}");
     verdict(failing, HealthCheckName::Schema, detail)
 }
 
@@ -592,6 +594,8 @@ pub fn decide_unserved_routes(streams: &[StreamCoverage]) -> HealthCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthFacts {
     pub schema: SchemaFacts,
+    /// How the schema compresses its long stored values.
+    pub value_compression: ValueCompression,
     pub workers: WorkerFactsRead,
     pub child_exits: Vec<WorkerChildExits>,
     pub refused_held_calls: RefusedHeldCalls,
@@ -605,7 +609,7 @@ pub struct HealthFacts {
 /// [`HealthCheckName`]. Pure.
 pub fn build_health_report(facts: HealthFacts) -> HealthReport {
     let checks = vec![
-        decide_schema(&facts.schema),
+        decide_schema(&facts.schema, facts.value_compression),
         decide_future_id_ranges(&facts.inputs.retention.horizon),
         decide_feed_reader_lag(&facts.inputs.feed.readers),
         decide_task_body_missing(&facts.workers),
@@ -697,6 +701,7 @@ pub async fn read_health(
     settings: HealthReadSettings<'_>,
 ) -> Result<HealthReport, HealthReadError> {
     let schema = read_schema_facts(pool, log).await?;
+    let value_compression = read_value_compression(pool, log).await?;
     let workers = read_worker_facts(pool, log).await?;
     let child_exits = read_child_exits(pool, log).await?;
     let refused_held_calls = read_refused_calls(pool, log).await?;
@@ -705,6 +710,7 @@ pub async fn read_health(
     let inputs = read_health_inputs(pool, log, &settings).await?;
     Ok(build_health_report(HealthFacts {
         schema,
+        value_compression,
         workers,
         child_exits,
         refused_held_calls,

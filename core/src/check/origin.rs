@@ -232,6 +232,7 @@ impl CheckProblemCode {
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
             | C::ServerDefaultIsolationNotReadCommitted
+            | C::ValueCompressionWithoutLz4
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -380,6 +381,7 @@ impl CheckProblemCode {
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
             CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
+            CheckProblemCode::ValueCompressionWithoutLz4 => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,

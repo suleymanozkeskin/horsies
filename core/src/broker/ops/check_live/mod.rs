@@ -69,6 +69,7 @@ use crate::broker::installation::{
     read_installation_on, InstallationQueryFailure, RecordedInstallation,
 };
 use crate::broker::ops::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
+use crate::broker::ops::value_compression::PglzCause;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::{RegistrationRequest, RunLimitScope};
 use crate::check::CheckText;
@@ -302,6 +303,8 @@ pub enum LiveFinding {
     SynchronousReplicationOff { cause: SynchronousReplicationGap },
     /// A transaction that names no level does not run at READ COMMITTED.
     ServerDefaultIsolationNotReadCommitted { level: IsolationNotReadCommitted },
+    /// Long stored values are compressed with pglz, not with lz4.
+    ValueCompressionWithoutLz4 { cause: PglzCause },
     /// The server does not end idle transactions.
     IdleTransactionTimeoutOff,
     /// The server ends idle transactions only after the wake-up time limit or

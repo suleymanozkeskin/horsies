@@ -3410,7 +3410,7 @@ BEGIN
         RETURN NULL;
     END IF;
     v_name := 'horsies_feed_events_p' || v_top;
-    EXECUTE format('CREATE TABLE %I (LIKE horsies_feed_events INCLUDING DEFAULTS INCLUDING CONSTRAINTS) '
+    EXECUTE format('CREATE TABLE %I (LIKE horsies_feed_events INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) '
                    'WITH (fillfactor = 100, autovacuum_vacuum_insert_scale_factor = 0, '
                    'autovacuum_vacuum_insert_threshold = 100000)', v_name);
     EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (position >= %s AND position < %s)',
@@ -3469,3 +3469,35 @@ END $$;
 -- A registered reader saves its next position at most every FEED_POSITION_SAVE_INTERVAL, with an asynchronous commit
 -- (a lost save leaves an older position: a drop waits longer and the reader reads some groups again)
 --   UPDATE horsies_feed_readers SET position = $2, moved_at = horsies_now WHERE reader_id = $1 AND position < $2
+
+------------------------------------------------------------------------------------------------------------------------
+-- COMPRESSION OF THE STORED VALUES
+------------------------------------------------------------------------------------------------------------------------
+
+-- Each bytea column of the schema compresses its long values with lz4 when the server is built with it. A server
+-- without lz4 refuses the setting, so its columns keep the default of PostgreSQL (pglz). The method of a value is in
+-- the value itself: a reader needs no setting, and one column can hold values of both methods.
+-- The setting of a column is the record of the choice (pg_attribute.attcompression); nothing else stores it.
+-- A partition does not take the setting of its parent: the statements that make one name INCLUDING COMPRESSION.
+DO $$
+DECLARE
+    v_column record;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_settings s
+                   WHERE s.name = 'default_toast_compression' AND 'lz4' = ANY (s.enumvals)) THEN
+        RETURN;
+    END IF;
+    FOR v_column IN
+        SELECT c.relname, a.attname
+        FROM pg_class c
+        JOIN pg_attribute a ON a.attrelid = c.oid
+        WHERE c.relnamespace = current_schema()::regnamespace
+          AND c.relkind IN ('r', 'p')
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+          AND a.atttypid = 'bytea'::regtype
+        ORDER BY c.relname, a.attnum
+    LOOP
+        EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET COMPRESSION lz4', v_column.relname, v_column.attname);
+    END LOOP;
+END $$;

@@ -1,6 +1,6 @@
 //! The checks of the live check that read the settings of the server of the
-//! horsies database: synchronous replication, the default isolation level and
-//! the idle transaction timeout.
+//! horsies database: synchronous replication, the default isolation level, the
+//! idle transaction timeout and the compression of the stored values.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,6 +20,7 @@ use super::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::ops::value_compression::{read_value_compression, ValueCompression};
 use crate::check::CheckProblem;
 use crate::db::{CorePool, TypedStatement};
 
@@ -119,6 +120,14 @@ fn isolation_finding(default_isolation: DefaultIsolation) -> Option<LiveFinding>
     }
 }
 
+/// The finding of value columns that use pglz. Pure.
+pub(super) fn compression_finding(compression: ValueCompression) -> Option<LiveFinding> {
+    match compression {
+        ValueCompression::Lz4 => None,
+        ValueCompression::Pglz(cause) => Some(LiveFinding::ValueCompressionWithoutLz4 { cause }),
+    }
+}
+
 /// The finding of an `idle_in_transaction_session_timeout` that is off (zero)
 /// or not below the wake-up time limit; none for a value that a worker can run
 /// with. Pure.
@@ -207,5 +216,9 @@ pub(super) async fn setting_findings(
     wake_up_time_limit: WakeUpTimeLimit,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let settings = read_server_settings(pool, log).await?;
-    Ok(findings_of_settings(&settings, wake_up_time_limit))
+    let mut findings = findings_of_settings(&settings, wake_up_time_limit);
+    findings.extend(compression_finding(
+        read_value_compression(pool, log).await?,
+    ));
+    Ok(findings)
 }
