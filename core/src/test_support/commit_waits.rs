@@ -20,9 +20,7 @@ pub(crate) struct CallWrites {
     pub(crate) rows: Vec<Row>,
     /// Whether the transaction took a transaction id by the end of the call.
     pub(crate) transaction_id_taken: bool,
-    /// The WAL records of the call: `WAL Records` of the top plan node of
-    /// `EXPLAIN (ANALYZE, WAL)`, which counts the records of the functions
-    /// that the call runs.
+    /// The WAL records that the call writes at each run ([`own_wal_records`]).
     pub(crate) wal_records: i64,
 }
 
@@ -34,10 +32,14 @@ impl CallWrites {
     }
 }
 
+/// The most measured runs of a call. Test tuning: a page that is cleaned once is
+/// clean at the next run, so the second run nearly always decides.
+const MEASURED_RUNS: usize = 5;
+
 /// Runs `statement` with `parameters` on `client`, which is in autocommit,
-/// in a transaction that is rolled back, twice: once for its rows and its
-/// transaction id, once under `EXPLAIN (ANALYZE, WAL, FORMAT JSON)` for its
-/// WAL records. The database is the same at both runs, so both take the
+/// in a transaction that is rolled back: once for its rows and its
+/// transaction id, then under `EXPLAIN (ANALYZE, WAL, FORMAT JSON)` for its
+/// WAL records. The database is the same at each run, so all take the
 /// same path.
 ///
 /// # Panics
@@ -67,19 +69,53 @@ pub(crate) async fn call_writes(
         .unwrap_or_else(|error| fail("read the transaction id", error))
         .get(0);
     client
-        .batch_execute("ROLLBACK; BEGIN")
-        .await
-        .unwrap_or_else(|error| fail("roll back and begin", error));
-    let wal_records = explained_wal_records(client, name, statement, parameters).await;
-    client
         .batch_execute("ROLLBACK")
         .await
         .unwrap_or_else(|error| fail("roll back", error));
+    let wal_records = own_wal_records(client, name, statement, parameters).await;
     CallWrites {
         rows,
         transaction_id_taken,
         wal_records,
     }
+}
+
+/// The WAL records that `statement` with `parameters` writes at each run: the least of
+/// [`MEASURED_RUNS`] runs, each in a transaction of `client` that is rolled back.
+///
+/// The count of one run also holds the housekeeping of the server in this session. A
+/// session that reads a page with dead rows can clean the page, and that is a WAL record
+/// of the session. Autovacuum leaves such pages in the catalog when it writes the statistics
+/// of a new database, at any time. A clean page is not cleaned again, but a write of the
+/// statement comes at each run.
+///
+/// # Panics
+///
+/// When a statement fails, with `name` and the server error, or when a plan holds no WAL
+/// count.
+async fn own_wal_records(
+    client: &Client,
+    name: &str,
+    statement: &str,
+    parameters: &[&(dyn ToSql + Sync)],
+) -> i64 {
+    let control = async |step: &str| {
+        client
+            .batch_execute(step)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {step}: {}", describe(&error)));
+    };
+    let mut least = i64::MAX;
+    for _run in 0..MEASURED_RUNS {
+        control("BEGIN").await;
+        let records = explained_wal_records(client, name, statement, parameters).await;
+        control("ROLLBACK").await;
+        least = least.min(records);
+        if least == 0 {
+            break;
+        }
+    }
+    least
 }
 
 /// The WAL records of `statement` with `parameters`, run once on `client`
