@@ -87,8 +87,14 @@ serde = { version = "1", features = ["derive"] }
 # own limit of 128 (`core::codec::from_json_str`). `preserve_order`: an object
 # keeps its members in insertion order, as a Python dict does, so a stored
 # object is written in Python's member order
-# (`tests/fixtures/stored_forms/README.md`).
-serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order"] }
+# (`tests/fixtures/stored_forms/README.md`). `float_roundtrip`: a float reads
+# back as the float that was written; without it, serde_json gives the next
+# float for some texts.
+serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order", "float_roundtrip"] }
+# The texts of integers and floats of the one-pass writer of a value
+# (`core::codec::proven_write`). serde_json depends on both already.
+itoa = "1"
+zmij = "1"
 serde_path_to_error = "0.1"
 serde_plain = "1"
 chrono = { version = "0.4", features = ["serde"] }

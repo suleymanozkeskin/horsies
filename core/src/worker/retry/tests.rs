@@ -30,6 +30,26 @@ fn retry_of(options: &str) -> StoredRetry {
     read_stored_options(Some(options)).retry().clone()
 }
 
+// --- the codes that a policy retries ---------------------------------------
+
+/// `create` refuses these codes in a policy. A policy that is stored with one
+/// of them does not retry it.
+#[test]
+fn a_stored_policy_retries_no_built_in_code_that_no_policy_can_name() {
+    let naming = |code: &str| {
+        rule_of(&fixed_policy("[1000000]", 1, 0).replace("TRANSIENT", code)).names_code(code)
+    };
+
+    for code in BuiltInCode::ALL {
+        assert_eq!(
+            naming(code.as_str()),
+            code.is_retryable_by_policy(),
+            "{code:?}"
+        );
+    }
+    assert!(naming("TRANSIENT"));
+}
+
 // --- stored options -------------------------------------------------------
 
 #[test]

@@ -851,7 +851,7 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
             key: crate::broker::terminalization::RunKey::NoKey,
             codec_root: Some(CodecRoot::task_run(attempt.task_run_id)),
             kind: EndTaskRunKind::Completed {
-                result: Some(b"{}".to_vec()),
+                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"{}")),
             },
         };
         let (count, ended) = counted(
