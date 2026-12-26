@@ -53,7 +53,7 @@ def _tree_depth_above(tree: ast.AST, limit: int) -> bool:
     return False
 
 
-_READ_BODY_CACHE: weakref.WeakKeyDictionary[Callable[..., object], BodyRead] = weakref.WeakKeyDictionary()
+_READ_BODY_CACHE: weakref.WeakKeyDictionary[Callable[..., object], tuple[int, int, BodyRead]] = weakref.WeakKeyDictionary()
 
 
 def read_body(fn: Callable[..., object]) -> BodyRead:
@@ -63,10 +63,12 @@ def read_body(fn: Callable[..., object]) -> BodyRead:
     except TypeError:
         cached = None
     if cached is not None:
-        return cached
+        src_max, depth_max, result = cached
+        if src_max == BODY_SCAN_SOURCE_MAXIMUM_BYTES and depth_max == BODY_SCAN_DEPTH_MAXIMUM:
+            return result
     result = _read_body_uncached(fn)
     try:
-        _READ_BODY_CACHE[fn] = result
+        _READ_BODY_CACHE[fn] = (BODY_SCAN_SOURCE_MAXIMUM_BYTES, BODY_SCAN_DEPTH_MAXIMUM, result)
     except TypeError:
         pass
     return result

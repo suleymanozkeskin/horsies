@@ -810,7 +810,11 @@ def _compound_in_pieces(value: object, work: WalkWork, *, depth: int, for_encode
         # SAFETY: `isinstance(value, Mapping)` above; every key is checked to be a `str` before use.
         mapping = cast('Mapping[object, object]', value)
         is_plain_dict = type(mapping) is dict
-        out: dict[str, object] | None = None if is_plain_dict else {}
+        out: dict[str, object] | None
+        if is_plain_dict:
+            out = None
+        else:
+            out = {}
         for position, (k, v) in enumerate(mapping.items()):
             if type(k) is str:
                 key_str = k
@@ -824,7 +828,7 @@ def _compound_in_pieces(value: object, work: WalkWork, *, depth: int, for_encode
                         out[cast('str', pk)] = pv
             else:
                 return Err(ObjectKeyNotText(type(k).__name__))
-            work.size_at_least += len(key_str) + 3
+            work.size_at_least += _least_size(key_str)
             v_kind = type(v)
             if v is None or v_kind is str or v_kind is int or v_kind is bool:
                 if out is not None:
@@ -993,7 +997,6 @@ def parse_json_bytes(raw: bytes, *, raw_keys: frozenset[str] | None = None) -> O
         return Err(BytesNotJson(str(err)))
 
 
-_READER_CACHE_LIMIT: Final[int] = 2_048
 _READER_CACHE: Final[dict[object, _Reader]] = {}
 _ENCODED_KEYS_CACHE: Final[dict[object, frozenset[str] | None]] = {}
 
@@ -1007,7 +1010,7 @@ def _get_reader(declared: object) -> _Reader:
     if cached is not None:
         return cached
     reader = _reader_of(declared)
-    if len(_READER_CACHE) < _READER_CACHE_LIMIT:
+    if len(_READER_CACHE) < _RECORD_READERS_KEPT:
         _READER_CACHE[declared] = reader
     return reader
 
@@ -1058,7 +1061,7 @@ def _encoded_value_field_names(declared: object) -> frozenset[str] | None:
     found_set: set[str] = set()
     _collect_encoded_field_names(declared, found_set, set())
     result = frozenset(found_set) if found_set else None
-    if len(_ENCODED_KEYS_CACHE) < _READER_CACHE_LIMIT:
+    if len(_ENCODED_KEYS_CACHE) < _RECORD_READERS_KEPT:
         _ENCODED_KEYS_CACHE[declared] = result
     return result
 
@@ -3931,7 +3934,7 @@ class ValueCodecBridgeAdapter:
         role = _app_mod.CodecRole(str(raw_ctx['role']))
         root_kind = raw_ctx.get('root_kind')
         root_bytes = raw_ctx.get('root_bytes')
-        if isinstance(root_kind, str) and isinstance(root_bytes, bytes) and len(root_bytes) == 16:
+        if isinstance(root_kind, str) and isinstance(root_bytes, bytes):
             raw_uuid = uuid.UUID(bytes=root_bytes)
             match root_kind:
                 case 'TASK_RUN':

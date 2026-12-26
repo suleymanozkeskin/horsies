@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib
 import inspect
 import json
@@ -20,9 +21,6 @@ from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCo
 from horsies.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
-_SQL_CACHE_LIMIT: Final[int] = 256
-_PSYCOPG_SQL_CACHE: Final[dict[str, str]] = {}
-_SA_TEXT_CACHE: Final[dict[str, object]] = {}
 _sa_text_fn: Callable[[str], object] | None = None
 
 
@@ -32,28 +30,18 @@ def _translate_dollar_to_psycopg(sql: str) -> str:
     return _DOLLAR_PARAM_RE.sub(r'%(p\1)s', escaped)
 
 
+@functools.lru_cache
 def _psycopg_sql(sql: str) -> str:
-    cached = _PSYCOPG_SQL_CACHE.get(sql)
-    if cached is not None:
-        return cached
-    translated = _translate_dollar_to_psycopg(sql)
-    if len(_PSYCOPG_SQL_CACHE) < _SQL_CACHE_LIMIT:
-        _PSYCOPG_SQL_CACHE[sql] = translated
-    return translated
+    return _translate_dollar_to_psycopg(sql)
 
 
+@functools.lru_cache
 def _sqlalchemy_text(named_sql: str) -> object:
     global _sa_text_fn
-    cached = _SA_TEXT_CACHE.get(named_sql)
-    if cached is not None:
-        return cached
     if _sa_text_fn is None:
         sa_mod: Any = importlib.import_module('sqlalchemy')
         _sa_text_fn = cast('Callable[[str], object]', sa_mod.text)
-    clause = _sa_text_fn(named_sql)
-    if len(_SA_TEXT_CACHE) < _SQL_CACHE_LIMIT:
-        _SA_TEXT_CACHE[named_sql] = clause
-    return clause
+    return _sa_text_fn(named_sql)
 
 
 def _cell_needs_normalize(val: object) -> bool:
@@ -747,9 +735,13 @@ def _decode_step_cell(cell: object) -> object:
 
 def _is_json_step_cell(cell: object) -> bool:
     if isinstance(cell, tuple):
-        # SAFETY: `isinstance(cell, tuple)` above; elements are only compared and type-checked.
+        # SAFETY: `isinstance(cell, tuple)` above; elements are unpacked if it is a 2-tuple.
         tup = cast('tuple[object, ...]', cell)
-        return len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str)
+        try:
+            tag, raw = tup
+        except ValueError:
+            return False
+        return tag == 'JSON' and isinstance(raw, str)
     return False
 
 

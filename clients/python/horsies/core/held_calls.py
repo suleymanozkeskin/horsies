@@ -10,6 +10,7 @@ a run ref is made from the definition that the call names (a typed call checks t
 
 from __future__ import annotations
 
+import re
 import typing
 import uuid
 from collections.abc import Callable
@@ -279,12 +280,16 @@ _VERB_BY_SUFFIX: dict[str, HeldVerb] = {
 }
 
 
+_CAMEL_BOUNDARY_RE = re.compile(r'(?<!^)(?=[A-Z])')
+
+
 # SAFETY: `verb` is the generated wire class of a held verb (`...Verb<Name>`); `_wire_suffix` reads its name and `_VERB_BY_SUFFIX` refuses a name that this client does not know.
 def _verb_of_wire(verb: object, subject: str) -> HeldVerb:
     suffix = _wire_suffix(verb, 'Verb', subject)
     found = _VERB_BY_SUFFIX.get(suffix)
     if found is None:
-        raise HorsiesDefect(subject, f'the core named the held verb {suffix}, which this client does not know')
+        upper = _CAMEL_BOUNDARY_RE.sub('_', suffix).upper()
+        raise HorsiesDefect(subject, f'the core named the held verb {upper}, which this client does not know')
     return found
 
 

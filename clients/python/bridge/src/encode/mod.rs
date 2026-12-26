@@ -88,6 +88,28 @@ impl EncodedBytes {
             None => Err(PyValueError::new_err("EncodedBytes was already consumed")),
         }
     }
+
+    fn __eq__<'py>(&self, py: Python<'py>, other: &Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
+        if let Ok(other_bytes) = other.cast::<PyBytes>() {
+            let guard = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            let eq = guard.as_deref() == Some(other_bytes.as_bytes());
+            return Ok(eq.into_pyobject(py)?.to_owned().into_any().unbind());
+        }
+        if let Ok(other_enc) = other.cast::<Self>() {
+            if std::ptr::eq(self, other_enc.get()) {
+                return Ok(true.into_pyobject(py)?.to_owned().into_any().unbind());
+            }
+            let a = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            let b = other_enc
+                .get()
+                .bytes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let eq = a.as_deref() == b.as_deref();
+            return Ok(eq.into_pyobject(py)?.to_owned().into_any().unbind());
+        }
+        Ok(py.NotImplemented())
+    }
 }
 
 /// Encode a JSON-native Python value into a Rust-owned `_EncodedBytes` buffer

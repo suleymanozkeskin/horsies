@@ -847,6 +847,24 @@ class FeedPosition:
     def to_text(self) -> str:
         return self._text
 
+    def _parts(self) -> tuple[str, int, int]:
+        return _core.parse_feed_position(self._text)
+
+    @property
+    def _kind(self) -> str:
+        kind, _, _ = self._parts()
+        return kind
+
+    @property
+    def _group(self) -> int:
+        _, group, _ = self._parts()
+        return group
+
+    @property
+    def _index(self) -> int:
+        _, _, index = self._parts()
+        return index
+
     @staticmethod
     def parse(text: str) -> Ok[FeedPosition] | Err[InvalidCall[ParseInvalid]]:
         try:

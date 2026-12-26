@@ -242,13 +242,15 @@ impl HeldCoroutine {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.hold_step(|| {
             // SAFETY: `self.coroutine`, `name`, and `arg` are valid live Python objects
-            // while `py` holds the GIL; `PyObject_CallMethodOneArg` returns a new
-            // reference or null with a Python exception set.
+            // while `py` holds the GIL; `PyObject_VectorcallMethod` takes `[self, arg]`
+            // on the stack with `nargsf = 2` and allocates no tuple or bound method.
+            let args = [self.coroutine.as_ptr(), arg.as_ptr()];
             let raw = unsafe {
-                pyo3::ffi::PyObject_CallMethodOneArg(
-                    self.coroutine.as_ptr(),
+                pyo3::ffi::PyObject_VectorcallMethod(
                     name.as_ptr(),
-                    arg.as_ptr(),
+                    args.as_ptr(),
+                    2,
+                    std::ptr::null_mut(),
                 )
             };
             unsafe { Bound::from_owned_ptr_or_err(py, raw) }
@@ -258,8 +260,9 @@ impl HeldCoroutine {
 
 #[pymethods]
 impl HeldCoroutine {
-    fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-        self.call_one_arg(py, pyo3::intern!(py, "send"), &value)
+    #[pyo3(signature = (value, /))]
+    fn send<'py>(&self, py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        self.call_one_arg(py, pyo3::intern!(py, "send"), value)
     }
 
     #[pyo3(signature = (*arguments))]
@@ -279,10 +282,13 @@ impl HeldCoroutine {
         self.hold_step(|| {
             // SAFETY: `self.coroutine` and the interned `"close"` string are valid live
             // Python objects while `py` holds the GIL.
+            let args = [self.coroutine.as_ptr()];
             let raw = unsafe {
-                pyo3::ffi::PyObject_CallMethodNoArgs(
-                    self.coroutine.as_ptr(),
+                pyo3::ffi::PyObject_VectorcallMethod(
                     pyo3::intern!(py, "close").as_ptr(),
+                    args.as_ptr(),
+                    1,
+                    std::ptr::null_mut(),
                 )
             };
             unsafe { Bound::from_owned_ptr_or_err(py, raw) }

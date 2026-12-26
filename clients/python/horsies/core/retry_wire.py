@@ -102,7 +102,7 @@ def retry_code_strings(retry: Retry) -> list[str]:
     return [retry_entry_code(item) for item in retry._on]
 
 
-@lru_cache(maxsize=256)
+@lru_cache
 def _cached_stored_step_options_bytes(
     kind: str,
     max_attempts: int,

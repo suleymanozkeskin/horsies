@@ -181,16 +181,7 @@ fn a_held_coroutine_does_what_the_coroutine_does_alone_and_each_step_holds_the_l
     .expect("the held coroutine does what the coroutine does alone");
 }
 
-#[test]
-fn f_i01_held_coroutine_step_allocates_no_tuple_or_send_string() {
-    Python::initialize();
-    let extra_live: usize = Python::attach(|py| -> PyResult<usize> {
-        let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
-        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(2)), watch, None);
-        let globals = PyDict::new(py);
-        globals.set_item("hold", Bound::new(py, occupant)?.getattr("steps_of")?)?;
-        py.run(
-            c"
+const F_I01_SCRIPT: &CStr = c"
 import tracemalloc
 import types
 
@@ -216,11 +207,12 @@ except StopIteration:
 # Measure steady-state live bytes held on stack DURING coroutine.send(None).
 live_samples.clear()
 bare = runner(5)
+bare_send = bare.send
 tracemalloc.start()
 base_bare = tracemalloc.get_traced_memory()[0]
 try:
     while True:
-        bare.send(None)
+        bare_send(None)
 except StopIteration:
     pass
 bare_delta = live_samples[2] - base_bare
@@ -228,21 +220,29 @@ tracemalloc.stop()
 
 live_samples.clear()
 held = hold(runner(5))
+held_send = held.send
 tracemalloc.start()
 base_held = tracemalloc.get_traced_memory()[0]
 try:
     while True:
-        held.send(None)
+        held_send(None)
 except StopIteration:
     pass
 held_delta = live_samples[2] - base_held
 tracemalloc.stop()
 
 extra_live_bytes = max(0, held_delta - bare_delta)
-",
-            Some(&globals),
-            None,
-        )?;
+";
+
+#[test]
+fn f_i01_held_coroutine_step_allocates_no_tuple_or_send_string() {
+    Python::initialize();
+    let extra_live: usize = Python::attach(|py| -> PyResult<usize> {
+        let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
+        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(2)), watch, None);
+        let globals = PyDict::new(py);
+        globals.set_item("hold", Bound::new(py, occupant)?.getattr("steps_of")?)?;
+        py.run(F_I01_SCRIPT, Some(&globals), None)?;
         globals
             .get_item("extra_live_bytes")?
             .expect("extra_live_bytes")

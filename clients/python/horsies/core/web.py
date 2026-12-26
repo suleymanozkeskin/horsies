@@ -18,6 +18,13 @@ _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict-values] -- the ASGI spec types the message values as Any
 
 
+def _extract_header(headers: Sequence[tuple[bytes, bytes]], name_lower: bytes) -> str | None:  # pyright: ignore[reportUnusedFunction]  # SAFETY: kept for unit tests that pin `_extract_header` directly
+    for raw_k, raw_v in headers:
+        if raw_k.lower() == name_lower:
+            return raw_v.decode('latin-1')
+    return None
+
+
 def _extract_request_headers(headers: Sequence[tuple[bytes, bytes]]) -> tuple[str | None, str | None]:
     intent_header: str | None = None
     content_type: str | None = None

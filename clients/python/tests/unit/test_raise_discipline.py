@@ -62,6 +62,11 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
+        'DurableContextEngine._finish',
+        'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
+    ),
+    Boundary(
+        'core/durable.py',
         '_keeps_refusal.kept',
         'a bare `raise` forwards the `HorsiesDefect` that the engine kept.',
     ),

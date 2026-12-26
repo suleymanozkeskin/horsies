@@ -44,7 +44,9 @@ def _skip_json_string(text: str, pos: int) -> int:
     while pos < n:
         ch = text[pos]
         if ch == '\\':
-            pos += 2
+            pos += 1
+            if pos < n:
+                pos += 1
             continue
         if ch == '"':
             return pos + 1

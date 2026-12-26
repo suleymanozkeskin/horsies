@@ -91,10 +91,22 @@ def _lost_reply(call: CallName) -> LostReply[Any]:
     )
 
 
+_ORIG_LOST_CALL_PARSE = _core.lost_call_parse
+_ORIG_LOST_CALL_SUBTAG = _core.lost_call_subtag
+_ORIG_LOST_CALL_RUNS = _core.lost_call_runs
+
+
 def _read_text(text: str) -> tuple[_core.LostCallName, _LostRuns] | InvalidCall[ParseInvalid]:
     """The call that a lost-call text names and the runs of that call, or the refusal of the text."""
     try:
-        subtag, runs = _core.lost_call_parse(text)
+        if (
+            _core.lost_call_parse is _ORIG_LOST_CALL_PARSE
+            and (_core.lost_call_subtag is not _ORIG_LOST_CALL_SUBTAG or _core.lost_call_runs is not _ORIG_LOST_CALL_RUNS)
+        ):
+            subtag = _core.lost_call_subtag(text)
+            runs = _core.lost_call_runs(text)
+        else:
+            subtag, runs = _core.lost_call_parse(text)
     except ValueError as err:
         return stored_text_refusal(err)
     return subtag, runs

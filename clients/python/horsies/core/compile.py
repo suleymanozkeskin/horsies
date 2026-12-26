@@ -213,13 +213,12 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
     queues.extend(cast('WorkflowDefinition', wf)._execution.queue for wf in definitions._workflows)
     distinct: list[BridgeDict] = []
-    seen: set[tuple[tuple[str, object], ...]] = set()
+    seen: set[tuple[str, int, int | None]] = set()
     for queue in queues:
-        declaration = _queue_declaration(queue)
-        key = tuple((k, v) for k, v in declaration.items() if k != 'site')
+        key = (queue._name, queue._priority, queue._cap._limit)
         if key not in seen:
             seen.add(key)
-            distinct.append(declaration)
+            distinct.append(_queue_declaration(queue))
     return distinct
 
 
