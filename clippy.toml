@@ -1,8 +1,14 @@
 too-many-arguments-threshold = 10
 # New modules deny too_many_lines; the function length limit is 70 lines.
 too-many-lines-threshold = 70
-# Measured on Linux x86_64 debug builds (item 112): routine relay, scheduler,
+# Measured on Linux x86_64 debug builds: routine relay, scheduler,
 # telemetry, host, and wake-up futures top out at 14,760 B; 16 KiB (clippy's
 # default) sits just above them and flags the worker serve chain (80-86 KB),
 # boot_worker (21 KB), and test_runtime/testing::wire dispatch (17.5-19.1 KB).
 future-size-threshold = 16384
+# The default of clippy, stated here because the core denies the lint: a quarter
+# of the 2 MiB stack of a test thread. The lint counts all locals of a function,
+# an upper bound of its frame in a debug build. Measured on Linux x86_64, rustc
+# 1.95.0, test build of the core: the largest function outside the tests counts
+# 331,853 bytes (the slice of a graph wake-up in workflow_engine/steps.rs).
+stack-size-threshold = 512000

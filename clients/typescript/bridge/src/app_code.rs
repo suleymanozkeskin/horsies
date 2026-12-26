@@ -18,13 +18,13 @@ use horsies_core::host::{
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
-    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
+    EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
+    HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
+    ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -1036,7 +1036,7 @@ impl BodyOutcomeEnd {
         match self {
             Self::NeverLookedAt(_) => BuiltInCode::UnhandledFailedOutcome,
             Self::MaybeNeverLookedAt(_) => BuiltInCode::UnhandledMaybeOutcome,
-            Self::Returned(_) => BuiltInCode::FailedOutcomeReturned,
+            Self::Returned(end) => end.code(),
         }
     }
 
@@ -1082,8 +1082,8 @@ struct BodyOutcomeNames {
     error_data: Option<Vec<u8>>,
 }
 
-/// Reads a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` or
-/// `FAILED_OUTCOME_RETURNED`. A name that the core refuses (missing, empty, over the bound) and any
+/// Reads a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`, `FAILED_OUTCOME_RETURNED` or
+/// `RETURNED_CAUSE_ABOVE_STORED_MAXIMUM` (the data of the returned outcome was not sent). A name that the core refuses (missing, empty, over the bound) and any
 /// other kind are an `Err` with the reason as text.
 fn body_outcome_end(kind: &str, names: BodyOutcomeNames) -> Result<BodyOutcomeEnd, String> {
     let call = names.call.unwrap_or_default();
@@ -1109,6 +1109,11 @@ fn body_outcome_end(kind: &str, names: BodyOutcomeNames) -> Result<BodyOutcomeEn
                 None => end,
             };
             Ok(BodyOutcomeEnd::Returned(end))
+        }
+        "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM" => {
+            ReturnedFailedOutcome::new(&call, &outcome, names.reason_code.as_deref().unwrap_or(""))
+                .map(|end| BodyOutcomeEnd::Returned(end.with_cause_above_stored_maximum()))
+                .map_err(|refused| refused.to_string())
         }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
@@ -1177,7 +1182,8 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
         )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => {
             let names = BodyOutcomeNames {
                 call: ans.call,
                 outcome: ans.outcome,
@@ -1212,7 +1218,8 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
         )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => {
             let names = BodyOutcomeNames {
                 call: ans.call,
                 outcome: ans.outcome,
@@ -1256,7 +1263,8 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
         ))),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => {
             let names = BodyOutcomeNames {
                 call: ans.call,
                 outcome: ans.outcome,
@@ -1339,6 +1347,19 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             error_message: ans.error_message,
             error_data: ans.error_data.map(|b| b.to_vec()),
         }),
+        "OUTPUT_ABOVE_STORED_MAXIMUM" => {
+            HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
+        }
+        "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let end = EndAboveStoredMaximum::ErrorData {
+                error_code: answer_text(
+                    ans.error_code,
+                    "durable answer ERROR_DATA_ABOVE_STORED_MAXIMUM",
+                    "error_code",
+                ),
+            };
+            HostBodyEnd::Returned(end.into_body_result())
+        }
         "NEW_SEGMENT" => {
             let target_version = match ans.target_version {
                 Some(version) => match i16::try_from(version) {
@@ -1356,7 +1377,8 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
         }
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => {
             let names = BodyOutcomeNames {
                 call: ans.call,
                 outcome: ans.outcome,

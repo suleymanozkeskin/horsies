@@ -2150,7 +2150,7 @@ type FeedEvent = (
 
 @final
 class EventAtPosition[E]:
-    """An event with its own `position`: pass it as `after` to resume at the next event."""
+    """An event with its own `position`: pass it as `acknowledge_to` to resume at the next event."""
 
     __slots__ = ('_event', '_position', '_at')
     _event: E

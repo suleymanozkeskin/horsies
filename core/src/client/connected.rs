@@ -24,11 +24,12 @@ use crate::broker::installation::{
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::owed_notices::{NoticePump, WatchStart};
-use crate::broker::pools::{OpenPools, PoolSettingsError};
+use crate::broker::pools::{CloseWaitsFor, OpenPools, PoolSettingsError};
 use crate::broker::process_listener::ProcessListener;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
+use crate::operations::LostReplyRepair;
 use crate::refusal::NameKind;
 
 mod cut_outputs;
@@ -317,6 +318,29 @@ impl Connected {
             ConnectedScope::WakeUpChild { pools, .. }
             | ConnectedScope::WorkerParent { pools, .. } => Ok(Arc::clone(pools)),
             ConnectedScope::Detached => unreachable!("an outbox call has no horsies pools"),
+        }
+    }
+
+    /// Registers the call that starts now with the close of the client: a
+    /// close waits for a call that writes, up to its bound, until the answer
+    /// is dropped. `lost_reply` tells whether the call writes. The pools of
+    /// another owner than the client are closed by that owner, which ends its
+    /// own calls first.
+    pub(crate) fn register_call(&self, lost_reply: &LostReplyRepair) -> CloseWaitsFor {
+        match (lost_reply, &self.scope) {
+            (LostReplyRepair::ReadOnly, _)
+            | (
+                _,
+                ConnectedScope::WakeUpChild { .. }
+                | ConnectedScope::WorkerParent { .. }
+                | ConnectedScope::Detached,
+            ) => CloseWaitsFor::NotThisCall,
+            (
+                LostReplyRepair::CallAgain
+                | LostReplyRepair::ReadsTheState
+                | LostReplyRepair::Repeat(_),
+                ConnectedScope::Client(connection),
+            ) => connection.core().register_write(),
         }
     }
 

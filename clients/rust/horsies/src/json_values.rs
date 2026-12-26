@@ -6,7 +6,8 @@
 //! `null`, and a value that was written reads back. An object keeps its members in the order in which the value gives
 //! them, so two `HashMap`s with the same entries can have two texts.
 
-use horsies_core::values::{JsonText, TextRule};
+use horsies_core::host::end_path_step;
+use horsies_core::values::{BoundedTextRefused, JsonText, TextRule, WriteBound};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -42,6 +43,44 @@ pub(crate) type EncodedInput = Result<JsonText, String>;
 /// The bytes of [`json_text_of`]. Pure.
 pub(crate) fn json_bytes_of<V: Serialize + ?Sized>(value: &V) -> Result<Vec<u8>, String> {
     json_text_of(value).map(JsonText::into_bytes)
+}
+
+/// Why the output of a body gives no text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutputRefused {
+    /// Its JSON text is above the limit of `limit` bytes. The write stopped there: the rest of the value was not read.
+    AboveLimit { limit: usize },
+    /// It does not write as JSON, for this cause.
+    NotJson(String),
+}
+
+/// The bytes of a JSON text between two counts of its progress. Engine tuning: a smaller value counts more often, and
+/// the text is the same.
+const COUNTED_BYTES: usize = 64 * 1024;
+
+/// Counts the work of `bytes` written bytes for the core: a run whose body returned must show progress until its end is
+/// written. A stop changes nothing here: the core drops what the encode gives. A body that a test calls outside a run has no
+/// count.
+fn count_written(bytes: usize) {
+    let _stop_or_no_run = end_path_step(bytes as u64);
+}
+
+/// The JSON text of the output `value` of a body, at most `limit` bytes of it.
+///
+/// Errors: [`OutputRefused`]. Effects: it counts the progress of the end of the run ([`count_written`]).
+pub(crate) fn output_text_up_to<V: Serialize + ?Sized>(
+    value: &V,
+    limit: usize,
+) -> Result<JsonText, OutputRefused> {
+    let bound = WriteBound {
+        limit,
+        count_every: COUNTED_BYTES,
+        counted: count_written,
+    };
+    JsonText::of_bounded(&value, TextRule::UserValue, bound).map_err(|refused| match refused {
+        BoundedTextRefused::AboveLimit { limit } => OutputRefused::AboveLimit { limit },
+        BoundedTextRefused::Refused(cause) => OutputRefused::NotJson(cause.to_string()),
+    })
 }
 
 /// The value of the stored JSON text `bytes`.
@@ -159,6 +198,52 @@ mod tests {
 
     use super::*;
 
+    /// The bytes of [`output_text_up_to`].
+    fn output_bytes_up_to<V: Serialize + ?Sized>(
+        value: &V,
+        limit: usize,
+    ) -> Result<Vec<u8>, OutputRefused> {
+        output_text_up_to(value, limit).map(JsonText::into_bytes)
+    }
+
+    /// A row that counts how often it was written.
+    struct CountedRow<'a>(&'a std::cell::Cell<usize>);
+
+    impl Serialize for CountedRow<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.set(self.0.get() + 1);
+            serializer.serialize_str(&"x".repeat(98))
+        }
+    }
+
+    #[test]
+    fn an_output_above_its_limit_stops_the_write_and_no_later_row_is_read() {
+        let written = std::cell::Cell::new(0);
+        let rows: Vec<CountedRow<'_>> = (0..1_000).map(|_| CountedRow(&written)).collect();
+        assert_eq!(
+            output_bytes_up_to(&rows, 1_000),
+            Err(OutputRefused::AboveLimit { limit: 1_000 })
+        );
+        assert_eq!(written.get(), 10);
+    }
+
+    #[test]
+    fn an_output_of_the_limit_has_the_bytes_of_the_strict_text() {
+        let value = vec!["a", "b"];
+        let text = json_bytes_of(&value).expect("the text");
+        assert_eq!(output_bytes_up_to(&value, text.len()), Ok(text.clone()));
+        assert_eq!(
+            output_bytes_up_to(&value, text.len() - 1),
+            Err(OutputRefused::AboveLimit {
+                limit: text.len() - 1
+            })
+        );
+        assert!(matches!(
+            output_bytes_up_to(&f64::NAN, 1_000),
+            Err(OutputRefused::NotJson(_))
+        ));
+    }
+
     /// A value of the levels that its number of nested lists gives.
     fn nested(levels: usize) -> serde_json::Value {
         (0..levels).fold(serde_json::json!(1), |inner, _| {
@@ -211,6 +296,16 @@ mod tests {
             value_of_json::<(u64, u128, i128, i64)>(&bytes).expect("reads"),
             value
         );
+    }
+
+    /// serde_json's fast reader gives the next float for the first text.
+    #[test]
+    fn a_float_reads_back_with_every_bit() {
+        for float in [4.765420593485791e+108_f64, 0.1, -2.5e-300, f64::MAX, 5e-324] {
+            let bytes = json_bytes_of(&float).expect("writes");
+            let back = value_of_json::<f64>(&bytes).expect("reads");
+            assert_eq!(back.to_bits(), float.to_bits(), "{float}");
+        }
     }
 
     #[test]

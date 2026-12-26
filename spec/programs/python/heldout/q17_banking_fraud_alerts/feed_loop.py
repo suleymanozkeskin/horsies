@@ -71,7 +71,7 @@ async def poll_feed_once(
     max_wait: timedelta,
 ) -> tuple[FeedPosition, list[TriageDecision]]:
     decisions: list[TriageDecision] = []
-    match await app.feed.read(READER_NAME, after=cursor, max_wait=max_wait):
+    match await app.feed.acknowledge_and_read(READER_NAME, acknowledge_to=cursor, max_wait=max_wait):
         case FeedWindow(events=events, last_position=last_pos):
             for entry in events:
                 match entry.event:

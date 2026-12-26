@@ -1460,7 +1460,7 @@ pub struct RunLimitState {
 pub enum FeedStart {
     Now,
     Oldest,
-    /// After this position (exclusive, as `read(after)`).
+    /// After this position (exclusive): the first event that the reader gets is the next one.
     After(FeedPosition),
 }
 
@@ -2067,7 +2067,7 @@ pub enum FeedEvent {
     },
 }
 
-/// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
+/// An event with its own feed position and commit time. Pass `position` as `acknowledge_to` to resume at the next event.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EventAtPosition<E> {

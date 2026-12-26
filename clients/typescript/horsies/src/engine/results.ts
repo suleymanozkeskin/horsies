@@ -58,7 +58,10 @@ function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
     case "BYTES_NOT_JSON":
     case "HOOK_INPUT_MALFORMED":
     case "ERROR_DATA_NOT_STORED":
+    case "VALUE_TOO_LARGE":
       return "RUN_VALUE_UNREADABLE";
+    case "TEXT_ABOVE_LIMIT":
+      throw new HorsiesDefect("the read of a stored value", `a read has no text limit: ${failure.message}`);
   }
 }
 

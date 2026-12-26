@@ -119,3 +119,30 @@ fn a_check_of_blocks_refuses_text_that_is_not_one_json_value() {
 
     assert!(output.check_output().is_err());
 }
+
+/// The blocks of a writer that proved its output keep their bytes in place, and
+/// the envelope of the child is the one of the same bytes in one block.
+#[test]
+fn proven_blocks_keep_their_bytes_in_place() {
+    let blocks = vec![b"[1,".to_vec(), b"2]".to_vec()];
+    let places: Vec<_> = blocks.iter().map(|block| block.as_ptr()).collect();
+
+    let output = ResultBlocks::from_proven_blocks(blocks);
+
+    assert_eq!(output.len(), 5);
+    assert_eq!(output.check_output(), Ok(()));
+    let kept: Vec<_> = (0..output.block_count())
+        .map(|index| output.block(index).unwrap().as_ptr())
+        .collect();
+    assert_eq!(kept, places);
+    assert_eq!(envelope_text_of(output), format!("{PREFIX}[1,2]{SUFFIX}"));
+}
+
+/// A writer that marks blocks which break the rule has a defect, and a debug
+/// build says so.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the writer proved the output")]
+fn blocks_that_break_the_rule_cannot_be_marked_as_proven() {
+    let _marked = ResultBlocks::from_proven_blocks(vec![b"[1,".to_vec(), b"NaN]".to_vec()]);
+}
