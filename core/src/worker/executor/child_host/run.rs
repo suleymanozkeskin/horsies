@@ -26,8 +26,10 @@ use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
 use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
-use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
-use crate::core::codec::{check_json_text, JsonText};
+use crate::core::codec::user_value::{
+    check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
+};
+use crate::core::codec::{text_shape, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
@@ -222,12 +224,17 @@ pub(super) enum Prepared {
 ///
 /// Errors: `STORED_INPUT_UNREADABLE` for a text that one of the rules refuses. A
 /// later attempt reads the same text, so no retry policy names the code.
-pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
-    check_json_text(input).map_err(|error| unreadable_input(&error))?;
-    let no_engine_members = HashSet::new();
-    check_input_text(input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
-        .map_err(|refusal| unreadable_input(&refusal))?;
-    Ok(input.as_bytes().to_vec())
+///
+/// The bytes of `input` go on: no copy. A text whose values all fit the rules is
+/// read once.
+pub(super) fn build_task_input(input: String) -> Result<Vec<u8>, TaskError> {
+    let shape = text_shape(&input).map_err(|error| unreadable_input(&error))?;
+    if !every_value_fits(&shape, MAX_STORED_INPUT_VALUE_DEPTH) {
+        let no_engine_members = HashSet::new();
+        check_input_text(&input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
+            .map_err(|refusal| unreadable_input(&refusal))?;
+    }
+    Ok(input.into_bytes())
 }
 
 /// The error of a stored input that a rule refuses with `cause`. Pure.
@@ -241,7 +248,7 @@ fn unreadable_input(cause: &dyn std::fmt::Display) -> TaskError {
 /// Resolve the task and validate its input. An unknown task is
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
 /// `STORED_INPUT_UNREADABLE`.
-pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> Prepared {
+pub(super) fn prepare(app: &AppCode, task_name: &str, input: TaskInputText) -> Prepared {
     let task = match app.tasks().get(task_name) {
         Some(task) => task.clone(),
         None => {
@@ -251,7 +258,7 @@ pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> 
             )))
         }
     };
-    match build_task_input(input.as_str()) {
+    match build_task_input(input.into_string()) {
         Ok(input) => Prepared::Body {
             task: Box::new(task),
             input,

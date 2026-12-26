@@ -142,6 +142,14 @@ pub(crate) fn check_checked_text(text: &str, depth_limit: usize) -> Result<(), U
     check_shape(&shape, depth_limit)
 }
 
+/// Whether each value inside a text of the shape `shape` fits the rules of a user
+/// value with `depth_limit` levels, whatever the text is: no key of it is one
+/// that only the engine writes, and the whole text has no more levels. `false`
+/// says nothing about a single value. Pure.
+pub(crate) fn every_value_fits(shape: &TextShape, depth_limit: usize) -> bool {
+    shape.engine_key.is_none() && shape.deepest <= depth_limit
+}
+
 /// The rules of a user value for a text of the shape `shape`. Pure.
 fn check_shape(shape: &TextShape, depth_limit: usize) -> Result<(), UserValueRefused> {
     match &shape.engine_key {

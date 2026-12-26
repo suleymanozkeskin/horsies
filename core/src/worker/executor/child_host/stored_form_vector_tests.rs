@@ -204,7 +204,7 @@ fn task_input_texts() -> TaskInputTexts {
 #[test]
 fn the_child_host_passes_each_stored_input_text_byte_for_byte() {
     for vector in task_input_texts().vectors {
-        let passed = build_task_input(&vector.text).unwrap_or_else(|refused| {
+        let passed = build_task_input(vector.text.clone()).unwrap_or_else(|refused| {
             panic!("{}: the child host refused: {refused:?}", vector.name)
         });
         assert_eq!(passed, vector.text.as_bytes(), "{}", vector.name);
@@ -221,21 +221,33 @@ fn an_input_value_has_room_for_the_object_of_a_node_outcome() {
 
     let of_the_most_levels = outcome_of(&lists(MAX_VALUE_JSON_DEPTH));
     assert_eq!(
-        build_task_input(&of_the_most_levels).expect("the outcome of a user value passes"),
+        build_task_input(of_the_most_levels.clone()).expect("the outcome of a user value passes"),
         of_the_most_levels.as_bytes()
     );
 
     // The outcome object is one of the levels of the input value.
     let at_the_bound = outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH - 1));
-    assert!(build_task_input(&at_the_bound).is_ok());
+    assert!(build_task_input(at_the_bound).is_ok());
     let refused = [
         outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH)),
         outcome_of(r#"{"__h_x":1}"#),
     ];
     for text in refused {
-        let error = build_task_input(&text).expect_err("the input value is refused");
+        let error = build_task_input(text).expect_err("the input value is refused");
         assert_eq!(error.error_code.to_string(), "STORED_INPUT_UNREADABLE");
     }
+}
+
+/// The input that the body gets is the buffer of the frame: the check copies no
+/// byte of it.
+#[test]
+fn a_checked_input_keeps_its_buffer() {
+    let text = r#"{"order":{"lines":[1,2,3]},"note":"é"}"#.to_owned();
+    let place = text.as_ptr();
+
+    let passed = build_task_input(text).expect("a user value passes");
+
+    assert_eq!(passed.as_ptr(), place);
 }
 
 /// A stored input text that the read rule refuses ends the attempt with
@@ -245,7 +257,7 @@ fn the_child_host_refuses_each_refused_input_text_as_an_unreadable_input() {
     let refused_texts = task_input_texts().refused_texts;
     assert!(!refused_texts.is_empty());
     for refused in refused_texts {
-        let error = build_task_input(&refused.text)
+        let error = build_task_input(refused.text)
             .expect_err(&format!("{}: the child host passed the text", refused.name));
         assert_eq!(
             error.error_code.to_string(),
