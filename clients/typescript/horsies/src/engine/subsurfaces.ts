@@ -112,12 +112,12 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import {
-  FeedPosition as FeedPositionValue,
-  WorkerId as WorkerIdValue,
+  makeFeedPosition,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunRef,
+  makeWorkerIdFromText,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
   taskRunIdToUuid,
@@ -315,20 +315,16 @@ export function isTaskRunRefValue(
 }
 
 export function parseFeedPositionTrusted(text: string): FeedPosition {
-  const parsed = FeedPositionValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("fp_")) {
+    return makeFeedPosition(text);
   }
 
   throw new HorsiesDefect("wire.feedPosition", `core returned unparseable feed position ${JSON.stringify(text)}`);
 }
 
 export function parseWorkerIdTrusted(text: string): WorkerId {
-  const parsed = WorkerIdValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("wk_")) {
+    return makeWorkerIdFromText(text);
   }
 
   throw new HorsiesDefect("wire.workerId", `core returned unparseable worker id ${JSON.stringify(text)}`);
