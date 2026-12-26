@@ -892,6 +892,54 @@ pub(crate) async fn query_rows_leaf(
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
 }
 
+/// Runs `begin_sql` (simple query) and then the already-prepared leaf query
+/// `prepared` in one pipeline: both are written to the connection before an
+/// answer of either is read, `begin_sql` first. The server opens the
+/// transaction and then runs `prepared` inside it.
+///
+/// Returns `Err(begin_err)` when `begin_sql` fails, or `Ok(query_result)`
+/// when `begin_sql` opened the transaction and `prepared` produced
+/// `query_result`.
+pub(crate) async fn begin_and_query_rows_leaf(
+    client: &ClientWrapper,
+    begin_sql: &str,
+    prepared: &Statement,
+    (sql, parameter_types, values): (&str, &[ParameterType], &[&(dyn ToSql + Sync)]),
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<Result<CountedRows, AttemptError>, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "leaf query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let metered: Vec<MeteredValue<'_>> = values
+        .iter()
+        .map(|value| MeteredValue {
+            value: *value,
+            meter: sent,
+        })
+        .collect();
+    let run_query = async {
+        let rows = client
+            .query_raw(prepared, metered.iter().map(as_parameter))
+            .await
+            .map_err(at(Stage::Run))?;
+        read_rows(rows, sql, read).await.map_err(at(Stage::Run))
+    };
+    // `biased`: the first poll of `run_command` writes `BEGIN` before
+    // `run_query` writes Bind, Execute, and Sync for the leaf query.
+    let (begin_res, query_res) = tokio::join!(
+        biased;
+        run_command(client, begin_sql),
+        run_query,
+    );
+    begin_res?;
+    Ok(query_res)
+}
+
 /// Runs a statement as [`query_rows_unnamed`] and keeps the first `most` rows
 /// of its answer ([`keep_first`]), with the count of its command.
 pub(crate) async fn query_first_rows_unnamed(

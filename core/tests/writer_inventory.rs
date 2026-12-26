@@ -5,7 +5,11 @@
 //! PostgreSQL catalog on a live baseline database:
 //!
 //! 1. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
-//!    executes `INSERT INTO horsies_task_run_ends`.
+//!    executes `INSERT INTO horsies_task_run_ends` in SQL, and only
+//!    `workflow_engine/durable/inline_step.rs` inserts directly into an
+//!    `ends_leaf` in production Rust (for inline step success), paired with
+//!    `horsies_feed_pending` via `horsies_feed_event(...)` in the same
+//!    statement.
 //! 2. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO horsies_task_run_superseded_attempts`.
 //! 3. `horsies_attempt_queue` CHECK admits only non-terminal states `1..7`
@@ -504,6 +508,8 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     );
 
     let mut rust_ends_violations = Vec::new();
+    let mut rust_ends_leaf_writers = BTreeSet::new();
+    let mut rust_leaf_feed_violations = Vec::new();
     let mut rust_superseded_violations = Vec::new();
     let mut rust_workflow_end_violations = Vec::new();
     for (path, literals) in &active_files {
@@ -516,6 +522,17 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
             let compact = compact_sql(lit);
             if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
                 rust_ends_violations.push(rel.clone());
+            }
+            let writes_ends_leaf = compact.contains("INSERTINTOHORSIES.{ENDS_LEAF}");
+            let writes_task_runs_leaf = compact.contains("INSERTINTOHORSIES.{TASK_RUNS_LEAF}");
+            if writes_ends_leaf {
+                rust_ends_leaf_writers.insert(rel.clone());
+            }
+            if (writes_ends_leaf || writes_task_runs_leaf)
+                && !(compact.contains("INSERTINTOHORSIES_FEED_PENDING")
+                    && compact.contains("HORSIES_FEED_EVENT("))
+            {
+                rust_leaf_feed_violations.push(rel.clone());
             }
             if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
                 rust_superseded_violations.push(rel.clone());
@@ -530,6 +547,17 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         rust_ends_violations.is_empty(),
         "production Rust code must never write directly to horsies_task_run_ends; \
          call horsies_end_task_run instead. Violations: {rust_ends_violations:?}"
+    );
+    assert_eq!(
+        rust_ends_leaf_writers,
+        BTreeSet::from(["workflow_engine/durable/inline_step.rs".to_owned()]),
+        "only workflow_engine/durable/inline_step.rs may insert directly into an ends_leaf"
+    );
+    assert!(
+        rust_leaf_feed_violations.is_empty(),
+        "every direct task_runs_leaf or ends_leaf insert in production Rust must pair with \
+         horsies_feed_pending via horsies_feed_event(...) in the same statement. Violations: \
+         {rust_leaf_feed_violations:?}"
     );
     assert!(
         rust_superseded_violations.is_empty(),
