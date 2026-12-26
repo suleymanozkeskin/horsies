@@ -70,6 +70,39 @@ fn a_returned_body_over_an_open_cursor_gives_its_result() {
     );
 }
 
+/// A refused return, open cursor: a quarantine that names the fault of the
+/// return, so the operator sees what to correct before the unblock.
+#[test]
+fn a_refused_return_quarantines_with_the_reason_of_its_fault() {
+    for (fault, reason) in [
+        (
+            ReturnFault::TypeMismatch,
+            QuarantineReason::ReturnTypeMismatch,
+        ),
+        (
+            ReturnFault::NotAResult,
+            QuarantineReason::ReturnNotATaskResult,
+        ),
+        (
+            ReturnFault::ValueNotStorable,
+            QuarantineReason::ReturnValueNotStorable,
+        ),
+        (
+            ReturnFault::RefusedByStorage,
+            QuarantineReason::ResultRefusedByStorage,
+        ),
+    ] {
+        let end = HostBodyEnd::ReturnRefused {
+            fault,
+            message: BoundedText::new("why"),
+        };
+        match settle_by_seal(end, BodySeal::Open, place()) {
+            Err(DurableBodyError::Quarantine(detail)) => assert_eq!(detail.reason(), reason),
+            other => panic!("{fault:?}: {other:?}"),
+        }
+    }
+}
+
 /// Returned, armed with a suspend: the quarantine of a swallowed suspend,
 /// with the body's return as the next call.
 #[test]

@@ -251,18 +251,18 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'number',
+    ('number', 'code'),
     [
-        pytest.param(7, id='opaque-object'),
-        pytest.param(8, id='nan'),
-        pytest.param(9, id='infinity'),
-        pytest.param(10, id='int-with-5000-digits'),
-        pytest.param(11, id='list-that-holds-itself'),
-        pytest.param(12, id='dict-with-an-opaque-value'),
+        pytest.param(7, horsies.BuiltInCode.RETURN_TYPE_MISMATCH, id='opaque-object'),
+        pytest.param(8, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='nan'),
+        pytest.param(9, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='infinity'),
+        pytest.param(10, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='int-with-5000-digits'),
+        pytest.param(11, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='list-that-holds-itself'),
+        pytest.param(12, horsies.BuiltInCode.RETURN_TYPE_MISMATCH, id='dict-with-an-opaque-value'),
     ],
 )
-async def test_a_declared_error_whose_data_cannot_be_stored_ends_the_run_as_a_return_type_mismatch(
-    db_url: str, number: int
+async def test_a_declared_error_whose_data_cannot_be_stored_ends_the_run_with_the_code_of_its_fault(
+    db_url: str, number: int, code: horsies.BuiltInCode
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
@@ -270,7 +270,7 @@ async def test_a_declared_error_whose_data_cannot_be_stored_ends_the_run_as_a_re
         assert isinstance(sent, horsies.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert system_failure_text(ended).code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    assert system_failure_text(ended).code is code
 
 
 @pytest.mark.integration

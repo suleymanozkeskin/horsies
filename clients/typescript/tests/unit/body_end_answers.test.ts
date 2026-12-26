@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 
@@ -26,7 +26,26 @@ describe("the answer for the end of a task body", () => {
     assert.equal(answer.errorMessage, "the return value does not fit the declared type: $: expected safe integer, got string");
   });
 
-  it("a value that cannot be encoded is RETURN_TYPE_MISMATCH", () => {
+  it("a number that is not finite is RETURN_VALUE_NOT_STORABLE, in a task and in a durable function", () => {
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const task = encodeTaskResultToNativeAnswer(ok(value), h.float(), [], new OutcomeLedger());
+      const durable = encodeDurableResultToNativeAnswer(ok(value), h.float(), [], new OutcomeLedger());
+
+      assert.equal(task.errorCode, "RETURN_VALUE_NOT_STORABLE");
+      assert.deepEqual([durable.kind, durable.errorCode], ["RETURN_REFUSED", "RETURN_VALUE_NOT_STORABLE"]);
+    }
+  });
+
+  it("a durable function that returns another type or no result is refused with its reason", () => {
+    const ends = [ok("x"), "text"].map((returned) => encodeDurableResultToNativeAnswer(returned, h.int(), [], new OutcomeLedger()));
+
+    assert.deepEqual(ends.map((end) => [end.kind, end.errorCode]), [
+      ["RETURN_REFUSED", "RETURN_TYPE_MISMATCH"],
+      ["RETURN_REFUSED", "RETURN_NOT_A_TASK_RESULT"],
+    ]);
+  });
+
+  it("a value of another kind that has no text is RETURN_TYPE_MISMATCH", () => {
     const answer = encodeTaskResultToNativeAnswer(ok(new Date("invalid")), h.instant(), [], new OutcomeLedger());
 
     assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
