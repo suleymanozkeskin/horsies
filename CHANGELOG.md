@@ -459,8 +459,9 @@ before you upgrade a 0.8 deployment.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
-  `app.signal_or_start` signals the open run of a key or starts it, and needs
-  a dedup key. A signal to an ended run is refused with `RUN_ALREADY_ENDED`.
+  `app.signal_or_start` signals the open run of a key or starts it. Its dedup
+  key is optional, and `app.repeat` repairs a lost reply in both cases. A
+  signal to an ended run is refused with `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no

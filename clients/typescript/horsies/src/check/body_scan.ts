@@ -369,7 +369,17 @@ function askedPatchOf(argument: AstNode | undefined): AskedPatch {
   return { kind: "HELD_ELSEWHERE", written: pathOf(argument) ?? "an expression" };
 }
 
-function ruleMatches(rule: PathRule, path: string): boolean {
+/** `path` without a leading name of the global object: `globalThis.setTimeout` is `setTimeout`, and `global` is the name of
+ * Node for the same object. Pure. */
+function pathInTheGlobalObject(path: string): string {
+  const inner = /^(?:globalThis|global)\.(.+)$/u.exec(path)?.[1];
+
+  return inner === undefined ? path : pathInTheGlobalObject(inner);
+}
+
+function ruleMatches(rule: PathRule, writtenPath: string): boolean {
+  const path = pathInTheGlobalObject(writtenPath);
+
   return rule.match === "EXACT" ? path === rule.path : path.startsWith(`${rule.path}.`);
 }
 
@@ -556,7 +566,7 @@ function matchRules(
 }
 
 function isNewDateWithoutArgument(node: AstNode, path: string): boolean {
-  return node.type === "NewExpression" && path === "Date" && nodesOf(field(node, "arguments")).length === 0;
+  return node.type === "NewExpression" && pathInTheGlobalObject(path) === "Date" && nodesOf(field(node, "arguments")).length === 0;
 }
 
 /**

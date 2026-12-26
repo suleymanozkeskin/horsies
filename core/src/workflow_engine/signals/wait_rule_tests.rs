@@ -161,7 +161,9 @@ async fn asks(
     let recorded = ctx
         .signal(SignalSendRequest {
             target: peer,
-            expected_workflow_name: Some(PEER.to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                PEER.to_owned(),
+            ),
             signal_name: "ask".to_owned(),
             payload: b"\"ping\"".to_vec(),
             match_key: SignalMatchKey::NoKey,

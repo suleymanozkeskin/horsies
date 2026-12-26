@@ -51,9 +51,15 @@ describe("integers and floats", () => {
     assert.equal(decodeRefusal(h.int(), '"7"'), "$: expected safe integer");
   });
 
-  it("a float text of -0.0 reads as -0, and -0 is written as 0", () => {
+  it("a float text of -0.0 reads as -0, and -0 is written as -0.0", () => {
     assert.ok(Object.is(decodeSchemaBytes(h.float(), bytes("-0.0")), -0));
-    assert.equal(text(encodeSchemaBytes(h.float(), -0)), "0");
+    assert.equal(text(encodeSchemaBytes(h.float(), -0)), "-0.0");
+    assert.equal(text(encodeSchemaBytes(h.array(h.float()), [0, -0])), "[0,-0.0]");
+  });
+
+  it("an integer has no -0", () => {
+    assert.equal(text(encodeSchemaBytes(h.int(), -0)), "0");
+    assert.equal(text(encodeSchemaBytes(h.intEnumOf([0, 1]), -0)), "0");
   });
 
   it("NaN, Infinity and a text beyond the finite range are refused by h.float()", () => {

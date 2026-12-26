@@ -509,7 +509,9 @@ impl RunWorld {
         let name = if waits { AWAITED_SIGNAL } else { OTHER_SIGNAL };
         let request = SignalSendRequest {
             target: self.location(subject.run),
-            expected_workflow_name: Some(subject.workflow.name().to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                subject.workflow.name().to_owned(),
+            ),
             signal_name: name.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
