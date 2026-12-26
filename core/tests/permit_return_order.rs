@@ -26,15 +26,22 @@
 //!   tests of the core refuse a statement that calls one of them in a transaction
 //!   with the plain begin;
 //! - the setting and the list of the owed returns have one reader and one writer
-//!   in the baseline, and one source file of the core holds the text that sets the
-//!   setting. The begin sends it, and a database step sends it again after the SQL
+//!   in the baseline, and one production source file of the core holds the text that
+//!   sets the setting. The begin sends it, and a database step sends it again after the SQL
 //!   of the user, in the transaction of such a begin.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
+use proc_macro2::{TokenStream, TokenTree};
+
+#[path = "common/production_sources.rs"]
+mod production_sources;
+
+use production_sources::{production_sources, without_test_items};
 
 /// The one function that writes the stripes of a returned permit.
 const RETURN_NOW: &str = "horsies_return_permits_now";
@@ -47,7 +54,7 @@ const CALLERS_OF_RETURN_NOW: [&str; 2] = ["horsies_return_owed_permits", "horsie
 /// a transaction owed, and the list of them.
 const SETTINGS: &str = "horsies.permit_returns";
 
-/// The one source file of the core that names a setting, and that holds the list
+/// The one production source file of the core that names a setting, and that holds the list
 /// of the functions that can return a permit.
 const TRANSACTION_SOURCE: &str = "db/transaction.rs";
 
@@ -321,23 +328,13 @@ fn the_core_lists_every_function_that_can_return_a_permit() {
     );
 }
 
-/// The Rust files under the source folder of the core.
-fn source_files() -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut folders = vec![source_root()];
-    while let Some(folder) = folders.pop() {
-        let entries = fs::read_dir(&folder)
-            .unwrap_or_else(|error| panic!("read {}: {error}", folder.display()));
-        for entry in entries {
-            let path = entry.expect("an entry of a source folder").path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-    }
-    files
+/// Whether a text literal of `tokens` names a setting of the owed returns.
+fn names_a_setting(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Group(group) => names_a_setting(group.stream()),
+        TokenTree::Literal(literal) => literal.to_string().contains(SETTINGS),
+        TokenTree::Ident(_) | TokenTree::Punct(_) => false,
+    })
 }
 
 /// A permit is lost when a transaction owes its returns and nothing returns them
@@ -345,18 +342,14 @@ fn source_files() -> Vec<PathBuf> {
 /// the setting.
 #[test]
 fn only_the_transaction_of_the_core_makes_a_return_owed() {
-    let root = source_root();
-    let naming: Vec<PathBuf> = source_files()
+    let naming: BTreeSet<String> = production_sources(&source_root())
         .into_iter()
-        .filter(|path| {
-            fs::read_to_string(path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-                .contains(SETTINGS)
-        })
+        .filter(|source| names_a_setting(source.tokens.clone()))
+        .map(|source| source.relative)
         .collect();
     assert_eq!(
         naming,
-        [root.join(TRANSACTION_SOURCE)],
+        BTreeSet::from([TRANSACTION_SOURCE.to_owned()]),
         "the source files that name a setting of the owed returns"
     );
 
@@ -373,6 +366,28 @@ fn only_the_transaction_of_the_core_makes_a_return_owed() {
         entries,
         "every other function returns through horsies_return_permits, so its return can be owed"
     );
+}
+
+/// The scan reads production code only: an item under `#[cfg(test)]` can name a setting, and
+/// the file of such a module is not read.
+#[test]
+fn a_test_item_that_names_a_setting_is_not_found() {
+    let named = r#"fn begin() { send("SET LOCAL horsies.permit_returns = 'owed'"); }"#;
+    let read = |source: &str| {
+        let tokens = TokenStream::from_str(source).expect("lex");
+        without_test_items(tokens, Path::new("src/db/mod.rs"))
+    };
+    assert!(names_a_setting(read(named).tokens));
+    let in_test_items = [
+        format!("#[cfg(test)] mod tests {{ {named} }}"),
+        format!("#[cfg(test)] #[tokio::test] {named}"),
+        format!("mod reads {{ #[cfg(all(test, unix))] {named} }}"),
+    ];
+    for source in in_test_items {
+        assert!(!names_a_setting(read(&source).tokens), "{source}");
+    }
+    let modules = read("#[cfg(test)] mod step_tests; mod step;").module_files;
+    assert_eq!(modules, [Path::new("src/db/step/mod.rs")]);
 }
 
 /// The functions that the examples below call.
