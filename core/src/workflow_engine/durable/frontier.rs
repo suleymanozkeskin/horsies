@@ -4093,7 +4093,8 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
@@ -4395,7 +4396,8 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
@@ -6994,7 +6996,7 @@ async fn run_and_write_end(
 
 /// The message of the failure of a run whose result is above the stored
 /// value limit.
-const RESULT_TOO_LARGE_MESSAGE: &str =
+pub(crate) const RESULT_TOO_LARGE_MESSAGE: &str =
     "the result of the durable function is above the stored value limit";
 
 /// Whether the result `plain_output` of the run is above its stored value

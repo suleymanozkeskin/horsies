@@ -25,8 +25,8 @@ use uuid::Uuid;
 
 use super::{
     lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
-    GenerationExit, GenerationRole, KillReason, KillSent, RunHold, RunRef, RunStopReport, RunWork,
-    SeatRun, SeatRuns,
+    GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
+    RunStopReport, RunWork, SeatRun, SeatRuns,
 };
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, LiveDispatches, StopCause, StopRouting,
@@ -196,6 +196,7 @@ impl Slot {
                 answer: Answer::new(sender),
                 beats: Beats::Ended,
                 backstop: Backstop::after_send(async_work(), sent_at),
+                hold_record: HoldRecord::NotHeld,
                 log: AttemptLog::FIRST_UNTRACED,
             },
         });
@@ -229,6 +230,7 @@ impl Slot {
                 answer: Answer::new(sender),
                 beats: Beats::Held { dispatch: held },
                 backstop: Backstop::after_send(async_work(), sent_at),
+                hold_record: HoldRecord::NotHeld,
                 log: AttemptLog::FIRST_UNTRACED,
             },
         });
@@ -817,6 +819,38 @@ async fn the_end_of_the_held_frame_gives_a_due_backstop_one_gap() {
     assert!(slot.generation.kill == KillSent::NotSent);
 
     tokio::time::resume();
+    slot.dispose_and_stop().await;
+}
+
+/// The start and the end of a hold are one log line each, and the end names its
+/// length. The hold of the run `1` starts at its due time, and it ends one gap
+/// after the frame of the run `2`, with the kill of the child.
+#[tokio::test]
+async fn a_hold_is_recorded_at_its_start_and_at_its_end_with_its_length() {
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+    let lines = |start: &str| capture.lines_starting(tracing::Level::DEBUG, start);
+    let (mut slot, until) = slot_in_the_gap_after_a_frame().await;
+    assert_eq!(lines("the due backstop of a task waits for").len(), 1);
+    assert_eq!(lines("the due backstop of a task waits no longer").len(), 0);
+
+    advance_to(until).await;
+    tokio::time::resume();
+    run_backstops(&mut slot.generation).await;
+    let ended = lines("the due backstop of a task waits no longer");
+    let [end] = ended.as_slice() else {
+        panic!("one end of the hold: {ended:?}");
+    };
+    let held_ms: u128 = end
+        .field("held_ms")
+        .and_then(|text| text.parse().ok())
+        .expect("the length of the hold");
+    assert!(held_ms >= (2 * RECEPTION_GAP).as_millis(), "{held_ms} ms");
+    assert_eq!(
+        end.field("task_run_id"),
+        Some(run_ref(1).task_id.to_string().as_str())
+    );
+
     slot.dispose_and_stop().await;
 }
 
