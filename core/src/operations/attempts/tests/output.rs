@@ -16,11 +16,11 @@ use super::support::{
     plain_codec, raised_defect, started_attempt, DoublingCodec, LostReplies, StartedAttempt,
     XorCodec,
 };
-use crate::broker::attempt_writes::write_attempt_output_end;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::output_chunks::cut_output_for_test;
 use crate::broker::output_chunks::{
-    read_output_chunks, AppendOutputEndRequest, OutputChunkData, OutputChunkKind,
-    ReadOutputChunksRequest, ReadOutputOutcome,
+    read_output_chunks, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
+    ReadOutputOutcome,
 };
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{InvalidCallCode, TransientCode};
@@ -262,13 +262,10 @@ async fn a_write_after_the_end_marker_is_recorded_and_answers_success_and_stores
         .run(write(&attempt, b"last"))
         .await
         .expect("the chunk");
-    write_attempt_output_end(
+    cut_output_for_test(
         &attempt.fixture.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence: attempt.fence,
-            retention_class_id: attempt.run.retention_class.get(),
-        },
+        attempt.fence,
+        attempt.run.retention_class.get(),
     )
     .await
     .expect("the end marker");
@@ -374,4 +371,97 @@ async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_st
         vec![(1, "after the outage".to_owned())],
         "a failed write leaves no gap"
     );
+}
+
+/// The first write after the cut reads the end marker and is recorded; the writes after it send no
+/// statement and record nothing.
+#[tokio::test]
+async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
+    let attempt = started_attempt("out-known-cut", plain_codec()).await;
+    let _cut = cut_output_for_test(
+        &attempt.fixture.core,
+        attempt.fence,
+        attempt.run.retention_class.get(),
+    )
+    .await
+    .expect("the end marker");
+    let sent = || {
+        let pools = attempt.connected.open_pools().expect("the pools are open");
+        pools.main().statements_sent()
+    };
+    let write_again = || async {
+        let answer = attempt.handle().run(write(&attempt, b"too late")).await;
+        answer.expect("a refused progress write answers success");
+    };
+
+    let capture = crate::test_support::LogCapture::new();
+    let _capturing = capture.set_default();
+    let before = sent();
+    write_again().await;
+    let after_the_first = sent();
+    assert!(after_the_first > before, "the first write reads the marker");
+    write_again().await;
+    write_again().await;
+    assert_eq!(sent(), after_the_first);
+    let events = capture.events();
+    let recorded = events
+        .iter()
+        .filter(|event| event.target == "horsies_core::operations::dispatch");
+    assert_eq!(recorded.count(), 1, "one record for the cut");
+    assert_eq!(stored_chunks(&attempt).await.len(), 1, "the marker alone");
+}
+
+/// PostgreSQL adds no block to a full table (`54000`). A trigger on the output table gives that
+/// error here. The body gets no defect and goes on, one error names the table and the step of the
+/// attempt, and the next write asks no database.
+#[tokio::test]
+async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goes_on() {
+    let attempt = started_attempt("out-full-table", plain_codec()).await;
+    let client = crate::test_support::connect(attempt.fixture.pool.url()).await;
+    client
+        .batch_execute(
+            "CREATE FUNCTION public.table_is_full() RETURNS trigger LANGUAGE plpgsql AS $f$ \
+             BEGIN RAISE EXCEPTION 'cannot extend the file' USING ERRCODE = '54000'; END $f$; \
+             CREATE TRIGGER table_is_full BEFORE INSERT ON horsies.horsies_task_run_output \
+             FOR EACH ROW EXECUTE FUNCTION public.table_is_full()",
+        )
+        .await
+        .expect("the table refuses each insert");
+    let sent = || {
+        let pools = attempt.connected.open_pools().expect("the pools are open");
+        pools.main().statements_sent()
+    };
+    let workflow_run_id = uuid::Uuid::from_u128(7);
+    let mut origin = crate::operations::QueuedAttempt::of_own_root(attempt.fence);
+    origin.step = crate::telemetry::logged_step::LoggedStep::Step {
+        workflow_run_id,
+        step_seq: 4,
+    };
+    let handle = AttemptHandle::direct(
+        CallOrigin::Attempt(origin),
+        Arc::clone(&attempt.connected),
+        FaultSeam::Production,
+    );
+    let capture = crate::test_support::LogCapture::new();
+    let _capturing = capture.set_default();
+
+    for (bytes, asks_the_database) in [(b"first".as_slice(), true), (b"second".as_slice(), false)] {
+        let before = sent();
+        let answer = handle.run(write(&attempt, bytes)).await;
+        answer.expect("the body goes on");
+        assert_eq!(sent() > before, asks_the_database, "{bytes:?}");
+    }
+
+    let events = capture.events();
+    let errors: Vec<_> = events
+        .iter()
+        .filter(|event| event.field("cause") == Some("54000"))
+        .collect();
+    assert_eq!(errors.len(), 1, "one error for the attempt");
+    assert_eq!(
+        errors[0].field("workflow_run_id"),
+        Some(workflow_run_id.to_string().as_str())
+    );
+    assert_eq!(errors[0].field("step_seq"), Some("4"));
+    assert!(stored_chunks(&attempt).await.is_empty());
 }

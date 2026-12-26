@@ -24,6 +24,7 @@ type NotSuccessKind =
   | "SCHEDULE_NAME_TAKEN"
   | "READER_ALREADY_REGISTERED"
   | "FEED_EMPTY"
+  | "OUTPUT_CUT"
   | "OUTPUT_DONE"
   | "ALREADY_FIRED";
 
@@ -42,6 +43,7 @@ const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   "SCHEDULE_NAME_TAKEN",
   "READER_ALREADY_REGISTERED",
   "FEED_EMPTY",
+  "OUTPUT_CUT",
   "OUTPUT_DONE",
   "ALREADY_FIRED",
 ]);
