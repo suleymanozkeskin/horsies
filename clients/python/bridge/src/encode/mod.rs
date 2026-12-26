@@ -18,6 +18,12 @@ pub struct RawJson {
     text: String,
 }
 
+impl RawJson {
+    pub(crate) fn from_text(text: String) -> Self {
+        Self { text }
+    }
+}
+
 #[pymethods]
 impl RawJson {
     #[new]

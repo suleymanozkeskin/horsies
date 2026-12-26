@@ -30,6 +30,7 @@ mod build_text;
 mod caller_tx;
 mod child;
 mod client;
+mod decode;
 mod defect;
 mod durable_context;
 #[cfg(test)]
@@ -118,6 +119,7 @@ fn baseline_sql_files() -> Vec<(&'static str, &'static str)> {
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     defect::add_defect(module)?;
     errors::add_errors(module)?;
+    decode::add_decode(module)?;
     encode::add_encode(module)?;
     frames::add_frames(module)?;
     pure::add_pure(module)?;

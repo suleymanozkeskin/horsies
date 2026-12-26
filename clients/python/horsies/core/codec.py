@@ -971,17 +971,107 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
     )
 
 
-def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
-    """Parse UTF-8 JSON bytes into Python primitives.
+def parse_json_bytes(raw: bytes, *, raw_keys: frozenset[str] | None = None) -> Ok[object] | Err[BytesNotJson]:
+    """Parse UTF-8 JSON bytes into Python primitives in Rust (zero Python `json.loads`).
 
     `Err`: bytes that are not UTF-8, a text that is not JSON, and an integer above the digit limit of Python
     (`sys.get_int_max_str_digits`), which are all a `ValueError`; and a text that nests too deep for the parser."""
     try:
-        return Ok(json.loads(raw.decode('utf-8')))
-    except UnicodeDecodeError as err:
-        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
+        return Ok(_core.parse_json_bytes(raw, raw_keys))
     except (ValueError, RecursionError) as err:
         return Err(BytesNotJson(str(err)))
+
+
+_READER_CACHE_LIMIT: Final[int] = 2_048
+_READER_CACHE: Final[dict[object, _Reader]] = {}
+_ENCODED_KEYS_CACHE: Final[dict[object, frozenset[str] | None]] = {}
+
+
+# SAFETY: `declared` is a Python type expression, cached by object equality/hash when hashable.
+def _get_reader(declared: object) -> _Reader:
+    try:
+        cached = _READER_CACHE.get(declared)
+    except TypeError:
+        return _reader_of(declared)
+    if cached is not None:
+        return cached
+    reader = _reader_of(declared)
+    if len(_READER_CACHE) < _READER_CACHE_LIMIT:
+        _READER_CACHE[declared] = reader
+    return reader
+
+
+def _is_or_contains_encoded_value(tp: object) -> bool:
+    part = unwrap_type(tp)
+    if part is EncodedValue:
+        return True
+    origin = get_origin(part)
+    if origin is typing.Union or origin is types.UnionType:
+        return any(unwrap_type(m) is EncodedValue for m in union_members(part))
+    return False
+
+
+def _collect_encoded_field_names(tp: object, out: set[str], seen: set[int]) -> None:
+    part = unwrap_type(tp)
+    key = id(part)
+    if key in seen:
+        return
+    seen.add(key)
+    origin = get_origin(part)
+    if origin is typing.Union or origin is types.UnionType:
+        for member in union_members(part):
+            _collect_encoded_field_names(member, out, seen)
+        return
+    args = get_args(part)
+    for arg in args:
+        _collect_encoded_field_names(arg, out, seen)
+    cls = origin if isinstance(origin, type) else (part if isinstance(part, type) else None)
+    if cls is None or not is_record_class(cls):
+        return
+    hints = _safe_type_hints(cls)
+    for name, field_tp in hints.items():
+        if _is_or_contains_encoded_value(field_tp):
+            out.add(name)
+        else:
+            _collect_encoded_field_names(field_tp, out, seen)
+
+
+def _encoded_value_field_names(declared: object) -> frozenset[str] | None:
+    try:
+        if declared in _ENCODED_KEYS_CACHE:
+            return _ENCODED_KEYS_CACHE[declared]
+    except TypeError:
+        found: set[str] = set()
+        _collect_encoded_field_names(declared, found, set())
+        return frozenset(found) if found else None
+    found_set: set[str] = set()
+    _collect_encoded_field_names(declared, found_set, set())
+    result = frozenset(found_set) if found_set else None
+    if len(_ENCODED_KEYS_CACHE) < _READER_CACHE_LIMIT:
+        _ENCODED_KEYS_CACHE[declared] = result
+    return result
+
+
+# SAFETY: `raw` is UTF-8 JSON bytes and `target_type` is a Python type expression.
+def check_bytes_against_type(raw: bytes, target_type: object) -> str | None:
+    """Validate that `raw` JSON bytes fit `target_type` without constructing user dataclasses."""
+    unwrapped = unwrap_type(target_type)
+    if unwrapped is EncodedValue:
+        try:
+            _ = raw.decode('utf-8')
+        except UnicodeDecodeError as err:
+            return TextNotUtf8(err.start).message
+        return None
+    parsed = parse_json_bytes(raw, raw_keys=_encoded_value_field_names(unwrapped))
+    if isinstance(parsed, Err):
+        return parsed.error.message
+    work = WalkWork(limit=None, check_only=True)
+    try:
+        reader = _get_reader(unwrapped)
+        checked = at_once(_invoke_reader(reader, parsed.value, None, work), None)
+    except RecursionError:
+        return ValueRefused('value', 'the value nests too deep for the stack of this thread').message
+    return None if isinstance(checked, Ok) else checked.error.message
 
 
 # SAFETY: the function reads only the class name of the value, for an error message.
@@ -1001,7 +1091,29 @@ def decode_bytes(
     Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
-    return at_once(decode_in_pieces(raw, target_type, WalkWork(limit=None), error_map=error_map), None)
+    unwrapped = unwrap_type(target_type)
+    if unwrapped is EncodedValue:
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as err:
+            return Err(TextNotUtf8(err.start))
+        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
+    parsed = parse_json_bytes(raw, raw_keys=_encoded_value_field_names(unwrapped))
+    if isinstance(parsed, Err):
+        return parsed
+    try:
+        reader = _get_reader(unwrapped)
+        value = parsed.value
+        decoded = (
+            at_once(reader.in_pieces(value, error_map, WalkWork(limit=None)), None)
+            if isinstance(reader, _PausingReader)
+            else reader(value, error_map)
+        )
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
+    if isinstance(decoded, Ok):
+        _keep_text_of_hook_input(decoded.value, raw)
+    return decoded
 
 
 # SAFETY: `value` is JSON-native (may contain `_core._RawJson`/`_core._UnsortedSet`) and `declared` is a Python type expression.
@@ -1015,7 +1127,7 @@ def check_native_in_pieces(
     check_work = WalkWork(limit=None, check_only=True)
     check_work.items = work.items
     try:
-        reader = _reader_of(unwrapped)
+        reader = _get_reader(unwrapped)
         decoded = yield from _invoke_reader(reader, native, error_map, check_work)
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
@@ -1069,11 +1181,11 @@ def decode_in_pieces(
         except UnicodeDecodeError as err:
             return Err(TextNotUtf8(err.start))
         return Ok(EncodedValue(text=text, size_bytes=len(raw)))
-    parsed = parse_json_bytes(raw)
+    parsed = parse_json_bytes(raw, raw_keys=_encoded_value_field_names(unwrapped))
     if isinstance(parsed, Err):
         return parsed
     try:
-        reader = _reader_of(unwrapped)
+        reader = _get_reader(unwrapped)
         value = parsed.value
         decoded = (
             (yield from reader.in_pieces(value, error_map, work)) if isinstance(reader, _PausingReader) else reader(value, error_map)
@@ -1108,7 +1220,7 @@ def decode_parsed(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Decode an already-parsed JSON value into `target_type`."""
-    return _reader_of(target_type)(value, error_map)
+    return _get_reader(target_type)(value, error_map)
 
 
 # --- Readers: a reader is made once for a declared type, and then reads each value with no look at the type expression
@@ -1173,7 +1285,7 @@ class _PartReader:
     def get(self) -> _Reader:
         made = self._made
         if made is None:
-            made = self._made = _reader_of(self._declared)
+            made = self._made = _get_reader(self._declared)
         return made
 
 
@@ -2217,7 +2329,7 @@ def _fields_by_name(cls: type[object], args: tuple[object, ...], names: _MemberN
     """The fields of a dataclass or a `TypedDict`: each one reads the member with its own name."""
     types_of_fields = _types_of_fields(cls, args)
     typed = types_of_fields.by_name
-    readers = {name: _reader_of(typed.get(name, object)) for name in names.taken}
+    readers = {name: _get_reader(typed.get(name, object)) for name in names.taken}
     marks = _RecordMarks(
         record=cls.__name__,
         known=names.known,
@@ -2377,7 +2489,7 @@ _RECORD_READERS: Final = (_DataclassReader, _TypedDictReader, _ModelReader)
 
 def _fields_of_model(model: type[_PydanticModel]) -> _RecordFields | _AliasedFields:
     declared = pydantic_fields(model)
-    fields = tuple((_reader_of(field.field_type), field.places) for field in declared)
+    fields = tuple((_get_reader(field.field_type), field.places) for field in declared)
     keys = [place.key for field in declared for place in field.places]
     marks = _RecordMarks(
         record=model.__name__,

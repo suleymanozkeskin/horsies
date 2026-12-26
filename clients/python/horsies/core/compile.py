@@ -44,6 +44,7 @@ from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     declared_error_classes,
     WalkWork,
+    check_bytes_against_type,
     check_native_in_pieces,
     decode_bytes,
     decode_in_pieces,
@@ -866,13 +867,10 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
     return _run_builder
 
 
-# SAFETY: `tp` is the declared type of a task or workflow value, in any annotation form; `decode_bytes` resolves the form and refuses one it cannot read.
+# SAFETY: `tp` is the declared type of a task or workflow value, in any annotation form; `check_bytes_against_type` validates without constructing user dataclasses.
 def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
     def _check(raw: bytes) -> str | None:
-        decoded = decode_bytes(raw, tp)
-        if isinstance(decoded, Err):
-            return decoded.error.message
-        return None
+        return check_bytes_against_type(raw, tp)
 
     return _check
 
