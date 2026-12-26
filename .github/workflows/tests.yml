@@ -1633,6 +1633,14 @@ jobs:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
+      # As clients/typescript/ci/unit.sh: a unit test starts the parity checker of
+      # the specification, and the docs check starts the oldest supported compiler.
+      - name: Install the compilers that tests start
+        if: needs.scope.outputs.typescript_tests != ''
+        run: |
+          (cd spec/typescript && bun install --frozen-lockfile)
+          (cd clients/typescript/ci/typescript-floor && bun install --frozen-lockfile)
+
       - name: Build the dev addon
         if: needs.scope.outputs.typescript_tests != ''
         run: bun run --cwd clients/typescript/bridge build:dev
