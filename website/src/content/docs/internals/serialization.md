@@ -48,6 +48,10 @@ A run ref that was made from an id alone (`of_id`) has `null` for the name and t
 
 TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
 
+### Memory of Python Records
+
+Declare a dataclass that passes through tasks with `@dataclass(frozen=True, slots=True)`. The stored form is the same with and without slots. A record without slots keeps its fields in a `__dict__`, and horsies reads that `__dict__` when it writes the record. On CPython 3.13, a record of five fields takes 72 bytes with slots. Without slots it takes 112 bytes, and 176 bytes after horsies has written it. These numbers do not include the values of the fields. A record with slots has no weak reference and no `functools.cached_property`; use `weakref_slot=True` for weak references.
+
 ### Unions
 
 A stored value holds the JSON form and not the type that wrote it. The Python client gives the JSON value to the first type of the union that writes this value: `int | str`, `float | int` and a union of dataclasses with a required `Literal` field of their own read back as they were written.
