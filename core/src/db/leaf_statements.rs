@@ -142,8 +142,8 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// holds 26 of them for a leaf of a workflow class (2.3 MB), and one, the
 /// input read, for a leaf of a class of plain tasks (0.2 MB).
 /// Every pooled connection of every process can reach the bound, so the value
-/// counts once for each connection of a deployment. With 4 classes the bound
-/// is 21 MB for a connection. A connection holds only what it ran: one that
+/// counts once for each connection of a deployment. With 2 classes the bound
+/// is 10.4 MB for a connection. A connection holds only what it ran: one that
 /// works for two workflow classes is below the bound.
 ///
 /// A statement that names the partitioned parent table in place of a leaf
@@ -156,7 +156,7 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// prepare again: one more round trip and one more plan for a use, which is
 /// what the unnamed statement costs at every use. No answer depends on the
 /// value: a statement that is not held is prepared again.
-const CLASSES_HELD: usize = 4;
+const CLASSES_HELD: usize = 2;
 
 /// The bound of a pooled connection: the texts of the working set of
 /// [`CLASSES_HELD`] retention classes.
@@ -368,9 +368,9 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 28 texts, 2 leaves of a class, 4 classes. The docs page
+        // 28 texts, 2 leaves of a class, 2 classes. The docs page
         // `internals/performance.md` states the three numbers and the bound.
         assert_eq!(TEXTS_OF_ONE_LEAF, 28);
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 224);
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 112);
     }
 }
