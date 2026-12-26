@@ -6,8 +6,9 @@
 //! written until one join of their exact size.
 
 /// The bytes of one full block. A block is allocated at the size that it
-/// needs, up to this bound.
-pub(super) const BLOCK_BYTES: usize = 1 << 20;
+/// needs, up to this bound (16 KiB keeps chunk copies inside L1 cache and
+/// avoids large contiguous Rust heap buffers).
+pub(super) const BLOCK_BYTES: usize = 16 * 1024;
 
 /// The write would pass the bound of the output. Nothing of the write is
 /// kept.
@@ -65,7 +66,25 @@ impl OutputBlocks {
         }
     }
 
+    /// Total bytes written across all blocks.
+    pub(super) fn len(&self) -> usize {
+        self.written
+    }
+
+    /// Copy all written blocks directly into `dst` (which must have length `self.len()`).
+    pub(super) fn copy_into(&self, dst: &mut [u8]) {
+        let mut offset = 0;
+        for block in &self.full {
+            let end = offset + block.len();
+            dst[offset..end].copy_from_slice(block);
+            offset = end;
+        }
+        let end = offset + self.current.len();
+        dst[offset..end].copy_from_slice(&self.current);
+    }
+
     /// The bytes as one buffer of their exact size.
+    #[cfg(test)]
     pub(super) fn into_bytes(self) -> Vec<u8> {
         let mut joined = Vec::with_capacity(self.written);
         for block in self.full {

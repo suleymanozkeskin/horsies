@@ -23,7 +23,10 @@ fn encode_user_value<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let mut out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
     write_json_value(&mut out, value, 0)?;
-    Ok(PyBytes::new(py, &out.into_bytes()))
+    PyBytes::new_with(py, out.len(), |dst| {
+        out.copy_into(dst);
+        Ok(())
+    })
 }
 
 /// The refusal of a value whose JSON is above the bound of `out`.
