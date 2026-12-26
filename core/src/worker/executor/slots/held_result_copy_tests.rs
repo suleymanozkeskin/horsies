@@ -1,6 +1,6 @@
 //! The bytes of a held result while the end path holds it and sends its
 //! write, with no database: one live copy from the read to the commit, and
-//! at most two copies at one time while the result is read.
+//! at most one copy at one time while the result is read.
 //!
 //! The heap count of the test thread (`test_support::allocator`) sees every
 //! heap byte that the read, the item, the hold, the sends and the end
@@ -27,6 +27,7 @@ use crate::broker::terminalization::{
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::ByteSize;
 use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::{PlainStoredValue, CODEC_HEADER_PLAIN, VALUE_CODEC_HEADER_LENGTH};
 use crate::db::{Transience, WorkDeadline};
 use crate::events::AttemptStart;
 use crate::test_support::allocator::{
@@ -35,7 +36,7 @@ use crate::test_support::allocator::{
 use crate::worker::end_write_span::{
     wait_after, write_held_end, HeldEndWrite, END_RESEND_FIRST_WAIT,
 };
-use crate::worker::executor::protocol::ResultEnvelopeText;
+use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{
     EndBatch, EndBatchWriteError, EndBatchWriter, FinalizeBatcher,
 };
@@ -53,11 +54,11 @@ const RESULT_VALUE_BYTES: usize = 4 * 1024 * 1024;
 const END_OVERHEAD_BOUND_BYTES: isize = 64 * 1024;
 
 /// The most copies of the measured result that its read holds at one time:
-/// the reported envelope and the read value bytes.
-const READ_COPIES_AT_ONCE: isize = 2;
+/// the bytes of the frame body, which the item then holds.
+const READ_COPIES_AT_ONCE: isize = 1;
 
 /// The most heap bytes above [`READ_COPIES_AT_ONCE`] copies that the read
-/// may hold at its peak: the parse of the envelope.
+/// may hold at its peak: the check of the text.
 const READ_OVERHEAD_BOUND_BYTES: isize = 64 * 1024;
 
 /// The most heap bytes above the reading before the end that may stay
@@ -165,25 +166,20 @@ impl EndBatchWriter for ScriptedSends {
     }
 }
 
-/// The result envelope that a child reports for a string value of
-/// `value_bytes` bytes (quotes included), as the parent reads it from the
-/// frame: a text of its own size.
-fn reported_envelope(value_bytes: usize) -> ResultEnvelopeText {
-    const HEAD: &str = r#"{"__h_task_result__":true,"ok":""#;
-    const TAIL: &str = r#"","err":null}"#;
-    let filler = value_bytes
-        .checked_sub(2)
-        .expect("a string value has its two quotes");
-    let mut text = String::with_capacity(HEAD.len() + filler + TAIL.len());
-    text.push_str(HEAD);
-    text.extend(std::iter::repeat_n('x', filler));
-    text.push_str(TAIL);
-    ResultEnvelopeText::new(text)
+/// The string value of `value_bytes` bytes (quotes included) that a child
+/// reports, as the parent reads it from the frame: a buffer of its own size.
+fn reported_value(value_bytes: usize) -> ReportedResult {
+    let mut stored = vec![b'x'; VALUE_CODEC_HEADER_LENGTH + value_bytes];
+    stored[0] = CODEC_HEADER_PLAIN;
+    stored[1] = b'"';
+    stored[value_bytes] = b'"';
+    let value = PlainStoredValue::of_stored(stored).expect("a plain header byte");
+    ReportedResult::Value(ReportedValue::Owned(value))
 }
 
-fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
+fn reported(envelope: ReportedResult) -> AttemptEnd {
     AttemptEnd::Result {
-        envelope,
+        result: envelope,
         start: AttemptStart::Reported {
             started_at: DateTime::<Utc>::UNIX_EPOCH,
         },
@@ -193,14 +189,13 @@ fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
 /// The read of a reported end and its item, as `OutcomeWriter::write_end`
 /// builds it.
 fn read_item(claimed: &ClaimedTask, end: AttemptEnd) -> EndTaskRunItem {
-    let ReadEnd::Completed { result_bytes } =
-        read_attempt_end(claimed, end, &PayloadPolicy::default())
+    let ReadEnd::Completed { value } = read_attempt_end(claimed, end, &PayloadPolicy::default())
     else {
         panic!("a reported value reads as completed");
     };
     let fence =
         AttemptFence::new(claimed.task_id, claimed.claim_generation, 1, 1).expect("a valid fence");
-    EndTaskRunItem::worker_completed(fence, claimed.retention_class_id, Some(result_bytes))
+    EndTaskRunItem::worker_completed_with_value(fence, claimed.retention_class_id, Some(value))
 }
 
 /// A store and a batcher of one flusher, sharing one record of
@@ -255,7 +250,7 @@ async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
     assert_eq!(readings.count(), 0, "the small end is not measured");
     let no_end = held_bytes_of_this_thread();
 
-    let envelope = reported_envelope(RESULT_VALUE_BYTES);
+    let envelope = reported_value(RESULT_VALUE_BYTES);
     let reported_bytes = isize::try_from(envelope.byte_len()).expect("fits an isize");
     let with_report = held_bytes_of_this_thread() - no_end;
     assert!(
@@ -268,8 +263,8 @@ async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
     let read_peak = peak_bytes_of_this_thread() - no_end;
     let value = count_of(RESULT_VALUE_BYTES as u64);
     assert!(
-        read_peak >= value + reported_bytes,
-        "the peak of the read is {read_peak} bytes; the read holds the envelope and the value"
+        read_peak >= value,
+        "the peak of the read is {read_peak} bytes, below one value"
     );
     assert!(
         read_peak <= READ_COPIES_AT_ONCE * reported_bytes + READ_OVERHEAD_BOUND_BYTES,

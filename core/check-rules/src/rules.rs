@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 46] = [
+pub const RULES: [Rule; 47] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -317,6 +317,13 @@ pub const RULES: [Rule; 46] = [
         Replace("give the members a required literal field with different values, or make their required fields differ"),
         NoFloorList,
         Clients::All,
+    ),
+    rule(
+        "CONFIG_KEY_UNKNOWN",
+        "The configuration of the app has a key that it does not take. The key would be ignored, so the setting that it names would have no effect.",
+        Replace("remove the key, or write the name of a setting that the configuration takes"),
+        NoFloorList,
+        Clients::Only(&[Language::TypeScript]),
     ),
     rule(
         "UNION_MEMBERS_SHARE_JSON_FORM",
