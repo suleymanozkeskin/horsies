@@ -140,3 +140,30 @@ async fn writes_at_once_leave_one_end_marker_as_the_last_row() {
     let kinds: Vec<i16> = rows(&fx, run).await.into_iter().map(|row| row.1).collect();
     assert_eq!(kinds, [1, 1, 1, 2]);
 }
+
+/// The list names each attempt whose output was cut, with the number of its last stored chunk. An output that goes on
+/// is not in it, and neither is an attempt with no output.
+#[tokio::test]
+async fn the_cut_outputs_of_a_run_are_listed_with_their_last_chunk() {
+    use super::cut_outputs::{list_cut_outputs, CutOutput, CutOutputList};
+
+    let fx = TaskSendFixture::new().await;
+    let (run, fence) = send_and_begin(&fx, "out-cut-list").await;
+    let class = fx.period_14d_class;
+    let listed = || list_cut_outputs(&fx.core, StatementLog::Off, run, class, 3);
+
+    let none = listed().await.expect("no output yet");
+    assert_eq!(none, CutOutputList::Listed(Vec::new()));
+    let limit = bytes(7 + OUTPUT_CHUNK_ROW_BYTES);
+    let _ = append(&fx, fence, b"chunk!", limit).await;
+    let open = listed().await.expect("an output that goes on");
+    assert_eq!(open, CutOutputList::Listed(Vec::new()));
+
+    let _ = append(&fx, fence, b"!", limit).await;
+    let cut = listed().await.expect("a cut output");
+    let expected = CutOutput {
+        attempt: 1,
+        last_chunk: 1,
+    };
+    assert_eq!(cut, CutOutputList::Listed(vec![expected]));
+}

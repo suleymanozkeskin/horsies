@@ -1169,9 +1169,11 @@ class AsyncWorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
         return self._eng.segment_steps_left()
 
-    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-                name, this or another registered version)."""
+                name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+                segment right after this call: with another `ctx` call between them, such an input holds the run
+                (`WORKFLOW_CODE_RAISED`)."""
         return self._eng.new_segment(workflow, input)
 
     def origin(self) -> Origin:
@@ -2148,9 +2150,11 @@ class WorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
         return self._eng.segment_steps_left()
 
-    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-                name, this or another registered version)."""
+                name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+                segment right after this call: with another `ctx` call between them, such an input holds the run
+                (`WORKFLOW_CODE_RAISED`)."""
         return self._eng.new_segment(workflow, input)
 
     def origin(self) -> Origin:

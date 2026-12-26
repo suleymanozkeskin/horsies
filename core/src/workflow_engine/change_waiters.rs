@@ -52,6 +52,7 @@ use crate::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
 use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::db::{
@@ -644,8 +645,12 @@ async fn read_workflow_end_causes_in(
 }
 
 fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
-        "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
+        "{in_drop_order}\
+         SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
                 ps.kind AS published_kind, \
                 coalesce(o.envelope, sg.payload) AS published_value \
@@ -659,6 +664,13 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
          LEFT JOIN horsies.{signals} sg \
            ON sg.workflow_run_id = w.id AND sg.signal_seq = o.signal_seq AND sg.retention_class_id = $2 \
          WHERE w.id = $1 AND w.retention_class_id = $2",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_runs", &leaves.run),
+            ("horsies_workflow_run_steps", &leaves.steps),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("horsies_workflow_run_signals", &leaves.signals),
+            ("horsies_workflow_run_published_values", &leaves.published),
+        ]),
         runs = leaves.run,
         published = leaves.published,
         steps = leaves.steps,

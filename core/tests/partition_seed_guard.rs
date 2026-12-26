@@ -77,7 +77,10 @@ const SQL_TESTS_DIR: &str = "src/sql_tests/";
 
 /// Other guard suites, relative to the crate: their SQL fixtures are text
 /// data that the guard reads, and no test runs them against a database.
-const OTHER_GUARD_FILES: [&str; 1] = ["tests/workflow_run_state_writers.rs"];
+const OTHER_GUARD_FILES: [&str; 2] = [
+    "tests/leaf_lock_order.rs",
+    "tests/workflow_run_state_writers.rs",
+];
 
 /// Zero-argument functions that yield the current database clock or a current
 /// clock-derived UUIDv7, lower case. Calls with arguments (such as

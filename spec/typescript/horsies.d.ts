@@ -4928,11 +4928,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
   /** Goes on with this run in a fresh segment with the same run id: return the `NewSegment` value. `workflow` has the
-   * name of this run (another name is a defect) and may name another registered version. */
+   * name of this run (another name is a defect) and may name another registered version. An input over the stored
+   * value limit gives `VALUE_TOO_LARGE`; return the segment right after this call: with another `ctx` call between them,
+   * such an input holds the run (`WORKFLOW_CODE_RAISED`). */
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>>;
   /** The origin of this workflow run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
@@ -5400,6 +5402,7 @@ export type CheckProblemCode =
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
   | "SIGNAL_MATCH_KEY_MISSING"
   | "SIGNAL_MATCH_KEY_NOT_TAKEN"
+  | "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
@@ -5425,6 +5428,7 @@ export type CheckProblemCode =
   | "QUEUE_NAME_REPEATED"
   | "SIGNAL_NAME_REPEATED"
   | "SIGNAL_BUFFER_LIMIT_CONFLICT"
+  | "SIGNAL_MATCH_KEY_RULE_CONFLICT"
   | "PUBLISHED_VALUE_NAME_REPEATED"
   | "RUN_LIMIT_NAME_REPEATED"
   | "SCHEDULE_NAME_REPEATED"
@@ -5474,6 +5478,7 @@ export type CheckProblemCode =
   | "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "STORED_OUTCOME_TYPE_CHANGED"
   | "AWAITED_SIGNAL_REMOVED"
+  | "SIGNAL_MATCH_KEY_RULE_CHANGED"
   | "REFERENCED_TASK_REMOVED"
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
