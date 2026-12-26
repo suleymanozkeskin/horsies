@@ -367,6 +367,8 @@ const WRITTEN_IN_ANOTHER_FORM: ReadonlyMap<string, string> = new Map([
   ["f64_exponent_minus_7", '{"value":1.5e-7}'],
   ["f64_largest_fixed", '{"value":1000000000000000}'],
   ["f64_exponent_plus_16", '{"value":10000000000000000}'],
+  ["f64_between_two_texts_down", '{"value":2.9802322387695312e-8}'],
+  ["f64_between_two_texts_up", '{"value":5.960464477539063e-8}'],
   ["datetime_offset_east", '{"value":"2026-08-12T07:10:12.654321Z"}'],
   ["datetime_offset_west", '{"value":"2026-08-12T14:40:12.654321Z"}'],
   ["datetime_offset_whole_milliseconds", '{"value":"2026-08-12T07:10:12.500000Z"}'],
