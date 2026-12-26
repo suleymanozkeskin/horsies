@@ -2970,8 +2970,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
 file = "core/src/worker/end_write_span.rs"
-find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task),"
-replace = "            Self::ByPolicyOf(_task) => None,"
+find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),"
+replace = "            Self::ByPolicyOf(_task) => { let _ = code; None }"
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
 expect = "fail"
 timeout_minutes = 45

@@ -339,25 +339,76 @@ fn a_server_refusal_is_about_a_row_by_its_code_and_its_table() {
     }
 }
 
-/// A field that the core refuses before the send is the fault of its row; a
-/// batch that breaks the contract of the end batch is not.
+/// The seven engine invariants of `TerminalizationError` cannot come from user
+/// input, a stored row, or a child frame: each crashes loud with subject and
+/// cause instead of being disguised as a database refusal. A batch contract
+/// violation stays `EndBatchWriteError::Validation`.
 #[test]
-fn a_field_that_the_core_refuses_is_the_fault_of_its_row() {
+fn engine_invariants_in_terminalization_crash_loud_with_subject_and_cause() {
     let task_run_id = named_task("a");
-    let of_a_row = classify_terminalization_error(TerminalizationError::InvalidErrorCode {
-        task_run_id,
-        code: "not a code".to_owned(),
-    });
-    assert!(
-        matches!(
-            &of_a_row,
-            EndBatchWriteError::RowUnstorable {
-                fault: RowFault::ContentRefused,
-                detail,
-            } if detail.contains("not a code")
+    let other_id = named_task("b");
+    let exit_facts_err = crate::core::lifecycle::ExitFacts::validate_for_seat_end(
+        None,
+        crate::catalog::SeatEndCode::CrashedAloneInFreshChildProcess,
+    )
+    .expect_err("CrashedAloneInFreshChildProcess requires exit facts");
+    let defects = [
+        (
+            TerminalizationError::MissingFence {
+                task_run_id,
+                ended_by: crate::catalog::AttemptEndedBy::Worker,
+            },
+            "requires an attempt fence",
         ),
-        "{of_a_row:?}"
-    );
+        (
+            TerminalizationError::FenceTaskRunIdMismatch {
+                expected: task_run_id,
+                fence_task_run_id: other_id,
+            },
+            "does not match item task_run_id",
+        ),
+        (
+            TerminalizationError::MissingSeatEnd {
+                task_run_id,
+                ended_by: crate::catalog::AttemptEndedBy::Worker,
+            },
+            "requires a seat end code",
+        ),
+        (
+            TerminalizationError::ExitFacts {
+                task_run_id,
+                source: exit_facts_err,
+            },
+            "invalid exit facts",
+        ),
+        (
+            TerminalizationError::InvalidErrorCode {
+                task_run_id,
+                code: "not a code".to_owned(),
+            },
+            "not a code",
+        ),
+        (
+            TerminalizationError::RetryDelayOverflow { task_run_id },
+            "exceeds i64 microsecond range",
+        ),
+        (
+            TerminalizationError::SuspectCountOutOfRange {
+                task_run_id,
+                got: 9,
+            },
+            "next_suspect_count 9",
+        ),
+    ];
+    for (defect, cause_part) in defects {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            classify_terminalization_error(defect)
+        }));
+        let payload = caught.expect_err("engine invariant must panic loud");
+        let Panicked(text) = Panicked::of_payload(payload.as_ref());
+        assert!(text.contains(&task_run_id.to_string()), "{text}");
+        assert!(text.contains(cause_part), "{text}");
+    }
     assert!(matches!(
         classify_terminalization_error(TerminalizationError::DuplicateTaskRunId { task_run_id }),
         EndBatchWriteError::Validation(_)
