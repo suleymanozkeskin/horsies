@@ -13,7 +13,6 @@ use crate::broker::registries::{
     TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::core::config::recovery::RecoveryConfig;
-use crate::core::defaults::{DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS};
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
