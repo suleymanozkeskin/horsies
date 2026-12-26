@@ -110,6 +110,8 @@ pub(crate) async fn run_app_here<O: AttemptAppOperation>(
     let target = O::target_of(&request);
     let request = read_back(O::CALL, target.clone(), O::REFUSALS, &request)?;
     facts.admitted_subject(O::CALL, target.clone())?;
+    // The context of an attempt reads the left-out options from the registry: an attempt
+    // makes one try and cannot build its operation again.
     let context = facts.build_context(here.origin, here.connected);
     let operation = O::build(request, &context)
         .await

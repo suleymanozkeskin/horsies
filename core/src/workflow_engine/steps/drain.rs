@@ -54,6 +54,7 @@ use crate::workflow_engine::child_cascade::{
     children_held_by_the_parent_in, ChildCommand, ParentRun,
 };
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_released_children_in, StepEventScope,
@@ -70,32 +71,37 @@ enum DrainRest {
 
 /// Drains the run, which is in its ending, and decides what comes next: the end of
 /// the run when no step is open, the next slice at once when the drain left
-/// something, and else the next item of its inbox.
+/// something, and else the next item of its inbox. [`LeafAnswer::LeafGone`]: the end of
+/// the run needs the leaf of the outcomes, which is gone.
 ///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 pub(super) async fn drain_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<SliceDecision, BrokerError> {
+) -> Result<LeafAnswer<SliceDecision>, BrokerError> {
     let task_policy = state.steps.run.ending_facts()?.task_policy();
     state.steps.skip_unstarted(ctx.start.db_now);
     Box::pin(cancel_open_waits_in(tx, ctx, state)).await?;
     let mut room = PhaseRoom::of(ctx.start.deadline);
     let stop = stop_open_task_runs_in(tx, ctx, state, task_policy, &mut room);
     if Box::pin(stop).await? == DrainRest::OpenWork {
-        return Ok(SliceDecision::GoOn);
+        return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
     }
     let release = release_children_in(tx, ctx, state, &mut room);
     if Box::pin(release).await? == DrainRest::OpenWork {
-        return Ok(SliceDecision::GoOn);
+        return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
     }
     send_cancel_to_children(ctx, state, task_policy)?;
     if state.steps.run.open_steps > 0 {
-        return Ok(SliceDecision::WaitForInbox);
+        return Ok(LeafAnswer::Answered(SliceDecision::WaitForInbox));
     }
-    let end = Box::pin(end_of_drained_run_in(tx, ctx, state)).await?;
-    Ok(SliceDecision::End(end))
+    Ok(
+        match Box::pin(end_of_drained_run_in(tx, ctx, state)).await? {
+            LeafAnswer::Answered(end) => LeafAnswer::Answered(SliceDecision::End(end)),
+            LeafAnswer::LeafGone => LeafAnswer::LeafGone,
+        },
+    )
 }
 
 /// Cancels every open sleep and signal wait.

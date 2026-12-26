@@ -1,7 +1,11 @@
 //! Post-commit owed notices: `horsies_owe_notice`, the drain
 //! `horsies_send_owed_notices`, the bound of the outbox, and verifying that
-//! only the drain calls `pg_notify`.
+//! the drain is the only function of the schema that calls `pg_notify`.
 //!
+//! - One statement of a client calls `pg_notify` too: the second statement of
+//!   a send of one item (`broker::send_in_one_statement`). It runs after the
+//!   commit of its send, in a transaction that writes nothing, so no commit
+//!   of a write calls `pg_notify`.
 //! - The drain tests owe notices in committed or open transactions of one
 //!   session and drain on another; a third session listens.
 

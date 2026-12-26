@@ -37,6 +37,13 @@ describe("the reason of an unknown outcome", () => {
     });
   });
 
+  it("gives the code of a repeat that had other options", () => {
+    assert.deepEqual(whyOf({ kind: "REPEAT_REFUSED_FIRST_STILL_RUNS", refusal: "OPTIONS_OF_DEFINITION_DIFFER" }), {
+      kind: "REPEAT_REFUSED_FIRST_STILL_RUNS",
+      refusal: "OPTIONS_OF_DEFINITION_DIFFER",
+    });
+  });
+
   it("is refused when the client does not know its kind", () => {
     assert.throws(() => whyOf({ kind: "ANOTHER" }), /ANOTHER is no reason of an unknown outcome/u);
   });

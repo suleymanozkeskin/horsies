@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 75] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 76] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -72,6 +72,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 75] = [
     RefusalCode::RetentionClassNotRegistered,
     RefusalCode::RunLimitNotRegistered,
     RefusalCode::RunLimitOfDefinitionDiffers,
+    RefusalCode::OptionsOfDefinitionDiffer,
     RefusalCode::ScheduleNotRegistered,
     RefusalCode::ScheduleTargetNotRegistered,
     RefusalCode::ClusterSettingsNotRegistered,

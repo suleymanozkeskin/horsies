@@ -1155,7 +1155,9 @@ async fn release_claimed_attempts_batch(
 ) -> Result<ClaimedAttemptsBatch, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
 
     let lock_stmt = &LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS;
     let lock_bound = lock_stmt.bind().value(&worker_id).value(&limit).finish();
@@ -1362,7 +1364,9 @@ async fn release_claimed_wake_up(
     let Reaper { pool, log, .. } = reaper;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &REAPER_RELEASE_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     tx.watch_spans(wake_up.workflow_run_id, wake_up.retention_class_id);
 
     let release = REAPER_RELEASE_WAKE_UP

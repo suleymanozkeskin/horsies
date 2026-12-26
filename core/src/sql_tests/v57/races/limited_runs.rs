@@ -145,7 +145,7 @@ async fn a_frontier_that_sends_to_a_held_limit_key_waits_for_its_lock_before_any
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let holder = pid_in(&mut tx, deadline).await;
@@ -230,7 +230,7 @@ async fn a_start_batch_holds_its_limit_key_lock_to_its_commit_and_the_holders_en
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let batch = pid_in(&mut tx, deadline).await;

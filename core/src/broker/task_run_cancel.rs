@@ -349,7 +349,7 @@ pub async fn cancel_task_run(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_ATTEMPT_FOR_CANCEL, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::Statement)?;
     let (outcome, writes) = match cancel_task_run_in_tx(&mut tx, log, cancel, deadline).await {

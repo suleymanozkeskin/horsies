@@ -641,7 +641,9 @@ pub async fn run_arrival_pass(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &SCAN_DUE_STATE7_BATCH, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
 
     let scan_stmt = SCAN_DUE_STATE7_BATCH.bind().value(&batch_size).finish();
     let scanned = query_in(&mut tx, log, &scan_stmt, deadline).await?;
@@ -756,7 +758,9 @@ pub async fn run_workflow_arrival_pass(
             report.skipped += 1;
             continue;
         };
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         tx.watch_spans(
             run.location.workflow_run_id,
             run.location.retention_class_id,
