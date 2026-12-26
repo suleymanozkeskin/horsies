@@ -2940,7 +2940,10 @@ find = '''
 '''
 replace = ''
 command = 'cargo test -p horsies-core --test held_leaf_statements -- each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
 
+[[check]]
 id = "an-app-checks-its-session-url-when-it-connects"
 file = "core/src/broker/connect.rs"
 find = "            Err(SessionCheckFailure::from(refused))"
