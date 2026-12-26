@@ -955,7 +955,11 @@ async fn read_feed_end(
     let deadline = Instant::now() + FEED_END_BOUND;
     let mut found: Option<EndFacts> = None;
     loop {
-        match app.feed().read(reader, &position, FEED_READ_WAIT).await {
+        match app
+            .feed()
+            .acknowledge_and_read(reader, &position, FEED_READ_WAIT)
+            .await
+        {
             FeedReadOutcome::FeedWindow {
                 events,
                 last_position,

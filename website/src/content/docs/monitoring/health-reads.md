@@ -181,7 +181,7 @@ async def main() -> None:
                 raise SystemExit(f"health not read: {other}")
 
         await asyncio.sleep(5)
-        match await app.feed.read("monitor-docs", after=reader_position, max_wait=timedelta(seconds=2)):
+        match await app.feed.acknowledge_and_read("monitor-docs", acknowledge_to=reader_position, max_wait=timedelta(seconds=2)):
             case FeedWindow(events, _):
                 kinds = sorted({type(item.event).__name__ for item in events})
                 print("feed events:", ", ".join(kinds))
