@@ -348,7 +348,7 @@ fn every_error_that_a_body_can_end_with_reads_in_the_worker() {
             error
         })
         .collect();
-    errors.push(TaskError::custom(&"C".repeat(64), "\0\u{1f}\"\\ é \u{2028}").expect("a code"));
+    errors.push(TaskError::custom("C".repeat(64), "\0\u{1f}\"\\ é \u{2028}").expect("a code"));
     errors.push(TaskError::built_in(OperationalCode::UnhandledException, ""));
 
     for error in errors {
