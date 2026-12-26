@@ -674,7 +674,12 @@ timeout_minutes = 45
 id = "a-new-inline-step-reads-no-attempt-before"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "            StepAtCall::New => AttemptsBefore::NONE,"
-replace = "            StepAtCall::New => read_attempts_before_in(&mut tx, log, to_begin, deadline).await?,"
+replace = '''            StepAtCall::New => {
+                match read_attempts_before_in(&mut tx, log, to_begin, deadline).await? {
+                    OpenStepRead::Attempts(before) => before,
+                    OpenStepRead::StopAccepted => return Err(suspend_for_the_stop(req)),
+                }
+            }'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -727,20 +732,10 @@ timeout_minutes = 45
 [[check]]
 id = "an-inline-begin-writes-its-step-row-beside-a-present-task-run"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''             ) VALUES ( \
-                 $2, $1, $12, \
-                 $3, $3, $13, $3, \
-                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 $18, \
-                 2::smallint, 3::smallint, $8, $16, $17 \
-             ) \'''
-replace = '''             ) SELECT \
-                 $2, $1, $12, \
-                 $3, $3, $13, $3, \
-                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 $18, \
-                 2::smallint, 3::smallint, $8, $16, $17 \
-             FROM ins \'''
+find = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look WHERE NOT look.stop_accepted \'''
+replace = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look, ins WHERE NOT look.stop_accepted \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::a_begin_of_a_step_whose_task_run_is_there_writes_the_step_and_its_count --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -757,10 +752,10 @@ timeout_minutes = 45
 [[check]]
 id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+find = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
                  $18, \'''
-replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 horsies.horsies_active_wake_up_span_id($2, $8), \'''
+replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+                 horsies.horsies_active_wake_up_span_id($1, $2), \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -962,7 +957,7 @@ timeout_minutes = 45
 id = "an-inline-begin-ends-when-the-leaf-of-its-attempts-is-gone"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "        Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),"
-replace = "        Err(err) if is_undefined_table(&err) => return Ok(AttemptsBefore::NONE),"
+replace = "        Err(err) if is_undefined_table(&err) => return Ok(OpenStepRead::Attempts(AttemptsBefore::NONE)),"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2701,7 +2696,7 @@ timeout_minutes = 45
 id = "the-commit-command-returns-the-permits-its-transaction-owes"
 file = "core/src/db/transaction.rs"
 find = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
-                "SELECT horsies.horsies_return_owed_permits(); COMMIT"
+                concat!(return_owed_permits!(), "; COMMIT")
             }
 '''
 replace = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => "COMMIT",
@@ -2841,5 +2836,98 @@ file = "core/src/workflow_engine/steps/root_dispatch.rs"
 find = "         u.task_name_id, u.run_limit_id, u.step_seq, u.priority,"
 replace = "         u.task_name_id, u.run_limit_id, 1 + 0 * u.step_seq, u.priority,"
 command = 'cargo test -p horsies-core --lib -- broker::terminalization::step_end_read_tests::each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-give-back-ends-the-tries-of-its-claim-step"
+file = "core/src/worker/worker.rs"
+find = "                GiveBackEnd::Kept => break,"
+replace = "                GiveBackEnd::Kept => {}"
+command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-makes-its-owed-permit-returns-before-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''    concat!(
+        return_owed_permits!(),
+        "; ",
+        server_statement_settings!(),
+'''
+replace = '''    concat!(
+        server_statement_settings!(),
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-writes-no-step-row-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look WHERE NOT look.stop_accepted \'''
+replace = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-counts-no-open-step-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \\"
+replace = "             WHERE id = $1 AND retention_class_id = $2 \\"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-writes-no-task-run-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''             FROM look WHERE NOT look.stop_accepted \
+             ON CONFLICT (id, retention_class_id) DO NOTHING \'''
+replace = '''             FROM look \
+             ON CONFLICT (id, retention_class_id) DO NOTHING \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-that-finds-its-run-absent-looks-for-a-stop-once-more"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''            if matches!(refused, DurableBodyError::RunAbsent) {
+                return self.stop_or(step_seq, refused).await;'''
+replace = '''            if matches!(refused, DurableBodyError::RunAbsent) {
+                return refused;'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_whose_attempts_leaf_is_gone_answers_the_stop_that_its_run_accepted --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-next-attempt-of-an-inline-step-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        stop_accepted_expression(to_begin.run_leaf),"
+replace = '        format!("(false AND {})", stop_accepted_expression(to_begin.run_leaf)),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::frontier::work_after_stop_tests::a_run_that_accepted_a_stop_starts_no_next_attempt_of_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-open-of-a-database-step-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "                stop_accepted_expression(run_leaf),"
+replace = '                format!("(false AND {})", stop_accepted_expression(run_leaf)),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-record-of-a-value-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "            stop_accepted_expression(&self.leaves.run_leaf),"
+replace = '            format!("(false AND {})", stop_accepted_expression(&self.leaves.run_leaf)),'
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
 expect = "fail"
 timeout_minutes = 45

@@ -214,7 +214,10 @@ $horsies$;
 -- Returns every permit that the transaction owes (horsies_return_permits), in one call and summed by stripe. The list is
 -- empty after it, so a second call in the transaction finds nothing. Answers whether the transaction owed a return.
 --
--- Locks: those of horsies_return_permits_now. It is the last lock of its transaction: only the COMMIT comes after it.
+-- Locks: those of horsies_return_permits_now. The commit command of the core calls it as the last lock of its
+-- transaction: only the COMMIT comes after it. A database step also calls it before the SQL of its body, so that the
+-- transaction owes nothing while that SQL runs; no statement before the body returns a permit, so that call finds an
+-- empty list and takes no lock.
 CREATE FUNCTION horsies_return_owed_permits() RETURNS boolean
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp

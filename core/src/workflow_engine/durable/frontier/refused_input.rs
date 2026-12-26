@@ -73,13 +73,18 @@ impl DurableContext {
     /// [`Self::end_step_without_stored_input`]. A step that was open before this
     /// call has its row already: the codec gave its input a larger form than at the
     /// first attempt, so the call waits for a codec that does not.
+    ///
+    /// Errors: as [`Self::end_step_without_stored_input`]. The caller gives them to
+    /// [`Self::end_of_call_not_begun`].
     pub(super) async fn end_wake_up_step_without_stored_input(
         &mut self,
         refused: RefusedInput<'_>,
         error: &ValueCodecError,
         step: StepAtCall,
     ) -> Result<(), DurableBodyError> {
-        let stop = StopCheck::BeforeTheCall;
+        let stop = StopCheck::WithTheLock {
+            step_seq: refused.step_seq,
+        };
         match step {
             StepAtCall::New => {
                 self.end_step_without_stored_input(refused, error, stop)

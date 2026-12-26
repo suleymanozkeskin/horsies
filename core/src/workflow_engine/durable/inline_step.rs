@@ -90,8 +90,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, execute_leaf_in, execute_unnamed_in, query_leaf_in, query_unnamed_in,
-    roll_back, RowDecodeError, StatementLog,
+    checkout_batch, execute_unnamed_in, query_leaf_in, query_unnamed_in, roll_back, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
@@ -125,7 +125,10 @@ use crate::worker::retry::{
     StoredOptions,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState, StepAtCall};
+use crate::workflow_engine::durable::frontier::{
+    held_run_state, look_for_an_accepted_stop_in, stop_accepted_expression, stop_pending_signal,
+    HeldRunState, StepAtCall, StopLook,
+};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::{
     read_declared_step_hook_plan_in, read_step_hook_plan_in,
@@ -177,14 +180,14 @@ const BEGIN_NEW_STEP_STATEMENT: &str = "durable_inline_begin_new_step";
 
 /// The types of the parameters of [`begin_new_step_sql`].
 const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
-    ParameterType::Uuid,        // $1 the task run
-    ParameterType::Uuid,        // $2 the workflow run
+    ParameterType::Uuid,        // $1 the workflow run
+    ParameterType::Int2,        // $2 retention_class_id
     ParameterType::Timestamptz, // $3 the begin of the attempt
     ParameterType::Int4,        // $4 task_name_id
     ParameterType::Int4,        // $5 options_id
     ParameterType::Int4,        // $6 step_seq
     ParameterType::Int2,        // $7 max_attempts
-    ParameterType::Int2,        // $8 retention_class_id
+    ParameterType::Uuid,        // $8 the task run
     ParameterType::Bytea,       // $9 the input of the task run
     ParameterType::Uuid,        // $10 trace_id
     ParameterType::Text,        // $11 trace_carrier
@@ -202,6 +205,11 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 /// `steps_leaf`, and the count of one more open step on the run row in
 /// `run_leaf`. Pure.
 ///
+/// Its one row says whether the run accepted a stop (`stop_accepted`). The look
+/// is in this statement because it starts after the lock statement: its snapshot
+/// has each stop that committed while the lock statement waited. A run that
+/// accepted a stop gets none of the writes: each of them asks the look.
+///
 /// The step row and the count do not read what the insert of the task run did:
 /// they are written also when the task run is there already.
 ///
@@ -210,8 +218,11 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 /// ([`LockedRun::span_of_the_wake_up`]). So the statement asks no function for
 /// it, and reads the row of the run once, for the count.
 fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
+    let stop_accepted = stop_accepted_expression(run_leaf);
     format!(
-        "WITH ins AS ( \
+        "WITH look AS MATERIALIZED ( \
+             SELECT {stop_accepted} AS stop_accepted \
+         ), ins AS ( \
              INSERT INTO horsies.horsies_task_runs ( \
                  id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                  key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
@@ -220,15 +231,15 @@ fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
                  skipped_before, priority, max_attempts, retention_class_id, origin, \
                  hook_index, fired_by, deadline_scope, invocation, input, \
                  trace_carrier, key_text \
-             ) VALUES ( \
-                 $1, $2, NULL, NULL, NULL, \
+             ) SELECT \
+                 $8, $1, NULL, NULL, NULL, \
                  NULL, NULL, NULL, NULL, \
                  $10, $3, $3, NULL, $4, NULL, \
                  $5, $6, NULL, NULL, NULL, \
-                 NULL, 50::smallint, $7, $8, 4::smallint, \
+                 NULL, 50::smallint, $7, $2, 4::smallint, \
                  NULL, NULL, NULL, 2::smallint, $9, \
                  $11, NULL \
-             ) \
+             FROM look WHERE NOT look.stop_accepted \
              ON CONFLICT (id, retention_class_id) DO NOTHING \
              RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
          ), feed AS ( \
@@ -247,17 +258,20 @@ fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
                  started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
                  inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
                  kind, state, retention_class_id, static_input, hook_target_ids \
-             ) VALUES ( \
-                 $2, $1, $12, \
+             ) SELECT \
+                 $1, $8, $12, \
                  $3, $3, $13, $3, \
-                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
                  $18, \
-                 2::smallint, 3::smallint, $8, $16, $17 \
-             ) \
+                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look WHERE NOT look.stop_accepted \
+         ), counted AS ( \
+             UPDATE horsies.{run_leaf} \
+             SET open_steps = open_steps + 1 \
+             FROM look \
+             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \
          ) \
-         UPDATE horsies.{run_leaf} \
-         SET open_steps = open_steps + 1 \
-         WHERE id = $2 AND retention_class_id = $8"
+         SELECT stop_accepted FROM look"
     )
 }
 
@@ -502,6 +516,12 @@ pub(crate) struct WakeUpOfInlineStep<'a> {
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
 /// `horsies_end_task_run_batch`.
+///
+/// Errors: when no attempt began, [`DurableBodyError::Suspend`] for a stop that
+/// the run accepted (the caller arms it), [`DurableBodyError::RunAbsent`],
+/// [`DurableBodyError::RunNotActive`] and [`DurableBodyError::WakeUpTimeLimit`];
+/// a failed statement. An attempt whose end finds no run gives
+/// [`InlineStepOutcome::RunAbsent`].
 pub(crate) async fn execute_inline_step<F, Fut>(
     pool: &CorePool,
     log: StatementLog,
@@ -526,7 +546,7 @@ where
     let classes =
         load_retention_classes_on(&mut conn, log, &[req.retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&req.retention_class_id) else {
-        return Ok(InlineStepOutcome::RunAbsent);
+        return Err(DurableBodyError::RunAbsent);
     };
     let run_leaf = retention_leaf_name(
         "horsies_workflow_runs",
@@ -588,7 +608,7 @@ where
                 })
             }
             InlineBeginStatus::LostClaim => return Ok(InlineStepOutcome::LostClaim),
-            InlineBeginStatus::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
+            InlineBeginStatus::RunAbsent => return Err(DurableBodyError::RunAbsent),
         };
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
@@ -1632,9 +1652,13 @@ enum InlineBeginStatus {
 ///
 /// A begin that one of them committed is answered, and nothing more is written.
 /// It comes before the state of the run: the attempt is in flight in the record,
-/// so it runs, as one does whose begin answered before the run was paused or
-/// entered its ending. A new begin is not committed when the time `time` of the
-/// wake-up is over by then.
+/// so it runs, as one does whose begin answered before the run was paused, entered
+/// its ending or accepted a stop. A new begin is not committed when the time `time`
+/// of the wake-up is over by then.
+///
+/// Errors: [`DurableBodyError::Suspend`] when the run accepted a stop. It comes
+/// after a lost claim and before [`DurableBodyError::RunNotActive`]. Nothing is
+/// written for either.
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
     log: StatementLog,
@@ -1678,18 +1702,16 @@ async fn begin_inline_attempt_tx(
         if let Some(begun) = committed {
             return Ok(begun);
         }
-        match held_run_state(req.workflow_run_id, req.claim_generation, locked.state)? {
-            HeldRunState::Active => {}
-            HeldRunState::Paused => {
-                return Err(DurableBodyError::RunNotActive {
-                    state: HeldRunNotActive::Paused,
-                });
-            }
-            HeldRunState::Ending => {
-                return Err(DurableBodyError::RunNotActive {
-                    state: HeldRunNotActive::Ending,
-                });
-            }
+        let not_active =
+            match held_run_state(req.workflow_run_id, req.claim_generation, locked.state)? {
+                HeldRunState::Active => None,
+                HeldRunState::Paused => Some(HeldRunNotActive::Paused),
+                HeldRunState::Ending => Some(HeldRunNotActive::Ending),
+            };
+        if let Some(state) = not_active {
+            // On the heap: it runs only for a begin that is refused.
+            let refusal = refusal_of_a_run_not_active_in(&mut tx, log, to_begin, state, deadline);
+            return Err(Box::pin(refusal).await);
         }
 
         let db_now = locked.locked_at;
@@ -1701,7 +1723,10 @@ async fn begin_inline_attempt_tx(
         let before = match step {
             StepAtCall::New => AttemptsBefore::NONE,
             StepAtCall::OpenBefore => {
-                read_attempts_before_in(&mut tx, log, to_begin, deadline).await?
+                match read_attempts_before_in(&mut tx, log, to_begin, deadline).await? {
+                    OpenStepRead::Attempts(before) => before,
+                    OpenStepRead::StopAccepted => return Err(suspend_for_the_stop(req)),
+                }
             }
         };
         let attempt = before.next_attempt();
@@ -1715,7 +1740,13 @@ async fn begin_inline_attempt_tx(
         match step {
             StepAtCall::New => {
                 let wake_up_span_id = locked.span_of_the_wake_up(req)?;
-                begin_new_step_in(&mut tx, log, to_begin, times, wake_up_span_id, deadline).await?;
+                let look =
+                    begin_new_step_in(&mut tx, log, to_begin, times, wake_up_span_id, deadline)
+                        .await?;
+                match look {
+                    StopLook::NoStop => {}
+                    StopLook::StopAccepted => return Err(suspend_for_the_stop(req)),
+                }
             }
             StepAtCall::OpenBefore => {
                 set_live_facts_of_open_step_in(&mut tx, log, to_begin, times, deadline).await?;
@@ -1777,9 +1808,20 @@ struct AttemptTimes {
     began_at: DateTime<Utc>,
 }
 
+/// What the read of an open step found ([`read_attempts_before_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenStepRead {
+    /// The run accepted a stop: no attempt begins, also when a retry is due.
+    StopAccepted,
+    /// The run accepted no stop. The step has these attempts.
+    Attempts(AttemptsBefore),
+}
+
 /// Reads the attempts before the one that begins, of a step that an earlier
 /// wake-up left open: the superseded attempts of its task run. A step that the
 /// call makes has none ([`AttemptsBefore::NONE`]), and its begin does not read.
+/// The same statement looks whether the run accepted a stop: it starts after the
+/// lock statement, so it sees a stop that committed while that one waited.
 ///
 /// Errors: [`DurableBodyError::RunAbsent`] when the leaf of the superseded
 /// attempts is gone: the period of the task run was dropped. The failed
@@ -1790,21 +1832,31 @@ async fn read_attempts_before_in(
     log: StatementLog,
     to_begin: &AttemptToBegin<'_>,
     deadline: WorkDeadline,
-) -> Result<AttemptsBefore, DurableBodyError> {
+) -> Result<OpenStepRead, DurableBodyError> {
     const STATEMENT: &str = "durable_inline_attempts_before";
     let sup_leaf = to_begin.sup_leaf;
     let sql = format!(
-        "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at \
+        "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at, \
+                {} AS stop_accepted \
          FROM horsies.{sup_leaf} \
-         WHERE task_run_id = $1 AND retention_class_id = $2"
+         WHERE task_run_id = $3 AND retention_class_id = $2",
+        stop_accepted_expression(to_begin.run_leaf),
     );
     let rows = match query_leaf_in(
         tx,
         log,
         STATEMENT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&to_begin.task_run_id, &to_begin.req.retention_class_id],
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Uuid,
+        ],
+        &[
+            &to_begin.req.workflow_run_id,
+            &to_begin.req.retention_class_id,
+            &to_begin.task_run_id,
+        ],
         deadline,
     )
     .await
@@ -1813,12 +1865,40 @@ async fn read_attempts_before_in(
         Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),
         Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
     };
-    match rows.first() {
-        Some(row) => Ok(AttemptsBefore {
+    let row = the_row_of(&rows, STATEMENT)?;
+    match StopLook::of_row(row, STATEMENT)? {
+        StopLook::StopAccepted => Ok(OpenStepRead::StopAccepted),
+        StopLook::NoStop => Ok(OpenStepRead::Attempts(AttemptsBefore {
             superseded: get_col(row, STATEMENT, "cnt")?,
             retry_due_at: get_col(row, STATEMENT, "retry_due_at")?,
-        }),
-        None => Ok(AttemptsBefore::NONE),
+        })),
+    }
+}
+
+/// The end of the call of the step of `req`, whose run accepted a stop: the
+/// suspend of the body. The next wake-up, due at once, applies the stop. Pure.
+fn suspend_for_the_stop(req: &InlineStepRequest) -> DurableBodyError {
+    DurableBodyError::Suspend(stop_pending_signal(
+        req.step_seq,
+        Some(req.claim_generation),
+    ))
+}
+
+/// The refusal of a begin on the locked run of `to_begin`, which is `state` and so
+/// not active. A stop that the run accepted comes before it. The statements that
+/// begin an attempt do not run on such a run, so the look is one of its own.
+async fn refusal_of_a_run_not_active_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    state: HeldRunNotActive,
+    deadline: WorkDeadline,
+) -> DurableBodyError {
+    let run = (run_of(to_begin.req), to_begin.run_leaf);
+    match look_for_an_accepted_stop_in(tx, log, run, deadline).await {
+        Ok(StopLook::StopAccepted) => suspend_for_the_stop(to_begin.req),
+        Ok(StopLook::NoStop) => DurableBodyError::RunNotActive { state },
+        Err(failed) => DurableBodyError::Broker(failed),
     }
 }
 
@@ -1826,7 +1906,8 @@ async fn read_attempts_before_in(
 /// task run with its feed event, as sent at the begin of the attempt; its step
 /// row as started, with the live facts of its first attempt, the end hooks of
 /// the call and `wake_up_span_id`, the span of the wake-up that opens it; and
-/// one more open step on the row of its run.
+/// one more open step on the row of its run. A run that accepted a stop
+/// ([`StopLook::StopAccepted`]) gets none of them.
 ///
 /// Errors: a failed statement, which writes nothing. A row of the step that is
 /// there already is refused by the primary key (`23505`): the wake-up read no
@@ -1839,24 +1920,24 @@ async fn begin_new_step_in(
     times: AttemptTimes,
     wake_up_span_id: i64,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<StopLook, BrokerError> {
     let req = to_begin.req;
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
-    execute_leaf_in(
+    let rows = query_leaf_in(
         tx,
         log,
         BEGIN_NEW_STEP_STATEMENT,
         &begin_new_step_sql(to_begin.steps_leaf, to_begin.run_leaf),
         &BEGIN_NEW_STEP_TYPES,
         &[
-            &to_begin.task_run_id,
             &req.workflow_run_id,
+            &req.retention_class_id,
             &times.began_at,
             &to_begin.task_name_id,
             &to_begin.options_id,
             &req.step_seq,
             &to_begin.max_attempts,
-            &req.retention_class_id,
+            &to_begin.task_run_id,
             &to_begin.encoded_input,
             &req.trace_id,
             &req.trace_carrier,
@@ -1871,7 +1952,20 @@ async fn begin_new_step_in(
         deadline,
     )
     .await?;
-    Ok(())
+    StopLook::of_row(
+        the_row_of(&rows, BEGIN_NEW_STEP_STATEMENT)?,
+        BEGIN_NEW_STEP_STATEMENT,
+    )
+}
+
+/// The one row of `rows`, the answer of the statement `statement`. Pure.
+///
+/// Errors: [`RowDecodeError::NoRow`]: the text of the statement gives a row always.
+fn the_row_of<'a>(
+    rows: &'a [tokio_postgres::Row],
+    statement: &'static str,
+) -> Result<&'a tokio_postgres::Row, RowDecodeError> {
+    rows.first().ok_or(RowDecodeError::NoRow { statement })
 }
 
 /// Sets the live facts of the attempt that begins on the row of a step that an

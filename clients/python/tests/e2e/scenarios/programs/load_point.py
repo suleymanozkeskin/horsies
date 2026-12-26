@@ -165,10 +165,7 @@ def _setup() -> tuple[horsies.Task[MemberIn, Member, Any], horsies.DurableFuncti
         for outcome in outcomes:
             if not isinstance(outcome, horsies.Completed):
                 return outcome
-            found = outcome.value
-            if not isinstance(found, Member):
-                raise AssertionError(f'member outcome {found!r} is not a Member')
-            members.append(found.index)
+            members.append(outcome.value.index)
         return horsies.Ok(LoadDone(count=len(outcomes), members=tuple(members)))
 
     return member, load_point

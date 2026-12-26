@@ -224,6 +224,8 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 
 {table(QUARANTINE, r.QuarantineReason)}
 
+A cancel, a fail or a passed deadline of the run is no quarantine reason. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The function of `ctx.record` can run after such a stop, and its value is dropped.
+
 ## Reasons of Calls
 
 Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `retry`, `subject` and `detail`. See [Outcomes](/horsies/concepts/result-handling/). The reasons:

@@ -3,7 +3,7 @@ no trace."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -15,7 +15,7 @@ from tests.task_support import WEEK, shared_task
 
 
 @contextmanager
-def _span_with_a_long_baggage() -> Iterator[None]:
+def _span_with_a_long_baggage() -> Generator[None]:
     """A valid span whose propagated headers have more than 6,000 bytes: a W3C baggage header may hold 8,192, and one
     entry of it 4,096."""
     span = trace.NonRecordingSpan(

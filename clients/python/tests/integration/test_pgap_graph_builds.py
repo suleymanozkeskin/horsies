@@ -111,7 +111,7 @@ async def _unblock(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef)
 
 
 @pytest.fixture(autouse=True)
-def _causes_are_present() -> Iterator[None]:
+def causes_are_present() -> Iterator[None]:
     Fixes.builder_raises, Fixes.input_accepted, Fixes.node_id = True, True, 'bad\ud800id'
     Fixes.flow_bodies_run = 0
     yield

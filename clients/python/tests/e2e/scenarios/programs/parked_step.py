@@ -106,6 +106,8 @@ def program() -> Program:
                 return horsies.Ok(done)
             case horsies.NotCompleted() as failure:
                 return failure
+            case Busy() as busy:
+                raise AssertionError(f'parked_due_retry {value.key}: the second attempt of the step gave {busy}')
 
     definitions = horsies.Definitions(
         tasks=(blocker, step, retry_step), workflows=(parked, due_retry)
