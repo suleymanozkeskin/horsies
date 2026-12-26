@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 28;
+export const EVENT_CONTRACT_VERSION = 29;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -1242,6 +1242,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
   "RETURN_TEXT_NOT_JSON",
+  "RESULT_DOES_NOT_READ_BACK",
   "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
