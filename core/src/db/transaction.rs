@@ -46,7 +46,7 @@ use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::idle_transaction::IdleBoundAtBegin;
-use super::pool::{CancelTarget, LateCancel, PooledConnection};
+use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
@@ -107,6 +107,18 @@ impl FailedTransactionOutcome {
 /// it commits.
 type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
 
+/// What a rollback does with the advisory locks that the SQL of the transaction took for the
+/// session (`pg_advisory_lock`). A rollback alone keeps them, on a connection that a pool uses
+/// again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionLocks {
+    /// `ROLLBACK` alone. Statements of the core take no such lock, and behind PgBouncer in
+    /// transaction mode the server session holds locks of other clients too.
+    Kept,
+    /// The same message releases each of them, for a transaction that ran SQL of the user.
+    Released,
+}
+
 /// When a transaction returns the permits of the claims that it releases or
 /// ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +142,22 @@ macro_rules! owe_permit_returns {
 }
 pub(crate) use owe_permit_returns;
 
+/// `RESET ALL` in a transaction that can owe permit returns. The list of the
+/// owed returns is a setting too, so a plain `RESET ALL` drops it, and its
+/// permits stay in use after the commit. [`owe_permit_returns`] must come after
+/// it.
+macro_rules! reset_all_but_owed_returns {
+    () => {
+        "DO $reset$ DECLARE v_owed text := \
+             coalesce(pg_catalog.current_setting('horsies.permit_returns_owed', true), ''); \
+         BEGIN \
+             RESET ALL; \
+             PERFORM pg_catalog.set_config('horsies.permit_returns_owed', v_owed, true); \
+         END $reset$"
+    };
+}
+pub(crate) use reset_all_but_owed_returns;
+
 /// The begin `$begin` with the statement that makes the permit returns of the
 /// transaction owed.
 macro_rules! with_owed_returns {
@@ -144,7 +172,7 @@ macro_rules! with_owed_returns {
 pub(crate) enum TransactionCommand {
     Begin(IsolationLevel, PermitReturns),
     Commit(PermitReturns),
-    Rollback,
+    Rollback(SessionLocks),
 }
 
 impl TransactionCommand {
@@ -153,7 +181,7 @@ impl TransactionCommand {
         match self {
             TransactionCommand::Begin(_, _) => BEGIN_STATEMENT_NAME,
             TransactionCommand::Commit(_) => COMMIT_STATEMENT_NAME,
-            TransactionCommand::Rollback => ROLLBACK_STATEMENT_NAME,
+            TransactionCommand::Rollback(_) => ROLLBACK_STATEMENT_NAME,
         }
     }
 
@@ -167,7 +195,10 @@ impl TransactionCommand {
             TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
                 "SELECT horsies.horsies_return_owed_permits(); COMMIT"
             }
-            TransactionCommand::Rollback => "ROLLBACK",
+            TransactionCommand::Rollback(SessionLocks::Kept) => "ROLLBACK",
+            TransactionCommand::Rollback(SessionLocks::Released) => {
+                "ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all()"
+            }
         }
     }
 
@@ -186,7 +217,7 @@ impl TransactionCommand {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
                 idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback => None,
+            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => None,
         };
         match set_bound {
             Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
@@ -606,13 +637,29 @@ impl Transaction<'_> {
         script: &SqlScript,
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
-        let name = script.name();
+        self.run_script_text(script.name(), script.sql(), deadline)
+            .await
+    }
+
+    /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
+    /// errors and logs. The text holds no transaction control, as a [`SqlScript`].
+    pub(crate) async fn run_script_text(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
         self.ensure_open(name)?;
         #[cfg(test)]
-        self.assert_permit_returns_are_owed(name, script.sql());
-        let result = self.connection.run_script(script, deadline).await;
+        self.assert_permit_returns_are_owed(name, sql);
+        let result = self.connection.run_script_text(name, sql, deadline).await;
         self.observe(name, &result);
         result
+    }
+
+    /// What the connection of the transaction set for its session when it opened.
+    pub(crate) fn session_setup(&self) -> &SessionSetup {
+        self.connection.session_setup()
     }
 
     /// Makes the transaction able only to roll back, because a call of
@@ -743,7 +790,9 @@ impl Transaction<'_> {
                 // A failed ROLLBACK discards the connection, and the server
                 // ends the transaction when the socket closes; the answer to
                 // the caller is the same either way.
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
                 Err(StatementFailure::NotSent {
                     statement: name,
                     cause: NotSentCause::TransactionAborted { by },
@@ -767,7 +816,9 @@ impl Transaction<'_> {
             LeftByCommit::MaybeFailedTransaction => {
                 // The answer to the caller is the refusal, also when the
                 // ROLLBACK fails: it discards the connection then.
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
             }
             LeftByCommit::OpenTransaction => {
                 // The connection runs nothing more; the server rolls the
@@ -809,7 +860,9 @@ impl Transaction<'_> {
             // A failed ROLLBACK discards the connection, and the server ends
             // the transaction when the socket closes.
             TransactionState::Aborted { .. } => {
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
             }
             // The connection was discarded: there is nothing to roll back on it.
             TransactionState::Open | TransactionState::Broken | TransactionState::Ended => {}
@@ -899,10 +952,33 @@ impl Transaction<'_> {
     /// Rolls the transaction back within `deadline`. Nothing of it commits in
     /// any outcome. A `ROLLBACK` that was not sent or has no reply discards
     /// the connection.
-    pub async fn rollback(mut self, deadline: WorkDeadline) -> RollbackOutcome {
+    pub async fn rollback(self, deadline: WorkDeadline) -> RollbackOutcome {
+        self.rollback_with(SessionLocks::Kept, deadline).await
+    }
+
+    /// [`Self::rollback`] of a transaction that ran SQL of the user: in the same message it
+    /// releases the advisory locks that this SQL took for the session. Behind PgBouncer in
+    /// transaction mode it releases none, because the server session holds locks of other
+    /// clients too.
+    pub(crate) async fn rollback_after_sql_of_the_user(
+        self,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
+        let locks = match self.session_setup() {
+            SessionSetup::Ran(_) => SessionLocks::Released,
+            SessionSetup::SharedSession => SessionLocks::Kept,
+        };
+        self.rollback_with(locks, deadline).await
+    }
+
+    async fn rollback_with(
+        mut self,
+        locks: SessionLocks,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
         match self.state {
             TransactionState::Open | TransactionState::Aborted { .. } => {
-                self.finish_with_rollback(deadline).await
+                self.finish_with_rollback(locks, deadline).await
             }
             TransactionState::Broken | TransactionState::Ended => {
                 self.state = TransactionState::Ended;
@@ -911,10 +987,14 @@ impl Transaction<'_> {
         }
     }
 
-    async fn finish_with_rollback(&mut self, deadline: WorkDeadline) -> RollbackOutcome {
+    async fn finish_with_rollback(
+        &mut self,
+        locks: SessionLocks,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
         let result = self
             .connection
-            .command(TransactionCommand::Rollback, deadline)
+            .command(TransactionCommand::Rollback(locks), deadline)
             .await;
         self.state = TransactionState::Ended;
         match result {
@@ -1052,7 +1132,14 @@ mod tests {
             TransactionCommand::Commit(PermitReturns::OwedUntilCommit).sql(),
             "SELECT horsies.horsies_return_owed_permits(); COMMIT"
         );
-        assert_eq!(TransactionCommand::Rollback.sql(), "ROLLBACK");
+        assert_eq!(
+            TransactionCommand::Rollback(SessionLocks::Kept).sql(),
+            "ROLLBACK"
+        );
+        assert_eq!(
+            TransactionCommand::Rollback(SessionLocks::Released).sql(),
+            "ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all()"
+        );
     }
 
     #[test]
@@ -1127,7 +1214,8 @@ mod tests {
                 IsolationLevel::ServerDefault,
                 PermitReturns::OwedUntilCommit,
             ),
-            TransactionCommand::Rollback,
+            TransactionCommand::Rollback(SessionLocks::Kept),
+            TransactionCommand::Rollback(SessionLocks::Released),
         ] {
             assert_eq!(
                 FailedTransactionOutcome::of(&lost_reply(command.name())),
