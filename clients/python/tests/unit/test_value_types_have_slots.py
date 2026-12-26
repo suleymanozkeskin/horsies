@@ -7,7 +7,9 @@ import enum
 import importlib
 import inspect
 import pkgutil
+from collections.abc import Iterator
 from dataclasses import dataclass, is_dataclass
+from types import ModuleType
 from typing import is_protocol
 
 import pytest
@@ -15,18 +17,13 @@ import pytest
 import horsies
 
 
-def _public_modules() -> tuple[str, ...]:
+def _public_modules() -> Iterator[ModuleType]:
     """The package, and each module of it that a program imports: its name has no leading underscore, and it lists what it
     exports."""
-    named = (f'horsies.{found.name}' for found in pkgutil.iter_modules(horsies.__path__) if not found.name.startswith('_'))
-    return ('horsies', *(name for name in named if hasattr(importlib.import_module(name), '__all__')))
-
-
-# SAFETY: a package exports types of every kind; the test reads only their class dicts.
-def _exported_types(module: str) -> dict[str, type[object]]:
-    exported = inspect.getmembers(importlib.import_module(module), inspect.isclass)
-    names = frozenset(importlib.import_module(module).__all__)
-    return {f'{module}.{name}': found for name, found in exported if name in names}
+    yield horsies
+    for found in pkgutil.iter_modules(horsies.__path__, 'horsies.'):
+        if not found.name.startswith('horsies._') and hasattr(module := importlib.import_module(found.name), '__all__'):
+            yield module
 
 
 def _may_have_a_dict(kind: type[object]) -> bool:
@@ -34,7 +31,12 @@ def _may_have_a_dict(kind: type[object]) -> bool:
     return issubclass(kind, (enum.Enum, BaseException)) or is_protocol(kind)
 
 
-EXPORTED = {name: found for module in _public_modules() for name, found in _exported_types(module).items()}
+EXPORTED = {
+    f'{module.__name__}.{name}': kind
+    for module in _public_modules()
+    for name in module.__all__
+    if inspect.isclass(kind := inspect.getattr_static(module, name))
+}
 
 
 def _classes_that_give_a_dict(kind: type[object]) -> list[str]:
