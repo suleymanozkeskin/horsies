@@ -647,7 +647,7 @@ pub fn render_text(record: &LogRecord) -> String {
         |out, value| out.push_str(value),
     );
     push_text_correlated(&mut line, "span_id", &correlation.span_id, |out, value| {
-        out.push_str(value)
+        out.push_str(value);
     });
     line
 }

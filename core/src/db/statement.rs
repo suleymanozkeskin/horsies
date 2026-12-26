@@ -153,13 +153,13 @@ pub struct TypedStatement {
 
 /// Parameters up to this count stay inline on the stack without allocating a
 /// `Vec` during bind, metering, or type marshalling.
-const INLINE_PARAM_SLOTS: usize = 8;
+const INLINE_PARAM_SLOTS: usize = 5;
 
 /// Sentinel value filling unused slots of [`BoundValues::Inline`].
 static UNUSED_PARAM: i32 = 0;
 
 /// Storage for bound parameter references: inline on the stack for common
-/// statements (`<= 8` parameters), spilling to a heap `Vec` for wider ones.
+/// statements (`<= 5` parameters), spilling to a heap `Vec` for wider ones.
 enum BoundValues<'a> {
     Inline {
         items: [&'a dyn SizedValue; INLINE_PARAM_SLOTS],
