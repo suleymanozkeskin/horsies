@@ -750,6 +750,9 @@ class RefusalCode(Enum):
     RUN_DROPPED_BY_RETENTION = 'RUN_DROPPED_BY_RETENTION'
     """The code of a domain or recovery class of refusal."""
 
+    RUN_DROPPED_OUTSIDE_RETENTION = 'RUN_DROPPED_OUTSIDE_RETENTION'
+    """The code of a domain or recovery class of refusal."""
+
     RUN_ALREADY_ENDED = 'RUN_ALREADY_ENDED'
     """The code of a domain or recovery class of refusal."""
 

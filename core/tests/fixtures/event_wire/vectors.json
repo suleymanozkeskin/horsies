@@ -1,5 +1,5 @@
 {
-  "contract_version": 27,
+  "contract_version": 28,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -1402,6 +1402,36 @@
           [
             "Reason",
             "RUN_DROPPED_BY_RETENTION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_DROPPED_OUTSIDE_RETENTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_DROPPED_OUTSIDE_RETENTION"
           ],
           1700000000123456789
         ]

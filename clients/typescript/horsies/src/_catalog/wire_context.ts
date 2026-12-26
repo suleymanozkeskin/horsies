@@ -1597,7 +1597,7 @@ export interface CtxSignalAnsRefusedRefusalSignal {
 
 export interface CtxSignalAnsRefusedRefusalAbsent {
   readonly kind: "absent";
-  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
+  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_DROPPED_OUTSIDE_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 }
 
 export type CtxSignalAnsRefusedRefusal =
@@ -2129,7 +2129,7 @@ export interface CtxRequestEndAnsRefused {
 
 export interface CtxRequestEndAnsAbsent {
   readonly kind: "absent";
-  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
+  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_DROPPED_OUTSIDE_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 }
 
 export type CtxRequestEndAns =
@@ -2323,7 +2323,7 @@ export interface CtxCommandWorkflowRunAnsRefused {
 
 export interface CtxCommandWorkflowRunAnsAbsent {
   readonly kind: "absent";
-  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
+  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_DROPPED_OUTSIDE_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 }
 
 export type CtxCommandWorkflowRunAns =
@@ -2407,7 +2407,7 @@ export interface CtxCancelTaskRunAnsRunOfAnotherDefinition {
 
 export interface CtxCancelTaskRunAnsAbsent {
   readonly kind: "absent";
-  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
+  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_DROPPED_OUTSIDE_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 }
 
 export type CtxCancelTaskRunAns =
@@ -3252,6 +3252,10 @@ export interface CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention {
   readonly kind: "run_dropped_by_retention";
 }
 
+export interface CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention {
+  readonly kind: "run_dropped_outside_retention";
+}
+
 export interface CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition {
   readonly kind: "run_of_another_definition";
   readonly found: string;
@@ -3261,6 +3265,7 @@ export type CtxReadOtherRunAnsRefusedRefusal =
   | CtxReadOtherRunAnsRefusedRefusalRunNotFound
   | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
   | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+  | CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention
   | CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition;
 
 export interface CtxReadOtherRunAnsRefused {
@@ -4109,6 +4114,10 @@ export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention
   readonly kind: "run_dropped_by_retention";
 }
 
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention {
+  readonly kind: "run_dropped_outside_retention";
+}
+
 export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
   readonly kind: "wait_target_runs_inside_wake_up";
 }
@@ -4133,6 +4142,7 @@ export type CtxWaitFirstAnsChangedAnswerRefusedRefusal =
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition
   | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared
@@ -5014,6 +5024,10 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDr
   readonly kind: "run_dropped_by_retention";
 }
 
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention {
+  readonly kind: "run_dropped_outside_retention";
+}
+
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
   readonly kind: "wait_target_runs_inside_wake_up";
 }
@@ -5038,6 +5052,7 @@ export type CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal =
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared
@@ -9345,7 +9360,7 @@ function decCtxSignalAnsRefusedRefusalAbsent(raw: WireJson | undefined, dec: Wir
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxSignalAnsRefusedRefusalAbsent.reason");
+  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_DROPPED_OUTSIDE_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxSignalAnsRefusedRefusalAbsent.reason");
 
   return {
     kind: "absent",
@@ -10809,7 +10824,7 @@ function decCtxRequestEndAnsAbsent(raw: WireJson | undefined, dec: WireDecoder):
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxRequestEndAnsAbsent.reason");
+  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_DROPPED_OUTSIDE_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxRequestEndAnsAbsent.reason");
 
   return {
     kind: "absent",
@@ -11284,7 +11299,7 @@ function decCtxCommandWorkflowRunAnsAbsent(raw: WireJson | undefined, dec: WireD
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxCommandWorkflowRunAnsAbsent.reason");
+  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_DROPPED_OUTSIDE_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxCommandWorkflowRunAnsAbsent.reason");
 
   return {
     kind: "absent",
@@ -11482,7 +11497,7 @@ function decCtxCancelTaskRunAnsAbsent(raw: WireJson | undefined, dec: WireDecode
   }
 
   const rawReason = obj["reason"];
-  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxCancelTaskRunAnsAbsent.reason");
+  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_DROPPED_OUTSIDE_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxCancelTaskRunAnsAbsent.reason");
 
   return {
     kind: "absent",
@@ -14266,6 +14281,12 @@ function decCtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: WireJson 
   return { kind: "run_dropped_by_retention" };
 }
 
+function decCtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention {
+  dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention");
+
+  return { kind: "run_dropped_outside_retention" };
+}
+
 function decCtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition {
   const obj = dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition");
 
@@ -14293,6 +14314,8 @@ function decCtxReadOtherRunAnsRefusedRefusal(raw: WireJson | undefined, dec: Wir
       return decCtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
     case "run_dropped_by_retention":
       return decCtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "run_dropped_outside_retention":
+      return decCtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(obj, dec);
     case "run_of_another_definition":
       return decCtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec);
     default:
@@ -16821,6 +16844,12 @@ function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(raw:
   return { kind: "run_dropped_by_retention" };
 }
 
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention");
+
+  return { kind: "run_dropped_outside_retention" };
+}
+
 function decCtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
   dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp");
 
@@ -16894,6 +16923,8 @@ function decCtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: WireJson | undefined
       return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
     case "run_dropped_by_retention":
       return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "run_dropped_outside_retention":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention(obj, dec);
     case "wait_target_runs_inside_wake_up":
       return decCtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec);
     case "run_of_another_definition":
@@ -19454,6 +19485,12 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDropped
   return { kind: "run_dropped_by_retention" };
 }
 
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention");
+
+  return { kind: "run_dropped_outside_retention" };
+}
+
 function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
   dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp");
 
@@ -19527,6 +19564,8 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal(raw: Wire
       return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
     case "run_dropped_by_retention":
       return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "run_dropped_outside_retention":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention(obj, dec);
     case "wait_target_runs_inside_wake_up":
       return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec);
     case "run_of_another_definition":

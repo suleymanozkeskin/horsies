@@ -681,6 +681,7 @@ __all__ = [
     'CtxReadOtherRunAnsRefusedRefusalRunNotFound',
     'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit',
     'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention',
+    'CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention',
     'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxReadOtherRunAnsRefusedRefusal',
     'CtxReadOtherRunAnsRefused',
@@ -835,6 +836,7 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared',
@@ -999,6 +1001,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared',
@@ -1832,7 +1835,7 @@ class CtxSignalAnsRefusedRefusalSignal(WireRecord):
 
 
 class CtxSignalAnsRefusedRefusalAbsent(WireRecord):
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
 
 
 type CtxSignalAnsRefusedRefusal = CtxSignalAnsRefusedRefusalSignal | CtxSignalAnsRefusedRefusalAbsent
@@ -1986,7 +1989,7 @@ class CtxRequestEndAnsRefused(WireRecord):
 
 
 class CtxRequestEndAnsAbsent(WireRecord):
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
 
 
 type CtxRequestEndAns = CtxRequestEndAnsAnswered | CtxRequestEndAnsRefused | CtxRequestEndAnsAbsent
@@ -2582,7 +2585,11 @@ class CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(WireRecord):
     pass
 
 
-type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
+class CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(WireRecord):
+    pass
+
+
+type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 
 
 class CtxReadOtherRunAnsRefused(WireRecord):
@@ -2819,7 +2826,7 @@ class CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(WireRecord):
     cause: Literal['ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE']
 
 
-type CtxWaitFirstAnsChangedAnswerRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun
+type CtxWaitFirstAnsChangedAnswerRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun
 
 
 class CtxWaitFirstAnsChangedAnswerRefused(WireRecord):
@@ -3474,6 +3481,7 @@ CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot = CtxReadOtherRun
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound = CtxReadOtherRunAnsRefusedRefusalRunNotFound
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit = CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitAllReqMembersItemStepHandle = CtxAwaitStepReqHandle
 CtxWaitAllReqMembersItemStep = CtxWaitFirstReqMembersItemStep
@@ -3620,6 +3628,7 @@ CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved = CtxWaitFirstAnsChangedAns
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound = CtxReadOtherRunAnsRefusedRefusalRunNotFound
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit = CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp = CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared = CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared
@@ -5537,7 +5546,7 @@ def _dec_CtxSignalAnsRefusedRefusalAbsent(raw: object, dec: WireDecoder) -> CtxS
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalAbsent.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxSignalAnsRefusedRefusalAbsent.reason'))
+    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_DROPPED_OUTSIDE_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxSignalAnsRefusedRefusalAbsent.reason'))
     return CtxSignalAnsRefusedRefusalAbsent(
         reason=f_reason,
     )
@@ -5927,7 +5936,7 @@ def _dec_CtxRequestEndAnsAbsent(raw: object, dec: WireDecoder) -> CtxRequestEndA
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAbsent.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxRequestEndAnsAbsent.reason'))
+    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_DROPPED_OUTSIDE_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxRequestEndAnsAbsent.reason'))
     return CtxRequestEndAnsAbsent(
         reason=f_reason,
     )
@@ -7681,6 +7690,11 @@ def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: object, dec:
     return CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention()
 
 
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention')
+    return CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention()
+
+
 def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusal:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusal')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsRefusedRefusal.kind')
@@ -7690,6 +7704,8 @@ def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
     elif tag_val == 'run_dropped_by_retention':
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_dropped_outside_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(obj, dec)
     elif tag_val == 'run_of_another_definition':
         return _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal'))
@@ -8348,6 +8364,8 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: object, dec: WireDecode
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
     elif tag_val == 'run_dropped_by_retention':
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_dropped_outside_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(obj, dec)
     elif tag_val == 'wait_target_runs_inside_wake_up':
         return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec)
     elif tag_val == 'run_of_another_definition':
