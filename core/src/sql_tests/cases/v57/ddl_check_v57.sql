@@ -552,7 +552,7 @@ SELECT ddl_case('D', 'wake-up route: a second route of the version with the same
 SELECT ddl_case('D', 'wake-up route without a workflow version', 'REFUSE horsies_claim_routes_shape_by_kind',
     $q$INSERT INTO horsies_claim_routes VALUES (104, NULL, 1, 2, 2)$q$);
 
--- Wake-up records: ended_how 1-18, 21, 24-26, 28 and 29
+-- Wake-up records: ended_how 1-18, 21, 24-26 and 28-30
 SELECT ddl_case('D', 'wake-up: lost with its shared child (11, not counted)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 11, 1, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('D', 'wake-up: end not recorded, reported as a defect (15)', 'ACCEPT',
@@ -619,7 +619,7 @@ SELECT ddl_case('E', 'run: suspect count 2 on the ISOLATED route (placement 2)',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '2', '2', '0'));
 SELECT ddl_case('E', 'run: suspect count 2 on the declared route (placement 1)', 'REFUSE horsies_workflow_runs_placement',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '2', '1', '0'));
-SELECT ddl_case('E', 'run: a counted wake-up end that blames nobody (28, 29) on the declared route (placement 1)', 'ACCEPT',
+SELECT ddl_case('E', 'run: a counted wake-up end that blames nobody (28, 29, 30) on the declared route (placement 1)', 'ACCEPT',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '0', '1', '1'));
 SELECT ddl_case('E', 'run: quarantined at the crash limit on the declared route', 'REFUSE horsies_workflow_runs_placement',
     ddl_run2_sql(3, 'NULL', '4', '17', '0', '1', '0'));
@@ -705,8 +705,8 @@ SELECT ddl_case('E', 'wake-up: a refused statement (28)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 28, NULL, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, horsies_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (30)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 30, NULL, 3, horsies_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (31)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 31, NULL, 3, horsies_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
@@ -2425,8 +2425,8 @@ SELECT ddl_case('J', 'run: quarantined, reason 14 (STEP_START_DEPLOYMENT_PROBLEM
     ddl_run53_sql(3, p_quarantine => '14'));
 SELECT ddl_case('J', 'run: quarantined, reason 15 (END_WAIT_TARGET_NOT_IN_CALLABLE_DEFINITIONS)', 'ACCEPT',
     ddl_run53_sql(3, p_quarantine => '15'));
-SELECT ddl_case('J', 'run: quarantined, reason 23 (RESULT_REFUSED_BY_STORAGE)', 'ACCEPT',
-    ddl_run53_sql(3, p_quarantine => '23'));
+SELECT ddl_case('J', 'run: quarantined, reason 25 (RESULT_REFUSED_BY_VALUE_CODEC)', 'ACCEPT',
+    ddl_run53_sql(3, p_quarantine => '25'));
 SELECT ddl_case('J', 'run: quarantined, reason 24 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(3, p_quarantine => '24'));
 SELECT ddl_case('J', 'run: quarantined while ending, reason 14 (state 3 only)', 'REFUSE horsies_workflow_runs_quarantine_by_state',

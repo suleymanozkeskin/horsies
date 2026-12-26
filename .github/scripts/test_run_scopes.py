@@ -67,6 +67,20 @@ def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
         assert job['needs'] == 'scope', name
 
 
+def test_a_landing_run_skips_only_the_core_integration_tests_that_need_a_server() -> None:
+    # landing_plan.py refuses the name of a file of core/tests/, because this step runs them.
+    steps = [step for step in JOBS['generated-files']['steps'] if '--test core_integration' in step.get('run', '')]
+    assert len(steps) == 1
+    skipped = re.findall(r'--skip (\S+)', steps[0]['run'])
+    # A name that matches nothing skips nothing, so each of them must be in the sources.
+    for name in skipped:
+        module, _, test = name.partition('::')
+        source = (WORKFLOW.parents[2] / 'core' / 'tests' / f'{module}.rs').read_text(encoding='utf-8')
+        assert 'test_database::' in source, f'{name} needs no server'
+        assert not test or f'async fn {test}(' in source, f'{name} is in no source'
+    assert {name.partition('::')[0] for name in skipped} == {'db_statement_layer', 'listener_contract', 'writer_inventory'}
+
+
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
     assert document['jobs'][WRITERS]['if'] == "inputs.scope == 'writers'"
     assert not any('writers' in scopes_of(job) for job in JOBS)

@@ -69,6 +69,7 @@ def test_each_name_goes_to_its_runner() -> None:
         ['clients/python/tests/unit/test_that_does_not_exist.py'],
         ['tests/unit/test_codec.py'],
         ['clients/rust/tests/e2e/tests/dur_01_orders.rs'],
+        ['core/tests/public_surface.rs'],
         ['core::tests;echo'],
         ['$(true)'],
         ['--skip'],
@@ -82,6 +83,14 @@ def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     assert landing_plan.outputs_of({'rust': 'core/x'}, none)['core_tests'].split() == list(landing_plan.GUARDS_OF_GENERATED_FILES)
     assert landing_plan.outputs_of({}, none)['core_tests'] == ''
+
+
+def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
+    folder = 'clients/rust/horsies/tests'
+    tests = landing_plan.named_tests([f'{folder}/caller_transaction_e2e.rs', f'{folder}/statement_log.rs'], REPOSITORY)
+    outputs = landing_plan.outputs_of({}, tests)
+    assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
+    assert outputs['rust_client_programs'] == '--test statement_log'
 
 
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:

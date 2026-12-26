@@ -43,17 +43,15 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
             RowShape::One => {
                 let raw_rows = self.0.query(&sql, &param_refs).await.map_err(DriverError)?;
                 if raw_rows.len() != 1 {
-                    let parsed = parse_rows(statement, raw_rows).map_err(DriverError)?;
                     let bound =
-                        horsies_core::operations::caller::RowBound::new(parsed.len().max(1))
-                            .unwrap_or_else(|_| {
-                                crate::link::defect(
-                                    "caller_transaction".to_owned(),
-                                    "row bound overflow on shape mismatch".to_owned(),
-                                )
-                            });
-                    let bounded =
-                        BoundedRows::new(statement.name(), bound, parsed).unwrap_or_else(|e| {
+                        horsies_core::operations::caller::RowBound::new(1).unwrap_or_else(|_| {
+                            crate::link::defect(
+                                "caller_transaction".to_owned(),
+                                "row bound of one refused".to_owned(),
+                            )
+                        });
+                    let bounded = BoundedRows::new(statement.name(), bound, Vec::new())
+                        .unwrap_or_else(|e| {
                             crate::link::defect("caller_transaction".to_owned(), e.to_string())
                         });
                     return Ok(CallerResult::Rows(bounded));
@@ -514,3 +512,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod row_shape_tests;
