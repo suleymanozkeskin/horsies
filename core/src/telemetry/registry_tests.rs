@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::catalog::BuiltInCode;
+use crate::feed::refusal_codes;
 use crate::telemetry::catalog::{MetricId, MetricKind, Recorder, COMPACT_BUCKET_BOUNDS};
 use crate::telemetry::declared::{
     warn_folded_names, CauseCodeValue, DeclaredLookup, DeclaredNames, DeclaredValue,
@@ -436,14 +437,17 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     let worker = closed_label_counters(Recorder::Worker);
     let fleet = closed_label_counters(Recorder::FleetCollector);
 
+    // The series of the refused held calls follow the code list: 7 calls, and
+    // each code that an apply can store plus `(unlisted)`.
+    let of_held_calls = 7 * (refusal_codes::all_texts().len() + 1);
     assert_eq!(worker.len(), 26);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        584
+        192 + of_held_calls
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),
-        Some(&(MetricId::HeldCallsRefused, 392))
+        Some(&(MetricId::HeldCallsRefused, of_held_calls))
     );
     assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 8)]);
     for (metric, product) in worker.iter().chain(&fleet) {
