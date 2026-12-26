@@ -188,8 +188,8 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for number in range(1, REPLIES_PER_TICKET + 1):
-                match ctx.wait_first(CustomerReply.arrival(match_key=value.ticket_id), until=REPLY_WINDOW):
-                    case horsies.First(horsies.SignalReceived(payload=CustomerReply(text=text))):
+                match ctx.wait(CustomerReply.arrival(match_key=value.ticket_id), until=REPLY_WINDOW):
+                    case horsies.SignalReceived(payload=CustomerReply(text=text)):
                         pass
                     case horsies.TimeReached():
                         return horsies.Err(NoReply(ticket_id=value.ticket_id))
@@ -212,8 +212,8 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for match_key in value.match_keys:
-                match ctx.wait_first(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
-                    case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
+                match ctx.wait(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
+                    case horsies.SignalReceived(payload=CustomerNote(text=text)):
                         texts.append(text)
                     case horsies.TimeReached():
                         return horsies.Err(NoReply(ticket_id=value.ticket_id))
@@ -235,8 +235,8 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for number in range(1, REPLIES_PER_TICKET + 1):
-                match await ctx.wait_first(CustomerReply.arrival(match_key=value.ticket_id), until=REPLY_WINDOW):
-                    case horsies.First(horsies.SignalReceived(payload=CustomerReply(text=text))):
+                match await ctx.wait(CustomerReply.arrival(match_key=value.ticket_id), until=REPLY_WINDOW):
+                    case horsies.SignalReceived(payload=CustomerReply(text=text)):
                         pass
                     case horsies.TimeReached():
                         return horsies.Err(NoReply(ticket_id=value.ticket_id))
@@ -261,8 +261,8 @@ def program(mode: Mode) -> Program:
                     return failure
             texts: list[str] = []
             for match_key in value.match_keys:
-                match await ctx.wait_first(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
-                    case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
+                match await ctx.wait(note_arrival(match_key), until=BUFFERED_NOTE_WINDOW):
+                    case horsies.SignalReceived(payload=CustomerNote(text=text)):
                         texts.append(text)
                     case horsies.TimeReached():
                         return horsies.Err(NoReply(ticket_id=value.ticket_id))

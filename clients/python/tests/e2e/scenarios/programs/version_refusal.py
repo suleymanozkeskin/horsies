@@ -55,8 +55,8 @@ def program() -> Program:
     ) -> horsies.WorkflowResult[MoveIn]:
         if isinstance(ran, horsies.NotCompleted):
             return ran
-        match await ctx.wait_first(MoveGo.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(MoveGo.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(value)
             case horsies.TimeReached():
                 raise RuntimeError(f'obs01_refused_move {value.label}: no signal')

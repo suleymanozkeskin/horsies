@@ -12,7 +12,7 @@ inputs = [
   { name = "reason", type = "text", bound = "1..1,024 bytes" },
   { name = "retention", type = "Retention", default = "the target's" },
   { name = "priority", type = "count", default = "the queue's", bound = "1..100, a task target only" },
-  { name = "deadline_after", type = "duration", default = "none", bound = "> 0, a task target only" },
+  { name = "start_within", type = "duration", default = "none", bound = "> 0, a task target only" },
 ]
 
 [[call]]
@@ -54,7 +54,7 @@ inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first remove: NotApplied(ScheduleWasRemoved). After a first remove that wrote nothing: Applied."
-codes = ["schedule_command"]
+codes = ["schedule_pause"]
 
 [[call]]
 id = "schedules.pause"
@@ -67,7 +67,7 @@ inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
-codes = ["schedule_command"]
+codes = ["schedule_pause"]
 
 [[call]]
 id = "schedules.resume"
@@ -80,7 +80,7 @@ inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
-codes = ["schedule_command"]
+codes = ["schedule_pause"]
 rule = "The fire times that passed during the pause follow the schedule's catch_up: at the resume, the newest catch_up of them fire (once each, oldest first); the older ones are skipped and counted. Later fire times follow the pattern."
 decision = "The core differs: compute_due_slots (core/src/worker/scheduler/calculator.rs) and resume_schedule (broker/schedules.rs) skip every fire time before resumed_at; the core needs this change."
 
@@ -177,7 +177,7 @@ inputs = [{ name = "name", type = "text" }, { name = "max_open", type = "count",
 outcomes = ["MaxOpenChanged", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first call: MaxOpenChanged with the same max_open (holders_above is read again). After a first call that wrote nothing: MaxOpenChanged. Either way the live bound is max_open after the call."
-codes = ["limit_command"]
+codes = ["limit_set_max_open"]
 
 [[call]]
 id = "limits.state"
@@ -199,7 +199,7 @@ family = "read"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "role", type = "HOLDS_PLACE or WAITS_FOR_PLACE", default = "both" }, { name = "key", type = "text, int, a creating run id, or CreatedByNoRun.NO_RUN", default = "every key" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
-codes = ["limit_list"]
+codes = ["limit_runs_read"]
 
 [[call]]
 id = "feed.register"
@@ -270,7 +270,7 @@ inputs = [{ name = "worker", type = "WorkerId" }, { name = "reason", type = "tex
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["WorkerNotFound", "WorkerAlreadyDeclaredDead", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first drain: AlreadyInTargetState; NotApplied(WorkerAlreadyDeclaredDead) once the worker is declared dead. After a first drain that wrote nothing: Applied."
-codes = ["ops_drain"]
+codes = ["worker_drain"]
 
 [[call]]
 id = "ops.registered_workflow"

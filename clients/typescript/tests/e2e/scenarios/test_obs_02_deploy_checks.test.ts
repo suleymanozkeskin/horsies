@@ -83,7 +83,7 @@ function runCheck(url: string, build: number): CommandResult {
 
 type Problem = readonly [H.CheckProblemCode, H.ConfigProblem["severity"], string, string];
 
-function serverProblems(checked: H.CheckLiveOutcome): Problem[] {
+function serverProblems(checked: H.LiveCheckOutcome): Problem[] {
   if (checked.kind === "LIVE_CHECK_PASSED") {
     return [];
   }
@@ -100,7 +100,7 @@ function serverProblems(checked: H.CheckLiveOutcome): Problem[] {
     .map((problem) => [problem.code, problem.severity, problem.subject.text, problem.detail] as const);
 }
 
-function programProblems(checked: H.CheckLiveOutcome): H.ConfigProblem[] {
+function programProblems(checked: H.LiveCheckOutcome): H.ConfigProblem[] {
   if (checked.kind === "LIVE_CHECK_PASSED") {
     return [];
   }
@@ -115,7 +115,7 @@ function programProblems(checked: H.CheckLiveOutcome): H.ConfigProblem[] {
   return [...checked.problems, ...checked.findings].filter((problem) => problem.subject.text !== "server");
 }
 
-function routeProblems(checked: H.CheckLiveOutcome): Map<string, H.ConfigProblem> {
+function routeProblems(checked: H.LiveCheckOutcome): Map<string, H.ConfigProblem> {
   const found = new Map<string, H.ConfigProblem>();
 
   for (const problem of programProblems(checked)) {

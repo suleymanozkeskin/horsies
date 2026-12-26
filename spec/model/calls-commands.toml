@@ -404,7 +404,7 @@ outcomes = [
 ]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
-codes = ["command_move_version"]
+codes = ["version_move"]
 
 [[call]]
 id = "no_wait_app.move_to_version"
@@ -422,7 +422,7 @@ outcomes = [
 ]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
-codes = ["command_move_version"]
+codes = ["version_move"]
 
 [[call]]
 id = "workflow_context.move_to_version"
@@ -437,4 +437,4 @@ outcomes = [
   "VersionMoveRecorded",
   { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
 ]
-codes = ["recorded_move_version"]
+codes = ["recorded_version_move"]

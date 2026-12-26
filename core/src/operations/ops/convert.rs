@@ -14,6 +14,7 @@ use crate::broker::ops::drain::DrainError;
 use crate::broker::ops::health::HealthReadError;
 use crate::broker::ops::health_facts::{FeedLagFailure, HealthInputsError};
 use crate::broker::ops::list_runs::ListRunsError;
+use crate::broker::ops::refused_calls::RefusedCallsError;
 use crate::broker::ops::registered::RegisteredWorkflowError;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::DeployCode;
@@ -139,6 +140,10 @@ impl RefusalOf for HealthReadError {
                 ChildExitsError::TooManyGroups { .. } => beyond_the_read(&error.to_string()),
                 ChildExitsError::StoredExit { .. } => stored_corrupt(),
                 ChildExitsError::Broker(broker) => broker.failure(site),
+            },
+            HealthReadError::RefusedCalls(error) => match error {
+                RefusedCallsError::StoredRefusal { .. } => stored_corrupt(),
+                RefusedCallsError::Broker(broker) => broker.failure(site),
             },
             HealthReadError::Inputs(inputs) => inputs.failure(site),
             HealthReadError::Broker(broker) => broker.failure(site),

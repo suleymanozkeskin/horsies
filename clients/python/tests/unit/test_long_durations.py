@@ -65,7 +65,7 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
     position = horsies.FeedPosition('EVENT', 1, 9)
     return {
         'send delay': _TooLong(lambda: app.send(_task, 1, delay=longest), 'delay'),
-        'send deadline': _TooLong(lambda: app.send(_task, 1, deadline=horsies.Deadline.every_attempt(start_by=longest)), 'deadline'),
+        'send start_by': _TooLong(lambda: app.send(_task, 1, start_by=horsies.EveryAttempt(longest)), 'start_by'),
         'send key window': _TooLong(lambda: app.send_keyed(_task, 1, key=horsies.Once('k', keep=longest)), 'key.keep'),
         'start deadline': _TooLong(lambda: app.start(_flow, 1, deadline=longest), 'deadline'),
         'wait task': _TooLong(lambda: app.wait(task_run, max_wait=longest), 'max_wait'),
@@ -85,9 +85,9 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
                 timezone=ZoneInfo('UTC'),
                 catch_up=1,
                 reason='r',
-                deadline_after=longest,
+                start_within=longest,
             ),
-            'deadline_after',
+            'start_within',
         ),
     }
 
@@ -107,7 +107,7 @@ def open_app() -> Iterator[horsies.Horsies]:
 @pytest.mark.parametrize(
     'name',
     [
-        'send delay', 'send deadline', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
+        'send delay', 'send start_by', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
         'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.acknowledge_and_read', 'schedules.create',
     ],
 )

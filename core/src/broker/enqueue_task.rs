@@ -751,7 +751,7 @@ pub enum SendTaskError {
         due_at: DateTime<Utc>,
         max_due_at: DateTime<Utc>,
     },
-    #[error("item {item_index} deadline {deadline} must be strictly after due_at {due_at}")]
+    #[error("item {item_index} start_by {deadline} must be strictly after due_at {due_at}")]
     DeadlineNotAfterDueTime {
         item_index: usize,
         due_at: DateTime<Utc>,

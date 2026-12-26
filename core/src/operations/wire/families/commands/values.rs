@@ -194,10 +194,7 @@ impl WireShape for DeadlineAfter {
 
 impl ReadWire for DeadlineAfter {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let refusal = (
-            InvalidCallCode::DurationOutOfRange,
-            CallField::DeadlineAfter,
-        );
+        let refusal = (InvalidCallCode::DurationOutOfRange, CallField::StartWithin);
         match micros_at(from)? {
             Ok(after) => ScheduleDeadline::new(after)
                 .map(Self)

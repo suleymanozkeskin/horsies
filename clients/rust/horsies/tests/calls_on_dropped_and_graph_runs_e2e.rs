@@ -7,16 +7,17 @@
 
 use std::time::Duration;
 
+use horsies::sets::HeldSignalReason;
 use horsies::{
-    AllOf, Attempt, AttemptStop, CallAnswer, CallerTransaction, ChangeToken, Client,
-    CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DeferredCall,
-    Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer,
-    EndRequestOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec,
-    HeldSignalReason, NameKind, NamedTarget, NoError, PageRequest, PublishedValue,
-    RecordedRequestEndReason, RecordedVersionMoveReason, RequestEndReason, Retention, Retry,
-    RunStop, RunningSteps, Signal, SignalOutcome, StartOutcome, StateWaitAnswer, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, Value, VersionMoveOutcome, VersionMoveReason,
-    VersionMoveRecorded, WaitAnswer, WorkflowContext, WorkflowRunId,
+    AllOf, AnyHeldCall, Attempt, AttemptStop, BoundedWaitAnswer, CallerTransaction, ChangeToken,
+    ChangeWaitAnswer, Client, CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask,
+    Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution,
+    Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldAnswer, NameKind, NamedTarget,
+    NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
+    RequestEndOutcome, RequestEndReason, Retention, Retry, RunStop, RunningSteps, Signal,
+    SignalOutcome, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    Value, VersionMoveOutcome, VersionMoveReason, VersionMoveRecorded, WaitAnswer, WorkflowContext,
+    WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -69,9 +70,9 @@ impl DurableFunction for Receiver {
             .signal(GO)
     }
     async fn run(ctx: WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
-        match ctx.wait_first((GO.arrival(),), DAY).await {
-            FirstOf1::First(received) => Ok(received.payload),
-            FirstOf1::TimeReached(_) => Ok("no signal".to_owned()),
+        match ctx.wait(GO.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload),
+            BoundedWaitAnswer::TimeReached(_) => Ok("no signal".to_owned()),
         }
     }
 }
@@ -262,10 +263,10 @@ async fn dropped_run(rt: &TestRuntime) -> ReceiverRun {
 /// Fails unless the apply of a held signal was refused because retention dropped its run.
 #[track_caller]
 fn names_the_drop<R: std::fmt::Debug>(
-    answer: CallAnswer<SignalOutcome<R, HeldSignalReason, horsies::OutcomeUnknowable>>,
+    answer: HeldAnswer<SignalOutcome<R, HeldSignalReason, horsies::OutcomeUnknowable>>,
 ) {
     match answer {
-        CallAnswer::Resolved(SignalOutcome::NotSignaled(
+        HeldAnswer::Resolved(SignalOutcome::NotSignaled(
             HeldSignalReason::RunDroppedByRetention(_),
         )) => {}
         other => panic!("the answer of the held signal: {other:?}"),
@@ -307,7 +308,7 @@ async fn a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its_answe
         .await
         .expect("the signal of the caller transaction answers");
         idle(rt).await;
-        let answer = rt.app().call_answer(&held.call).await;
+        let answer = rt.app().held_answer(&held.call).await;
         names_the_drop(answer.expect("the answer of the held signal"));
     })
     .await;
@@ -319,11 +320,11 @@ async fn a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answer_nam
         let run = dropped_run(rt).await;
         let sender = started(rt.app().start(SignalsInStep::call(run)).await);
         let text = output_of(rt, &sender).await;
-        let Ok(DeferredCall::Signal(call)) = text.parse::<DeferredCall>() else {
+        let Ok(AnyHeldCall::Signal(call)) = text.parse::<AnyHeldCall>() else {
             panic!("the step gives no held signal: {text}");
         };
         idle(rt).await;
-        let answer = rt.app().call_answer(&call).await;
+        let answer = rt.app().held_answer(&call).await;
         names_the_drop(answer.expect("the answer of the held signal"));
     })
     .await;
@@ -343,7 +344,7 @@ async fn an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph_that_
             .await
             .expect("the end request answers");
         match ended {
-            EndRequestOutcome::NotApplied(RequestEndReason::RunOfAnotherDefinition(reason)) => {
+            RequestEndOutcome::NotApplied(RequestEndReason::RunOfAnotherDefinition(reason)) => {
                 assert_eq!(reason.found, the_graph);
             }
             other => panic!("the end request: {other:?}"),
@@ -430,7 +431,7 @@ const OTHER_DEFINITION: &str = "RunOfAnotherDefinition";
 /// The token of the state that the run `run` has now.
 async fn state_token(client: &Client, run: &impl horsies::WorkflowRef) -> ChangeToken {
     match client.wait_change(run, Duration::ZERO).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen.token,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen.token,
         other => panic!("the state of the run: {other:?}"),
     }
 }

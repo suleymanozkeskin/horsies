@@ -274,7 +274,7 @@ async fn admission_of_every_workflow_class<T: CallerTransaction>(
         &RESOLVE_WORKFLOW_CLASS_RANGES,
         vec![param(command_id), param(RetentionFamily::Workflow.as_i16())],
         CLASS_RANGE_COLUMNS,
-        // The most entries of a deferred call bound the classes that one held
+        // The most entries of a held call bound the classes that one held
         // signal takes an entry of.
         RowShape::AtMost(RowBound::new(BATCH_ITEM_MAXIMUM).map_err(CallerTxError::from)?),
     )?;

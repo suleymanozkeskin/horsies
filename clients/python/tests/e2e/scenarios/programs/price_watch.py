@@ -203,8 +203,8 @@ def program(mode: Mode) -> Program:
         quotes: list[int] = []
         token: horsies.ChangeToken | None = None
         for _ in range(QUOTE_COUNT):
-            match await ctx.wait_first(horsies.ChangeOf.published(feed, QUOTE, after=token), until=WAIT_WINDOW):
-                case horsies.First(horsies.Seen(quote, seen_token)):
+            match await ctx.wait(horsies.ChangeOf.published(feed, QUOTE, after=token), until=WAIT_WINDOW):
+                case horsies.Seen(quote, seen_token):
                     quotes.append(quote)
                     token = seen_token
                 case other_change:
@@ -214,15 +214,15 @@ def program(mode: Mode) -> Program:
                 pass
             case other_start:
                 raise AssertionError(f'start refused: {other_start}')
-        match await ctx.wait_first(horsies.ChangeOf.state(peer_run), until=WAIT_WINDOW):
-            case horsies.First(horsies.Seen()):
+        match await ctx.wait(horsies.ChangeOf.state(peer_run), until=WAIT_WINDOW):
+            case horsies.Seen():
                 pass
             case other_state:
                 raise AssertionError(f'state wait gave {other_state}')
-        match await ctx.wait_first(horsies.ChangeOf.end(peer_run), until=WAIT_WINDOW):
-            case horsies.First(horsies.Completed(peer_out)):
+        match await ctx.wait(horsies.ChangeOf.end(peer_run), until=WAIT_WINDOW):
+            case horsies.Completed(peer_out):
                 pass
-            case horsies.First(horsies.NotCompleted() as peer_failed):
+            case horsies.NotCompleted() as peer_failed:
                 return peer_failed
             case other_end:
                 raise AssertionError(f'end wait gave {other_end}')

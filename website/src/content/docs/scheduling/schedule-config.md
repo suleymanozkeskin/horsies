@@ -166,7 +166,7 @@ The worker installs the schedules in the database, then fires `digest_every_2s` 
 
 <!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
-Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, deadline_after=None)
+Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, start_within=None)
 ```
 
 | Parameter | Meaning |
@@ -179,7 +179,7 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
-| `deadline_after` | The time from the fire time to the deadline of the run. A task target only. The default is no deadline. |
+| `start_within` | The length after the fire time in which every attempt, retries too, must begin. A task target only. The default is no bound. |
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 
@@ -388,7 +388,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |
 | `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |
 
-- `create` compares the target, the input, the pattern, the time zone, `catch_up`, the retention, `priority` and `deadline_after` with the stored schedule. All the same gives `ScheduleAlreadyCreated`; its `next_fire_at` is `None` while the schedule is paused. A difference, or a code schedule with the name, gives `ScheduleNameTaken`. Both write nothing.
+- `create` compares the target, the input, the pattern, the time zone, `catch_up`, the retention, `priority` and `start_within` with the stored schedule. All the same gives `ScheduleAlreadyCreated`; its `next_fire_at` is `None` while the schedule is paused. A difference, or a code schedule with the name, gives `ScheduleNameTaken`. Both write nothing.
 - `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
 - The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.

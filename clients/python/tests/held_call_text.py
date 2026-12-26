@@ -18,7 +18,7 @@ from tests.json_values import Json, JsonObject, object_of, objects_of, text_of, 
 
 _CHECKSUM_DOMAIN: Final[bytes] = b'horsies.text_form.v1\0'
 _ENVELOPE: Final[bytes] = bytes([1, 8])
-"""The version of the text forms and the number of the kind `DeferredCall`."""
+"""The version of the text forms and the number of the kind `HeldCall`."""
 
 _RECORD_VERSION: Final[int] = 5
 
@@ -88,7 +88,7 @@ def _definition(definition: JsonObject) -> bytes:
             raise AssertionError(f'a held call has a definition of the unknown kind {other!r}')
 
 
-def deferred_call_text(call: JsonObject, caller_transaction: int | None) -> str:
+def held_call_text(call: JsonObject, caller_transaction: int | None) -> str:
     """The text of the held call `call`. `caller_transaction`: the id of the transaction that holds it on the horsies
     database; `None` for a call that no such transaction holds."""
     runs = objects_of(call['runs'])

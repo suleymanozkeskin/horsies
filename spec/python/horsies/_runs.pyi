@@ -3,7 +3,7 @@
 # that only a durable-function run takes (request_end, move_to_version) refuses a graph run by type.
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum, StrEnum
 from typing import Final, Literal, final
 from uuid import UUID
@@ -314,7 +314,8 @@ class TaskRunFacts:
     origin: Origin
     sent_at: datetime
     due_at: datetime
-    deadline: datetime | None
+    start_by: datetime | None
+    """The latest time at which the first attempt, or every attempt, may begin; `None`: no bound."""
     idempotency_key: str | ValueErased | None
     operation_key: str
     priority: int
@@ -451,7 +452,7 @@ class Page[T]:
 @final
 @dataclass(frozen=True)
 class EncodedValue:
-    """A stored value left encoded (from `of_id`, `parse_lost_call`, or `DeferredCall.parse`)."""
+    """A stored value left encoded (from `of_id`, `parse_lost_call`, or `HeldCall.parse`)."""
     text: str
     size_bytes: int
 
@@ -877,7 +878,7 @@ type DrainClock = NoDrainClock | DrainClockRunning
 class ChildProcessFacts:
     """Snapshot of one child process managed by a worker."""
     pid: int
-    mode: ExecutionKind
+    execution: ExecutionKind
     state: Literal["SERVING", "CLOSING", "DRAINING", "KILLED_EXIT_NOT_SEEN"]
     occupants: int
     stuck: int
@@ -958,10 +959,28 @@ class HealthCheck:
 
 @final
 @dataclass(frozen=True)
+class RefusedHeldCallCount:
+    """The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it."""
+    code: HeldCallRefusalCode | DeployCode | InvalidCallCode
+    calls: int
+
+@final
+@dataclass(frozen=True)
+class RefusedHeldCalls:
+    """Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+    `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code`
+    has each code that refused a call, the most frequent first."""
+    window: timedelta
+    by_code: tuple[RefusedHeldCallCount, ...]
+
+@final
+@dataclass(frozen=True)
 class HealthReport:
-    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`."""
+    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`.
+    `refused_held_calls` is a fact for an operator, and no check fails for it."""
     workers: tuple[WorkerFacts | WorkerWithoutSnapshot, ...]
     checks: tuple[HealthCheck, ...]
+    refused_held_calls: RefusedHeldCalls
 
 @final
 @dataclass(frozen=True)
@@ -1261,7 +1280,7 @@ class ChildProcessIncidentEvent:
     policy lists that code. `suspects` is `DroppedByRetention` after the incident record window."""
     incident_id: int
     worker: WorkerId
-    execution_mode: ExecutionKind
+    execution: ExecutionKind
     exit_kind: ChildProcessExitKind
     exit_value: int | None
     suspect_count: int
@@ -1351,7 +1370,7 @@ class HeldCallRefusedEvent:
     """A call held by `tx.after_commit` was refused at its apply. The transaction of the caller committed, and nothing of
     the call was written. `run` is the run that the call would have made, or the run that a signal was sent to. `item` is
     the refused item of a batch, from 0 (`None`: the whole call). `code` is the code of the reason that
-    `app.call_answer` gives, and for `ApplyRefused` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+    `app.held_answer` gives, and for `ApplyRefused` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
     defects of the stored call."""
     call_id: UUID
     verb: CallName

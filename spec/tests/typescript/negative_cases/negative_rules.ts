@@ -6,7 +6,7 @@ import {
   AllOf,
   type GraphBuilder,
   type GraphEnd,
-  DeferredCall,
+  HeldCall,
   defineTask,
   Duration,
   err,
@@ -215,7 +215,7 @@ export const endedWithQuarantine: WorkflowRunState = { kind: "ENDED", end: "FAIL
 export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.afterCommit.send(notify, ORDER));
   if (done.kind !== "COMMITTED" || done.value.kind !== "SEND_HELD") return;
-  const answer = await app.callAnswer(done.value.call);
+  const answer = await app.heldAnswer(done.value.call);
   switch (answer.kind) {
     // @ts-expect-error NEG v10-20: a held send with no key never answers `KEY_CONFLICT` (a held keyed send does).
     case "KEY_CONFLICT":
@@ -226,10 +226,10 @@ export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerC
 }
 
 export async function parsedCallNeedsNarrowing(app: Horsies, text: string): Promise<void> {
-  const parsed = DeferredCall.parse(text);
+  const parsed = HeldCall.parse(text);
   if (parsed.kind !== "OK") return;
-  // @ts-expect-error NEG v10-21: `callAnswer` takes one held verb; switch on the `kind` of the parsed call first.
-  ignore(await app.callAnswer(parsed.value));
+  // @ts-expect-error NEG v10-21: `heldAnswer` takes one held verb; switch on the `kind` of the parsed call first.
+  ignore(await app.heldAnswer(parsed.value));
 }
 
 export async function dedupKeyedSignalIsNotRepeatable(app: Horsies, run: OrderRef): Promise<void> {
@@ -364,9 +364,9 @@ export async function signalsOfTheWrongMatchKeyForm(app: Horsies, ctx: WorkflowC
   // @ts-expect-error NEG v10-38: a signal that takes no match key is sent with none.
   ignore(await app.signal(run, Ping, { at: 1 }, { matchKey: "o-1" }));
   // @ts-expect-error NEG v10-39: a wait for a signal that requires a match key gives one.
-  ignore(await ctx.waitFirst([KeyedPing.arrival()], { until: Duration.hours(1) }));
+  ignore(await ctx.wait(KeyedPing.arrival(), { until: Duration.hours(1) }));
   // @ts-expect-error NEG v10-40: a wait for a signal that takes no match key gives none.
-  ignore(await ctx.waitFirst([Ping.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  ignore(await ctx.wait(Ping.arrival({ matchKey: "o-1" }), { until: Duration.hours(1) }));
   // @ts-expect-error NEG v10-41: a recorded send of a signal that requires a match key gives one.
   ignore(await ctx.signal(run, KeyedPing, { at: 1 }));
 }
@@ -395,7 +395,7 @@ export async function signalsOfTheDeclaredMatchKeyForm(
     const again: "SAME_CALL_AGAIN" = keyed.reason.retry;
     void again;
   }
-  ignore(await ctx.waitFirst([Ping.arrival(), KeyedPing.arrival({ matchKey: "o-1" })], { until: Duration.hours(1) }));
+  ignore(await ctx.waitFirst({ ping: Ping.arrival(), keyed: KeyedPing.arrival({ matchKey: "o-1" }) }, { until: Duration.hours(1) }));
   ignore(await ctx.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1" }));
   g.signalWait("plain", Ping, { until: Duration.hours(1) });
   g.signalWait("keyed", KeyedPing, { until: Duration.hours(1), matchKey: "o-1" });

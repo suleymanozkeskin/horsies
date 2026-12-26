@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use horsies::{
-    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution,
-    FirstOf1, NoError, RefFact, ReplyAnswer, Retention, RunStop, Signal, TestRuntime,
+    BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef,
+    Execution, NoError, RefFact, ReplyAnswer, Retention, RunStop, Signal, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
 
@@ -77,7 +77,7 @@ impl DurableFunction for Target {
     }
 
     async fn run(ctx: WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
-        let FirstOf1::First(received) = ctx.wait_first((GREET.arrival(),), DAY).await else {
+        let BoundedWaitAnswer::Member(received) = ctx.wait(GREET.arrival(), DAY).await else {
             return Ok("no signal".to_owned());
         };
         let payload = received.payload.clone();
@@ -111,8 +111,8 @@ impl DurableFunction for SenderById {
             .signal(&by_id, GREET.with("from-of-id".to_owned()))
             .await
             .expect("signal id-only ref in 30-day class");
-        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
+        match ctx.wait(ChangeOf::reply(&signaled), DAY).await {
+            BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
             other => Ok(format!("unexpected reply wait: {other:?}")),
         }
     }

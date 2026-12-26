@@ -163,24 +163,29 @@ export function program(mode: Mode): Program {
     let total = 0;
 
     for (let index = 0; index < EVENTS_PER_SESSION; index += 1) {
-      const first = await ctx.waitFirst([Usage.arrival(), Close.arrival()], { until: SIGNAL_WINDOW });
+      const first = await ctx.waitFirst({ usage: Usage.arrival(), close: Close.arrival() }, { until: SIGNAL_WINDOW });
 
-      if (first.kind === "FIRST") {
-        total += first.value.payload.units;
-      } else if (first.kind === "SECOND") {
-        const billed = await ctx.runStep(bill, { customer: value.customer, total });
-
-        if (billed.kind === "COMPLETED") {
-          return ok({ customer: value.customer, total });
-        }
-
-        if (billed.kind === "NOT_COMPLETED") {
-          return billed;
-        }
-
-        throw new Error(`bill step ended ${JSON.stringify(billed)}`);
-      } else if (first.kind === "TIME_REACHED") {
+      if (first.kind === "TIME_REACHED") {
         return err(SessionAbandoned({ customer: value.customer }));
+      }
+
+      switch (first.member) {
+        case "usage":
+          total += first.answer.payload.units;
+          break;
+        case "close": {
+          const billed = await ctx.runStep(bill, { customer: value.customer, total });
+
+          if (billed.kind === "COMPLETED") {
+            return ok({ customer: value.customer, total });
+          }
+
+          if (billed.kind === "NOT_COMPLETED") {
+            return billed;
+          }
+
+          throw new Error(`bill step ended ${JSON.stringify(billed)}`);
+        }
       }
     }
 

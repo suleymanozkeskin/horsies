@@ -79,10 +79,10 @@ function fieldsOf(outcome: object): Fields {
   return outcome as Fields;
 }
 
-/** The `value` field of an outcome that carries one, as an object. */
-function valueFieldsOf(outcome: object): Fields {
-  // SAFETY: the tests read `value` as an object only from outcomes whose value is one.
-  return fieldsOf(outcome)["value"] as Fields;
+/** The `answer` field of an outcome that carries one, as an object. */
+function answerFieldsOf(outcome: object): Fields {
+  // SAFETY: the tests read `answer` as an object only from outcomes whose answer is one.
+  return fieldsOf(outcome)["answer"] as Fields;
 }
 
 /** The reason of an outcome that carries one. */
@@ -266,19 +266,41 @@ describe("waitFirst answers name their member", () => {
     },
   });
 
-  it("member 1 gives FIRST and member 2 gives SECOND, each with the answer in value", async () => {
-    const members = [EndRequest.arrival(), EndRequest.arrival()] as const;
+  it("each position gives FIRST with the name of its member and the answer in answer", async () => {
+    const members = { earlier: EndRequest.arrival(), later: EndRequest.arrival() };
     const first = await contextAnswering(endRequested(0)).waitFirst(members, { until: Duration.seconds(1) });
     const second = await contextAnswering(endRequested(1)).waitFirst(members, { until: Duration.seconds(1) });
 
-    assert.equal(first.kind, "FIRST");
-    assert.equal(second.kind, "SECOND");
-    assert.equal(valueFieldsOf(second)["kind"], "END_REQUESTED");
+    assert.ok(first.kind === "FIRST" && second.kind === "FIRST");
+    assert.equal(first.member, "earlier");
+    assert.equal(second.member, "later");
+    assert.equal(answerFieldsOf(second)["kind"], "END_REQUESTED");
+  });
+
+  it("fewer than 2 members, more than 8, and a name that is no identifier are defects before any call", async () => {
+    // A program with no type check reaches the run-time refusals.
+    const ctx = contextAnswering() as unknown as { waitFirst(members: object, options: object): Promise<unknown> };
+    const arrival = EndRequest.arrival();
+    const nine = Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h", "i"].map((name) => [name, arrival]));
+
+    for (const members of [
+      {},
+      { only: arrival },
+      nine,
+      { 1: arrival, b: arrival },
+      { "a-b": arrival, b: arrival },
+      { _: arrival, b: arrival },
+      { "": arrival, b: arrival },
+      { __proto__: arrival, b: arrival, c: arrival },
+      { ["__proto__"]: arrival, b: arrival },
+    ]) {
+      await assert.rejects(ctx.waitFirst(members, { until: Duration.seconds(1) }), HorsiesDefect, JSON.stringify(Object.keys(members)));
+    }
   });
 
   it("the bound reached gives TIME_REACHED", async () => {
     const ctx = contextAnswering({ answer: { kind: "time_reached", reached_at: ENDED_AT_MICROS } });
-    const answer = await ctx.waitFirst([EndRequest.arrival()], { until: Duration.seconds(1) });
+    const answer = await ctx.wait(EndRequest.arrival(), { until: Duration.seconds(1) });
 
     assert.equal(answer.kind, "TIME_REACHED");
   });

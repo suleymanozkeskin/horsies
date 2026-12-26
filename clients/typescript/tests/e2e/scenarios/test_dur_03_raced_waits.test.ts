@@ -59,7 +59,7 @@ async function startRace(
   app: H.Horsies,
   prog: Program,
   url: string,
-  how: { readonly endsBy: EndsBy; readonly others: H.OtherMembers },
+  how: { readonly endsBy: EndsBy; readonly unfinished: H.Unfinished },
 ): Promise<RaceRef> {
   const run = await helpersH.startWorkflow(app, prog.race, { label: LABEL, ...how });
 
@@ -180,7 +180,7 @@ describe("DUR-03 the other members of a first wait", () => {
 
           await harness.openApp(prog.definitions, url, async (app) => {
             await harness.liveWorkerId(app, worker.pid);
-            const run = await startRace(app, prog, url, { endsBy, others: "STOP" });
+            const run = await startRace(app, prog, url, { endsBy, unfinished: "STOP" });
 
             // The stopped body still runs, so the body of the race stands in its wait.
             await checkBodyWaitsForTheStoppedStep(app, run, url);
@@ -223,7 +223,7 @@ describe("DUR-03 the other members of a first wait", () => {
 
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
-          const run = await startRace(app, prog, url, { endsBy: "SIGNAL", others: "LET_RUN" });
+          const run = await startRace(app, prog, url, { endsBy: "SIGNAL", unfinished: "LET_RUN" });
 
           // The body goes on while the slow step stands at its gate, and nothing asks the step to stop.
           await helpers.waitBodyKeys(url, FOLLOW, [LABEL]);
@@ -267,7 +267,7 @@ describe("DUR-03 the other members of a first wait", () => {
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const firstId = await harness.liveWorkerId(app, first.pid);
-          const run = await startRace(app, prog, url, { endsBy: "SIGNAL", others: "STOP" });
+          const run = await startRace(app, prog, url, { endsBy: "SIGNAL", unfinished: "STOP" });
 
           await checkBodyWaitsForTheStoppedStep(app, run, url);
           await first.killTree();

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, EndHook, EndRequest,
-    Execution, FirstOf2, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    NodeOutcome, NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline,
-    RunEndHookInput, RunStop, Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome,
+    NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
+    Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -565,14 +565,8 @@ impl DurableFunction for DurableApprovalWf {
             Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
         ctx.publish(WF_STAGE, "awaiting_approval".to_owned()).await;
-        match ctx
-            .wait_first(
-                (WF_APPROVAL.arrival(), EndRequest::arrival()),
-                Duration::from_secs(60),
-            )
-            .await
-        {
-            FirstOf2::First(arrival) => {
+        wait_first!(ctx, until = Duration::from_secs(60), {
+            arrival = WF_APPROVAL.arrival() => {
                 if arrival.payload.approved {
                     ctx.reply(&arrival, ApprovalReply { accepted: true }).await;
                     Ok(format!("approved:{step_val}:{}", arrival.payload.note))
@@ -584,12 +578,12 @@ impl DurableFunction for DurableApprovalWf {
                     .into())
                 }
             }
-            FirstOf2::Second(request) => Err(request.end_run_cancelled()),
-            FirstOf2::TimeReached(_) => Err(WfCode::Rejected {
+            request = EndRequest::arrival() => Err(request.end_run_cancelled()),
+            timeout => Err(WfCode::Rejected {
                 reason: "approval timed out".to_owned(),
             }
             .into()),
-        }
+        })
     }
 }
 

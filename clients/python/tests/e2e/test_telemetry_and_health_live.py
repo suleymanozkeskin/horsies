@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import socket
 import subprocess
 import threading
@@ -178,8 +179,8 @@ async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts
     assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
     assert facts.seats_total == 9 and facts.seats_down == 0, facts
     # Each child process by its mode: the running task is on one of the two shared children, and no run is stuck.
-    shared = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.SHARED_ASYNC]
-    isolated = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.ISOLATED]
+    shared = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.SHARED_ASYNC]
+    isolated = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.ISOLATED]
     # guarantee: O6
     assert sorted(child.occupants for child in shared) == [0, 1], f'occupants of the serving shared children: {facts.child_processes}'
     # guarantee: O6
@@ -218,7 +219,7 @@ async def test_the_snapshot_of_a_worker_shows_a_draining_child_with_its_stuck_ru
             )
     draining = [child for child in facts.child_processes if child.state == 'DRAINING']
     # guarantee: O6
-    assert len(draining) == 1 and draining[0].mode is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
+    assert len(draining) == 1 and draining[0].execution is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
     # guarantee: O6
     assert (draining[0].occupants, draining[0].stuck) == (2, 1), draining[0]
     clock = draining[0].drain
@@ -287,19 +288,31 @@ async def test_the_snapshot_of_a_worker_counts_the_attempt_that_it_claimed_and_d
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_and_in_the_health_checks(
+async def test_a_worker_without_the_body_of_a_task_reports_it_and_the_run_waits_for_a_worker_that_has_the_body(
     db_url: str,
 ) -> None:
+    port = free_port()
     async with _running_worker(_locator('ig_one_child_app'), db_url):  # registers every task, then stops
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
-    async with _running_worker(_locator('ig_without_quick_app'), db_url):
+    without_body = _running_worker(_locator('ig_without_quick_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)})
+    async with without_body:
         async with _producer(apps.IG_DEFS, db_url) as app:
             run = await _sent(app, apps.isolated_quick, 1)
             # The next snapshot after the release holds the name: a snapshot is written about every 30 s.
             facts = await _facts_until(app, lambda f: f.tasks_without_body_count > 0, seconds=75)
             health = await app.ops.health()
             state = await app.state(run)
+            metrics = await asyncio.to_thread(http_get, port, '/metrics')
+            # A worker with the body joins, and the worker without it goes on: the run ends with its first attempt.
+            async with _running_worker(_locator('ig_one_child_app'), db_url):
+                ended = await app.wait(run, max_wait=timedelta(seconds=60))
+                attempts = await app.attempts(run)
+    assert isinstance(ended, horsies.Completed), ended
+    assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1, attempts
+    assert isinstance(metrics, HttpAnswered), metrics
+    released = re.search(r'^horsies_task_claims_released_total\{reason="no_body"\} (\d+)$', metrics.body.decode(), re.MULTILINE)
+    assert released is not None and int(released[1]) >= 1, metrics
     # guarantee: O6
     assert facts.tasks_without_body == ('ig_isolated_quick',) and facts.tasks_without_body_count == 1, facts
     assert isinstance(health, horsies.Found), health

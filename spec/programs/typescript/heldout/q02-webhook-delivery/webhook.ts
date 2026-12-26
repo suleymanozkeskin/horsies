@@ -1,5 +1,5 @@
 import {
-  Deadline,
+  EveryAttempt,
   Definitions,
   Duration,
   Horsies,
@@ -178,8 +178,8 @@ export async function dispatchAndWaitWebhook(
   app: Horsies,
   request: WebhookDeliveryRequest,
 ): Promise<DispatchOutcome> {
-  const sendDeadline = Deadline.everyAttempt({ startBy: Duration.minutes(15) });
-  const sent = await app.send(deliverWebhook, request, { deadline: sendDeadline });
+  const startBy = EveryAttempt(Duration.minutes(15));
+  const sent = await app.send(deliverWebhook, request, { startBy });
 
   let runRef;
   switch (sent.kind) {

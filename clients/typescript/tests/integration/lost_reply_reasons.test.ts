@@ -64,9 +64,9 @@ const wfDef = defineDurableFunction({
 });
 
 const wfBody = implement(wfDef, async (ctx) => {
-  const got = await ctx.waitFirst([Ping.arrival()], { until: Duration.minutes(1) });
+  const got = await ctx.wait(Ping.arrival(), { until: Duration.minutes(1) });
 
-  return ok(got.kind === "FIRST" ? got.value.payload.value : 0);
+  return ok(got.kind === "SIGNAL_RECEIVED" ? got.payload.value : 0);
 });
 
 describe("lost reply retry reasons", () => {

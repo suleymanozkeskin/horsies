@@ -289,7 +289,7 @@ export function program(mode: Mode, build: number): Program {
       }
     }
 
-    const decision = await ctx.waitFirst([Decision.arrival({ matchKey: value.claimId })], {
+    const decision = await ctx.wait(Decision.arrival({ matchKey: value.claimId }), {
       until: DECISION_WINDOW,
     });
 
@@ -297,11 +297,11 @@ export function program(mode: Mode, build: number): Program {
       throw new Error(`claim ${value.claimId}: no decision within the window`);
     }
 
-    if (decision.kind !== "FIRST") {
+    if (decision.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`claim ${value.claimId}: unexpected decision wait ${JSON.stringify(decision)}`);
     }
 
-    const adjuster = decision.value.payload.adjuster;
+    const adjuster = decision.payload.adjuster;
 
     // After the wait: a run that an older build recorded stands at the wait, so a step before it would not fit its record.
     if (compatible && second.kind === "COMPLETED") {

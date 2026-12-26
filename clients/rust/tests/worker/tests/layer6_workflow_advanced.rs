@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableRunEndReason, NotCompleted, PublishedAnswer, ReplyWaitAnswer,
+    DurableFunction, DurableRunEndReason, NotCompleted, PublishedReadAnswer, ReplyWaitAnswer,
     RunningSteps, WaitError, WorkflowRunState,
 };
 use horsies_test_support::poll;
@@ -40,7 +40,7 @@ async fn test_durable_function_signal_reply_publish_and_end_hook() {
         RESULT_WAIT,
         "durable workflow reaches awaiting_approval",
         async || match suite.app.published(&started.run, WF_STAGE).await {
-            Ok(PublishedAnswer::Published(stage)) if stage == "awaiting_approval" => Some(()),
+            Ok(PublishedReadAnswer::Published(stage)) if stage == "awaiting_approval" => Some(()),
             _ => None,
         },
     )

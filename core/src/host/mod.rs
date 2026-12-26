@@ -163,7 +163,8 @@ pub use crate::workflow_engine::graph_runtime::{
 pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
 pub use crate::core::history::enqueue::{TaskSendItem, TaskSendTrace};
 pub use crate::core::history::identity::key_text::{
-    canonical_key_text, CanonicalKeyText, KeyTextKind, KeyTextRefusal,
+    canonical_key_text, input_field_key_text, CanonicalKeyText, InputFieldKeyRefusal, KeyTextKind,
+    KeyTextRefusal,
 };
 pub use crate::core::task::error::{
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,

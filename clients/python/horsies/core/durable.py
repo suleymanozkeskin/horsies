@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_n
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
+from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, WAIT_MEMBERS_MINIMUM, is_wait_member_identifier
 from horsies._class_markers import MatchKeyRule, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
@@ -37,8 +38,8 @@ from horsies._outcomes import (
     Ok,
     Published,
     RecordedKeyedSendOutcome,
-    RecordedMoveToVersionOutcome,
-    RecordedPublishedOutcome,
+    RecordedVersionMoveOutcome,
+    RecordedPublishedReadOutcome,
     RecordedRequestEndOutcome,
     RecordedSendOutcome,
     RecordedUnblockOutcome,
@@ -54,6 +55,8 @@ from horsies._outcomes import (
     StartedWithSignal,
     StepOutcome,
     VersionMoveRecorded,
+    First,
+    FirstOfList,
 )
 from horsies._outcome_support import (
     BodyEndClean,
@@ -119,7 +122,7 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import DecodeFailure
-from horsies.core.deadline_scope import deadline_first_attempt_only
+from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
@@ -143,13 +146,14 @@ from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
-from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of, encode_run_limit
+from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, send_times_refused, start_times_refused
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedValueInvalid
+    from horsies._codes import RecordedKeyedSendInvalid, RecordedSendInvalid, RecordedValueInvalid
     from horsies._context import (
         ChildAtParentEnd,
+        Named,
         NewSegment,
         Pending,
         SignalArrival,
@@ -161,7 +165,7 @@ if TYPE_CHECKING:
     )
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         DurableFunction,
         EndHook,
         KeyedRunLimit,
@@ -242,7 +246,7 @@ def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, s
     return RunLimitFull(limit=limit_name, max_open=max_open, subject=subject, detail='run limit full')
 
 
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which hands it to the key function that the run limit declared for that input.
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: object, subject: str) -> bytes | None:
     """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
     input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
@@ -480,26 +484,26 @@ def _handle_unanswered(
             assert_never(unans)
 
 
-def encode_step_deadline(deadline: Deadline | None, subject: str = 'ctx.run_step') -> wc.CtxRunStepReqDeadline | None:
-    if deadline is None:
+def encode_step_deadline(start_by: StartBy | None) -> wc.CtxRunStepReqDeadline | None:
+    if start_by is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, subject) else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
     )
-    if isinstance(deadline._start_by, timedelta):
-        return wc.CtxRunStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-    return wc.CtxRunStepReqDeadlineAt(instant=deadline._start_by, scope=scope)
+    if isinstance(start_by._time, timedelta):
+        return wc.CtxRunStepReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+    return wc.CtxRunStepReqDeadlineAt(instant=start_by._time, scope=scope)
 
 
-def encode_start_step_deadline(deadline: Deadline | None) -> wc.CtxStartStepReqDeadline | None:
-    if deadline is None:
+def encode_start_step_deadline(start_by: StartBy | None) -> wc.CtxStartStepReqDeadline | None:
+    if start_by is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-        'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.start_step') else 'BEFORE_EVERY_ATTEMPT'
+        'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
     )
-    if isinstance(deadline._start_by, timedelta):
-        return wc.CtxStartStepReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-    return wc.CtxStartStepReqDeadlineAt(instant=deadline._start_by, scope=scope)
+    if isinstance(start_by._time, timedelta):
+        return wc.CtxStartStepReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+    return wc.CtxStartStepReqDeadlineAt(instant=start_by._time, scope=scope)
 
 
 def _encode_hooks_for[T, W, A, N](
@@ -513,7 +517,7 @@ def _encode_hooks_for[T, W, A, N](
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                dl = no_dl_cls() if hook._deadline is None else after_cls(length=hook._deadline)
+                dl = no_dl_cls() if hook._start_within is None else after_cls(length=hook._start_within)
                 out.append(task_cls(task_name=hook._target.name, deadline=dl))
             case 'WORKFLOW_VERSION':
                 out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))
@@ -1117,6 +1121,35 @@ def _step_handle_kind(member: Pending[Any]) -> _StepHandleKind:
     return cast('_StepHandleKind', member._kind)
 
 
+# SAFETY: an untyped caller can pass any object as a member; the function checks the class of each one.
+def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
+    """Gives the members back when their count is 2 to 8 and each one is a `Named` with a name of its own that is an
+    identifier. Another list is a defect of the body: `horsies check` finds a name before the deploy, and this is the last
+    guard."""
+    from horsies._context import Named
+
+    if not WAIT_MEMBERS_MINIMUM <= len(members) <= WAIT_MEMBERS_MAXIMUM:
+        raise HorsiesDefect('ctx.wait_first', f'the call has {len(members)} members, and it takes 2 to 8; `ctx.wait` takes one')
+    checked: list[Named[Any, Any]] = []
+    names: set[str] = set()
+    for position, member in enumerate(members, start=1):
+        if not isinstance(member, Named):
+            kind = type(member).__name__
+            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in Named(name, member)')
+        # SAFETY: the check above holds; a `Named` of any caller has a name and a member of any type.
+        named = cast('Named[Any, Any]', member)
+        name: str = named._name
+        if name == '':
+            raise HorsiesDefect('ctx.wait_first', f'the name of member {position} is empty')
+        if not is_wait_member_identifier(name):
+            raise HorsiesDefect('ctx.wait_first', f'the name {name!r} of member {position} is no identifier')
+        if name in names:
+            raise HorsiesDefect('ctx.wait_first', f'two members have the name {name!r}')
+        names.add(name)
+        checked.append(named)
+    return checked
+
+
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
     from horsies._context import Pending, SignalArrival, _ChangeMember
 
@@ -1147,7 +1180,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
 
 
 # SAFETY: the members of a wait have answers of different types; the caller reads the member by its class.
-def _member_at[Member: WaitMember[Any]](members: Sequence[Member], index: int) -> Member:
+def _member_at[Member](members: Sequence[Member], index: int) -> Member:
     """The member of a wait that the core names in its answer. An index that the wait does not have is a defect."""
     if index not in range(len(members)):
         raise HorsiesDefect('ctx.wait', f'the core answered the wait member {index}, and the wait has {len(members)} members')
@@ -1548,7 +1581,7 @@ class DurableContextEngine:
         self,
         task: Task[Any, Any, Any],
         input_val: object,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -1566,7 +1599,7 @@ class DurableContextEngine:
                 wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
-            deadline=encode_step_deadline(deadline),
+            deadline=encode_step_deadline(start_by),
             among=_names_of(among),
         )
         return wc.encode_ctx_run_step(req)
@@ -1576,7 +1609,7 @@ class DurableContextEngine:
         self,
         task: Task[Any, Any, Any],
         input_val: object,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -1594,7 +1627,7 @@ class DurableContextEngine:
                 wc.CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
-            deadline=encode_start_step_deadline(deadline),
+            deadline=encode_start_step_deadline(start_by),
             among=_names_of(among),
         )
         return wc.encode_ctx_start_step(req)
@@ -1620,7 +1653,7 @@ class DurableContextEngine:
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
                 ),
-                deadline=encode_step_deadline(item._deadline, f'ctx.start_steps, item {index}'),
+                deadline=encode_step_deadline(item._start_by),
             )
             for index, item in enumerate(items)
         ]
@@ -1766,7 +1799,7 @@ class DurableContextEngine:
         task: Task[Any, Any, Any],
         input_val: object,
         key: Once | None,
-        deadline: Deadline | None,
+        start_by: StartBy | None,
         delay: timedelta | datetime | None,
         priority: int | None,
         retention: Retention | None,
@@ -1775,7 +1808,7 @@ class DurableContextEngine:
         plain_input = _encoded(input_val, CallName.SEND, 'input', declared=task._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        refused = _times_refused(CallName.SEND, delay, deadline) or _key_refused(CallName.SEND, key)
+        refused = send_times_refused(CallName.SEND, delay, start_by) or _key_refused(CallName.SEND, key)
         if refused is not None:
             return refused
         due: wc.CtxSendReqDue
@@ -1786,14 +1819,14 @@ class DurableContextEngine:
         else:
             due = wc.CtxSendReqDueAt(instant=delay)
         dl: wc.CtxSendReqDeadline | None = None
-        if deadline is not None:
+        if start_by is not None:
             scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
-                'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'ctx.send') else 'BEFORE_EVERY_ATTEMPT'
+                'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
             )
             dl = (
-                wc.CtxSendReqDeadlineAfterDue(duration=deadline._start_by, scope=scope)
-                if isinstance(deadline._start_by, timedelta)
-                else wc.CtxSendReqDeadlineAt(instant=deadline._start_by, scope=scope)
+                wc.CtxSendReqDeadlineAfterDue(duration=start_by._time, scope=scope)
+                if isinstance(start_by._time, timedelta)
+                else wc.CtxSendReqDeadlineAt(instant=start_by._time, scope=scope)
             )
         once_wire: wc.CtxSendReqOnce | None = None
         if key is not None:
@@ -1881,8 +1914,8 @@ class DurableContextEngine:
                     case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
                         invalid = _make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c)
                         if keyed:
-                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedSendKeyedInvalid`.
-                            return NotSent(cast('InvalidCall[RecordedSendKeyedInvalid]', invalid))
+                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
+                            return NotSent(cast('InvalidCall[RecordedKeyedSendInvalid]', invalid))
                         # SAFETY: the core's input-refused answer of an unkeyed send carries a code of `RecordedSendInvalid`.
                         return NotSent(cast('InvalidCall[RecordedSendInvalid]', invalid))
                     case _:
@@ -1904,7 +1937,7 @@ class DurableContextEngine:
         plain_input = _encoded(input_val, CallName.START, 'input', declared=workflow._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        refused = _times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
+        refused = start_times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
         if refused is not None:
             return refused
         due: wc.CtxStartReqDue
@@ -2198,7 +2231,7 @@ class DurableContextEngine:
         ans: wc.CtxReadOtherRunAns,
         published: PublishedValue[V],
         run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
-    ) -> RecordedPublishedOutcome[V]:
+    ) -> RecordedPublishedReadOutcome[V]:
         from horsies._app import CodecRole
 
         match ans:
@@ -2213,7 +2246,7 @@ class DurableContextEngine:
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
                 # SAFETY: a read of another run refused with one of the `_ReadTarget` reasons of the recorded published outcome.
                 return cast(
-                    'RecordedPublishedOutcome[V]',
+                    'RecordedPublishedReadOutcome[V]',
                     NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.PUBLISHED)),
                 )
             case wc.CtxReadOtherRunAnsWorkflowState() | wc.CtxReadOtherRunAnsTaskState():
@@ -2239,13 +2272,19 @@ class DurableContextEngine:
         # SAFETY: the stored value decoded with the declared value type of `published`.
         return Published(cast('V', value))
 
-    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
-        """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
-        from horsies._context import numbered_answer
-
+    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[Named[Any, Any]]) -> object:
+        """`First(name, answer)` for the member that came first, or `TimeReached`."""
         if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
             return _time_reached(ans)
-        return numbered_answer(ans.member, self._answer_of_member(ans, members))
+        first = _member_at(members, ans.member)
+        return First(first._name, self._answer_of_member(ans, [named._member for named in members]))
+
+    def decode_wait_first_list_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
+        """`FirstOfList(index, answer)` for the member that came first, or `TimeReached`."""
+        if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
+            return _time_reached(ans)
+        _ = _member_at(members, ans.member)
+        return FirstOfList(ans.member, self._answer_of_member(ans, members))
 
     def decode_wait_answer(self, ans: wc.CtxWaitFirstAns, member: WaitMember[Any]) -> object:
         """The answer of `member`, or `TimeReached`."""
@@ -2395,7 +2434,7 @@ class DurableContextEngine:
 
     def decode_move_to_version_answer(
         self, ans: wc.CtxCommandWorkflowRunAns, version: int
-    ) -> RecordedMoveToVersionOutcome:
+    ) -> RecordedVersionMoveOutcome:
         """`VersionMoveRecorded` or `NotApplied` of `ctx.move_to_version`. A move to the version that the run holds, or
         that an earlier move recorded, answers the version that the caller named, as the call of the app does."""
         match ans:
@@ -2414,7 +2453,7 @@ class DurableContextEngine:
             case wc.CtxCommandWorkflowRunAnsAbsent() | wc.CtxCommandWorkflowRunAnsRefused():
                 # SAFETY: the core refusal profile of a version move names only the reasons of its recorded outcome.
                 return cast(
-                    'RecordedMoveToVersionOutcome', _not_applied_command(ans, CallName.MOVE_WORKFLOW_TO_VERSION, None)
+                    'RecordedVersionMoveOutcome', _not_applied_command(ans, CallName.MOVE_WORKFLOW_TO_VERSION, None)
                 )
             case _:
                 assert_never(ans)

@@ -67,9 +67,9 @@ export const SIGNAL_WAIT_DEFINITIONS = Definitions({
       return ok({ outcome: signaled.kind });
     }),
     implement(WAITING_WORKFLOW, async (ctx, input) => {
-      const arrived = await ctx.waitFirst([RESUME_SIGNAL.arrival()], { until: Duration.minutes(5) });
+      const arrived = await ctx.wait(RESUME_SIGNAL.arrival(), { until: Duration.minutes(5) });
 
-      return ok({ note: arrived.kind === "FIRST" ? `${input.label}:${arrived.value.payload.note}` : "timed_out" });
+      return ok({ note: arrived.kind === "SIGNAL_RECEIVED" ? `${input.label}:${arrived.payload.note}` : "timed_out" });
     }),
   ],
 });

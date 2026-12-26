@@ -217,8 +217,8 @@ def program() -> Program:
         'surface_versioned', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def surface_versioned_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -228,8 +228,8 @@ def program() -> Program:
         'surface_versioned', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def surface_versioned_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -245,8 +245,8 @@ def program() -> Program:
     )
     async def surface_publisher(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         await ctx.publish(PUB, 'one')
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -288,9 +288,9 @@ def program() -> Program:
                 task_state_text = f'{task_state.task_name}:{task_state.state}'
             case other:
                 raise AssertionError(f'ctx.state of a task run answered {other!r}')
-        ended_task = await ctx.wait_first(horsies.ChangeOf.end(first_run), until=SIGNAL_WINDOW)
+        ended_task = await ctx.wait(horsies.ChangeOf.end(first_run), until=SIGNAL_WINDOW)
         match ended_task:
-            case horsies.First(value=horsies.Completed(value=Done(label=task_label))):
+            case horsies.Completed(value=Done(label=task_label)):
                 task_end_text = f'Completed:{task_label}'
             case other:
                 raise AssertionError(f'ChangeOf.end of a task run answered {other!r}')
@@ -298,9 +298,9 @@ def program() -> Program:
         if not isinstance(parsed_graph, horsies.Ok):
             raise AssertionError(f'the graph target id did not parse: {parsed_graph!r}')
         graph_run = surface_graph.ref(parsed_graph.value)
-        ended_graph = await ctx.wait_first(horsies.ChangeOf.end(graph_run), until=SIGNAL_WINDOW)
+        ended_graph = await ctx.wait(horsies.ChangeOf.end(graph_run), until=SIGNAL_WINDOW)
         match ended_graph:
-            case horsies.First(value=horsies.Completed(value=OriginOut(label=graph_label))):
+            case horsies.Completed(value=OriginOut(label=graph_label)):
                 graph_end_text = f'Completed:{graph_label}'
             case other:
                 raise AssertionError(f'ChangeOf.end of a graph run answered {other!r}')
@@ -316,9 +316,9 @@ def program() -> Program:
                 cancel_text = 'Applied'
             case other:
                 raise AssertionError(f'ctx.cancel of a task answered {other!r}')
-        ended_slow = await ctx.wait_first(horsies.ChangeOf.end(slow_run), until=SIGNAL_WINDOW)
+        ended_slow = await ctx.wait(horsies.ChangeOf.end(slow_run), until=SIGNAL_WINDOW)
         match ended_slow:
-            case horsies.First(value=horsies.NotCompleted(reason=horsies.Cancelled(code=code))):
+            case horsies.NotCompleted(reason=horsies.Cancelled(code=code)):
                 cancelled_text = f'Cancelled:{code.value}'
             case other:
                 raise AssertionError(f'ChangeOf.end of the cancelled task answered {other!r}')

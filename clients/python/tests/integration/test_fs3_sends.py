@@ -246,7 +246,7 @@ async def test_a_waiter_of_a_run_whose_deadline_passes_before_its_first_attempt_
     runtime = await _open(db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold the run'), horsies.Applied)
-        sent = await runtime.app.send(_double, 5, deadline=horsies.Deadline.first_attempt(timedelta(seconds=10)))
+        sent = await runtime.app.send(_double, 5, start_by=horsies.FirstAttempt(timedelta(seconds=10)))
         assert isinstance(sent, horsies.Sent), sent
         waiter = asyncio.create_task(runtime.app.wait(sent.run, max_wait=timedelta(seconds=60)))
         await asyncio.sleep(0.5)

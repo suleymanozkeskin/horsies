@@ -37,11 +37,7 @@ class _Go(horsies.Signal[Never]):
 
 @dataclass(frozen=True)
 class _ForTenant:
-    tenant: str | None
-
-
-def _tenant(value: _ForTenant) -> str:
-    return value.tenant or 'none'
+    tenant: str
 
 
 @shared_task('refusals_echo', retention=WEEK)
@@ -50,10 +46,10 @@ async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult
     return horsies.Ok(value)
 
 
-@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(_tenant, field='tenant'))
+@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(field='tenant'))
 async def _per_tenant(attempt: horsies.AsyncAttempt, value: _ForTenant) -> horsies.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(_tenant(value))
+    return horsies.Ok(value.tenant)
 
 
 @shared_task('refusals_next_build')
@@ -76,7 +72,7 @@ async def _stages(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.Work
     """Publishes two values and waits for a signal that no test sends."""
     await ctx.publish(FIRST, value)
     await ctx.publish(SECOND, value)
-    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
     return horsies.Ok(value)
 
 
@@ -166,16 +162,16 @@ async def _execute(db_url: str, statement: str) -> None:
 @pytest.mark.asyncio
 async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url: str) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 held = await rt.app.transaction(connection).after_commit.send_keyed(
-                    _echo, 'late', key=horsies.Once('late', keep=DAY), deadline=deadline
+                    _echo, 'late', key=horsies.Once('late', keep=DAY), start_by=start_by
                 )
                 assert isinstance(held, horsies.SendHeld), held
         await _pass_two_minutes(rt)
         await _idle(rt)
-        answer = await rt.app.call_answer(held.call)
+        answer = await rt.app.held_answer(held.call)
     match answer:
         case horsies.NotSent(
             reason=horsies.ApplyRefused(
@@ -194,7 +190,7 @@ async def test_a_refused_repeat_of_a_send_is_final_once_the_first_call_can_no_lo
 ) -> None:
     async with await _open(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        lost = await rt.app.send(_echo, 'late', deadline=horsies.Deadline.first_attempt(await _now(rt) + MINUTE))
+        lost = await rt.app.send(_echo, 'late', start_by=horsies.FirstAttempt(await _now(rt) + MINUTE))
     assert isinstance(lost, horsies.MaybeSent), lost
     # The other database never saw a commit of the first call.
     async with await _open(other_db_url) as rt:
@@ -226,10 +222,10 @@ async def test_a_refused_repeat_of_a_batch_names_the_item_and_is_final_once_the_
     db_url: str, other_db_url: str
 ) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
         lost = await rt.app.send_batch(
-            _echo, (horsies.SendItem('no deadline'), horsies.SendItem('late', deadline=deadline))
+            _echo, (horsies.SendItem('no bound'), horsies.SendItem('late', start_by=start_by))
         )
     assert isinstance(lost, horsies.MaybeBatchSent), lost
     async with await _open(other_db_url) as rt:
@@ -366,7 +362,7 @@ async def test_the_answer_of_a_held_call_of_an_app_database_that_the_app_does_no
                 async with connection.transaction():
                     held = await app.transaction(connection, database='orders').after_commit.send(_echo, 'x')
                     assert isinstance(held, horsies.SendHeld), held
-        read = await rt.app.call_answer(held.call)
+        read = await rt.app.held_answer(held.call)
     match read:
         case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG)):
             pass
@@ -421,10 +417,17 @@ async def test_a_send_to_a_queue_name_above_its_bound_names_the_unregistered_que
 async def test_a_fire_whose_stored_input_has_no_key_of_the_run_limit_is_refused_for_the_input(db_url: str) -> None:
     async with await _open(db_url) as rt:
         created = await rt.app.schedules.create(
-            'tenants', _per_tenant, _ForTenant(tenant=None), pattern=horsies.SchedulePattern.hourly(minute=0),
+            'tenants', _per_tenant, _ForTenant(tenant='acme'), pattern=horsies.SchedulePattern.hourly(minute=0),
             timezone=UTC_ZONE, catch_up=1, reason='one run for each tenant',
         )
         assert isinstance(created, horsies.ScheduleCreated), created
+        # The input as an older definition of the task stored it: with no member `tenant`.
+        await _execute(
+            db_url,
+            "UPDATE horsies.horsies_schedule_definitions d SET input = '\\x007b7d'::bytea "
+            'FROM horsies.horsies_schedule_names n '
+            "WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'tenants'",
+        )
         fire_time = (await _now(rt)).replace(minute=0, second=0, microsecond=0)
         fired = await rt.app.schedules.fire('tenants', fire_time=fire_time, reason='by hand')
     match fired:

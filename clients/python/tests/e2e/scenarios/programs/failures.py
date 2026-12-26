@@ -331,7 +331,7 @@ def program(mode: Mode) -> Program:
                             describe(
                                 ctx.run_step(
                                     blocked, StepIn(name='blocked_by_deadline'),
-                                    deadline=horsies.Deadline.every_attempt(BLOCKED_DEADLINE),
+                                    start_by=horsies.EveryAttempt(BLOCKED_DEADLINE),
                                 )
                             )
                         )
@@ -373,7 +373,7 @@ def program(mode: Mode) -> Program:
                             describe(
                                 await ctx.run_step(
                                     blocked, StepIn(name='blocked_by_deadline'),
-                                    deadline=horsies.Deadline.every_attempt(BLOCKED_DEADLINE),
+                                    start_by=horsies.EveryAttempt(BLOCKED_DEADLINE),
                                 )
                             )
                         )

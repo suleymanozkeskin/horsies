@@ -1,7 +1,7 @@
 //! Flash-sale campaign scenario.
 
 use chrono::{Duration, SubsecRound, Utc};
-use horsies::Deadline;
+use horsies::StartBy;
 
 use crate::tasks::promotions::{UpdatePrice, UpdatePriceInput};
 use crate::tuning;
@@ -33,7 +33,7 @@ pub async fn run() -> ScenarioResult<()> {
             sku: entry.product.sku.clone(),
             campaign_id: PRICE_CAMPAIGN.to_owned(),
         })
-        .deadline(Deadline::first_attempt_start_by(good_until));
+        .start_by(StartBy::FirstAttempt(good_until));
         let _update = send_task(&app, call).await?;
     }
     say(format!(

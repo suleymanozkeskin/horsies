@@ -44,9 +44,9 @@ class _Ping(horsies.Signal[Never]):
 )
 async def _wf(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
     _ = data
-    got = await ctx.wait_first(_Ping.arrival(), until=timedelta(minutes=1))
-    if isinstance(got, horsies.First):
-        return horsies.Ok(got.value.payload.value)
+    got = await ctx.wait(_Ping.arrival(), until=timedelta(minutes=1))
+    if isinstance(got, horsies.SignalReceived):
+        return horsies.Ok(got.payload.value)
     return horsies.Ok(0)
 
 

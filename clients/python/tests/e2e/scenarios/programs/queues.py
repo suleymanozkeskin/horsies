@@ -9,7 +9,7 @@ at a time while the wake-ups still have seats.
 - `sweep` starts six `bulk_step` steps with the step priorities 4, 2, 6, 1, 5 and 3, and waits for all of them.
 - `rush` starts three `urgent_step` steps, runs the child graph `report_graph` (two `report_task` nodes on the reports
   queue), and waits.
-- `pause_watch` runs one `bulk_step` with `Deadline.first_attempt(2 s)` and returns the text of its end.
+- `pause_watch` runs one `bulk_step` with `FirstAttempt(2 s)` and returns the text of its end.
 - `capped_fan` (its wake-ups on the bulk queue) starts four gated `hold_bulk` steps; `cluster_fan` starts five gated
   `hold_urgent` and four gated `hold_bulk` steps. Their gates are named by the input (`que01_fan`, `que01_cluster`).
 - `blocker` holds the only seat at the gate `que01_blocker`; a single `hold_bulk` run waits at `que01_single_hold`.
@@ -171,7 +171,7 @@ def program(mode: Mode) -> Program:
 
     @horsies.durable_function('que01_pause_watch', version=1, execution=thread, deadline=WORKFLOW_DEADLINE)
     def pause_watch(ctx: horsies.WorkflowContext, value: RunIn) -> horsies.WorkflowResult[Ran]:
-        outcome = ctx.run_step(bulk_step, StepIn(key='paused'), deadline=horsies.Deadline.first_attempt(PAUSE_START_BY))
+        outcome = ctx.run_step(bulk_step, StepIn(key='paused'), start_by=horsies.FirstAttempt(PAUSE_START_BY))
         return horsies.Ok(Ran(label=value.label, detail=describe(outcome)))
 
     @horsies.durable_function('que01_capped_fan', version=1, execution=thread, deadline=WORKFLOW_DEADLINE, queue=BULK)

@@ -224,13 +224,13 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
 
   const listenerBody = implement(listener, async (ctx, value) => {
     await ctx.publish(STATUS, "waiting");
-    const first = await ctx.waitFirst([Wake.arrival()], { until: WAKE_WINDOW });
+    const first = await ctx.wait(Wake.arrival(), { until: WAKE_WINDOW });
 
     if (first.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Wake within the bound`);
     }
 
-    if (first.kind !== "FIRST" || first.value.kind !== "SIGNAL_RECEIVED") {
+    if (first.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.label}: unexpected Wake wait ${JSON.stringify(first)}`);
     }
 

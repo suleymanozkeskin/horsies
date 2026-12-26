@@ -160,7 +160,7 @@ describe("body scan: the calls that observe another run", () => {
 
   it("are the reads of the context and the members of ChangeOf", () => {
     assert.deepEqual(
-      observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.waitFirst([ChangeOf.end(run)], { until }); }"),
+      observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.wait(ChangeOf.end(run), { until }); }"),
       ["ctx.state", "ChangeOf.end"],
     );
     assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([horsies.ChangeOf.published(run, P)]); }"), [
@@ -187,6 +187,39 @@ describe("body scan: the calls that observe another run", () => {
 
   it("are no other calls", () => {
     assert.deepEqual(observingCallsOf("async (ctx, x) => { await ctx.publish(P, x); store.state(x); }"), []);
+  });
+});
+
+describe("body scan: the names of a ctx.waitFirst", () => {
+  function faultsOf(members: string): readonly string[] {
+    const outcome = durable(`async (ctx, x) => { await ctx.waitFirst(${members}, { until }); }`);
+
+    assert.equal(outcome.kind, "SCANNED", members);
+
+    return outcome.kind === "SCANNED" ? outcome.facts.namedWaitFaults.map((fault) => fault.code) : [];
+  }
+
+  it("gives each cause its own code", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["x.members", "WAIT_MEMBER_LIST_NOT_LITERAL"],
+      ["{ ...x.members, b }", "WAIT_MEMBER_LIST_NOT_LITERAL"],
+      ["{ [x.name]: a, b }", "WAIT_MEMBER_NAME_NOT_LITERAL"],
+      ["{ a, b, c, d, e, f, g, h, i }", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"],
+      [`{ "": a, b }`, "WAIT_MEMBER_NAME_EMPTY"],
+      ["{ 1: a, b }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      [`{ "a-b": a, b }`, "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      ["{ __proto__: a, b, c }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      ["{ _: a, b }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+    ];
+
+    for (const [members, code] of cases) {
+      assert.deepEqual(faultsOf(members), [code], members);
+    }
+  });
+
+  it("refuses no object literal with 2 to 8 identifier names", () => {
+    assert.deepEqual(faultsOf("{ paid: a, cancelled: b }"), []);
+    assert.deepEqual(faultsOf(`{ __: a, _b: b, c, d, e, f, g, "h_1": x.h }`), []);
   });
 });
 

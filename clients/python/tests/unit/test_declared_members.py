@@ -86,7 +86,7 @@ def test_a_send_builder_refuses_a_typed_dict_key_that_the_task_input_type_does_n
         return horsies.Ok(ticket['seat'])
 
     refused = build_send_task_call(
-        take, {'seat': 1, 'x': 2}, key=None, deadline=None, delay=None, priority=None, retention=None, queue=None
+        take, {'seat': 1, 'x': 2}, key=None, start_by=None, delay=None, priority=None, retention=None, queue=None
     )
     assert isinstance(refused, horsies.InvalidCall)
     assert refused.code is horsies.InvalidCallCode.INPUT_REFUSED

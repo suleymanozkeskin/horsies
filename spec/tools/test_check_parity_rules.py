@@ -6,6 +6,8 @@ rule of the Rust projection (tools/parity_facts.py).
 3. A read-only property and a field are the same public attribute.
 4. A call with a Maybe outcome in the model gives a flat outcome enum in Rust, never a `Result` (a `Result` puts the
    Maybe on `Err`, where `?` passes it on, or on `Ok`, where `is_ok()` calls it a success).
+5. The name of an exact set has the word order of `model/set-names.toml`: a name in another order and a name with a
+   refused word give the ruled name, and a name with other words is not judged.
 
 Usage: python3 -I tools/test_check_parity_rules.py. Exit 0: every rule holds.
 """
@@ -22,6 +24,7 @@ sys.path.insert(0, str(TOOLS))
 import check_parity  # noqa: E402
 import model as model_module  # noqa: E402
 import parity_facts  # noqa: E402
+import set_names  # noqa: E402
 
 
 def package(files: dict[str, str]) -> check_parity.PyPackage:
@@ -46,6 +49,35 @@ class A:
 """})
     shapes = [ast.unparse(f.args.args[1].annotation) for f in loaded.method("A", "read") if f.args.args[1].annotation]
     return [] if shapes == ["int", "str"] else [f"overload group gave {shapes}, want ['int', 'str']"]
+
+
+def rule_set_names_have_one_word_order() -> list[str]:
+    table = set_names.load()
+    ruled = {
+        "KeyedSendOutcome": None,
+        "TxKeyedBatchSendOutcome": None,
+        "SendBatchOutcome": "BatchSendOutcome",
+        "TransactionRerunTaskKeyedReason": "TxKeyedTaskRerunReason",
+        "RepeatedSignalOutcome": "RepeatSignalOutcome",
+        "DeferredSendKeyedAnswer": "HeldKeyedSendAnswer",
+        "TxSendKeyedDeploy": "TxKeyedSendDeploy",
+        "SendBatchTransactionFailure": "BatchSendTransactionFailure",
+        "QueueCommandReason": None,  # listed outside the rule
+        "ServeDeploy": None,  # a code set whose first words are listed
+        "SendReasoning": None,  # no set name
+    }
+    not_listed = "no place, target, verb and kind of the table make this set name, and [[outside]] does not list it"
+    problems: list[str] = []
+    for name, want in ruled.items():
+        have = set_names.problem_of(table, name)
+        if have != (None if want is None else f"the name of this set is {want}"):
+            problems.append(f"set name {name}: {have!r}, want {want!r}")
+    # `Or` alone is no word of the table; `Teleport` is no verb; a set name needs a verb.
+    for name in ("StartOrSignalOutcome", "TaskTeleportReason", "TeleportDeploy", "TaskOutcome"):
+        have = set_names.problem_of(table, name)
+        if have != not_listed:
+            problems.append(f"set name {name}: {have!r}, want {not_listed!r}")
+    return problems
 
 
 def rule_last_binding_wins() -> list[str]:
@@ -136,7 +168,8 @@ def rule_write_with_maybe_is_not_a_result() -> list[str]:
 
 
 def main() -> int:
-    rules = (rule_overload_implementation_is_not_public, rule_last_binding_wins, rule_property_and_field_are_one_attribute,
+    rules = (rule_overload_implementation_is_not_public, rule_last_binding_wins, rule_set_names_have_one_word_order,
+             rule_property_and_field_are_one_attribute,
              rule_imports_run_before_the_importing_module, rule_public_name_is_the_binding_of_the_package_init,
              rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result)
     failed = 0

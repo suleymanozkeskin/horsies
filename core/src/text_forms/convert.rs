@@ -34,7 +34,7 @@ const fn code_of(error: &TextFormError) -> InvalidCallCode {
 const fn field_of(call: CallName) -> CallField {
     match call {
         CallName::Repeat => CallField::Lost,
-        CallName::CallAnswer => CallField::Call,
+        CallName::HeldAnswer => CallField::Call,
         CallName::Parse
         | CallName::Send
         | CallName::SendBatch
@@ -151,7 +151,7 @@ mod tests {
             (
                 TextFormError::WrongKind {
                     expected: kind,
-                    actual: TextFormKind::DeferredCall,
+                    actual: TextFormKind::HeldCall,
                 },
                 InvalidCallCode::TextOfAnotherKind,
             ),
@@ -183,6 +183,6 @@ mod tests {
         };
         assert_eq!(refusal_of(error(), CallName::Parse).1, CallField::Text);
         assert_eq!(refusal_of(error(), CallName::Repeat).1, CallField::Lost);
-        assert_eq!(refusal_of(error(), CallName::CallAnswer).1, CallField::Call);
+        assert_eq!(refusal_of(error(), CallName::HeldAnswer).1, CallField::Call);
     }
 }
