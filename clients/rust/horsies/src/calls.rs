@@ -885,7 +885,7 @@ pub(crate) async fn signal<
             return K::outcome_of(SignalFacts::NotSignaled(reason_of_invalid(invalid)));
         }
     };
-    signal_result(
+    signal_result::<W, R, K, N>(
         run,
         runner
             .run::<SignalWorkflow>(request)
@@ -2030,25 +2030,7 @@ fn rerun_facts_of(answer: RepeatedAnswer) -> RerunFacts {
         | RepeatedAnswer::WorkflowStart(_)
         | RepeatedAnswer::WorkflowStartBatch(_)
         | RepeatedAnswer::Signal(_)
-        | RepeatedAnswer::SignalOrStart(_)
-        | RepeatedAnswer::CancelTaskRun(_)
-        | RepeatedAnswer::CancelWorkflowRun(_)
-        | RepeatedAnswer::PauseWorkflowRun(_)
-        | RepeatedAnswer::ResumeWorkflowRun(_)
-        | RepeatedAnswer::UnblockWorkflowRun(_)
-        | RepeatedAnswer::FailWorkflowRun(_)
-        | RepeatedAnswer::RequestWorkflowEnd(_)
-        | RepeatedAnswer::MoveWorkflowToVersion(_)
-        | RepeatedAnswer::CreateSchedule(_)
-        | RepeatedAnswer::ChangeSchedule(_)
-        | RepeatedAnswer::RemoveSchedule(_)
-        | RepeatedAnswer::PauseSchedule(_)
-        | RepeatedAnswer::ResumeSchedule(_)
-        | RepeatedAnswer::FireSchedule(_)
-        | RepeatedAnswer::PauseQueue(_)
-        | RepeatedAnswer::ResumeQueue(_)
-        | RepeatedAnswer::SetMaxOpen(_)
-        | RepeatedAnswer::DrainWorker(_)) => unexpected_repeat("repeat", &other),
+        | RepeatedAnswer::SignalOrStart(_)) => unexpected_repeat("repeat", &other),
     }
 }
 
