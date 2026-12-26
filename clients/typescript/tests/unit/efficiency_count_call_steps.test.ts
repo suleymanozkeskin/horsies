@@ -13,7 +13,7 @@ import type { NativeCoreAttempt, NativeCoreWebHandler, NativeLoopOccupant, Nativ
 import { callRefusedHere } from "../../horsies/src/engine/call_arguments.ts";
 import { createInTransaction } from "../../horsies/src/engine/caller_tx.ts";
 import { withLeftWork } from "../../horsies/src/engine/left_work.ts";
-import { loopMarksOn } from "../../horsies/src/engine/loop_marks.ts";
+import { loopMarksOn, runtimeCulpritMethod } from "../../horsies/src/engine/loop_marks.ts";
 import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../horsies/src/engine/loop_marks.ts";
 import type { SeatTarget } from "../../horsies/src/engine/seat_marker.ts";
 import { createSeatRunner } from "../../horsies/src/engine/seat_pool.ts";
@@ -96,10 +96,12 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
     const origFormatWorker = addon.formatWorkerId.bind(addon);
     const origFormatTask = addon.formatTaskRunId.bind(addon);
     const origParse = JSON.parse;
+    const origDefine = Object.defineProperty;
 
     let workerIdNapiCalls = 0;
     let taskIdNapiCalls = 0;
     let originParseCalls = 0;
+    let definePropertyCalls = 0;
 
     await withSpies(
       [
@@ -120,6 +122,11 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
 
           return origParse(text, reviver);
         }) as typeof JSON.parse),
+        spyProperty(Object, "defineProperty", ((target: object, key: PropertyKey, desc: PropertyDescriptor) => {
+          definePropertyCalls += 1;
+
+          return origDefine(target, key, desc);
+        }) as typeof Object.defineProperty),
       ],
       async () => {
         const impl = taskImplementationsOf(DEFS).get("plain_task");
@@ -152,6 +159,11 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
       workerIdNapiCalls + taskIdNapiCalls,
       0,
       `TS-C1: expected 0 eager ID N-API calls when body ignores attempt.run/worker, observed ${workerIdNapiCalls + taskIdNapiCalls} (worker=${workerIdNapiCalls}, task=${taskIdNapiCalls})`,
+    );
+    assert.equal(
+      definePropertyCalls,
+      0,
+      `TS-C1: expected 0 eager HorsiesApp Object.defineProperty calls when body ignores attempt.app, observed ${definePropertyCalls}`,
     );
   });
 
@@ -324,7 +336,69 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
     );
   });
 
+  test("TS-C4 (Node live v8.promiseHooks): 50 real await hops avoid 100+ N-API loop mark calls", async (t) => {
+    const method = runtimeCulpritMethod();
+
+    if (method.kind !== "PROMISE_HOOKS") {
+      t.skip("runtime has no v8.promiseHooks (Bun returns NONE)");
+
+      return;
+    }
+
+    const run: NativeLoopOccupant = { kind: "taskRun", taskRunId: sampleUuid(2) };
+    let markCalls = 0;
+
+    const native: LoopMarkNative = {
+      loopHold() {
+        markCalls += 1;
+
+        return { kind: "value", value: undefined };
+      },
+      loopHoldWakeUp() {
+        markCalls += 1;
+
+        return { kind: "value", value: undefined };
+      },
+      loopRelease() {
+        markCalls += 1;
+
+        return { kind: "value", value: undefined };
+      },
+    };
+
+    let stopHook: (() => void) | undefined;
+
+    const wrappedMethod: CulpritMethod = {
+      kind: "PROMISE_HOOKS",
+      createHook(callbacks) {
+        stopHook = method.createHook(callbacks);
+
+        return stopHook;
+      },
+    };
+
+    const loop = loopMarksOn(native, wrappedMethod);
+
+    try {
+      await loop.heldCall(run, true, async () => {
+        for (let i = 0; i < 50; i += 1) {
+          await Promise.resolve();
+        }
+      });
+    } finally {
+      stopHook?.();
+    }
+
+    assert.ok(
+      markCalls <= 2,
+      `TS-C4 (Node live v8.promiseHooks): expected <= 2 loop mark calls across 50 await hops, observed ${markCalls}`,
+    );
+  });
+
   test("TS-C5: withLeftWork avoids 4 Object.defineProperty calls per timer created inside a body", async () => {
+    // Warm up one-time timer installation so the spy counts only per-timer defineProperty calls.
+    await withLeftWork(9000n, () => Promise.resolve());
+
     let definePropertyCalls = 0;
     const origDefine = Object.defineProperty;
 

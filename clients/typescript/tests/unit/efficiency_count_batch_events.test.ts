@@ -140,6 +140,57 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
     );
   });
 
+  test("TS-B1 (incident IDs from #3061): decoding 50 incident events avoids 50 eager N-API formatChildProcessIncidentId calls", async () => {
+    const incidentNotice = [
+      "FeedNotice",
+      [
+        "ChildProcessIncident",
+        1,
+        "2023-11-14T22:13:20Z",
+        "SHARED_ASYNC",
+        "OS_SIGNAL",
+        1,
+        ["Present", 9],
+        0,
+        ["Groups", []],
+      ],
+    ] as const;
+
+    const addon = getAddon();
+    const origIncident = addon.formatChildProcessIncidentId.bind(addon);
+    const origWorker = addon.formatWorkerId.bind(addon);
+    let incidentIdCalls = 0;
+    let workerIdCalls = 0;
+
+    await withSpies(
+      [
+        spyProperty(addon, "formatChildProcessIncidentId", (id: bigint) => {
+          incidentIdCalls += 1;
+
+          return origIncident(id);
+        }),
+        spyProperty(addon, "formatWorkerId", (id: number) => {
+          workerIdCalls += 1;
+
+          return origWorker(id);
+        }),
+      ],
+      () => {
+        for (let i = 0; i < 50; i += 1) {
+          const event = decodeFeedEventRaw(incidentNotice as unknown as never);
+
+          assert.equal(event.kind, "CHILD_PROCESS_INCIDENT_EVENT");
+        }
+      },
+    );
+
+    assert.equal(
+      incidentIdCalls + workerIdCalls,
+      0,
+      `TS-B1 (incident events): expected 0 eager N-API ID calls for 50 incident events, observed ${incidentIdCalls + workerIdCalls} (incidentId=${incidentIdCalls}, workerId=${workerIdCalls})`,
+    );
+  });
+
   test("TS-B2: makeOutcome outside a body avoids Object.defineProperty and WeakMap.set on every batch item", async () => {
     const count = 100;
 
