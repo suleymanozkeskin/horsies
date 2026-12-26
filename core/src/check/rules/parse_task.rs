@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use super::found::Found;
@@ -26,7 +27,7 @@ use super::parse::{bounded, bounded_duration, DurationUnit};
 use crate::broker::registries::{ExecutionMode, TaskDeclaration, TaskOptionsSpec, TaskPlacement};
 use crate::check::declared::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredOutputLimit, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
 use crate::check::defaults::effective_cancel_grace;
 use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
@@ -40,6 +41,7 @@ use crate::core::task::options::{
     MAX_JITTER_PERCENT, MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
     RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
 };
+use crate::core::task::{OutputLimit, TaskOutputLimit};
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// The bound of a timeout in microseconds: 1 second to the most milliseconds
@@ -100,6 +102,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             run_limit,
             cancel_grace,
             on_stop_request,
+            output_limit,
             // Bounds and retention-class membership are checked in `parse.rs`.
             retention: _,
         } => {
@@ -117,12 +120,14 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 effective_cancel_grace(*execution_mode, *on_stop_request, cancel_grace);
             let grace = checked_grace(found, &owner, &task.site, *execution_mode, &effective_grace)
                 .map(|checked| stored_cancel_grace(*execution_mode, *on_stop_request, checked));
+            let output_limit = checked_output_limit(found, &owner, &task.site, output_limit);
             let declared = DeclaredTaskOptions {
                 task_name: task.name.clone(),
                 queue: resolved_queue.clone(),
                 execution: *execution_mode,
                 timeout_micros: DeclaredMicroseconds::Set(timeout?),
                 cancel_grace_micros: grace?,
+                output_limit: output_limit?,
                 retry: retry?,
                 retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
             };
@@ -135,12 +140,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             (placement, TaskOptionsSpec::of_declared(declared))
         }
         DeclaredTaskPlacement::DatabaseStep => {
-            let declared = DeclaredDatabaseStepOptions {
-                task_name: task.name.clone(),
-                timeout_micros: timeout?,
-                retry: retry?,
-                retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
-            };
+            let declared = database_step_options(task, timeout?, retry?);
             let options = TaskOptionsSpec::of_declared_database_step(declared);
             (TaskPlacement::DatabaseStep, options)
         }
@@ -158,6 +158,20 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         options,
         published_value_names: published_value_names_of(task),
     })
+}
+
+/// The options of the database step task `task`, with its checked timeout and retry. Pure.
+fn database_step_options(
+    task: &DeclaredTask,
+    timeout_micros: u64,
+    retry: DeclaredRetry,
+) -> DeclaredDatabaseStepOptions {
+    DeclaredDatabaseStepOptions {
+        task_name: task.name.clone(),
+        timeout_micros,
+        retry,
+        retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
+    }
 }
 
 /// The names of the values that an attempt of `task` can publish. Pure.
@@ -231,6 +245,25 @@ fn checked_grace(
             .map(DeclaredMicroseconds::Set)
         }
     }
+}
+
+/// The output limit of a queued task: `VALUE_OUT_OF_BOUND` for a number that is not a whole number
+/// from 1 to the width of the stored byte count.
+fn checked_output_limit(
+    found: &mut Found,
+    owner: &str,
+    site: &DefinitionSite,
+    limit: &DeclaredOutputLimit,
+) -> Option<TaskOutputLimit> {
+    let declared = match limit {
+        DeclaredOutputLimit::NotSet => return Some(TaskOutputLimit::NotDeclared),
+        DeclaredOutputLimit::Unlimited => OutputLimit::Unlimited,
+        DeclaredOutputLimit::AtMost(bytes) => {
+            let checked: i64 = bounded(found, (owner, "output_limit"), site, bytes, (1, i64::MAX))?;
+            OutputLimit::AtMost(NonZeroU64::new(checked.unsigned_abs())?)
+        }
+    };
+    Some(TaskOutputLimit::Declared(declared))
 }
 
 /// The cancel grace that is stored for a task: the stored grace is also the
