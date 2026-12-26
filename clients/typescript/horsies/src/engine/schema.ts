@@ -369,7 +369,7 @@ export const INT64_MINIMUM: bigint = -(2n ** 63n);
 export const INT64_MAXIMUM: bigint = 2n ** 63n - 1n;
 
 /** The value of a stored JSON value: a whole-valued float literal (`7.0`) becomes the number, and an integer above the
- * safe range stays a `bigint`. Iterative, like `checkJsonValue`. */
+ * safe range stays a `bigint`. Iterative: a deep value cannot overflow the stack. */
 function* reviveJsonValue(raw: unknown, rootPath: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
   type Step = { readonly source: unknown; readonly path: string; readonly assign: (value: unknown) => void };
 
@@ -638,8 +638,6 @@ interface TextWalk {
   readonly work: WalkWork;
   /** The most UTF-8 bytes of the text. */
   readonly maximumBytes: number;
-  /** The most levels of a `h.json()` value. */
-  readonly jsonLevels: number;
   readonly rootPath: string;
   readonly open: Open[];
   /** The values of the open `h.json()` containers: a value in it again is a cycle. */
@@ -893,7 +891,7 @@ function beginJsonContainer(walk: TextWalk, value: object, name: string | undefi
     return within(holder, unfit("plain object"));
   }
 
-  if (holder.depth >= walk.jsonLevels) {
+  if (holder.depth >= MAX_VALUE_JSON_DEPTH) {
     return within(holder, unstorable(TOO_DEEP));
   }
 
@@ -1085,21 +1083,21 @@ function refusalAt(path: string, unfitting: Unfit): SchemaResult<never> {
   return unfitting.kind === "VALUE_DOES_NOT_FIT" ? doesNotFit(place, unfitting.expected) : notStorable(place, unfitting.expected);
 }
 
-/** What one walk writes, and its bounds. */
-interface TextBounds {
-  readonly work: WalkWork;
-  readonly maximumBytes: number;
-  readonly jsonLevels: number;
-  readonly rootPath: string;
-  /** The objects and arrays that the stored form puts around the value. */
-  readonly rootDepth: number;
-}
-
-/** Runs one walk: `begin` writes the root or opens it. */
-function* textInPieces(bounds: TextBounds, begin: (walk: TextWalk, root: Holder) => Stop): Pieces<SchemaResult<string>> {
-  const { work, maximumBytes, jsonLevels, rootPath, rootDepth } = bounds;
-  const walk: TextWalk = { work, maximumBytes, jsonLevels, rootPath, open: [], ancestors: new Set(), text: "", tooLarge: false };
-  let stop = begin(walk, { depth: rootDepth, counted: true, envelope: undefined });
+/**
+ * The stored JSON text of `value` under `schema`, or why it does not fit, in pieces. With a limit in `work` the walk
+ * stops as soon as the text is above it, and reads no more of the value. `maximumBytes`: the most UTF-8 bytes of a text
+ * that is given. `depth`: the objects and arrays that the stored form puts around the value. It does not change `value`.
+ */
+export function* schemaTextInPieces(
+  schema: Schema<unknown>,
+  value: unknown,
+  work: WalkWork,
+  maximumBytes: number,
+  rootPath = "$",
+  depth = 0,
+): Pieces<SchemaResult<string>> {
+  const walk: TextWalk = { work, maximumBytes, rootPath, open: [], ancestors: new Set(), text: "", tooLarge: false };
+  let stop = beginValue(walk, asSchemaInternal(schema), value, undefined, { depth, counted: true, envelope: undefined });
 
   for (let container = walk.open.at(-1); stop === undefined && container !== undefined; container = walk.open.at(-1)) {
     if (work.pausesAfterPart()) {
@@ -1118,25 +1116,6 @@ function* textInPieces(bounds: TextBounds, begin: (walk: TextWalk, root: Holder)
   return walk.tooLarge || (walk.text.length * 3 > maximumBytes && utf8Length(walk.text) > maximumBytes)
     ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${maximumBytes} bytes, the largest stored value` })
     : schemaOk(walk.text);
-}
-
-/**
- * The stored JSON text of `value` under `schema`, or why it does not fit, in pieces. With a limit in `work` the walk
- * stops as soon as the text is above it, and reads no more of the value. `maximumBytes`: the most UTF-8 bytes of a text
- * that is given. `depth`: the objects and arrays that the stored form puts around the value. It does not change `value`.
- */
-export function schemaTextInPieces(
-  schema: Schema<unknown>,
-  value: unknown,
-  work: WalkWork,
-  maximumBytes: number,
-  path = "$",
-  depth = 0,
-): Pieces<SchemaResult<string>> {
-  const internal = asSchemaInternal(schema);
-  const bounds: TextBounds = { work, maximumBytes, jsonLevels: MAX_VALUE_JSON_DEPTH, rootPath: path, rootDepth: depth };
-
-  return textInPieces(bounds, (walk, root) => beginValue(walk, internal, value, undefined, root));
 }
 
 /** The member `key` of a user object, or `undefined`. What each object inherits from `Object.prototype` (`constructor`,
@@ -1586,20 +1565,6 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
  * around the value (`ERROR_DATA_LEVELS_AROUND`). */
 export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork, depth = 0): Pieces<SchemaResult<Uint8Array>> {
   return storedBytes(yield* schemaTextInPieces(schema, value, work, STORED_VALUE_MAXIMUM, "$", depth));
-}
-
-/** The bytes of the data of an error whose definition declares no data schema, for data that `JSON.stringify` cannot write:
- * it is too long or too deeply nested. No depth bound here: the core keeps the error and refuses deep data. */
-export function* encodeUndeclaredDataInPieces(data: unknown, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
-  const bounds: TextBounds = {
-    work,
-    maximumBytes: STORED_VALUE_MAXIMUM,
-    jsonLevels: Number.POSITIVE_INFINITY,
-    rootPath: "$",
-    rootDepth: 0,
-  };
-
-  return storedBytes(yield* textInPieces(bounds, (walk, root) => beginJson(walk, data, undefined, root)));
 }
 
 /** The stored bytes of a written text. */
