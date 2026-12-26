@@ -52,7 +52,7 @@ export const taskPage = {
       "max_attempts": 3,
       "sent_at": "2026-12-23T04:26:40Z",
       "due_at": "2026-12-23T04:26:40Z",
-      "deadline": "2026-12-23T05:26:40Z",
+      "start_by": "2026-12-23T05:26:40Z",
       "state": "WAITING",
       "end_outcome": null,
       "ended_at": null,
@@ -73,7 +73,7 @@ export const taskPage = {
       "max_attempts": 3,
       "sent_at": "2026-12-23T04:26:40Z",
       "due_at": "2026-12-23T04:26:40Z",
-      "deadline": null,
+      "start_by": null,
       "state": "ENDED",
       "end_outcome": "FAILED",
       "ended_at": "2026-12-23T04:28:10Z",
@@ -106,7 +106,7 @@ export const runningTask = {
     "trace_id": "0190a3c0-0000-7000-8000-00000000005a",
     "sent_at": "2026-12-23T04:26:40Z",
     "due_at": "2026-12-23T04:26:40Z",
-    "deadline": "2026-12-23T05:26:40Z",
+    "start_by": "2026-12-23T05:26:40Z",
     "lifecycle": {
       "kind": "live",
       "state": "BEGUN",
@@ -206,7 +206,7 @@ export const failedTask = {
     "trace_id": null,
     "sent_at": "2026-12-23T04:26:40Z",
     "due_at": "2026-12-23T04:26:40Z",
-    "deadline": null,
+    "start_by": null,
     "lifecycle": {
       "kind": "ended",
       "outcome": "FAILED",
@@ -295,7 +295,7 @@ export const completedTask = {
     "trace_id": null,
     "sent_at": "2026-12-23T04:26:40Z",
     "due_at": "2026-12-23T04:26:40Z",
-    "deadline": null,
+    "start_by": null,
     "lifecycle": {
       "kind": "ended",
       "outcome": "COMPLETED",
@@ -785,7 +785,7 @@ export const recentTasks = {
       "max_attempts": 3,
       "sent_at": "2026-12-23T04:26:40Z",
       "due_at": "2026-12-23T04:26:40Z",
-      "deadline": null,
+      "start_by": null,
       "state": "ENDED",
       "end_outcome": "FAILED",
       "ended_at": "2026-12-23T04:28:10Z",
@@ -2163,7 +2163,7 @@ export const workerFacts = {
         "children": [
           {
             "pid": 9001,
-            "mode": "SHARED_ASYNC",
+            "execution": "SHARED_ASYNC",
             "state": "SERVING",
             "occupants": 1,
             "stuck": 0,
@@ -2173,7 +2173,7 @@ export const workerFacts = {
           },
           {
             "pid": 9002,
-            "mode": "SHARED_THREAD",
+            "execution": "SHARED_THREAD",
             "state": "CLOSING",
             "occupants": 1,
             "stuck": 0,
@@ -2183,7 +2183,7 @@ export const workerFacts = {
           },
           {
             "pid": 9003,
-            "mode": "SHARED_ASYNC",
+            "execution": "SHARED_ASYNC",
             "state": "DRAINING",
             "occupants": 1,
             "stuck": 1,
@@ -2195,7 +2195,7 @@ export const workerFacts = {
           },
           {
             "pid": 9004,
-            "mode": "ISOLATED",
+            "execution": "ISOLATED",
             "state": "KILLED",
             "occupants": 1,
             "stuck": 0,

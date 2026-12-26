@@ -580,6 +580,17 @@ pub(crate) struct CoreConnection {
     /// connection.
     followers: HeldFollowers,
     idle_bound_at_begin: IdleBoundAtBegin,
+    session_setup: SessionSetup,
+}
+
+/// What a connection set for its session when it opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionSetup {
+    /// The connection keeps its session, which has the settings of this script: after a
+    /// `RESET ALL` the same script gives them back.
+    Ran(Arc<str>),
+    /// PgBouncer transaction mode: the server session is shared, so nothing was set.
+    SharedSession,
 }
 
 /// What a checkout does with a pooled connection before it hands it out.
@@ -654,7 +665,7 @@ impl Manager for CoreManager {
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
-        let idle_bound_at_begin = set_up_session(
+        let (idle_bound_at_begin, session_setup) = set_up_session(
             &client,
             self.protocol,
             &self.plan,
@@ -669,6 +680,7 @@ impl Manager for CoreManager {
             leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
             followers: HeldFollowers::default(),
             idle_bound_at_begin,
+            session_setup,
         })
     }
 
@@ -707,7 +719,7 @@ impl Manager for CoreManager {
 }
 
 /// Sets up a new connection of a pool, within the plan's connection attempt bound, and
-/// gives what each `BEGIN` on it does for the bound of an idle transaction.
+/// gives what each `BEGIN` on it does for the bound of an idle transaction, and what it set.
 ///
 /// A pool that keeps its session runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound
 /// `idle_transaction_bound` ([`session_idle_bound_sql`]) in one script. A pool in
@@ -722,7 +734,7 @@ async fn set_up_session(
     protocol: StatementProtocol,
     plan: &ConnectPlan,
     idle_transaction_bound: Duration,
-) -> Result<IdleBoundAtBegin, ConnectError> {
+) -> Result<(IdleBoundAtBegin, SessionSetup), ConnectError> {
     let bound = plan.attempt_bound();
     let setup = async {
         match protocol {
@@ -734,17 +746,23 @@ async fn set_up_session(
                 client
                     .batch_execute(&script)
                     .await
-                    .map(|()| IdleBoundAtBegin::HeldBySession)
+                    .map(|()| {
+                        let ran = SessionSetup::Ran(script.into());
+                        (IdleBoundAtBegin::HeldBySession, ran)
+                    })
                     .map_err(|error| (KEPT_SESSION_SETUP_SQL, error))
             }
             StatementProtocol::UnnamedOnly => read_server_idle_limit(client)
                 .await
-                .map(IdleBoundAtBegin::SetForEachTransaction)
+                .map(|limit| {
+                    let bound = IdleBoundAtBegin::SetForEachTransaction(limit);
+                    (bound, SessionSetup::SharedSession)
+                })
                 .map_err(|error| (READ_SERVER_IDLE_LIMIT_SQL, error)),
         }
     };
     let cause = match tokio::time::timeout(bound, setup).await {
-        Ok(Ok(idle_bound_at_begin)) => return Ok(idle_bound_at_begin),
+        Ok(Ok(set_up)) => return Ok(set_up),
         Ok(Err((statement, error))) => ConnectFailure::SessionSetupFailed { statement, error },
         Err(_elapsed) => ConnectFailure::TimedOut { bound },
     };
@@ -2298,6 +2316,11 @@ impl PooledConnection {
         }
     }
 
+    /// What the connection set for its session when it opened.
+    pub(crate) fn session_setup(&self) -> &SessionSetup {
+        &self.pooled().session_setup
+    }
+
     /// Runs one transaction-control command (simple query protocol, no
     /// parameters) within `deadline`, with the same three outcomes as a
     /// statement. A `COMMIT` that has no reply at its deadline and its cancel
@@ -2330,13 +2353,24 @@ impl PooledConnection {
         script: &SqlScript,
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
-        let name = script.name();
+        self.run_script_text(script.name(), script.sql(), deadline)
+            .await
+    }
+
+    /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
+    /// errors and logs.
+    pub(crate) async fn run_script_text(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.pooled().client, script.sql()), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
