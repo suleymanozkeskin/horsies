@@ -240,9 +240,9 @@ async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16)
 
 /// When a waiting task run belongs to an earlier open window whose
 /// `horsies_task_run_ends` leaf is dropped outside retention, partition
-/// maintenance does not recreate that leaf. Cancelling the run must not
-/// answer `ID_RANGE_NOT_OPEN` (retry `LATER`), because retrying later
-/// cannot succeed on its own.
+/// maintenance does not recreate that leaf. Cancelling the run must answer
+/// `DATABASE_PARTITION_MISSING` (retry `AFTER_DEPLOYMENT_CHANGE`), not
+/// `ID_RANGE_NOT_OPEN` (retry `LATER`).
 #[tokio::test]
 async fn a_cancel_of_a_waiting_task_run_in_an_earlier_window_with_a_lost_end_leaf_does_not_answer_try_later(
 ) {
@@ -257,30 +257,51 @@ async fn a_cancel_of_a_waiting_task_run_in_an_earlier_window_with_a_lost_end_lea
 
     // A normal maintenance pass covers today and ahead, not the earlier window.
     fx.ensure_coverage_now().await;
-    let recreated: bool =
-        sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
-            .bind(leaf_name.as_str())
-            .fetch_one(&fx.pool)
-            .await
-            .expect("check whether maintenance recreated the earlier leaf");
+    let recreated: bool = sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+        .bind(leaf_name.as_str())
+        .fetch_one(&fx.pool)
+        .await
+        .expect("check whether maintenance recreated the earlier leaf");
     assert!(
         !recreated,
         "partition maintenance does not recreate the earlier window leaf {leaf_name}"
     );
 
     let refusal = refusal_of(run_first(&on, cancel_task(run, CancelScope::StopIfRunning)).await);
-    assert_ne!(
-        refusal.code(),
-        RefusalCode::IdRangeNotOpen,
-        "an earlier window's lost end leaf is not recreated by maintenance, so cancel must not \
-         answer ID_RANGE_NOT_OPEN; got {refusal:?}"
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Deploy(DeployCode::DatabasePartitionMissing),
+        "an earlier window's lost end leaf must answer DATABASE_PARTITION_MISSING; got {refusal:?}"
     );
-    assert_ne!(
-        refusal.retry(),
-        RetryCondition::Later,
-        "retrying later cannot succeed when maintenance does not recreate {leaf_name}; got \
-         {refusal:?}"
+    assert_eq!(refusal.code(), RefusalCode::DatabasePartitionMissing);
+    assert_eq!(refusal.retry(), RetryCondition::AfterDeploymentChange);
+}
+
+/// When a waiting task run belongs to today's open window whose
+/// `horsies_task_run_ends` leaf is missing, partition maintenance recreates it
+/// on the next pass, so cancelling keeps answering `ID_RANGE_NOT_OPEN` (retry
+/// `LATER`) and succeeds once maintenance runs.
+#[tokio::test]
+async fn a_cancel_of_a_waiting_task_run_in_todays_window_with_a_missing_end_leaf_answers_id_range_not_open_and_succeeds_after_maintenance(
+) {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let run = send_plain(&fx, "today-window-missing-leaf").await;
+    let _leaf_name = drop_task_run_ends_leaf(&fx, run, fx.period_14d_class).await;
+
+    let refusal = refusal_of(run_first(&on, cancel_task(run, CancelScope::StopIfRunning)).await);
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Transient(TransientCode::IdRangeNotOpen)
     );
+    assert_eq!(refusal.code(), RefusalCode::IdRangeNotOpen);
+    assert_eq!(refusal.retry(), RetryCondition::Later);
+
+    fx.ensure_coverage_now().await;
+    let applied = run_first(&on, cancel_task(run, CancelScope::StopIfRunning))
+        .await
+        .expect("cancel succeeds after maintenance recreates today's leaf");
+    assert_eq!(applied.effect(), CommandEffect::Applied);
 }
 
 #[tokio::test]
@@ -910,6 +931,12 @@ fn every_outcome_of_a_task_run_cancel_is_what_it_did_or_the_refusal_it_is() {
             leaf_name: "leaf".to_owned()
         }),
         RefusalKind::Transient(TransientCode::IdRangeNotOpen)
+    );
+    assert_eq!(
+        refused(CancelTaskRunOutcome::EndLeafNotCovered {
+            leaf_name: "leaf".to_owned()
+        }),
+        RefusalKind::Deploy(DeployCode::DatabasePartitionMissing)
     );
     assert!(matches!(
         refused(CancelTaskRunOutcome::RequestRecordLostToRetention { deleted_below: at }),

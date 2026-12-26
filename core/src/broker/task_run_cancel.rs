@@ -37,10 +37,10 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, roll_back, RowDecodeError, StatementLog,
@@ -55,7 +55,10 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::{AttemptEndedBy, RunEndKind};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::history::ddl::runtime_names::period_leaf_name;
+use crate::core::history::identity::uuid7::{is_client_uuid7, uuid_time_birth_at};
+use crate::core::history::outcomes::RangeState;
+use crate::core::history::periods::{aligned_range_for_date, boundary_uuid};
 use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::info::TaskRunOrigin;
 use crate::db::{
@@ -98,8 +101,19 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
 
 static CHECK_LEAF_EXISTS: TypedStatement = TypedStatement::new(
     "lifecycle_check_leaf_exists",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS exists",
-    &[ParameterType::Text],
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS exists, \
+            to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today, \
+            r.range_id, r.state, r.closed_at, r.purged_at, r.dropped_at \
+     FROM (VALUES (1)) AS probe(_) \
+     LEFT JOIN horsies.horsies_partition_ranges r \
+       ON $3 IS NOT NULL \
+      AND r.retention_class_id = $2 \
+      AND r.lower_id = $3",
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+    ],
 );
 
 static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
@@ -246,8 +260,13 @@ pub enum CancelTaskRunOutcome {
     CommandIdReused { stored: OtherCommand },
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
-    /// The end leaf of the task run does not exist yet.
+    /// The end leaf of the task run does not exist yet, and partition
+    /// maintenance covers its window.
     MissingLeaf { leaf_name: String },
+    /// The end leaf of the task run does not exist, and partition maintenance
+    /// does not cover its window (an earlier period window, or a range that is
+    /// closed-purged, detaching or dropped).
+    EndLeafNotCovered { leaf_name: String },
 }
 
 /// A cancel that the client boundary refuses.
@@ -707,13 +726,10 @@ async fn end_cancelled_in(
     (prior_state, retention_class_id): (AttemptQueueState, i16),
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
-    if let Some(leaf_name) =
+    if let Some(missing) =
         missing_end_leaf(tx, log, cancel.task_run_id, retention_class_id, deadline).await?
     {
-        return Ok((
-            CancelTaskRunOutcome::MissingLeaf { leaf_name },
-            CancelWrites::Nothing,
-        ));
+        return Ok((missing.into_outcome(), CancelWrites::Nothing));
     }
     let cause = CancelTaskRunCause::of(cancel.issuer);
     let item = EndTaskRunItem::cancelled(
@@ -765,47 +781,166 @@ async fn end_cancelled_in(
             .await?;
             Ok((ended, CancelWrites::Nothing))
         }
-        EndTaskRunItemOutcome::MissingLeaf { leaf_name } => Ok((
-            CancelTaskRunOutcome::MissingLeaf { leaf_name },
-            CancelWrites::Nothing,
-        )),
+        EndTaskRunItemOutcome::MissingLeaf { leaf_name } => {
+            let outcome =
+                match missing_end_leaf(tx, log, cancel.task_run_id, retention_class_id, deadline)
+                    .await?
+                {
+                    Some(missing) => missing.into_outcome(),
+                    None => CancelTaskRunOutcome::MissingLeaf { leaf_name },
+                };
+            Ok((outcome, CancelWrites::Nothing))
+        }
         EndTaskRunItemOutcome::TaskAbsent => {
             Ok((CancelTaskRunOutcome::TaskAbsent, CancelWrites::Nothing))
         }
     }
 }
 
-/// The name of the task run's end leaf when it does not exist yet.
+/// Whether a missing end leaf belongs to a window that maintenance covers.
+enum MissingEndLeaf {
+    /// Maintenance covers this window on its next pass.
+    CoveredByMaintenance { leaf_name: String },
+    /// Maintenance does not cover this window.
+    NotCoveredByMaintenance { leaf_name: String },
+}
+
+impl MissingEndLeaf {
+    fn into_outcome(self) -> CancelTaskRunOutcome {
+        match self {
+            Self::CoveredByMaintenance { leaf_name } => {
+                CancelTaskRunOutcome::MissingLeaf { leaf_name }
+            }
+            Self::NotCoveredByMaintenance { leaf_name } => {
+                CancelTaskRunOutcome::EndLeafNotCovered { leaf_name }
+            }
+        }
+    }
+}
+
+/// The leaf name and optional aligned period window `(lower_id, upper_date)` of
+/// `task_run_id` in `retention_class_id`. Pure.
+fn end_leaf_target(
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    meta: RetentionClassMeta,
+) -> Result<(String, Option<(Uuid, NaiveDate)>), BrokerError> {
+    match meta {
+        RetentionClassMeta::Forever => {
+            let leaf_name = retention_leaf_name(
+                "horsies_task_run_ends",
+                task_run_id,
+                retention_class_id,
+                meta,
+            )?;
+            Ok((leaf_name, None))
+        }
+        RetentionClassMeta::Period { leaf_days } => {
+            let birth = uuid_time_birth_at(task_run_id).ok_or_else(|| {
+                ContractBreach::does_not_decode(
+                    format!("the id {task_run_id} of a row of horsies_task_run_ends"),
+                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
+                )
+            })?;
+            let (lower_date, upper_date) = aligned_range_for_date(birth.date_naive(), leaf_days);
+            let leaf_name =
+                period_leaf_name("horsies_task_run_ends", retention_class_id, lower_date)?;
+            Ok((
+                leaf_name.as_str().to_owned(),
+                Some((boundary_uuid(lower_date), upper_date)),
+            ))
+        }
+    }
+}
+
+/// Whether partition maintenance creates missing leaves for a period window
+/// ending at `upper_date`, given database UTC date `today` and the recorded
+/// range state (if any). Pure.
+pub(crate) fn is_window_covered_by_maintenance(
+    upper_date: NaiveDate,
+    today: NaiveDate,
+    range_state: Option<RangeState>,
+) -> bool {
+    if upper_date <= today {
+        return false;
+    }
+    match range_state {
+        None
+        | Some(RangeState::Open)
+        | Some(RangeState::Pinned { .. })
+        | Some(RangeState::Closed {
+            purged_at: None, ..
+        }) => true,
+        Some(
+            RangeState::Closed {
+                purged_at: Some(_), ..
+            }
+            | RangeState::Detaching { .. }
+            | RangeState::Dropped { .. },
+        ) => false,
+    }
+}
+
+/// Decodes the optional `horsies_partition_ranges` row joined by
+/// [`CHECK_LEAF_EXISTS`].
+fn decode_joined_range_state(row: &crate::db::Row) -> Result<Option<RangeState>, BrokerError> {
+    let range_id: Option<i32> = column(row, &CHECK_LEAF_EXISTS, "range_id")?;
+    let Some(range_id) = range_id else {
+        return Ok(None);
+    };
+    let state_code: i16 = column(row, &CHECK_LEAF_EXISTS, "state")?;
+    let closed_at: Option<DateTime<Utc>> = column(row, &CHECK_LEAF_EXISTS, "closed_at")?;
+    let purged_at: Option<DateTime<Utc>> = column(row, &CHECK_LEAF_EXISTS, "purged_at")?;
+    let dropped_at: Option<DateTime<Utc>> = column(row, &CHECK_LEAF_EXISTS, "dropped_at")?;
+    Ok(Some(RangeState::from_stored(
+        range_id, state_code, closed_at, purged_at, dropped_at,
+    )?))
+}
+
+/// The task run's missing end leaf and whether partition maintenance covers
+/// its window, in one statement.
 async fn missing_end_leaf(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
     deadline: WorkDeadline,
-) -> Result<Option<String>, CancelTaskRunError> {
+) -> Result<Option<MissingEndLeaf>, CancelTaskRunError> {
     let classes = load_retention_classes_in(tx, log, &[retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&retention_class_id) else {
         return Ok(None);
     };
-    let leaf_name = retention_leaf_name(
-        "horsies_task_run_ends",
-        task_run_id,
-        retention_class_id,
-        meta,
-    )?;
+    let (leaf_name, period_window) = end_leaf_target(task_run_id, retention_class_id, meta)?;
+    let lower_id = period_window.map(|(lower, _)| lower);
     let exists_rows = query_in(
         tx,
         log,
-        &CHECK_LEAF_EXISTS.bind().value(&leaf_name).finish(),
+        &CHECK_LEAF_EXISTS
+            .bind()
+            .value(&leaf_name)
+            .value(&retention_class_id)
+            .value(&lower_id)
+            .finish(),
         deadline,
     )
     .await?;
-    let exists: bool = column(
-        &one_row(exists_rows, &CHECK_LEAF_EXISTS)?,
-        &CHECK_LEAF_EXISTS,
-        "exists",
-    )?;
-    Ok((!exists).then_some(leaf_name))
+    let row = one_row(exists_rows, &CHECK_LEAF_EXISTS)?;
+    let exists: bool = column(&row, &CHECK_LEAF_EXISTS, "exists")?;
+    if exists {
+        return Ok(None);
+    }
+    let Some((_, upper_date)) = period_window else {
+        return Ok(Some(MissingEndLeaf::CoveredByMaintenance { leaf_name }));
+    };
+    let today_text: String = column(&row, &CHECK_LEAF_EXISTS, "today")?;
+    let today = NaiveDate::parse_from_str(&today_text, "%Y-%m-%d").map_err(|cause| {
+        ContractBreach::does_not_decode(format!("the date {today_text:?} of the database"), cause)
+    })?;
+    let range_state = decode_joined_range_state(&row)?;
+    match is_window_covered_by_maintenance(upper_date, today, range_state) {
+        true => Ok(Some(MissingEndLeaf::CoveredByMaintenance { leaf_name })),
+        false => Ok(Some(MissingEndLeaf::NotCoveredByMaintenance { leaf_name })),
+    }
 }
 
 /// Inserts the cancel's operator command row (kind 9).

@@ -1086,6 +1086,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::OptionsOfDefinitionDiffer => 76,
         DeployCode::DatabasePasswordMissing => 77,
         DeployCode::DatabaseAuthenticationFailedInClient => 78,
+        DeployCode::DatabasePartitionMissing => 79,
     }
 }
 

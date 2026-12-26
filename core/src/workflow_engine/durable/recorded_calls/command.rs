@@ -46,7 +46,7 @@ use crate::broker::task_run_cancel::{
     CancelTaskRunOutcome, TaskRunCancel,
 };
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::RunEndKind;
+use crate::catalog::{DeployCode, RunEndKind};
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::refusal::RegisteredName;
 use crate::worker::executor::protocol::WakeUpPhase;
@@ -66,6 +66,7 @@ use crate::workflow_engine::lifecycle::{
     CommandOutcome, CommandRefusal, NoWriteAnswer, OtherCommand, StoredAnswer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
+use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind};
 
 /// The recorded answer of a command from this run to another workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +376,9 @@ enum TaskCancelRecord {
     RowGone,
     /// Nothing of the call is recorded: the next wake-up makes it again.
     Defer(DeferredCallCause),
+    /// The target's end partition is missing in a window maintenance does not
+    /// cover: the durable run quarantines with `StepStartDeploymentProblem`.
+    Quarantine(DeployCode),
 }
 
 /// The record of a task run cancel's outcome. Pure.
@@ -419,6 +423,11 @@ fn task_cancel_record_of(
                 DeferredCallCause::TaskRunEndLeafMissing {
                     task_run_id: cancel.task_run_id,
                 },
+            ))
+        }
+        CancelTaskRunOutcome::EndLeafNotCovered { .. } => {
+            return Ok(TaskCancelRecord::Quarantine(
+                DeployCode::DatabasePartitionMissing,
             ))
         }
         CancelTaskRunOutcome::CommandIdReused { stored } => {
@@ -573,6 +582,16 @@ impl DurableContext {
             TaskCancelRecord::Defer(cause) => {
                 tx.roll_back(deadline).await?;
                 return Err(DurableBodyError::CallDeferred { step_seq, cause });
+            }
+            TaskCancelRecord::Quarantine(deploy_code) => {
+                tx.roll_back(deadline).await?;
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::StepStartDeploymentProblem {
+                        step_seq,
+                        call: StepCallKind::CancelTaskRun,
+                        deploy_code,
+                    },
+                ));
             }
         };
         let write = RecordedStepWrite {
@@ -747,5 +766,43 @@ mod pure_tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn task_cancel_defers_for_covered_missing_leaf_and_quarantines_for_uncovered_one() {
+        let target = Uuid::from_u128(42);
+        let cancel = TaskRunCancel {
+            task_run_id: target,
+            retention_class_id: Some(1),
+            scope: CancelScope::StopIfRunning,
+            command_id: Uuid::from_u128(43),
+            operator_reason: "test".to_owned(),
+            issuer: CommandIssuer::DurableRun {
+                workflow_run_id: Uuid::from_u128(44),
+                step_seq: 1,
+            },
+        };
+        assert_eq!(
+            task_cancel_record_of(
+                &cancel,
+                CancelTaskRunOutcome::MissingLeaf {
+                    leaf_name: "leaf_today".to_owned(),
+                },
+            )
+            .expect("covered missing leaf"),
+            TaskCancelRecord::Defer(DeferredCallCause::TaskRunEndLeafMissing {
+                task_run_id: target,
+            })
+        );
+        assert_eq!(
+            task_cancel_record_of(
+                &cancel,
+                CancelTaskRunOutcome::EndLeafNotCovered {
+                    leaf_name: "leaf_earlier".to_owned(),
+                },
+            )
+            .expect("uncovered missing leaf"),
+            TaskCancelRecord::Quarantine(DeployCode::DatabasePartitionMissing)
+        );
     }
 }
