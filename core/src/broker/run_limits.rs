@@ -2661,6 +2661,15 @@ mod tests {
 
         let fx = TaskSendFixture::new().await;
         let run_limit_id = fx.ids.run_limits["wait_per_field"];
+        sql::query(
+            "UPDATE horsies.horsies_run_limits \
+             SET place_reuse_after = interval '60 seconds', place_reuse_from = 2 \
+             WHERE run_limit_id = $1",
+        )
+        .bind(run_limit_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
         let cfg = PrepareSendConfig::default();
 
         for i in 0..20_u32 {
