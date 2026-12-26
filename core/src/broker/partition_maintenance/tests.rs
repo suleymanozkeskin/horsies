@@ -1155,9 +1155,11 @@ const NEW_LEAF_DDL: [&str; 4] = [
 /// DDL statements, so no wait of one of them takes the time of the work.
 #[test]
 fn the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements() {
+    let ddl_lock = 1;
+    let row_of_the_id_range = 1;
     assert_eq!(
         LEAF_CREATE_LOCK_STEPS.get() as usize,
-        1 + NEW_LEAF_DDL.len()
+        ddl_lock + NEW_LEAF_DDL.len() + row_of_the_id_range
     );
 }
 

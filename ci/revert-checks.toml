@@ -9,8 +9,8 @@
 [[check]]
 id = "a-leaf-creation-has-a-lock-wait-for-each-of-its-statements"
 file = "core/src/core/history/maintenance/coverage.rs"
-find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
-replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {"
+find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(6) {"
+replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -19,9 +19,9 @@ timeout_minutes = 45
 id = "a-new-leaf-keeps-no-range-check"
 file = "core/src/core/history/partitions/manager.rs"
 find = '''        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        Ok(true)
+        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
-replace = '''        Ok(true)
+replace = '''        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
 expect = "fail"
