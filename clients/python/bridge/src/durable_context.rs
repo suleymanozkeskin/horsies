@@ -20,7 +20,7 @@ use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::refusal::{CoreComponent, RunId};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -392,9 +392,13 @@ fn parse_step_params(list: &Bound<'_, PyList>) -> PyResult<Vec<StepParam>> {
         if pair.len() != 2 {
             return Err(PyValueError::new_err("step param tuple must have length 2"));
         }
-        let kind: String = pair.get_item(0)?.extract()?;
+        let kind_item = pair.get_item(0)?;
+        let kind_str = kind_item
+            .cast::<PyString>()
+            .map_err(|_| PyValueError::new_err("step param kind must be str"))?;
+        let kind = kind_str.to_str()?;
         let val = pair.get_item(1)?;
-        let param = match kind.as_str() {
+        let param = match kind {
             "NULL" => StepParam::Null,
             "TEXT" => StepParam::Text(val.extract()?),
             "BYTES" => {
@@ -433,7 +437,9 @@ fn step_outcome_to_py<'py>(
                 CommandCount::NoCount => None,
             };
             d.set_item(pyo3::intern!(py, "row_count"), row_count)?;
-            d.set_item(pyo3::intern!(py, "rows"), step_rows_to_py(py, rows)?)?;
+            let (py_rows, has_json) = step_rows_to_py_with_flag(py, rows)?;
+            d.set_item(pyo3::intern!(py, "rows"), py_rows)?;
+            d.set_item(pyo3::intern!(py, "has_json"), has_json)?;
         }
         StepStatementOutcome::Failed(failure) => {
             d.set_item(pyo3::intern!(py, "kind"), "FAILED")?;
@@ -469,10 +475,21 @@ fn step_outcome_to_py<'py>(
     Ok(d)
 }
 
-fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'py, PyList>> {
-    let out = PyList::empty(py);
+#[cfg(test)]
+fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'py, PyTuple>> {
+    step_rows_to_py_with_flag(py, rows).map(|(py_rows, _)| py_rows)
+}
+
+fn step_rows_to_py_with_flag<'py>(
+    py: Python<'py>,
+    rows: Vec<StepRow>,
+) -> PyResult<(Bound<'py, PyTuple>, bool)> {
+    let mut py_rows: Vec<Bound<'py, PyTuple>> = Vec::with_capacity(rows.len());
+    let mut cell_buf: Vec<Bound<'py, PyAny>> = Vec::new();
+    let mut has_json = false;
     for row in rows {
-        let py_row = PyList::empty(py);
+        cell_buf.clear();
+        cell_buf.reserve(row.values.len());
         for cell in row.values {
             let py_cell: Bound<'py, PyAny> = match cell {
                 StepValue::Null => py.None().into_bound(py),
@@ -481,15 +498,18 @@ fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'
                 StepValue::Int64(n) => n.into_pyobject(py)?.into_any(),
                 StepValue::Float64(f) => f.into_pyobject(py)?.into_any(),
                 StepValue::Bool(b) => b.into_pyobject(py)?.to_owned().into_any(),
-                StepValue::Json(j) => ("JSON", j).into_pyobject(py)?.into_any(),
+                StepValue::Json(j) => {
+                    has_json = true;
+                    (pyo3::intern!(py, "JSON"), j).into_pyobject(py)?.into_any()
+                }
                 StepValue::Timestamp(dt) => dt.into_pyobject(py)?.into_any(),
                 StepValue::Uuid(u) => u.into_pyobject(py)?.into_any(),
             };
-            py_row.append(py_cell)?;
+            cell_buf.push(py_cell);
         }
-        out.append(py_row)?;
+        py_rows.push(PyTuple::new(py, cell_buf.drain(..))?);
     }
-    Ok(out)
+    Ok((PyTuple::new(py, py_rows)?, has_json))
 }
 
 #[cfg(test)]

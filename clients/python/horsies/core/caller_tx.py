@@ -706,17 +706,36 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
+def _is_json_step_cell(cell: object) -> bool:
+    if isinstance(cell, tuple):
+        # SAFETY: `isinstance(cell, tuple)` above; elements are only compared and type-checked.
+        tup = cast('tuple[object, ...]', cell)
+        return len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str)
+    return False
+
+
 # SAFETY: the generated stub of `horsies._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and checks each value's kind before use.
 def _unwrap_step_outcome(outcome: dict[str, object]) -> StatementAnswer:
     kind = required_field(outcome, 'kind', 'database_step.outcome')
     match kind:
         case 'ROWS':
-            # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
-            raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
+            # SAFETY: `step_rows_to_py_with_flag` in bridge/src/durable_context.rs sets `rows` to a tuple of cell tuples when `kind` is `ROWS` (unit mocks may pass lists).
+            raw_rows = required_field(outcome, 'rows', 'database_step.outcome')
             row_count = outcome.get('row_count')
             if row_count is not None and not isinstance(row_count, int):
                 raise HorsiesDefect('database_step.outcome', f'core fact broken: the row count is {row_count!r}, not a number')
-            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in raw_rows), row_count)
+            if isinstance(raw_rows, tuple):
+                # SAFETY: `step_rows_to_py_with_flag` builds `tuple[tuple[object, ...], ...]`; when `has_json` is False no cell needs JSON decoding.
+                tuple_rows = cast('tuple[tuple[object, ...], ...]', raw_rows)
+                if outcome.get('has_json') is False:
+                    return StatementAnswer(tuple_rows, row_count)
+                has_json_cell = any(_is_json_step_cell(c) for row in tuple_rows for c in row)
+                if not has_json_cell:
+                    return StatementAnswer(tuple_rows, row_count)
+                return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in tuple_rows), row_count)
+            # SAFETY: fallback for callers/mocks passing a sequence of row sequences.
+            seq_rows = cast('Sequence[Sequence[object]]', raw_rows)
+            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in seq_rows), row_count)
         case 'FAILED':
             msg_value = required_field(outcome, 'message', 'database_step.outcome')
             if not isinstance(msg_value, str):
