@@ -36,7 +36,7 @@ use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use crate::worker::held_claims::HeldClaims;
 
-const PLAIN_TASK: &str = "plain_task";
+pub(super) const PLAIN_TASK: &str = "plain_task";
 const UNREADABLE: &str = "TASK_RUN_RECORD_UNREADABLE";
 
 /// A codec whose key service is away: each decode panics.
@@ -72,7 +72,7 @@ async fn sent(fx: &TaskSendFixture, item: &TaskSendItem, config: &PrepareSendCon
 
 /// Sends one run of `task`: three attempts for [`RETRYING_TASK`], one for any
 /// other task.
-async fn sent_run(fx: &TaskSendFixture, task: &str) -> Uuid {
+pub(super) async fn sent_run(fx: &TaskSendFixture, task: &str) -> Uuid {
     let mut item = TaskSendItem::new(task, fx.period_14d_class, b"{}".to_vec());
     if task == RETRYING_TASK {
         item.max_attempts = 3;
@@ -82,7 +82,10 @@ async fn sent_run(fx: &TaskSendFixture, task: &str) -> Uuid {
 
 /// One claim pass over the queues of [`PLAIN_TASK`] and [`RETRYING_TASK`] by a
 /// worker that has both bodies and the value codec `codec`.
-async fn pass_of(fx: &TaskSendFixture, codec: Option<&dyn ValueCodec>) -> ClaimPassOutcome {
+pub(super) async fn pass_of(
+    fx: &TaskSendFixture,
+    codec: Option<&dyn ValueCodec>,
+) -> ClaimPassOutcome {
     let routes = ["default", "secondary"]
         .into_iter()
         .map(|queue| {
@@ -127,7 +130,7 @@ async fn pass_of(fx: &TaskSendFixture, codec: Option<&dyn ValueCodec>) -> ClaimP
 
 /// The queue entry of `run`: its state, its attempt and its count of failed
 /// begins. `None`: the run has none.
-async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, i16, i16)> {
+pub(super) async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, i16, i16)> {
     client
         .query_opt(
             "SELECT state, attempt, failed_begins FROM horsies.horsies_attempt_queue \
@@ -140,7 +143,7 @@ async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, i16, i16)> {
 }
 
 /// Makes the waiting attempt of `run` due now.
-async fn due_now(client: &Client, run: Uuid) {
+pub(super) async fn due_now(client: &Client, run: Uuid) {
     let change = "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
                   WHERE task_run_id = $1 AND state = 1";
     change_one_row(client, change, &[&run]).await;
@@ -148,7 +151,7 @@ async fn due_now(client: &Client, run: Uuid) {
 
 /// The end row of `run`: its outcome, its ender, its code, its message and
 /// whether it names an attempt.
-async fn end_of(client: &Client, run: Uuid) -> (i16, i16, String, String, bool) {
+pub(super) async fn end_of(client: &Client, run: Uuid) -> (i16, i16, String, String, bool) {
     let row = client
         .query_one(
             "SELECT e.outcome, e.ended_by, ec.code, e.error_message, e.final_attempt IS NOT NULL \
@@ -173,7 +176,7 @@ async fn assert_ended_unreadable(client: &Client, run: Uuid, part: &str) {
 }
 
 /// The runs that `pass` began.
-fn begun(pass: &ClaimPassOutcome) -> Vec<Uuid> {
+pub(super) fn begun(pass: &ClaimPassOutcome) -> Vec<Uuid> {
     pass.ready_to_dispatch
         .iter()
         .map(|attempt| attempt.task_run_id)

@@ -1218,7 +1218,7 @@ BEGIN
        AND p_direct_invocations IS NOT NULL
        AND p_direct_invocations[1] IS NOT NULL
        AND (p_retries IS NULL OR p_retries[1] IS NOT TRUE) THEN
-        IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 9 THEN
+        IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 10 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[1];
         END IF;
         IF p_direct_invocations[1] NOT IN (2, 3) THEN
@@ -1379,7 +1379,7 @@ BEGIN
     v_out_missing_leaves := array_fill(NULL::text, ARRAY[v_n]);
 
     FOR v_i IN 1..v_n LOOP
-        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 9 THEN
+        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 10 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
         END IF;
         IF p_direct_invocations IS NOT NULL AND p_direct_invocations[v_i] IS NOT NULL THEN
@@ -1707,7 +1707,7 @@ BEGIN
                   AND q.state IN (1, 4, 6, 7))
               OR (inp.ended_by = 8
                   AND q.state = 7)
-              OR (inp.ended_by = 9
+              OR (inp.ended_by IN (9, 10)
                   AND q.worker_id = inp.worker_id
                   AND q.claim_generation = inp.claim_generation
                   AND q.state = 2)
@@ -1800,8 +1800,8 @@ BEGIN
             coalesce(d.item_next_suspect_count, d.suspect_count) AS next_suspect_count,
             d.item_key_digest AS req_key_digest,
             -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
-            -- An end for an unreadable record (9) gives its key: the record is not read here.
-            (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by <> 9) AS lookup_key_digest,
+            -- An end of a run that no claim could begin (9, 10) gives its key: the record is not read here.
+            (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by NOT IN (9, 10)) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
@@ -2889,11 +2889,12 @@ BEGIN
 END;
 $horsies$;
 
--- Counts one begin that failed because the stored record of the claimed task run could not be read, under fence, and
--- settles the claim (state 2):
+-- Counts one begin that failed because of the claimed task run itself, under fence, and settles the claim (state 2). The
+-- cause is p_ended_by: 9, the stored record of the run could not be read; 10, the database refused the begin for a
+-- value of the run's own row.
 --   - below the max_attempts of the run: the attempt goes back to waiting as horsies_release_attempt puts it, not
 --     due before p_delay. The answer is RELEASED;
---   - at the max_attempts: the task run ends failed (ended_by 9) with p_error_code and p_error_message. The end names
+--   - at the max_attempts: the task run ends failed (p_ended_by) with p_error_code and p_error_message. The end names
 --     no attempt, because none began. The answer is ENDED;
 --   - on a database that holds a schema version above p_schema_version, the version of the caller's build: a newer
 --     build can have written the record in a form that the caller does not know. The attempt goes back to waiting and
@@ -2909,6 +2910,7 @@ CREATE FUNCTION horsies_count_failed_begin(
     p_worker_id integer,
     p_generation bigint,
     p_schema_version bigint,
+    p_ended_by smallint,
     p_error_code text,
     p_error_message text,
     p_delay interval
@@ -2981,7 +2983,7 @@ BEGIN
     FROM horsies_end_task_run(
         p_task_run_id => p_task_run_id,
         p_retention_class_id => v_entry.retention_class_id,
-        p_ended_by => 9::smallint,
+        p_ended_by => p_ended_by,
         p_outcome => 2::smallint,
         p_worker_id => p_worker_id,
         p_claim_generation => p_generation,

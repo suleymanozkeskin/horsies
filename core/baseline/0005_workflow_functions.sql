@@ -2303,6 +2303,69 @@ $horsies$;
 -- Release of a claimed wake-up whose begin did not get the lock of its run
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Counts a claimed wake-up whose begin the database refused, in the crash count of its run: the count that the ends of
+-- wake-ups raise (horsies_release_wake_up). The wake-up never began, so it has no wake-up record, and the run keeps its
+-- route. The answer is the count with this wake-up, or NULL when the caller does not hold the claim, or the run has no
+-- row. At p_crash_limit nothing is written: the caller quarantines the run in the same transaction in place of the count.
+-- A stored count at the limit would stop the run at its next begin as a crash (reason 4) on the ISOLATED route.
+-- Below the limit the caller gives the claim back in the same transaction.
+-- Lock order: the run row, X(R), the entry.
+CREATE FUNCTION horsies_count_refused_wake_up(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_crash_limit smallint
+) RETURNS integer
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+SET lock_timeout = '1s'
+AS $horsies$
+DECLARE
+    v_run_leaf text;
+    v_rowcount integer;
+    v_crash_count integer;
+BEGIN
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN NULL;
+    END IF;
+    EXECUTE format(
+        'SELECT wake_up_crash_count + 1 FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    INTO v_crash_count
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN NULL;
+    END IF;
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    PERFORM 1
+    FROM horsies_wake_up_queue q
+    WHERE q.workflow_run_id = p_workflow_run_id
+      AND q.state = 2
+      AND q.worker_id = p_worker_id
+      AND q.claim_generation = p_claim_generation
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_crash_count < p_crash_limit THEN
+        EXECUTE format(
+            'UPDATE %I SET wake_up_crash_count = $3 WHERE id = $1 AND retention_class_id = $2',
+            v_run_leaf
+        )
+        USING p_workflow_run_id, p_retention_class_id, v_crash_count::smallint;
+    END IF;
+    RETURN v_crash_count;
+END;
+$horsies$;
+
 -- Gives the claim of a wake-up back that its worker did not begin, because another session holds the run: the entry waits
 -- on its route, due p_due_after from now, and its permits go back. It takes no lock of the run, as the claim took none. The
 -- begin of the claim failed, so the run row has nothing of it. The entry itself can be locked too: the wait for it has the

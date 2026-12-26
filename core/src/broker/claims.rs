@@ -76,7 +76,9 @@ mod take_sql;
 mod tests;
 mod waiting_isolated;
 
-pub(crate) use failed_begin::{count_failed_begin, FailedBeginOutcome, FailedRead};
+pub(crate) use failed_begin::{
+    count_failed_begin, FailedBeginCause, FailedBeginOutcome, FailedRead, RefusedForItsRow,
+};
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use left::{LeftInRoutes, NextDue};

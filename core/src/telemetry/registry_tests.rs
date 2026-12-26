@@ -436,10 +436,10 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     let worker = closed_label_counters(Recorder::Worker);
     let fleet = closed_label_counters(Recorder::FleetCollector);
 
-    assert_eq!(worker.len(), 26);
+    assert_eq!(worker.len(), 28);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        591
+        649
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),

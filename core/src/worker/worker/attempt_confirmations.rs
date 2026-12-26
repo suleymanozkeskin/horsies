@@ -50,7 +50,9 @@ pub enum AttemptConfirmationBegin {
 pub enum ConfirmationBeginError {
     /// A send was refused, `waited` after the first send. The claim is to
     /// release, also when the cause may clear (a lock that another session
-    /// holds): the fresh child does not wait for it.
+    /// holds): the fresh child does not wait for it. No refusal is counted for the
+    /// run, whatever its code: this begin is alone, so nothing shows that the cause
+    /// belongs to the run.
     #[error("the begin was refused after {waited:?}: {error}")]
     Refused {
         error: BrokerError,
@@ -138,6 +140,9 @@ impl WorkerCoordinator {
             HeldStatementWrite::Written(Ok(begun)) => Ok(begun),
             HeldStatementWrite::Written(Err(error))
             | HeldStatementWrite::Refused { error, sends: _ } => {
+                if let Some(state) = BeginFailure::of(&error).refused_with() {
+                    self.held_ends.telemetry().begins_refused(state, 1);
+                }
                 Err(ConfirmationBeginError::Refused {
                     error,
                     waited: first_send.elapsed(),

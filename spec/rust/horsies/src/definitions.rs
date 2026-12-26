@@ -247,6 +247,8 @@ pub enum BuiltInCode {
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at its last claim, so no attempt began.
     TaskRunRecordUnreadable,
+    /// The database refused each begin of the task run for a value of its row, so no attempt began.
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,

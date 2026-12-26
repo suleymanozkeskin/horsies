@@ -952,8 +952,9 @@ CREATE TABLE horsies_attempt_queue (
                                           -- stays on the ISOLATED route for the rest of its life. A retry entry
                                           -- carries it from the entry it replaces
     failed_begins smallint NOT NULL DEFAULT 0, -- the claims of this task run whose begin failed because the stored
-                                          -- record of the run could not be read. At the max_attempts of the run
-                                          -- the claim ends it (ended_by 9). No other release counts, and a begin
+                                          -- record of the run could not be read, or because the database refused
+                                          -- it for a value of the run's own row. At the max_attempts of the run
+                                          -- the claim ends it (ended_by 9 or 10). No other release counts, and a begin
                                           -- that works keeps the count. A retry entry carries it from the entry
                                           -- it replaces
     stop_cause smallint NULL,             -- state 5 only: the ended_by code of the stopper, which its task run end
@@ -1601,12 +1602,13 @@ CREATE TABLE horsies_task_run_ends (
                                           -- a feed column
     CONSTRAINT horsies_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id),
     CONSTRAINT horsies_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4)),
-    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 9),
+    CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 10),
     -- a refusal at the arrival names no attempt (the run never began)
     CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
-    -- a run whose stored record could not be read ends failed and names no attempt (its last claim never began)
-    CONSTRAINT horsies_task_run_ends_unreadable_never_began CHECK (
-        ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)
+    -- a run whose stored record could not be read (9), or whose begin the database refused for a value of its row
+    -- (10), ends failed and names no attempt (its last claim never began)
+    CONSTRAINT horsies_task_run_ends_unbegun_never_began CHECK (
+        ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)
     ),
     CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
@@ -1888,7 +1890,9 @@ CREATE TABLE horsies_workflow_runs (
     depth smallint NOT NULL,
     wake_up_state smallint NOT NULL,      -- 1 idle, 2 running
     wake_up_crash_count smallint NOT NULL, -- the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28,
-                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit
+                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit.
+                                          -- A wake-up whose begin the database refused has no end, and counts too when
+                                          -- the same claim pass began another wake-up
     wake_up_suspect_count smallint NOT NULL, -- the unexplained shared child process deaths that took a wake-up of
                                              -- this
                                           -- workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next

@@ -64,7 +64,9 @@ use crate::worker::claim_pass::{
 };
 use crate::worker::executor::slots::{OutcomeWriter, Settlement, WrittenEnd};
 use crate::worker::held_claims::HeldClaims;
-use crate::worker::held_ends::{test_held_ends, test_held_ends_watched};
+use crate::worker::held_ends::{
+    test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
+};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
@@ -103,14 +105,16 @@ fn default_route(fx: &TaskSendFixture) -> ClaimRouteInput {
 /// [`default_route`], whose main pool is `main_pool`, for an app with no value
 /// codec.
 fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
-    coordinator_of(fx, main_pool, None)
+    coordinator_of(fx, main_pool, None, test_held_ends())
 }
 
-/// [`coordinator_on`] for an app whose value codec is `codec`.
+/// [`coordinator_on`] for an app whose value codec is `codec`, with the held end store
+/// `held_ends`, which has the telemetry of the worker.
 fn coordinator_of(
     fx: &TaskSendFixture,
     main_pool: CorePool,
     codec: Option<Arc<dyn ValueCodec>>,
+    held_ends: HeldEnds,
 ) -> WorkerCoordinator {
     WorkerCoordinator::new(
         Arc::new(main_pool),
@@ -137,7 +141,7 @@ fn coordinator_of(
             end_batch_flushers: NonZeroUsize::MIN,
             end_batch_queue_capacity: 64,
             end_batch_options: EndBatchOptions::default(),
-            held_ends: test_held_ends(),
+            held_ends,
             owner_death_span: DEATH_SPAN,
             reaper_options: ReaperPassOptions::default(),
             live_wake_ups: LiveWakeUps::default(),
@@ -319,7 +323,8 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
 async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstate: &str) {
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
+            "DROP FUNCTION IF EXISTS public.refuse_the_begin CASCADE; \
+             CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '{sqlstate}'; END $$; \
              CREATE TRIGGER refuse_one_begin BEFORE UPDATE ON horsies.horsies_attempt_queue \
              FOR EACH ROW WHEN (NEW.state = {BEGUN} AND NEW.task_run_id = '{run}') \
@@ -679,30 +684,57 @@ async fn claimed_confirmation(coordinator: &WorkerCoordinator, run: Uuid) -> Att
 /// send it again for the self-stop bound of 120 s.
 const FIRST_REFUSAL_BOUND: Duration = Duration::from_secs(20);
 
-/// The server refuses the begin of a fresh-process confirmation for a cause
-/// that may clear. The begin is not sent again while its child waits, so a lock
-/// of one workflow run cannot bring the worker to its self-stop bound.
+/// The server refuses the begin of a fresh-process confirmation, for a cause that may
+/// clear or with a code that a value of the row gives. The begin is not sent again while
+/// its child waits, so a lock of one workflow run cannot bring the worker to its self-stop
+/// bound. The begin is alone, so nothing is counted for the run, which has one attempt: the
+/// metric shows the refusal, with its SQLSTATE.
 #[tokio::test]
-async fn a_confirmation_whose_begin_is_refused_is_not_sent_again() {
-    let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
-    let coordinator = direct_coordinator(&fx);
-    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
-    let confirmation = claimed_confirmation(&coordinator, run).await;
-    refuse_the_begin_of(&client, run, "55P03").await;
+async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_nothing() {
+    for sqlstate in ["55P03", "23514"] {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let watched = WatchedTelemetry::new();
+        let coordinator = coordinator_of(
+            &fx,
+            session_core_pool_for_test_url(fx.pool.url(), 2),
+            None,
+            test_held_ends_watched(
+                NonZeroUsize::MIN,
+                HELD_ENDS_BYTE_BOUND,
+                watched.telemetry.clone(),
+            ),
+        );
+        let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+        let confirmation = claimed_confirmation(&coordinator, run).await;
+        refuse_the_begin_of(&client, run, sqlstate).await;
 
-    let begun = tokio::time::timeout(
-        FIRST_REFUSAL_BOUND,
-        coordinator.begin_attempt_confirmation(&confirmation),
-    )
-    .await
-    .expect("the begin ends at its first refusal");
+        let begun = tokio::time::timeout(
+            FIRST_REFUSAL_BOUND,
+            coordinator.begin_attempt_confirmation(&confirmation),
+        )
+        .await
+        .expect("the begin ends at its first refusal");
 
-    assert!(
-        matches!(&begun, Err(ConfirmationBeginError::Refused { .. })),
-        "{begun:?}"
-    );
-    assert_eq!(entry_state(&client, run).await, CLAIMED);
+        assert!(
+            matches!(&begun, Err(ConfirmationBeginError::Refused { .. })),
+            "{sqlstate}: {begun:?}"
+        );
+        assert_eq!(entry_state(&client, run).await, CLAIMED, "{sqlstate}");
+        let failed_begins: i16 = client
+            .query_one(
+                "SELECT failed_begins FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the count")
+            .get(0);
+        assert_eq!(failed_begins, 0, "{sqlstate}");
+        assert_eq!(
+            watched.counted_series(MetricId::TaskBeginsRefused),
+            vec![(vec![sqlstate.to_owned()], SampleValue::Counter(1))]
+        );
+    }
 }
 
 /// The begin of a fresh-process confirmation that commits and loses its reply
@@ -806,6 +838,7 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
         &fx,
         session_core_pool_for_test_url(fx.pool.url(), 2),
         Some(Arc::new(ErasedKeyCodec)),
+        test_held_ends(),
     );
     let encoding = PrepareSendConfig::default().with_codec(&ErasedKeyCodec);
     let erased = sent_with(&fx.core, "plain_task", class, &encoding).await;

@@ -392,6 +392,20 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
 }
 
 #[test]
+fn a_refused_begin_counts_under_its_sqlstate_and_an_unlisted_one_under_other() {
+    let watched = WatchedTelemetry::new();
+    watched.telemetry.begins_refused("42501", 3);
+    watched.telemetry.begins_refused("42501", 1);
+    watched.telemetry.begins_refused("0A000", 2);
+    WorkerTelemetry::Off.begins_refused("42501", 1);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskBeginsRefused),
+        vec![(texts(&["42501"]), 4), (texts(&["other"]), 2)]
+    );
+}
+
+#[test]
 fn a_dropped_claim_counts_under_its_cause_in_the_claims_released_metric() {
     use crate::worker::claim_pass::DroppedClaimCause;
     let watched = WatchedTelemetry::new();

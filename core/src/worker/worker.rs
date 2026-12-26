@@ -494,6 +494,7 @@ pub enum WorkerCoordinatorError {
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;
+mod refused_wake_ups;
 mod unsettled_attempts;
 mod wake_up_ends;
 mod withdrawn_versions;
@@ -989,6 +990,11 @@ impl WorkerCoordinator {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
+        for (sqlstate, attempts) in &pass.refused_begins {
+            self.held_ends
+                .telemetry()
+                .begins_refused(sqlstate, *attempts);
+        }
         for reason in &pass.released {
             self.held_ends.telemetry().released(*reason);
         }
@@ -1274,6 +1280,7 @@ impl WorkerCoordinator {
         }
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
             .await;
+        self.settle_refused_wake_ups(&pass).await;
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
@@ -1299,7 +1306,8 @@ impl WorkerCoordinator {
                 run: entry.workflow_run_id,
                 claim_generation: entry.claim_generation,
             };
-            let _end: GiveBackEnd = self.give_back_or_keep(claim).await;
+            let delay = self.locked_runs.delay_of(claim.run, StdInstant::now());
+            let _end: GiveBackEnd = self.give_back_or_keep(claim, delay).await;
         }
         if !claimed.is_empty() {
             self.poke_owed_notices();
@@ -1325,7 +1333,8 @@ impl WorkerCoordinator {
             let Some(claim) = self.kept_claims.first_due(due_at) else {
                 break;
             };
-            match self.give_back_or_keep(claim).await {
+            let delay = self.locked_runs.delay_of(claim.run, StdInstant::now());
+            match self.give_back_or_keep(claim, delay).await {
                 GiveBackEnd::Answered => one_answered = true,
                 GiveBackEnd::KeptAfterAWait => {}
                 GiveBackEnd::KeptAfterAnotherFailure => break,
@@ -1342,8 +1351,9 @@ impl WorkerCoordinator {
         !self.kept_claims.is_empty()
     }
 
-    /// Gives `claim` back, whose run another session held at its begin: the
-    /// wake-up is due again after the delay of its run ([`LockedRuns`]).
+    /// Gives `claim` back, whose wake-up did not begin: another session held its
+    /// run, or the database refused a statement of it. The wake-up is due again
+    /// after `delay`, the delay of its run ([`LockedRuns`]).
     ///
     /// When the give-back fails, the entry can stay claimed by this worker, and
     /// the claim lease does not end it while the worker gives beats. So the
@@ -1353,12 +1363,11 @@ impl WorkerCoordinator {
     /// releases the entry too; the next try then finds the claim lost, and the
     /// worker forgets it. Such a try notes a delay for a run that no longer needs
     /// one: a later give-back of that run can wait one step longer.
-    async fn give_back_or_keep(&self, claim: WakeUpClaim) -> GiveBackEnd {
+    async fn give_back_or_keep(&self, claim: WakeUpClaim, delay: Duration) -> GiveBackEnd {
         let WakeUpClaim {
             run,
             claim_generation,
         } = claim;
-        let delay = self.locked_runs.delay_of(run, StdInstant::now());
         let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
         let given =
             give_back_unbegun_wake_up(pool, log, run, worker_id, claim_generation, delay).await;
@@ -1369,8 +1378,9 @@ impl WorkerCoordinator {
                     workflow_run_id = %run,
                     wake_up_generation = claim_generation,
                     ?answer,
-                    "another session held workflow run {run}, so its wake-up did not begin; a \
-                     claim that was given back is due again in {delay:?}"
+                    "the claimed wake-up of workflow run {run} did not run: another session held \
+                     the run, or the database refused a statement; a claim that was given back is \
+                     due again in {delay:?}"
                 );
                 GiveBackEnd::Answered
             }
@@ -1381,9 +1391,9 @@ impl WorkerCoordinator {
                     workflow_run_id = %run,
                     wake_up_generation = claim_generation,
                     %error,
-                    "another session held workflow run {run}, and the claim of its wake-up was \
-                     not given back ({error}); the worker tries the give-back again at its first \
-                     claim step after {delay:?}"
+                    "the claimed wake-up of workflow run {run} did not run, and its claim was not \
+                     given back ({error}); the worker tries the give-back again at its first claim \
+                     step after {delay:?}"
                 );
                 match error.waited_in_the_server() {
                     true => GiveBackEnd::KeptAfterAWait,

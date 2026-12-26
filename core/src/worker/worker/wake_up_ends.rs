@@ -690,7 +690,7 @@ fn log_end_not_written(
 #[cfg(test)]
 mod kept_claim_tests;
 #[cfg(test)]
-mod route_tests;
+pub(super) mod route_tests;
 
 #[cfg(test)]
 mod tests {

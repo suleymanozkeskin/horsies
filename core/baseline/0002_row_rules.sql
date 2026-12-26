@@ -1889,7 +1889,7 @@ BEGIN
        AND (final_attempt BETWEEN 1 AND 32767 AND claims >= 1) IS NOT FALSE
        AND (began_at <= ended_at AND claimed_at <= began_at) IS NOT FALSE
        AND ((outcome = 1) = (error_code_id IS NULL)) IS NOT FALSE
-       AND (ended_by BETWEEN 1 AND 9) IS NOT FALSE
+       AND (ended_by BETWEEN 1 AND 10) IS NOT FALSE
        AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27)) IS NOT FALSE
        AND (error_data IS NULL OR outcome = 2) IS NOT FALSE
        AND (octet_length(error_data) <= 269484032) IS NOT FALSE
@@ -1903,7 +1903,7 @@ BEGIN
        AND (result IS NULL OR outcome = 1) IS NOT FALSE
        AND (octet_length(result) <= 268435456) IS NOT FALSE
        AND ((ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))) IS NOT FALSE
-       AND (ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)) IS NOT FALSE
+       AND (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) IS NOT FALSE
        AND (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) IS NOT FALSE
     THEN
         RETURN true;
@@ -1928,7 +1928,7 @@ BEGIN
             CONSTRAINT = 'horsies_task_run_ends_code_by_outcome',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_code_by_outcome"';
     END IF;
-    IF NOT (ended_by BETWEEN 1 AND 9) THEN
+    IF NOT (ended_by BETWEEN 1 AND 10) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
             CONSTRAINT = 'horsies_task_run_ends_ended_by_known',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_ended_by_known"';
@@ -1998,10 +1998,10 @@ BEGIN
             CONSTRAINT = 'horsies_task_run_ends_stop_ends_cancelled',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_stop_ends_cancelled"';
     END IF;
-    IF NOT (ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)) THEN
+    IF NOT (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_unreadable_never_began',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_unreadable_never_began"';
+            CONSTRAINT = 'horsies_task_run_ends_unbegun_never_began',
+            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_unbegun_never_began"';
     END IF;
     IF NOT (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
@@ -2031,7 +2031,7 @@ ALTER TABLE horsies_task_run_ends
     DROP CONSTRAINT horsies_task_run_ends_result_by_outcome,
     DROP CONSTRAINT horsies_task_run_ends_result_length,
     DROP CONSTRAINT horsies_task_run_ends_stop_ends_cancelled,
-    DROP CONSTRAINT horsies_task_run_ends_unreadable_never_began,
+    DROP CONSTRAINT horsies_task_run_ends_unbegun_never_began,
     DROP CONSTRAINT horsies_task_run_ends_worker_end_names_attempt,
     ADD CONSTRAINT horsies_task_run_ends_row_rules CHECK (horsies_task_run_ends_row_rules(ended_at, claimed_at, began_at, claim_generation, worker_id, error_code_id, exit_value, final_attempt, claims, ended_how, exit_kind, outcome, ended_by, origin, error_message, result, error_data));
 COMMENT ON CONSTRAINT horsies_task_run_ends_row_rules ON horsies_task_run_ends IS

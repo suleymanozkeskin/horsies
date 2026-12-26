@@ -250,7 +250,8 @@ pub fn cancel_cause_of_stopper(ended_by: AttemptEndedBy) -> Option<CancelCause> 
         AttemptEndedBy::Worker
         | AttemptEndedBy::Recovery
         | AttemptEndedBy::DeadlineExpiry
-        | AttemptEndedBy::TaskRunRecordUnreadable => None,
+        | AttemptEndedBy::TaskRunRecordUnreadable
+        | AttemptEndedBy::TaskRunBeginRefused => None,
     }
 }
 

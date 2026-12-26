@@ -7,6 +7,8 @@
 //! | [`WorkerTelemetry::claimed`] | `horsies.task.queue.duration` |
 //! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::claim_dropped`] | `horsies.task.claims.released` |
+//! | [`WorkerTelemetry::begins_refused`] | `horsies.task.begins.refused` |
+//! | [`WorkerTelemetry::wake_up_begin_refused`] | `horsies.workflow.wake_up.begins.refused` |
 //! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
 //! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
 //! | [`WorkerTelemetry::beats_failed_read`] | `horsies.worker.beats.failed` |
@@ -27,7 +29,9 @@ use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
 use crate::core::lifecycle::SlotWait;
-use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
+use crate::telemetry::labels::{
+    ClaimPassResult, ClaimReleaseReason, ListenerEvent, RefusedBeginState,
+};
 use crate::worker::claim_pass::DroppedClaimCause;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, ExecutionMode, Placed,
@@ -70,6 +74,31 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.claims_released.add((cause.reason(),), 1);
+            }
+        }
+    }
+
+    /// The database refused the begins of `attempts` claimed attempts with `sqlstate`,
+    /// for a cause that is not of their runs.
+    pub(crate) fn begins_refused(&self, sqlstate: &str, attempts: usize) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let state = RefusedBeginState::of(sqlstate);
+                let attempts = u64::try_from(attempts).unwrap_or(u64::MAX);
+                let _recorded = on.metrics.begins_refused.add((state,), attempts);
+            }
+        }
+    }
+
+    /// The database refused the begin of one claimed wake-up with `sqlstate`, for a cause
+    /// that stays.
+    pub(crate) fn wake_up_begin_refused(&self, sqlstate: &str) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let state = RefusedBeginState::of(sqlstate);
+                let _recorded = on.metrics.wake_up_begins_refused.add((state,), 1);
             }
         }
     }

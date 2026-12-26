@@ -20,8 +20,8 @@ use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
     FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
     LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
-    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
-    WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
+    SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
@@ -231,6 +231,7 @@ pub enum MetricId {
     TaskRecordDuration,
     TaskRetries,
     TaskClaimsReleased,
+    TaskBeginsRefused,
     EndPathRetries,
     EndPathHeldBytes,
     EndPathHeldEnds,
@@ -240,6 +241,7 @@ pub enum MetricId {
     RecoveryPassFailures,
     WorkflowWakeUps,
     WorkflowWakeUpsUnwritten,
+    WorkflowWakeUpBeginsRefused,
     WorkflowWakeUpDuration,
     WorkflowStepsRecorded,
     ScheduleFiresRefused,
@@ -296,7 +298,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 71] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -305,6 +307,7 @@ impl MetricId {
         Self::TaskRecordDuration,
         Self::TaskRetries,
         Self::TaskClaimsReleased,
+        Self::TaskBeginsRefused,
         Self::EndPathRetries,
         Self::EndPathHeldBytes,
         Self::EndPathHeldEnds,
@@ -314,6 +317,7 @@ impl MetricId {
         Self::RecoveryPassFailures,
         Self::WorkflowWakeUps,
         Self::WorkflowWakeUpsUnwritten,
+        Self::WorkflowWakeUpBeginsRefused,
         Self::WorkflowWakeUpDuration,
         Self::WorkflowStepsRecorded,
         Self::ScheduleFiresRefused,
@@ -379,6 +383,7 @@ impl MetricId {
             Self::TaskRecordDuration => &TASK_RECORD_DURATION,
             Self::TaskRetries => &TASK_RETRIES,
             Self::TaskClaimsReleased => &TASK_CLAIMS_RELEASED,
+            Self::TaskBeginsRefused => &TASK_BEGINS_REFUSED,
             Self::EndPathRetries => &END_PATH_RETRIES,
             Self::EndPathHeldBytes => &END_PATH_HELD_BYTES,
             Self::EndPathHeldEnds => &END_PATH_HELD_ENDS,
@@ -388,6 +393,7 @@ impl MetricId {
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
             Self::WorkflowWakeUpsUnwritten => &WORKFLOW_WAKE_UPS_UNWRITTEN,
+            Self::WorkflowWakeUpBeginsRefused => &WORKFLOW_WAKE_UP_BEGINS_REFUSED,
             Self::WorkflowWakeUpDuration => &WORKFLOW_WAKE_UP_DURATION,
             Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
             Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
@@ -569,6 +575,18 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
     }],
 };
 
+static TASK_BEGINS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.task.begins.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Begins of claimed attempts that the database refused with nothing counted for their run, by SQLSTATE: the cause is not of the run, or no begin of the same claim pass showed that it is. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.",
+    labels: &[LabelSpec {
+        name: LabelName::Sqlstate,
+        values: <RefusedBeginState as LabelValue>::VALUES,
+    }],
+};
+
 static END_PATH_RETRIES: MetricSpec = MetricSpec {
     name: "horsies.end_path.retries",
     kind: MetricKind::Counter,
@@ -670,6 +688,18 @@ static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
             values: <WakeUpUnwrittenCause as LabelValue>::VALUES,
         },
     ],
+};
+
+static WORKFLOW_WAKE_UP_BEGINS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_up.begins.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Begins of claimed wake-ups that the database refused for a cause that stays, by SQLSTATE. The wake-up waits again after a delay that grows. In a pass that began another wake-up the refusal also counts toward the quarantine of its run, so a count that keeps rising needs an operator.",
+    labels: &[LabelSpec {
+        name: LabelName::Sqlstate,
+        values: <RefusedBeginState as LabelValue>::VALUES,
+    }],
 };
 
 static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
