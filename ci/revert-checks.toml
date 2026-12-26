@@ -1357,17 +1357,19 @@ timeout_minutes = 45
 [[check]]
 id = "a-pending-end-in-its-own-transaction-finds-no-steps-leaf"
 file = "core/src/workflow_engine/durable/frontier/pending_end.rs"
-find = "            Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
-replace = "            Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+find = '''                let read = end_of_failed_unit_on(&mut conn, self.log, error, &self.begun, deadline);
+                match Box::pin(read).await {'''
+replace = '''                let _not_read = end_of_failed_unit_on;
+                match FailedUnit::Failed(error) {'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_pending_end_of_a_run_whose_steps_leaf_is_gone_writes_nothing_before_the_call --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "a-call-gets-no-transaction-if-its-pending-end-has-no-steps-leaf"
-file = "core/src/workflow_engine/durable/frontier/pending_end.rs"
-find = "            Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
-replace = "            Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "Box::pin(end_of_failed_unit(&pool, log, error, begun)).await"
+replace = "{ let _not_read = end_of_failed_unit; FailedUnit::Failed(error) }"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_that_writes_the_pending_end_of_a_run_whose_steps_leaf_is_gone_begins_nothing --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2149,5 +2151,361 @@ file = "core/src/db/pool.rs"
 find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
 replace = "            || self.connect.first_attempt().get_dbname().is_none()"
 command = 'cargo test -p horsies-core --lib -- worker::from_manifest::claim_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-durable-engine-entry-reads-the-leaves-after-a-failure"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "Box::pin(end_of_failed_unit(&pool, log, error, begun)).await"
+replace = "{ let _not_read = end_of_failed_unit; FailedUnit::Failed(error) }"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-entry-of-the-graph-engine-reads-the-leaves-after-a-failure"
+file = "core/src/workflow_engine/steps.rs"
+find = "match Box::pin(end_of_failed_unit(pool, log, error, begun)).await {"
+replace = "match { let _not_read = end_of_failed_unit; FailedUnit::Failed(error) } {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-unit-with-a-leaf-gone-is-of-an-absent-run"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "            FailedUnit::RunAbsent"
+replace = "            FailedUnit::Failed(error)"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_consumed_signal_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-graph-unit-with-every-leaf-there-keeps-its-failure"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "        Ok(LeavesNow::AllThere) => FailedUnit::Failed(error),"
+replace = "        Ok(LeavesNow::AllThere) => FailedUnit::RunAbsent,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_due_sleep_with_no_feed_table_gives_the_failure_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-durable-call-with-every-leaf-there-keeps-its-failure"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "        Ok(LeavesNow::AllThere) => FailedUnit::Failed(error),"
+replace = "        Ok(LeavesNow::AllThere) => FailedUnit::RunAbsent,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_with_no_feed_table_gives_the_failure_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-exception-of-the-ending-function-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::RAISE_EXCEPTION,
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_that_enters_its_ending_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-insert-with-no-partition-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::CHECK_VIOLATION,
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_step_with_no_task_runs_leaf_and_no_replies_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-statement-that-names-a-missing-table-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::UNDEFINED_TABLE,
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_whose_event_has_no_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-slice-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the steps is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(BTreeMap::new())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_slice_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-build-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/steps/step_flush.rs"
+find = '''        // The leaf of the steps is gone: the run is not built.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_build_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-input-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(HashMap::new())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_node_that_binds_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-limit-key-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = '''    let LeafAnswer::Answered(()) = outcomes.read_in(tx, ctx, &sources).await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let _read: LeafAnswer<()> = outcomes.read_in(tx, ctx, &sources).await?;'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-output-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/slice_end.rs"
+find = '''    let needed = BTreeSet::from([output_node]);
+    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
+    let LeafAnswer::Answered(()) = read.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let needed = BTreeSet::from([output_node]);
+    let _read: LeafAnswer<()> = state.outcomes.read_in(tx, &ctx.start, &needed).await?;'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_whose_output_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-end-rule-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/slice.rs"
+find = '''                LeafAnswer::Answered(UnmetEndRule::EndsAfterItsOpenSteps) => {}
+                LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                LeafAnswer::Answered(UnmetEndRule::EndsAfterItsOpenSteps) => {}
+                LeafAnswer::LeafGone => {}'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-drain-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/drain.rs"
+find = "            LeafAnswer::LeafGone => LeafAnswer::LeafGone,"
+replace = "            LeafAnswer::LeafGone => LeafAnswer::Answered(SliceDecision::GoOn),"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-signal-wait-outcome-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone: the end of the step is not written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-wait-with-a-buffered-signal-ends-the-build-with-no-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone: the end of the step is not written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_buffered_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-step-failed-at-its-start-ends-the-slice-with-no-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = "            LeafAnswer::LeafGone => Self::LeafGone,"
+replace = "            LeafAnswer::LeafGone => Self::FailedImmediately,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_step_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-child-output-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/inbox.rs"
+find = '''    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let _inserted: LeafAnswer<()> = insert.await?;'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::the_output_of_a_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-due-graph-sleep-ends-the-slice-when-the-outcomes-leaf-is-gone"
+file = "core/src/workflow_engine/steps/due_waits.rs"
+find = '''        // The leaf of the outcomes is gone: no end of a wait is written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_due_sleep_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-sleep-ended-at-its-start-ends-the-build-with-no-leaf"
+file = "core/src/workflow_engine/steps/due_waits.rs"
+find = '''        // The leaf of the outcomes is gone: no end of a wait is written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_sleep_that_ends_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-published-graph-task-output-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the published values is gone: the value is not published.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::an_output_published_with_no_published_values_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-published-graph-signal-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the published values is gone: the value is not published.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_payload_published_with_no_published_values_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-attempt-end-ends-phase-one-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "                true => Ok(LeafAnswer::LeafGone),"
+replace = "                true => Err(BrokerError::Statement(failure)),"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-attempt-step-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Err(failure) if is_undefined_table(&failure) => Ok(LeafAnswer::LeafGone),"
+replace = "        Err(failure) if is_undefined_table(&failure) => Ok(LeafAnswer::Answered(())),"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_lost_attempt_whose_step_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-completed-child-output-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = '''        // The leaf of the outcomes is gone: no output of a child is stored.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_completed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-failure-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = '''        // The leaf of the outcomes is gone: the failure of the child is not stored.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_failed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-signals-of-an-open-wait-end-phase-one-with-their-leaf-gone"
+file = "core/src/workflow_engine/signals/matching.rs"
+find = '''        // The leaf of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_for_a_signal_with_no_signals_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-open-wait-answer-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/waits/store.rs"
+find = '''        // The leaf of the outcomes is gone: the wait gets no answer.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_whose_time_passed_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wait-that-its-call-answers-is-absent-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/waits/frontier_record.rs"
+find = '''        let LeafAnswer::Answered(taken) = written.await? else {
+            return Err(DurableBodyError::RunAbsent);'''
+replace = '''        let LeafAnswer::Answered(taken) = written.await? else {
+            return Err(DurableBodyError::LostClaim);'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_that_its_call_answers_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-child-cause-ends-the-slice-with-no-events-leaf"
+file = "core/src/workflow_engine/child_failure.rs"
+find = "        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "        Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-durable-child-cause-ends-phase-one-with-no-events-leaf"
+file = "core/src/workflow_engine/child_failure.rs"
+find = "        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "        Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stopped-step-cause-ends-phase-one-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_stopped_step_with_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-cancel-cause-ends-the-slice-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-task-run-ends-is-gone"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_gone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-events-is-gone"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = "                Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "                Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_events_leaf_is_gone_answers_that_the_run_is_gone --exact'
 expect = "fail"
 timeout_minutes = 45

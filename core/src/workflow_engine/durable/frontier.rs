@@ -22,7 +22,7 @@ use crate::workflow_engine::durable::context_database::{
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
-use crate::workflow_engine::leaf_answer::LeafAnswer;
+use crate::workflow_engine::leaf_answer::{end_of_failed_unit, FailedUnit, LeafAnswer};
 pub(super) use pending_end::PendingStepEnd;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -5808,6 +5808,11 @@ pub(crate) async fn drive_hosted_wake_up(
 /// It gives its report when nothing of the code of the body runs any more, nor
 /// the work that this code left: the caller gives the seat to another run then.
 ///
+/// A run whose leaf is gone answers [`DurableTurnOutcome::RunAbsent`], whichever statement
+/// met the missing leaf: after a failure, one read looks for the leaves of the run
+/// ([`end_of_failed_unit`]). The connection of the failed statement is back in the pool or
+/// closed then.
+///
 /// Errors: [`StoppedEngine`], when the cancel rounds of that work are over. The
 /// caller writes the end of the wake-up and waits for the rest of the work.
 async fn run_driven_wake_up(
@@ -5827,7 +5832,13 @@ async fn run_driven_wake_up(
         options.cancel.clone(),
     ));
     let written = Box::pin(run_and_write_end(
-        pool, log, begun, options, code, start, &work,
+        Arc::clone(&pool),
+        log,
+        begun,
+        options,
+        code,
+        start,
+        &work,
     ));
     let written = written.await;
     // A time limit that passes in this wait passed in the code of the run.
@@ -5836,10 +5847,21 @@ async fn run_driven_wake_up(
         Ok(report) => report,
         Err(error) => {
             work.rounds_over().await;
-            return Err(StoppedEngine {
-                error,
-                left_work: work,
-            });
+            let ended = {
+                let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+                // Boxed: this read runs only after a failure, so its state is no part of
+                // the future of each wake-up.
+                Box::pin(end_of_failed_unit(&pool, log, error, begun)).await
+            };
+            match ended {
+                FailedUnit::RunAbsent => report_of_absent_run(SegmentLoad::NotLoaded),
+                FailedUnit::Failed(error) => {
+                    return Err(StoppedEngine {
+                        error,
+                        left_work: work,
+                    })
+                }
+            }
         }
     };
     if report.outcome.is_the_end_of_the_run() {

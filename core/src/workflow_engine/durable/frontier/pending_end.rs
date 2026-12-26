@@ -26,13 +26,12 @@ use std::sync::Arc;
 
 use super::phase1::{write_counters_in, UnwrittenEnd};
 use super::{load_durable_run_row_in, LeafNames, DELETE_INBOX_ITEMS, LOCK_WORKFLOW_RUN_EXCL};
-use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{checkout_batch, execute_in, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::step_ends::write_step_ends_in;
-use crate::workflow_engine::leaf_answer::LeafAnswer;
+use crate::workflow_engine::leaf_answer::{end_of_failed_unit_on, FailedUnit, LeafAnswer};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The end of the awaited step that the body saw, with what its write needs.
@@ -50,11 +49,13 @@ impl PendingStepEnd {
     /// (the caller's own check of its claim gives that answer), and nothing when an
     /// earlier commit of the end went through.
     ///
-    /// [`LeafAnswer::LeafGone`]: a leaf that the write names is gone (of the run, of its
-    /// steps, or of their events), so there is no run to write to. The owner of `tx`
-    /// sends nothing more on it and rolls it back.
+    /// [`LeafAnswer::LeafGone`]: the leaf of the run is gone, so there is no run to write
+    /// to. The owner of `tx` sends nothing more on it and rolls it back.
     ///
-    /// Errors: a statement failed.
+    /// Errors: a statement failed. The leaf of the steps or of their events can be gone
+    /// then, and so can a table that is no leaf of the run. After the owner of `tx` rolled
+    /// it back, one read tells which of the two it was: [`Self::write`] does it itself, and
+    /// for a transaction of a call the entry of the engine does it.
     ///
     /// # Panics
     ///
@@ -107,21 +108,17 @@ impl PendingStepEnd {
             &self.leaves.steps_leaf,
             self.leaves.step_event_scope(&self.begun),
         );
-        match write_step_ends_in(tx, log, steps_leaf, scope, &[end], ended_at, deadline).await {
-            Ok(()) => {}
-            Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
-                return Ok(LeafAnswer::LeafGone)
-            }
-            Err(error) => return Err(error),
-        }
+        write_step_ends_in(tx, log, steps_leaf, scope, &[end], ended_at, deadline).await?;
         let counters = [open_steps, failed_steps, end.ended_rank + 1];
         write_counters_in(tx, log, &self.leaves, &self.begun, counters, deadline).await?;
         Ok(LeafAnswer::Answered(()))
     }
 
-    /// Writes the end in a transaction of its own. [`LeafAnswer::LeafGone`]: the leaf of
-    /// the run or of its steps is gone. The transaction is rolled back, and nothing is
-    /// written: the caller answers that the run is absent, and writes nothing after it.
+    /// Writes the end in a transaction of its own. [`LeafAnswer::LeafGone`]: a leaf of the
+    /// run is gone. The transaction is rolled back, and nothing is written: the caller
+    /// answers that the run is absent, and writes nothing after it. The read is here, and
+    /// not only at the entry of the engine, because a call of the body gives the answer
+    /// before the turn ends.
     ///
     /// Errors: a statement failed. Nothing is written, or the result of the commit is
     /// unknown; the write can run again in both cases.
@@ -146,7 +143,13 @@ impl PendingStepEnd {
             }
             Err(error) => {
                 let _rolled_back = roll_back(tx, deadline).await;
-                Err(error)
+                // Boxed: this read runs only after a failure, so its state is no part of
+                // the future of each write.
+                let read = end_of_failed_unit_on(&mut conn, self.log, error, &self.begun, deadline);
+                match Box::pin(read).await {
+                    FailedUnit::RunAbsent => Ok(LeafAnswer::LeafGone),
+                    FailedUnit::Failed(error) => Err(error),
+                }
             }
         }
     }

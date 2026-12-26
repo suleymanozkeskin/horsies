@@ -152,8 +152,8 @@ impl StartPhase {
 
 /// Runs one pass of starts for an active run; starts nothing for a run in
 /// another state. The ends that the pass made are not propagated yet.
-/// [`LeafAnswer::LeafGone`]: a node needs the leaf of the signals, which is gone. The
-/// pass ends there, and `state` is used no more.
+/// [`LeafAnswer::LeafGone`]: a node needs a leaf of the run that is gone. The pass ends
+/// there, and `state` is used no more.
 ///
 /// Errors: a statement failed, or a stored fact of a node broke its contract.
 pub(super) async fn start_ready_nodes_in(
@@ -170,7 +170,10 @@ pub(super) async fn start_ready_nodes_in(
         return Ok(LeafAnswer::Answered(()));
     }
     let sources = ended_sources_of(ctx.start.shape, &state.steps.rows, &nodes);
-    Box::pin(state.outcomes.read_in(tx, &ctx.start, &sources)).await?;
+    let read = Box::pin(state.outcomes.read_in(tx, &ctx.start, &sources));
+    let LeafAnswer::Answered(()) = read.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     Box::pin(read_static_inputs_in(tx, ctx, state, &nodes)).await?;
     for step_seq in nodes {
         if !phase.starts_one_more() {
@@ -269,8 +272,8 @@ async fn read_static_inputs_in(
 }
 
 /// Starts the ready node `step_seq`. A node that needs the lock of a limit key that
-/// the slice did not take stays ready. [`LeafAnswer::LeafGone`]: the leaf of the
-/// signals is gone, and the node needs it.
+/// the slice did not take stays ready. [`LeafAnswer::LeafGone`]: the node needs a leaf
+/// of the run that is gone.
 ///
 /// Errors: a statement failed; a ready step that has no node in the shape, or
 /// that is a `Join` node, which ends when its join holds and is never ready.
@@ -315,8 +318,7 @@ async fn start_node_in(
             Box::pin(prepare).await?
         }
         Some(GraphNodeKind::Sleep(spec)) => {
-            let start = Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await?;
-            return Ok(LeafAnswer::Answered(start));
+            return Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await;
         }
         Some(GraphNodeKind::SignalWait(spec)) => {
             return Box::pin(start_signal_wait_in(tx, ctx, state, step_seq, spec)).await;

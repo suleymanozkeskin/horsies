@@ -38,6 +38,7 @@ use uuid::Uuid;
 use super::{
     StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS, UPSERT_READY_STEPS,
 };
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     execute_in, execute_unnamed_in, first_row, query_unnamed_in, RowDecodeError, StatementLog,
@@ -46,6 +47,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_step_changes_in, step_change_has_own_event, StepEventScope,
     StepStateChange,
@@ -295,7 +297,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
 }
 
 /// Inserts the row of every step of `steps` into `run`'s steps leaf, in one
-/// statement.
+/// statement. [`LeafAnswer::LeafGone`]: that leaf is gone.
 ///
 /// Errors: the statement failed (a row of the run already in the leaf fails
 /// it on the primary key); the transaction is aborted then.
@@ -305,11 +307,11 @@ async fn insert_every_step_row_in(
     run: FlushedRun<'_>,
     steps: &BTreeMap<i32, StepRow>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let state = StepStateColumns::of(steps.values());
     let definition = StepDefinitionColumns::of_every(steps);
     let sql = built_steps_insert_sql(run.steps_leaf);
-    execute_unnamed_in(
+    let inserted = execute_unnamed_in(
         tx,
         log,
         BUILT_STEPS_INSERT,
@@ -340,8 +342,13 @@ async fn insert_every_step_row_in(
         ],
         deadline,
     )
-    .await?;
-    Ok(())
+    .await;
+    match inserted {
+        Ok(()) => Ok(LeafAnswer::Answered(())),
+        // The leaf of the steps is gone: the run is not built.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
+        Err(err) => Err(BrokerError::Statement(err)),
+    }
 }
 
 /// The update of the changed step rows of one run in `steps_leaf`: an index
@@ -455,7 +462,8 @@ fn updated_count(row: Option<crate::db::Row>) -> Result<i64, BrokerError> {
 }
 
 /// Writes the build's steps of `run`: the row of every step of `steps`, then
-/// a ready step row for every step of `ready_set`.
+/// a ready step row for every step of `ready_set`. [`LeafAnswer::LeafGone`]: the
+/// leaf of the steps is gone.
 ///
 /// Errors: a statement failed (a step row or a ready step row of the run
 /// already written fails it on the primary key); the transaction is aborted
@@ -467,8 +475,11 @@ async fn insert_built_steps_in(
     steps: &BTreeMap<i32, StepRow>,
     ready_set: &BTreeSet<i32>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    insert_every_step_row_in(tx, log, run, steps, deadline).await?;
+) -> Result<LeafAnswer<()>, BrokerError> {
+    let insert = insert_every_step_row_in(tx, log, run, steps, deadline);
+    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     if !ready_set.is_empty() {
         let ready: Vec<i32> = ready_set.iter().copied().collect();
         let insert = INSERT_READY_STEPS
@@ -478,7 +489,7 @@ async fn insert_built_steps_in(
             .finish();
         let _inserted_rows = execute_in(tx, log, &insert, deadline).await?;
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// Writes the slice's changed steps of `run`: the rows of the changed steps
@@ -524,7 +535,9 @@ async fn update_changed_steps_in(
 /// Writes the wake-up's steps of `run` (by `run.step_rows`: the build inserts
 /// every step row, a slice updates the changed ones; then none is marked
 /// changed), the ready step rows of `ready_set`, and the step counters of
-/// `counters`. Commits nothing.
+/// `counters`. Commits nothing. [`LeafAnswer::LeafGone`]: the leaf of the steps is
+/// gone at a build. A slice read the step rows before, so its transaction holds that
+/// leaf, and the update finds it.
 ///
 /// Errors: a statement failed; the transaction is aborted then.
 ///
@@ -537,16 +550,18 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     steps: &mut BTreeMap<i32, StepRow>,
     ready_set: &BTreeSet<i32>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     // Each write is boxed: a graph wake-up awaits the flush at six places, and
     // a debug build keeps a stack slot for every awaited future, so the box
     // keeps each slot to a pointer.
     match run.step_rows {
         StepRowsInLeaf::NoneYet { .. } => {
-            Box::pin(insert_built_steps_in(
+            let insert = Box::pin(insert_built_steps_in(
                 tx, log, run, steps, ready_set, deadline,
-            ))
-            .await?;
+            ));
+            let LeafAnswer::Answered(()) = insert.await? else {
+                return Ok(LeafAnswer::LeafGone);
+            };
         }
         StepRowsInLeaf::EveryStep => {
             Box::pin(update_changed_steps_in(
@@ -560,7 +575,7 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     for step in steps.values_mut() {
         step.dirty = false;
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// The kind and the state of `step`, from its stored codes. Pure.
