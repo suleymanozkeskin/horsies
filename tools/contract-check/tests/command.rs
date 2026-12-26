@@ -1,8 +1,11 @@
 //! The binary `horsies-contract-snapshot` fails closed: a missing file, an
 //! unreadable file, an unreachable database and a malformed argument each
 //! end the command with exit code 1 and a message that names the subject.
-//! No test connects to a database server: the unreachable address is a
-//! closed port on the loopback interface.
+//! Their unreachable address is a closed port on the loopback interface.
+//!
+//! One test compares with the schema of this build. It needs a PostgreSQL
+//! server: `HORSIES_TEST_DATABASE_URL` names a database of it, and the test
+//! creates and drops two databases beside that one.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -11,6 +14,12 @@ const BINARY: &str = env!("CARGO_BIN_EXE_horsies-contract-snapshot");
 
 /// A closed port of the loopback interface: the connection is refused.
 const UNREACHABLE_URL: &str = "postgresql://nobody:nothing@127.0.0.1:1/unreachable";
+
+/// The variable that names a database of the server for the test databases.
+const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+
+/// The snapshot that the repository holds.
+const COMMITTED_SNAPSHOT: &str = include_str!("../../../core/contract/contract.snapshot");
 
 const SNAPSHOT_TEXT: &str = "column t.a text NULL NO DEFAULT\n";
 
@@ -172,4 +181,75 @@ fn a_minor_release_does_not_read_the_snapshot_of_the_previous_release() {
         &run(&arguments, Some(UNREACHABLE_URL)),
         "connecting to the database failed",
     );
+}
+
+/// Runs one statement on the database at `url`.
+fn execute(url: &str, statement: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start the async runtime");
+    runtime.block_on(async {
+        let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+            .await
+            .expect("connect to the test server");
+        let driver = tokio::spawn(connection);
+        client
+            .batch_execute(statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error:?}"));
+        drop(client);
+        driver
+            .await
+            .expect("the connection task ends")
+            .expect("the connection closes");
+    });
+}
+
+/// `url` with `database` in place of its database. Its parameters stay. Pure.
+fn with_database(url: &str, database: &str) -> String {
+    let (address, parameters) = match url.split_once('?') {
+        Some((address, parameters)) => (address, format!("?{parameters}")),
+        None => (url, String::new()),
+    };
+    let (server, _database) = address
+        .rsplit_once('/')
+        .expect("the URL of the test server names a database");
+    format!("{server}/{database}{parameters}")
+}
+
+/// The output of a check of `snapshot` against the schema of this build, in a
+/// new database that is dropped at the end.
+fn check_in_a_new_database(server_url: &str, name: &str, snapshot: &Path) -> Output {
+    let database = format!("horsies_contract_{name}_{}", std::process::id());
+    execute(server_url, &format!("CREATE DATABASE {database}"));
+    let output = run(
+        &check_arguments(snapshot),
+        Some(&with_database(server_url, &database)),
+    );
+    execute(
+        server_url,
+        &format!("DROP DATABASE {database} WITH (FORCE)"),
+    );
+    output
+}
+
+#[test]
+fn a_snapshot_that_lacks_one_line_fails_the_check_and_the_committed_one_passes() {
+    let server_url = std::env::var(SERVER_URL_VARIABLE)
+        .unwrap_or_else(|error| panic!("{SERVER_URL_VARIABLE}: {error}"));
+    let scratch = Scratch::new("difference");
+
+    let committed = scratch.file("committed.snapshot", COMMITTED_SNAPSHOT);
+    let passed = check_in_a_new_database(&server_url, "committed", &committed);
+    assert_eq!(passed.status.code(), Some(0), "{passed:?}");
+
+    let first_line = COMMITTED_SNAPSHOT
+        .lines()
+        .next()
+        .expect("the committed snapshot has a line");
+    let without_the_first_line = COMMITTED_SNAPSHOT.replacen(&format!("{first_line}\n"), "", 1);
+    let changed = scratch.file("changed.snapshot", &without_the_first_line);
+    let failed = check_in_a_new_database(&server_url, "changed", &changed);
+    assert_fails_with(&failed, first_line);
 }
