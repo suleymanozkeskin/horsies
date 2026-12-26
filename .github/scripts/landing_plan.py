@@ -10,6 +10,8 @@ A name in `--tests` is one of these, with spaces or line ends between them:
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
 or the one word `none`, for a change that no test can show, such as a text.
 
+The files of core/tests/ that need no database server have no form here: each change of Rust code runs them all.
+
 It prints the plan, and writes it to $GITHUB_OUTPUT. A changed path that no check knows starts every check.
 Exit codes: 0 the plan is written, 2 a name is not one of these or names nothing, or git finds no merge base.
 """
@@ -21,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +61,10 @@ GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
     'web::page_contract_tests::',
     'telemetry::catalog::tests::the_catalog_is_its_snapshot',
 )
+
+# The files of core/tests/ that need a database server. Each other file there reads the source or the public surface of
+# the core, so a change of any Rust file can break it, and its author does not know which one to name.
+CORE_TEST_FILES_WITH_A_SERVER: Final[frozenset[str]] = frozenset({'db_statement_layer', 'listener_contract'})
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +119,8 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 python.append(name)
             elif re.fullmatch(r'clients/rust/horsies/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
+            elif re.fullmatch(r'core/tests/\w+\.rs', file) and Path(file).stem not in CORE_TEST_FILES_WITH_A_SERVER:
+                return NameRefused(name, 'it runs with each change of Rust code, so leave its name out')
             else:
                 return NameRefused(name, 'no landing job runs this file')
         elif re.fullmatch(r'horsies::[\w:]+', name):
@@ -123,7 +132,13 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
     return NamedTests(tuple(core), tuple(client_filters), tuple(client_files), tuple(python), tuple(typescript))
 
 
-def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
+def core_test_files(repository: Path) -> tuple[str, ...]:
+    """The files of core/tests/ that run with each change of Rust code, by the names of their test targets."""
+    manifest = tomllib.loads((repository / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))
+    return tuple(target['name'] for target in manifest['test'] if target['name'] not in CORE_TEST_FILES_WITH_A_SERVER)
+
+
+def outputs_of(checks: dict[str, str], tests: NamedTests, core_files: Sequence[str]) -> dict[str, str]:
     """The lines for $GITHUB_OUTPUT. The names hold no space, so a space stands between two of them."""
     core = (*(GUARDS_OF_GENERATED_FILES if 'rust' in checks else ()), *tests.core)
     client = [f'--test {file}' for file in tests.rust_client_files]
@@ -133,6 +148,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'core_tests': ' '.join(core),
+        'core_test_files': ' '.join(f'--test {file}' for file in core_files) if 'rust' in checks else '',
         'rust_client_filters': ' '.join(tests.rust_client_filters),
         'rust_client_files': ' '.join(client),
         'python_tests': ' '.join(tests.python),
@@ -169,8 +185,8 @@ def main() -> int:
     print(f'{len(paths)} changed paths against {arguments.base}')
     for check in CHECKS:
         print(f'- {check}: ' + (f'runs, because of {checks[check]}' if check in checks else 'does not run'))
-    outputs = outputs_of(checks, tests)
-    for name in ('core_tests', 'rust_client_filters', 'rust_client_files', 'python_tests', 'typescript_tests'):
+    outputs = outputs_of(checks, tests, core_test_files(REPOSITORY))
+    for name in ('core_tests', 'core_test_files', 'rust_client_filters', 'rust_client_files', 'python_tests', 'typescript_tests'):
         if outputs[name]:
             print(f'- {name}: {outputs[name]}')
     written = os.environ.get('GITHUB_OUTPUT')

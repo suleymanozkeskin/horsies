@@ -69,6 +69,8 @@ def test_each_name_goes_to_its_runner() -> None:
         ['clients/python/tests/unit/test_that_does_not_exist.py'],
         ['tests/unit/test_codec.py'],
         ['clients/rust/tests/e2e/tests/dur_01_orders.rs'],
+        ['core/tests/public_surface.rs'],
+        ['core/tests/db_statement_layer.rs'],
         ['core::tests;echo'],
         ['$(true)'],
         ['--skip'],
@@ -80,10 +82,21 @@ def test_a_name_that_starts_nothing_is_refused(names: list[str]) -> None:
 
 def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
-    assert landing_plan.outputs_of({'rust': 'core/x'}, none)['core_tests'].split() == list(landing_plan.GUARDS_OF_GENERATED_FILES)
-    assert landing_plan.outputs_of({}, none)['core_tests'] == ''
+    assert landing_plan.outputs_of({'rust': 'core/x'}, none, ())['core_tests'].split() == list(landing_plan.GUARDS_OF_GENERATED_FILES)
+    assert landing_plan.outputs_of({}, none, ())['core_tests'] == ''
+
+
+def test_a_change_of_rust_code_runs_each_core_test_file_that_needs_no_server() -> None:
+    files = landing_plan.core_test_files(REPOSITORY)
+    on_disk = {path.stem for path in (REPOSITORY / 'core' / 'tests').glob('*.rs')}
+    # core/Cargo.toml names each test target, so a file that it does not name never runs.
+    assert {*files, *landing_plan.CORE_TEST_FILES_WITH_A_SERVER} == on_disk
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    planned = landing_plan.outputs_of({'rust': 'core/x'}, none, files)['core_test_files']
+    assert planned == ' '.join(f'--test {file}' for file in files)
+    assert landing_plan.outputs_of({'python': 'clients/python/x'}, none, files)['core_test_files'] == ''
 
 
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:
     tests = landing_plan.named_tests(['clients/python/tests/unit/test_codec.py'], REPOSITORY)
-    assert landing_plan.outputs_of({}, tests)['landing_python'] == 'true'
+    assert landing_plan.outputs_of({}, tests, ())['landing_python'] == 'true'

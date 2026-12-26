@@ -67,6 +67,14 @@ def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
         assert job['needs'] == 'scope', name
 
 
+def test_a_landing_run_takes_the_core_test_files_from_the_plan() -> None:
+    # landing_plan.py refuses the name of such a file, because this step runs each of them.
+    steps = [step for step in JOBS['generated-files']['steps'] if '$CORE_TEST_FILES' in step.get('run', '')]
+    assert len(steps) == 1
+    assert steps[0]['env'] == {'CORE_TEST_FILES': '${{ needs.scope.outputs.core_test_files }}'}
+    assert document['jobs']['scope']['outputs']['core_test_files'] == '${{ steps.landing.outputs.core_test_files }}'
+
+
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
     assert document['jobs'][WRITERS]['if'] == "inputs.scope == 'writers'"
     assert not any('writers' in scopes_of(job) for job in JOBS)
