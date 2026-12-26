@@ -39,6 +39,9 @@ on:
 # a job with `needs` starts only when all of them have ended. With
 # report_every_job the run goes on, and the job `rust` runs its later steps too.
 
+# Only main saves a cache of the Rust builds: a branch reads the caches of its own
+# ref and of main, and each landing has a new branch.
+
 # In a called run github.workflow is the name of the calling workflow, so a run
 # of the full suite and a run of this workflow on one ref do not cancel each other.
 concurrency:
@@ -82,6 +85,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -487,7 +492,6 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-
   # A PR into program/0.8.0 runs only the Rust, Python and generated-files
   # jobs that its paths need. A PR into any branch runs the TypeScript jobs
   # only when its paths need them. Other events run every job.
@@ -540,7 +544,7 @@ jobs:
             exit 0
           fi
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          # The rust job checks and tests every crate of the workspace.
+          # The jobs rust-lint and rust check and test every crate of the workspace.
           # The Rust pages of the docs site hold the code blocks that
           # horsies-docs-check builds.
           if git diff --quiet "$base" HEAD -- core/ clients/rust/ clients/python/bridge/ clients/python/codegen/ website/src/content/docs/rust/ Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml; then
@@ -576,7 +580,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The contract check (tools/contract-check): it fails when the committed
   # snapshot is not the one of the schema and the cross-build protocol of this
@@ -616,6 +619,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the contract
         env:
@@ -663,12 +668,91 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
+  # The lints of every crate of the workspace, and the core without the web
+  # feature, whose tests tests-full.yml and fault-suite.yml build that way. A
+  # check and a build of the tests compile the crates of the workspace apart, so
+  # this job and the job `rust` repeat only the dependencies.
+  rust-lint:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # `cargo check` and clippy need no debug information.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-  # Every crate of the workspace, the Rust client and the test crates of the
-  # client that sit outside the workspace (clients/rust/tests/, each with its
-  # own manifest, run by --manifest-path). The targets: the core with and
-  # without the web feature, the client with both drivers, and each test
-  # crate.
+      # rustup is preinstalled on the runner. With no argument it installs the
+      # toolchain and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # needs a Python 3.13 interpreter; the runner's python3 is older.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      - name: Verify row rules baseline is up to date
+        run: >-
+          python3 tools/row-rules/generate.py
+          --schema core/baseline/0001_schema.sql
+          --out core/baseline/0002_row_rules.sql
+          --check
+
+      # Clippy on every crate of the workspace and every target, with the core
+      # features that change its code (none, web, web and the metrics endpoint);
+      # a finding fails the job. It reports each compile error too, so no `cargo
+      # check` of the workspace runs before it. The lint levels: [workspace.lints]
+      # of Cargo.toml.
+      - name: Lint the workspace with clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Lint the workspace with clippy, core web feature
+        run: cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
+
+      - name: Lint the workspace with clippy, core web and metrics endpoint features
+        run: cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
+
+      - name: Lint the Rust client with both database drivers
+        run: cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
+
+      - name: Check the core without the web feature
+        run: cargo check -p horsies-core --all-targets
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # The tests of the core from outside its library, of the Rust client and of the
+  # test crates of the client that sit outside the workspace
+  # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
     if: needs.scope.outputs.run_rust == 'true'
@@ -712,46 +796,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
-      # needs a Python 3.13 interpreter; the runner's python3 is older.
-      - name: Install Python 3.13 for PyO3
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
-
-      - name: Point PyO3 at Python 3.13
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
-
-      - name: Verify row rules baseline is up to date
-        run: >-
-          python3 tools/row-rules/generate.py
-          --schema core/baseline/0001_schema.sql
-          --out core/baseline/0002_row_rules.sql
-          --check
-
-      # Clippy on every crate of the workspace and every target, with the core
-      # features that change its code (none, web, web and the metrics endpoint);
-      # a finding fails the job. It reports each compile error too, so no `cargo
-      # check` of the workspace runs before it. The lint levels: [workspace.lints]
-      # of Cargo.toml.
-      - name: Lint the workspace with clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Lint the workspace with clippy, core web feature
-        run: cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
-
-      - name: Lint the workspace with clippy, core web and metrics endpoint features
-        run: cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
-
-      - name: Lint the Rust client with both database drivers
-        run: cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
-
-      - name: Check the core without the web feature
-        run: cargo check -p horsies-core --all-targets
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The derives of the core's code catalogs and manifest types.
       - name: Test the core derives
@@ -839,7 +885,6 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-
   # The Rust crates that are a workspace of their own: the examples, the test
   # crates of the client, the worker of the fault suite and the programs of the
   # specification. A change of the API that breaks one of them turns this job
@@ -871,6 +916,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-directories: target/outside-crates
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check every crate outside the root workspace
         run: .github/scripts/check-outside-crates.sh
@@ -884,7 +930,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The program of the unit tests of the core, compiled once for every part of
   # the job core-tests.
@@ -912,6 +957,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Add swap for the compile of the core tests
         run: .github/scripts/add-swap.sh
@@ -939,7 +986,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
@@ -1037,7 +1083,6 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
   # files are committed. This job renders them again and fails when a
@@ -1062,6 +1107,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
@@ -1098,7 +1145,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
@@ -1147,7 +1193,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The dev addon of the TypeScript client for linux-x64-gnu, built once per
   # run, and its native tests on Bun against PostgreSQL 18. The
@@ -1201,6 +1246,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The napi CLI of clients/typescript/bridge/package.json.
       - name: Install the workspace from bun.lock
@@ -1251,7 +1298,6 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-
   # The generated files of the TypeScript client: the renderer check reports
   # drift between the committed files and the core, and the crate tests run
   # the renderer's own tests.
@@ -1275,6 +1321,8 @@ jobs:
 
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the generated TypeScript files
         run: |
@@ -1298,7 +1346,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # The end-to-end test of the TypeScript client on Bun, against PostgreSQL 18:
   # a live worker in a child process (tests/e2e/live_worker.test.ts). The test
@@ -1368,7 +1415,6 @@ jobs:
         run: |
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
-
 
   # Validates faults/manifest.toml and resolves every runnable proof entry across
   # pytest, cargo, TypeScript test titles, and Tier 1 fault rows without
