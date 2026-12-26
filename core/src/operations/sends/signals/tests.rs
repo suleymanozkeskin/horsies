@@ -247,15 +247,44 @@ async fn a_repeat_of_a_signal_to_a_run_that_retention_dropped_answers_that_its_o
         .await
         .expect("drop the range");
     assert_eq!(dropped, 1);
-    let signal = prepared(request(&h, run_id, "dur.sig", "approval", b"\"yes\""));
+    assert_a_repeat_cannot_know(&h, &on, run_id, RefusalCode::RunDroppedByRetention).await;
+    h.teardown().await;
+}
+
+/// The partition of the run that took the lost signal was dropped by hand, with its
+/// signals.
+#[tokio::test]
+async fn a_repeat_of_a_signal_to_a_run_that_was_lost_outside_retention_cannot_be_known_either() {
+    let h = fixture().await;
+    let on = connected(&h).await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let leaf = h.run_leaf_of(run_id).await;
+    crate::test_support::connect(h.db.url())
+        .await
+        .batch_execute(&format!("DROP TABLE horsies.\"{leaf}\""))
+        .await
+        .expect("a person drops the partition");
+    assert_a_repeat_cannot_know(&h, &on, run_id, RefusalCode::RunDroppedOutsideRetention).await;
+    h.teardown().await;
+}
+
+/// The first copy of a signal to `run_id` is refused with `refusal`. Its repeat cannot know
+/// whether an earlier copy was taken, so it does not give that refusal.
+async fn assert_a_repeat_cannot_know(
+    h: &GraphTestHarness,
+    on: &Connected,
+    run_id: Uuid,
+    refusal: RefusalCode,
+) {
+    let signal = prepared(request(h, run_id, "dur.sig", "approval", b"\"yes\""));
     let LostReplyRepair::Repeat(lost) = signal.lost_reply() else {
         panic!("a signal is repaired by its record");
     };
-    let first = run(&on, signal, CallCopy::First).await;
-    assert_eq!(refusal_code(first), RefusalCode::RunDroppedByRetention);
+    let first = run(on, signal, CallCopy::First).await;
+    assert_eq!(refusal_code(first), refusal);
     let repeat = Repeat::of_text(lost.text().as_str()).expect("the text of the lost call");
     let mode = CallMode::FIRST_FROM_APP;
-    let repeated = dispatch(&on, repeat, mode, &FaultSeam::Production).await;
+    let repeated = dispatch(on, repeat, mode, &FaultSeam::Production).await;
     let receiver = RunId::Workflow(WorkflowRunId::new(run_id));
     assert_eq!(
         repeated.map(drop).map_err(|refusal| refusal.kind),
@@ -265,7 +294,6 @@ async fn a_repeat_of_a_signal_to_a_run_that_retention_dropped_answers_that_its_o
             )
         })
     );
-    h.teardown().await;
 }
 
 #[tokio::test]
@@ -542,6 +570,7 @@ fn the_refusals_of_the_call_are_the_expected_signal_union() {
     for code in [
         RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunDroppedOutsideRetention,
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
         RefusalCode::SignalRefusedWorkflowRunEnding,
@@ -618,6 +647,10 @@ fn each_refusal_and_failure_of_a_signal_send_converts_to_its_class() {
         (
             SignalSendError::Absent(WorkflowAbsenceReason::RunDroppedByRetention),
             RefusalKind::RunDroppedByRetention,
+        ),
+        (
+            SignalSendError::Absent(WorkflowAbsenceReason::RunDroppedOutsideRetention),
+            RefusalKind::RunDroppedOutsideRetention,
         ),
         (
             SignalSendError::Absent(WorkflowAbsenceReason::RunNotFoundMayStillCommit),
@@ -833,11 +866,11 @@ async fn the_stored_refusal_of_a_signal_to_a_target_not_yet_found_locates_the_ru
         matches!(
             no_run,
             Err(Failure::Refused {
-                kind: RefusalKind::RunDroppedByRetention,
+                kind: RefusalKind::RunNotFound,
                 ..
             })
         ),
-        "a run that no class holds is a refusal that names retention: {no_run:?}"
+        "no id range covers the id, so no run has it: {no_run:?}"
     );
     h.teardown().await;
 }

@@ -411,27 +411,54 @@ async fn a_view_of_a_long_run_sends_as_many_statements_as_a_view_of_a_short_run(
     h.teardown().await;
 }
 
+/// The view of the run `run` of the class `retention_class_id`.
+async fn view_in_class(
+    h: &GraphTestHarness,
+    run: Uuid,
+    retention_class_id: i16,
+) -> WorkflowReadOutcome<WorkflowView> {
+    let location = WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id,
+    };
+    let root = CodecRoot::workflow_run(run);
+    read_workflow_view(&h.pool, StatementLog::Off, location, root, BOUNDS)
+        .await
+        .expect("the read answers")
+}
+
+/// The leaves of a run can be gone for three causes, and the id range says which.
 #[tokio::test]
-async fn a_run_whose_leaves_are_gone_is_absent() {
+async fn a_run_whose_leaves_are_gone_is_absent_for_the_cause_of_its_id_range() {
     let h = fixture().await;
     let run = h.start_graph("dur.order", 1, b"{}").await;
-    let unregistered = WorkflowRunLocation {
-        workflow_run_id: run,
-        retention_class_id: i16::MAX,
-    };
-
-    let read = read_workflow_view(
-        &h.pool,
-        StatementLog::Off,
-        unregistered,
-        CodecRoot::workflow_run(run),
-        BOUNDS,
-    )
-    .await
-    .expect("the read answers");
-
     assert_eq!(
-        read,
+        view_in_class(&h, run, i16::MAX).await,
+        WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunNotFound),
+        "no id range of an unknown class covers the run"
+    );
+    let client = h.db.connect().await;
+    let leaf = h.run_leaf_of(run).await;
+    client
+        .batch_execute(&format!("DROP TABLE horsies.\"{leaf}\""))
+        .await
+        .expect("a person drops the partition");
+    assert_eq!(
+        view_in_class(&h, run, h.workflow_class_id).await,
+        WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedOutsideRetention)
+    );
+    let changed = client
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 4, closed_at = now(), dropped_at = now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&h.workflow_class_id, &run],
+        )
+        .await
+        .expect("retention records its drop");
+    assert_eq!(changed, 1);
+    assert_eq!(
+        view_in_class(&h, run, h.workflow_class_id).await,
         WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention)
     );
     h.teardown().await;
