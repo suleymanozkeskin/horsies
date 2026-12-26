@@ -294,6 +294,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         work_came: WakeUpWorkBell::default(),
         codec: Arc::clone(&inputs.codec),
         leaves,
+        record_clock_and_look_text: std::sync::OnceLock::new(),
         wake_up: super::ContextWakeUp::DryReplay { run: inputs.run },
         version_meta,
         root_workflow_run_id: row.root_workflow_run_id,
