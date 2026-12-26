@@ -249,6 +249,36 @@ impl ResultBlocks {
         }
     }
 
+    /// The blocks `blocks` of an output that a writer of another crate proved
+    /// while it wrote it: together they are one strict JSON text that keeps
+    /// the rules of a user value ([`TextRule::UserValue`]). No byte is copied,
+    /// and [`Self::check_output`] reads none. The child host checks the
+    /// length, as for [`Self::from_vec`].
+    ///
+    /// The mark serves inside the process that wrote the blocks: a reader of
+    /// their frame checks the bytes itself.
+    ///
+    /// Panics: in a build with debug assertions, for blocks that break the
+    /// rule, a defect of their writer.
+    #[doc(hidden)]
+    pub fn from_proven_blocks(blocks: Vec<Vec<u8>>) -> Self {
+        let unread = Self {
+            len: blocks.iter().map(Vec::len).sum(),
+            blocks,
+            bound: result_value_bound(),
+            proof: OutputProof::NotRead,
+        };
+        debug_assert_eq!(
+            unread.check_output(),
+            Ok(()),
+            "the writer proved the output"
+        );
+        Self {
+            proof: OutputProof::Judged(Ok(())),
+            ..unread
+        }
+    }
+
     /// The number of bytes in the blocks.
     pub fn len(&self) -> usize {
         self.len
