@@ -132,7 +132,7 @@ function onceOf(key: SendKey): unknown {
 
 function workInputOf(work: Work, stepKind: string): {
   readonly path: string;
-  readonly script: readonly { readonly behaviour: string; readonly error_code: string | null }[];
+  readonly script: readonly { readonly behaviour: string; readonly error_code?: string }[];
   readonly step_kind: string;
   readonly bind: readonly unknown[];
   readonly values: readonly unknown[];
@@ -142,14 +142,14 @@ function workInputOf(work: Work, stepKind: string): {
     path: work.path,
     script: work.script.map((entry) => {
       if (entry.t === "ScriptOk") {
-        return { behaviour: "ok", error_code: null };
+        return { behaviour: "ok" };
       }
 
       if (entry.t === "ScriptDeclaredError") {
         return { behaviour: "declared", error_code: entry.code };
       }
 
-      return { behaviour: "raises", error_code: null };
+      return { behaviour: "raises" };
     }),
     step_kind: stepKind,
     bind: [],
@@ -158,14 +158,14 @@ function workInputOf(work: Work, stepKind: string): {
   };
 }
 
-function scriptStep(entry: { readonly t: string; readonly code?: string }): { readonly behaviour: string; readonly error_code: string | null } {
+function scriptStep(entry: { readonly t: string; readonly code?: string }): { readonly behaviour: string; readonly error_code?: string } {
   switch (entry.t) {
     case "ScriptOk":
-      return { behaviour: "ok", error_code: null };
+      return { behaviour: "ok" };
     case "ScriptDeclaredError":
       return { behaviour: "declared", error_code: entry.code ?? "" };
     default:
-      return { behaviour: "raises", error_code: null };
+      return { behaviour: "raises" };
   }
 }
 
