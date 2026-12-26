@@ -2657,7 +2657,7 @@ mod tests {
     /// instead of 3 * 20 = 60 per-key statements.
     #[tokio::test]
     async fn sweep_idle_limit_keys_batches_20_keys_into_3_statements() {
-        use crate::test_support::log_capture::LogCapture;
+        use crate::test_support::LogCapture;
 
         let fx = TaskSendFixture::new().await;
         let run_limit_id = fx.ids.run_limits["wait_per_field"];
@@ -2667,8 +2667,6 @@ mod tests {
             let field_bytes = format!(r#""idle-{i}""#).into_bytes();
             let mut item = TaskSendItem::new(
                 "wait_per_field_task",
-                50,
-                3,
                 fx.period_14d_class,
                 format!(r#"{{"tenant":"idle-{i}"}}"#).into_bytes(),
             );

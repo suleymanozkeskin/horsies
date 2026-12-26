@@ -2156,13 +2156,19 @@ mod tests {
         let first_date = after.with_timezone(&tz).date_naive();
         for day_offset in 0..366 {
             let date = first_date + chrono::Duration::days(day_offset);
-            if !fields.months.contains(&i64::from(date.month())) || !(fields.day_matches)(date) {
+            if (fields.months & (1_u16 << date.month())) == 0 || !fields.day.matches(date) {
                 continue;
             }
-            for hour in &fields.hours {
-                for minute in &fields.minutes {
+            let mut remaining_hours = fields.hours;
+            while remaining_hours != 0 {
+                let hour = remaining_hours.trailing_zeros();
+                remaining_hours &= remaining_hours - 1;
+                let mut remaining_minutes = fields.minutes;
+                while remaining_minutes != 0 {
+                    let minute = remaining_minutes.trailing_zeros();
+                    remaining_minutes &= remaining_minutes - 1;
                     let instant = date
-                        .and_hms_opt(*hour, *minute, 0)
+                        .and_hms_opt(hour, minute, 0)
                         .and_then(|naive| tz.from_local_datetime(&naive).earliest())
                         .map(|instant| instant.with_timezone(&Utc))
                         .filter(|instant| *instant > after);

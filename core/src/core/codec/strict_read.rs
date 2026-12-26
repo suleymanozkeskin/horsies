@@ -524,6 +524,14 @@ struct Reader<S: ByteSource> {
     key_arena: Vec<u8>,
 }
 
+fn key_str<'a, S: ByteSource>(source: &'a S, arena: &'a [u8], key: KeyRef) -> &'a str {
+    match key {
+        KeyRef::Source(start, end) => source.plain_str(start..end),
+        KeyRef::Arena(start, end) => std::str::from_utf8(&arena[start..end])
+            .expect("arena keys are validated as UTF-8 on insert"),
+    }
+}
+
 impl<S: ByteSource> Reader<S> {
     fn peek(&mut self) -> Option<u8> {
         self.source.peek_at(0)
@@ -598,14 +606,6 @@ impl<S: ByteSource> Reader<S> {
         }
     }
 
-    fn key_str(&self, key: KeyRef) -> &str {
-        match key {
-            KeyRef::Source(start, end) => self.source.plain_str(start..end),
-            KeyRef::Arena(start, end) => std::str::from_utf8(&self.key_arena[start..end])
-                .expect("arena keys are validated as UTF-8 on insert"),
-        }
-    }
-
     fn object(&mut self, depth: usize) -> Result<(), StrictJsonError> {
         if depth > self.rule.max_depth() {
             return Err(StrictJsonError::TooDeep {
@@ -640,7 +640,7 @@ impl<S: ByteSource> Reader<S> {
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
             let key_ref = self.key()?;
-            let key_text = self.key_str(key_ref);
+            let key_text = key_str(&self.source, &self.key_arena, key_ref);
             let recorded_key = match depth == 1 && self.members.is_some() {
                 true => Some(key_text.to_owned()),
                 false => None,
@@ -659,7 +659,7 @@ impl<S: ByteSource> Reader<S> {
                 None => {
                     let dup = inline_keys[..inline_len]
                         .iter()
-                        .any(|&prev| self.key_str(prev) == key_text);
+                        .any(|&prev| key_str(&self.source, &self.key_arena, prev) == key_text);
                     if !dup {
                         if inline_len < INLINE_OBJECT_KEYS {
                             inline_keys[inline_len] = key_ref;
@@ -671,7 +671,9 @@ impl<S: ByteSource> Reader<S> {
                             );
                             let mut refs = Vec::with_capacity(INLINE_OBJECT_KEYS * 2);
                             for &prev in &inline_keys {
-                                set.insert(fnv1a_key_hash(self.key_str(prev).as_bytes()));
+                                set.insert(fnv1a_key_hash(
+                                    key_str(&self.source, &self.key_arena, prev).as_bytes(),
+                                ));
                                 refs.push(prev);
                             }
                             set.insert(fnv1a_key_hash(key_text.as_bytes()));
@@ -686,7 +688,10 @@ impl<S: ByteSource> Reader<S> {
                     if set.insert(hash) {
                         refs.push(key_ref);
                         false
-                    } else if refs.iter().any(|&prev| self.key_str(prev) == key_text) {
+                    } else if refs
+                        .iter()
+                        .any(|&prev| key_str(&self.source, &self.key_arena, prev) == key_text)
+                    {
                         true
                     } else {
                         refs.push(key_ref);
