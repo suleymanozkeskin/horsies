@@ -35,8 +35,8 @@ use crate::core::defaults::{
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::run_end::{
     read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
@@ -278,30 +278,48 @@ static LIST_PENDING_GROWTHS: TypedStatement = TypedStatement::new(
 );
 
 /// Waits for each limit key lock that another transaction holds when the
-/// statement starts, one after the other, and keeps none: it gives a lock back
+/// script starts, one after the other, and keeps none: it gives a lock back
 /// before it asks for the next one. A lock key does not name its limit, so the
 /// locks of every limit count.
-static WAIT_FOR_HELD_KEY_LOCKS: TypedStatement = TypedStatement::new(
+///
+/// Each lock belongs to a subtransaction, and the error that ends it gives the
+/// lock back. A session lock (`pg_advisory_lock`) is wrong here: when the wait
+/// ends with a timeout or a cancel at the moment of the grant, PostgreSQL keeps
+/// the lock, and a rollback releases locks of the transaction only. The session
+/// would then hold the key for the next unit of work on it.
+///
+/// `1213354828` is [`LOCK_NS_LIMIT_KEY`]: a `DO` block takes no parameter.
+static WAIT_FOR_HELD_KEY_LOCKS: SqlScript = SqlScript::new(
     "run_limit_wait_for_held_key_locks",
-    "SELECT pg_catalog.pg_advisory_lock($1, h.lock_key), \
-            pg_catalog.pg_advisory_unlock($1, h.lock_key) AS given_back \
-     FROM ( \
-         SELECT DISTINCT \
-             (l.objid::bigint \
-              - CASE WHEN l.objid::bigint > 2147483647 THEN 4294967296 ELSE 0 END \
-             )::integer AS lock_key \
-         FROM pg_catalog.pg_locks l \
-         WHERE l.locktype = 'advisory' \
-           AND l.database = ( \
-               SELECT d.oid FROM pg_catalog.pg_database d \
-               WHERE d.datname = pg_catalog.current_database() \
-           ) \
-           AND l.classid::bigint = $1 \
-           AND l.objsubid = 2 \
-           AND l.granted \
-           AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
-     ) h",
-    &[ParameterType::Int4],
+    "DO $wait$ \
+     DECLARE \
+         v_held integer[] := ARRAY( \
+             SELECT DISTINCT \
+                 (l.objid::bigint \
+                  - CASE WHEN l.objid::bigint > 2147483647 THEN 4294967296 ELSE 0 END \
+                 )::integer \
+             FROM pg_catalog.pg_locks l \
+             WHERE l.locktype = 'advisory' \
+               AND l.database = ( \
+                   SELECT d.oid FROM pg_catalog.pg_database d \
+                   WHERE d.datname = pg_catalog.current_database() \
+               ) \
+               AND l.classid::bigint = 1213354828 \
+               AND l.objsubid = 2 \
+               AND l.granted \
+               AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
+         ); \
+         v_lock_key integer; \
+     BEGIN \
+         FOREACH v_lock_key IN ARRAY v_held LOOP \
+             BEGIN \
+                 PERFORM pg_catalog.pg_advisory_xact_lock(1213354828, v_lock_key); \
+                 RAISE EXCEPTION 'the lock is given back' USING ERRCODE = 'HZ001'; \
+             EXCEPTION WHEN SQLSTATE 'HZ001' THEN \
+                 NULL; \
+             END; \
+         END LOOP; \
+     END $wait$",
 );
 
 /// The next keys of a limit whose oldest waiters can take a new place, after
@@ -1340,15 +1358,13 @@ async fn wait_for_open_arrivals(
         .value(&longest)
         .finish();
     let _set = query_in(&mut tx, log, &bound, deadline).await?;
-    let wait = WAIT_FOR_HELD_KEY_LOCKS
-        .bind()
-        .value(&LOCK_NS_LIMIT_KEY)
-        .finish();
-    match query_in(&mut tx, log, &wait, deadline)
+    log.log_script(&WAIT_FOR_HELD_KEY_LOCKS);
+    match tx
+        .run_script(&WAIT_FOR_HELD_KEY_LOCKS, deadline)
         .await
         .map_err(BrokerError::from)
     {
-        Ok(_given_back) => {
+        Ok(()) => {
             tx.commit(deadline).await?;
             Ok(OpenArrivals::Ended)
         }
@@ -1702,6 +1718,9 @@ async fn lock_run_and_hook_limit_keys_in(
     let _locked = query_in(tx, log, &bound, deadline).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod held_key_wait_tests;
 
 #[cfg(test)]
 mod detail_tests {
