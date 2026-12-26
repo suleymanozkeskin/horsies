@@ -548,6 +548,41 @@ mod tests {
         assert!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &no_engine).is_err());
     }
 
+    /// The look at the whole text clears no input that the check of each value
+    /// refuses: over nested arrays and objects at and around the depth bound,
+    /// in each kind of input, with and without a reserved key at each depth.
+    #[test]
+    fn a_text_whose_values_all_fit_passes_the_check_of_each_value() {
+        let no_engine = std::collections::HashSet::new();
+        let limit = 6;
+        let mut texts = vec!["null".to_owned(), "1".to_owned(), "\"__h_x\"".to_owned()];
+        for depth in 0..=limit + 2 {
+            for core in ["1", r#"{"__h_x":1}"#, r#"{"plain":1}"#] {
+                let arrays = format!("{}{core}{}", "[".repeat(depth), "]".repeat(depth));
+                let objects = format!("{}{core}{}", r#"{"k":"#.repeat(depth), "}".repeat(depth));
+                texts.push(format!(r#"{{"a":1,"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"a":{objects},"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"__h_x":{arrays}}}"#));
+                texts.push(arrays);
+                texts.push(objects);
+            }
+        }
+        let mut cleared = 0;
+        let mut left_to_the_check = 0;
+        for text in &texts {
+            let shape = text_shape(text).expect("a strict JSON text");
+            let checked = check_input_text(text, limit, &no_engine);
+            match every_value_fits(&shape, limit) {
+                true => {
+                    assert_eq!(checked, Ok(()), "{text}");
+                    cleared += 1;
+                }
+                false => left_to_the_check += 1,
+            }
+        }
+        assert!(cleared > 0 && left_to_the_check > 0, "both ways are taken");
+    }
+
     #[test]
     fn stored_causes_are_python_class_names() {
         assert_eq!(
