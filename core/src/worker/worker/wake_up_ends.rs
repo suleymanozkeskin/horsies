@@ -48,9 +48,10 @@ use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
     record_wake_up_crash_or_quarantine, release_unreached_confirmation, release_wake_up_unhosted,
-    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome,
-    FreshConfirmationRequest, RecordedSteps, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpExitFacts, WakeUpFailureKind, WakeUpRecordKey, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, EngineStopCause,
+    FreshConfirmationOutcome, FreshConfirmationRequest, RecordedSteps, StepsRecorded,
+    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpRecordKey,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 /// What the begin of a kept wake-up gave.
@@ -624,10 +625,21 @@ fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
             next_route_id: None,
         },
     };
+    let engine_stopped = |cause: EngineStopCause| {
+        NotWrittenEnd::Failure(WakeUpFailureKind::EngineStopped {
+            cause,
+            steps_recorded: StepsRecorded::CountFromJournal,
+        })
+    };
     match code {
         SeatEndCode::Suspended | SeatEndCode::ReArmed | SeatEndCode::Yielded => {
             NotWrittenEnd::Yield
         }
+        SeatEndCode::DatabaseCallFailed => engine_stopped(EngineStopCause::DatabaseCallFailed),
+        SeatEndCode::DatabaseStatementRefused => {
+            engine_stopped(EngineStopCause::DatabaseStatementRefused)
+        }
+        SeatEndCode::RecordUnreadable => engine_stopped(EngineStopCause::RecordUnreadable),
         SeatEndCode::WorkflowRunEnded
         | SeatEndCode::QuarantinedWorkflowRun
         | SeatEndCode::NewSegment => panic!(
@@ -653,7 +665,6 @@ fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
         | SeatEndCode::SeatDefect
-        | SeatEndCode::DatabaseCallFailed
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => NotWrittenEnd::Failure(failure(code)),
     }
 }
@@ -712,13 +723,22 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(
-            not_written_end(SeatEndCode::DatabaseCallFailed),
-            NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
-                ended_how: SeatEndCode::DatabaseCallFailed,
-                ..
-            })
-        ));
+        for stop in [
+            EngineStopCause::DatabaseCallFailed,
+            EngineStopCause::DatabaseStatementRefused,
+            EngineStopCause::RecordUnreadable,
+        ] {
+            assert!(
+                matches!(
+                    not_written_end(stop.seat_end()),
+                    NotWrittenEnd::Failure(WakeUpFailureKind::EngineStopped {
+                        cause,
+                        steps_recorded: StepsRecorded::CountFromJournal,
+                    }) if cause == stop
+                ),
+                "{stop:?}"
+            );
+        }
     }
 
     /// The engine commits the end of the run itself: a report of it as not

@@ -7,12 +7,23 @@
 //! - this run cannot go on: the server refuses a statement for a cause that
 //!   stays, or a stored row or an answer breaks the contract of its reader.
 //!
-//! A race of two reads can give the second case once, and it clears by itself.
-//! So a wake-up of each case ends as a failed database call, which blames
-//! nobody. When as many wake-ups in a row as the crash limit have ended so and
-//! the last of them met the second case, the run is quarantined with the
-//! cause. A quarantine that is not written leaves the run due again: its delay
-//! grows, and each try logs the cause.
+//! Each cause has its own end code of the wake-up ([`EngineStopCause`]). The
+//! first case never counts toward the crash limit. The second case counts: the
+//! release adds one to the crash count of the run, as it does for a blamed
+//! crash. A race of two reads can give the second case once, and it clears by
+//! itself, so below the limit the run is due again.
+//!
+//! The begin of the wake-up gave the crash count of the run. Below the limit by
+//! that count the decision sends no statement. At the limit the database decides
+//! again under the lock of the run: a resume or an ending that came while the
+//! wake-up ran set the count to 0, and a wake-up that began before the ending of
+//! its run does not count. When the wake-up still reaches the limit, the run is
+//! quarantined with the cause of this wake-up. Else it is due again, and an ending
+//! goes on.
+//!
+//! A quarantine that is not written is a failed database call, and the wake-up
+//! ends as one: the count stays, so the next wake-up that meets the cause tries
+//! the quarantine again. Its delay grows, and each try logs the cause.
 //!
 //! In every case the failure stops one run: the process that hosts the wake-up
 //! goes on with its other runs. A panic of an engine has no database fact
@@ -31,21 +42,20 @@ use std::sync::Arc;
 
 use tokio_postgres::error::{DbError, SqlState};
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, StatementLog};
+use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::core::history::rerun::{SqlStateCode, SqlStateOf};
 use crate::db::{
-    sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, ParameterType,
-    StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline,
-    IN_FAILED_SQL_TRANSACTION,
+    sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, StatementFailure,
+    Transience, IN_FAILED_SQL_TRANSACTION,
 };
 use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::quarantine::{
-    commit_quarantine, render_quarantine_detail, LastWriteQuarantine, QuarantineDetail,
-    QuarantineWrite, UnreadableRecord,
+    self, commit_quarantine_at_crash_limit, render_quarantine_detail, LastWriteQuarantine,
+    QuarantineAtCrashLimit, QuarantineDetail, UnreadableRecord,
 };
-use crate::workflow_engine::wake_up::{BegunWakeUp, StepsRecorded};
+use crate::workflow_engine::wake_up::{BegunWakeUp, EngineStopCause, StepsRecorded};
 
 /// What an error that stopped an engine means for the run of its wake-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +63,12 @@ pub(crate) enum EngineFailure {
     /// The database failed for a cause that can clear, or nothing could be
     /// sent to it: not a fact about this run.
     DatabaseFailed,
-    /// The next wake-up of this run meets the same failure. The detail names
-    /// it for the quarantine.
-    RunCannotGoOn(QuarantineDetail),
+    /// This run cannot go on: the server refused a statement for a cause that
+    /// stays. The detail names the statement for the quarantine.
+    StatementRefused(QuarantineDetail),
+    /// This run cannot go on: a stored row, or an answer of the database, broke
+    /// the contract of its reader. The detail names it for the quarantine.
+    RecordUnreadable(QuarantineDetail),
 }
 
 impl EngineFailure {
@@ -144,7 +157,7 @@ impl EngineFailure {
 
     fn refused(statement: &str, sqlstate: &str, message: &str) -> Self {
         match SqlStateCode::parse(sqlstate) {
-            Ok(sqlstate) => Self::RunCannotGoOn(QuarantineDetail::statement_refused(
+            Ok(sqlstate) => Self::StatementRefused(QuarantineDetail::statement_refused(
                 statement, sqlstate, message,
             )),
             Err(refused) => Self::contract_broken(&format!(
@@ -155,7 +168,7 @@ impl EngineFailure {
     }
 
     fn contract_broken(cause: &str) -> Self {
-        Self::RunCannotGoOn(QuarantineDetail::record_unreadable(
+        Self::RecordUnreadable(QuarantineDetail::record_unreadable(
             UnreadableRecord::EngineRow,
             cause,
         ))
@@ -165,8 +178,9 @@ impl EngineFailure {
 /// How the wake-up of a stopped engine ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailedWakeUpEnd {
-    /// The host ends it as a failed database call: the run is due again.
-    DueAgain,
+    /// The host releases it with the end code of this cause: the run is due
+    /// again.
+    DueAgain(EngineStopCause),
     /// [`end_failed_wake_up`] wrote its end with the quarantine of the run, or
     /// found that the run or the claim was gone, so no end is owed.
     Settled,
@@ -186,7 +200,7 @@ pub(crate) struct FailedWakeUp<'w> {
     pub(crate) pool: &'w CorePool,
     pub(crate) log: StatementLog,
     pub(crate) begun: &'w BegunWakeUp,
-    /// The wake-ups in a row that may fail before the run is quarantined.
+    /// The crash count at which the run is quarantined.
     pub(crate) crash_limit: i16,
     pub(crate) notice_pump: &'w Arc<OpenPools>,
 }
@@ -196,13 +210,14 @@ pub(crate) struct FailedWakeUp<'w> {
 /// of the database, as a warning.
 ///
 /// It gives no error: a quarantine that cannot be written is logged, and the
-/// run is due again.
+/// wake-up ends as a failed database call. Below the crash limit it sends no
+/// statement.
 pub(crate) async fn end_failed_wake_up(
     failed: &FailedWakeUp<'_>,
     error: &BrokerError,
 ) -> FailedWakeUpEnd {
     let run = failed.begun.workflow_run_id;
-    let detail = match EngineFailure::of(error) {
+    let (stop, detail) = match EngineFailure::of(error) {
         EngineFailure::DatabaseFailed => {
             tracing::warn!(
                 workflow_run_id = %run,
@@ -211,25 +226,25 @@ pub(crate) async fn end_failed_wake_up(
                 "a database call of the wake-up of workflow run {run} failed ({error}); the run \
                  is due again"
             );
-            return FailedWakeUpEnd::DueAgain;
+            return FailedWakeUpEnd::DueAgain(EngineStopCause::DatabaseCallFailed);
         }
-        EngineFailure::RunCannotGoOn(detail) => detail,
+        EngineFailure::StatementRefused(detail) => {
+            (EngineStopCause::DatabaseStatementRefused, detail)
+        }
+        EngineFailure::RecordUnreadable(detail) => (EngineStopCause::RecordUnreadable, detail),
     };
     let cause = render_quarantine_detail(&detail);
+    let crash_count = failed.begun.wake_up_crash_count.saturating_add(1);
+    if crash_count < failed.crash_limit {
+        log_below_the_limit(failed, &cause);
+        return FailedWakeUpEnd::DueAgain(stop);
+    }
     match quarantine_at_the_limit(failed, &detail).await {
-        Ok(AtTheLimit::Below { failures }) => {
-            tracing::error!(
-                workflow_run_id = %run,
-                wake_up_generation = failed.begun.claim_generation,
-                failures,
-                crash_limit = failed.crash_limit,
-                "the wake-up of workflow run {run} cannot go on: {cause}; {failures} wake-ups in \
-                 a row failed, and {} quarantine the run",
-                failed.crash_limit
-            );
-            FailedWakeUpEnd::DueAgain
+        Ok(QuarantineAtCrashLimit::BelowTheLimit) => {
+            log_below_the_limit(failed, &cause);
+            FailedWakeUpEnd::DueAgain(stop)
         }
-        Ok(AtTheLimit::Written(write)) => {
+        Ok(QuarantineAtCrashLimit::Reached(write)) => {
             tracing::error!(
                 workflow_run_id = %run,
                 wake_up_generation = failed.begun.claim_generation,
@@ -246,86 +261,52 @@ pub(crate) async fn end_failed_wake_up(
                 "workflow run {run} cannot go on: {cause}; its quarantine was not written \
                  ({unwritten}), so the run is due again"
             );
-            FailedWakeUpEnd::DueAgain
+            FailedWakeUpEnd::DueAgain(EngineStopCause::DatabaseCallFailed)
         }
     }
 }
 
-/// What the check of the crash limit did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AtTheLimit {
-    /// `failures` wake-ups in a row failed, this one with them: fewer than the
-    /// limit. Nothing was written.
-    Below { failures: i32 },
-    /// The limit is reached: the answer of the quarantine, committed.
-    Written(QuarantineWrite),
+/// Logs that the wake-up `failed` cannot go on for `cause`, and that its run is
+/// below the crash limit.
+fn log_below_the_limit(failed: &FailedWakeUp<'_>, cause: &str) {
+    let run = failed.begun.workflow_run_id;
+    tracing::error!(
+        workflow_run_id = %run,
+        wake_up_generation = failed.begun.claim_generation,
+        crash_count_at_begin = failed.begun.wake_up_crash_count,
+        crash_limit = failed.crash_limit,
+        "the wake-up of workflow run {run} cannot go on: {cause}; the run is below the crash \
+         limit {}, so it is due again",
+        failed.crash_limit
+    );
 }
 
-/// Quarantines the run of `failed` with `detail` when this wake-up is the one
-/// at the crash limit, in one transaction of its own.
+/// Quarantines the run of `failed` with `detail` when this wake-up brings its crash
+/// count to the limit under the lock of the run, in one transaction of its own.
 ///
 /// Errors: a failed statement or commit. Nothing is written then, or the reply
 /// of the commit is lost.
 async fn quarantine_at_the_limit(
     failed: &FailedWakeUp<'_>,
     detail: &QuarantineDetail,
-) -> Result<AtTheLimit, BrokerError> {
-    let (pool, begun) = (failed.pool, failed.begun);
+) -> Result<QuarantineAtCrashLimit, BrokerError> {
+    let pool = failed.pool;
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &FAILED_WAKE_UPS_IN_A_ROW, deadline).await?;
-    let mut tx = conn
+    let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
+    let tx = conn
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    let failures = failures_before_in(&mut tx, failed, deadline)
-        .await?
-        .saturating_add(1);
-    if failures < i32::from(failed.crash_limit) {
-        tx.commit(deadline).await?;
-        return Ok(AtTheLimit::Below { failures });
-    }
     let quarantine = LastWriteQuarantine {
-        begun,
+        begun: failed.begun,
         detail,
         steps_recorded: StepsRecorded::CountFromJournal,
         notice_pump: Some(failed.notice_pump),
     };
-    let written = commit_quarantine(tx, failed.log, &quarantine, deadline).await?;
-    Ok(AtTheLimit::Written(written))
+    let decided =
+        commit_quarantine_at_crash_limit(tx, failed.log, &quarantine, failed.crash_limit, deadline)
+            .await?;
+    Ok(decided)
 }
-
-/// The wake-ups of the run directly before this one that ended as a failed
-/// database call, at most the crash limit.
-async fn failures_before_in(
-    tx: &mut Transaction<'_>,
-    failed: &FailedWakeUp<'_>,
-    deadline: WorkDeadline,
-) -> Result<i32, BrokerError> {
-    let begun = failed.begun;
-    let crash_limit = i32::from(failed.crash_limit);
-    let statement = FAILED_WAKE_UPS_IN_A_ROW
-        .bind()
-        .value(&begun.workflow_run_id)
-        .value(&begun.retention_class_id)
-        .value(&begun.claim_generation)
-        .value(&crash_limit)
-        .finish();
-    let row = one_row(
-        query_in(tx, failed.log, &statement, deadline).await?,
-        &FAILED_WAKE_UPS_IN_A_ROW,
-    )?;
-    Ok(column(&row, &FAILED_WAKE_UPS_IN_A_ROW, "failures")?)
-}
-
-static FAILED_WAKE_UPS_IN_A_ROW: TypedStatement = TypedStatement::new(
-    "engine_failure_failed_wake_ups_in_a_row",
-    "SELECT horsies.horsies_failed_wake_ups_in_a_row($1, $2, $3, $4) AS failures",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int8,
-        ParameterType::Int4,
-    ],
-);
 
 #[cfg(test)]
 mod tests {
@@ -363,7 +344,7 @@ mod tests {
             let server = crate::test_support::raised_server_error(code, "no such luck").await;
             assert_eq!(
                 EngineFailure::of(&refused_with(server)),
-                EngineFailure::RunCannotGoOn(QuarantineDetail::statement_refused(
+                EngineFailure::StatementRefused(QuarantineDetail::statement_refused(
                     "write_a_step",
                     SqlStateCode::parse(code).expect("a SQLSTATE"),
                     "no such luck",
@@ -418,7 +399,7 @@ mod tests {
             (AbortedBy::RefusedCall, "write_a_step", "25P02"),
         ] {
             let failure = of(by);
-            let EngineFailure::RunCannotGoOn(QuarantineDetail::DatabaseStatementRefused {
+            let EngineFailure::StatementRefused(QuarantineDetail::DatabaseStatementRefused {
                 statement,
                 sqlstate,
                 ..
@@ -451,14 +432,16 @@ mod tests {
             statement: "read_the_run",
         });
         match EngineFailure::of(&broken) {
-            EngineFailure::RunCannotGoOn(detail) => {
+            EngineFailure::RecordUnreadable(detail) => {
                 assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
                 assert!(
                     render_quarantine_detail(&detail).contains("read_the_run"),
                     "{detail:?}"
                 );
             }
-            EngineFailure::DatabaseFailed => panic!("a broken row is a fact about the run"),
+            other @ (EngineFailure::DatabaseFailed | EngineFailure::StatementRefused(_)) => {
+                panic!("a broken row is a fact about the run: {other:?}")
+            }
         }
     }
 }

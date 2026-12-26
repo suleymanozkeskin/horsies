@@ -16,7 +16,7 @@
 //!   child of a body that goes on, and the wake-up ends as lost at the
 //!   shutdown, not blamed.
 //! - A wake-up whose body stopped after a cancel of the worker ends as a
-//!   clean yield, unless the body met a database failure at its stop: the
+//!   clean yield, unless its engine stopped with an error at its stop: the
 //!   wake-up then ends as that failure, because the body can have left an
 //!   attempt in flight. A panic of the engine at the stop commits nothing.
 //! - Effects: it starts the body through the body factory, reads the control
@@ -54,7 +54,7 @@ use crate::worker::executor::protocol::{
     ChildAfterFrame, LeftoverName, RssReading, StuckWork, WakeUpEndedFrame, WakeUpPhase,
     WakeUpStuckFrame,
 };
-use crate::workflow_engine::wake_up::end_of_waiting_wake_up;
+use crate::workflow_engine::wake_up::{end_of_waiting_wake_up, EngineStopCause};
 
 /// How one run of the body ended.
 enum StepExit {
@@ -79,7 +79,6 @@ struct TurnEnding {
     ended_how: SeatEndCode,
     phase_at_end: WakeUpPhase,
     next_due_at: Option<DateTime<Utc>>,
-    is_transient_db_error: bool,
     body_dropped: Arc<AtomicBool>,
 }
 
@@ -152,7 +151,7 @@ const fn steps_of(decision: &WakeUpBodyDecision) -> i32 {
         | WakeUpBodyDecision::WorkflowRunEnded { steps_recorded }
         | WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded }
         | WakeUpBodyDecision::NewSegment { steps_recorded }
-        | WakeUpBodyDecision::TransientDbFailure { steps_recorded } => *steps_recorded,
+        | WakeUpBodyDecision::EngineStopped { steps_recorded, .. } => *steps_recorded,
     }
 }
 
@@ -160,26 +159,23 @@ fn ends(
     ended_how: SeatEndCode,
     phase_at_end: WakeUpPhase,
     next_due_at: Option<DateTime<Utc>>,
-    is_transient_db_error: bool,
     body_dropped: Arc<AtomicBool>,
 ) -> RunEnd {
     RunEnd::Ends(TurnEnding {
         ended_how,
         phase_at_end,
         next_due_at,
-        is_transient_db_error,
         body_dropped,
     })
 }
 
-/// The end of a wake-up whose body met a database failure that may clear:
-/// not blamed, and never a clean end. Pure.
-fn ends_by_database_failure(body_dropped: Arc<AtomicBool>) -> RunEnd {
+/// The end of a wake-up whose engine stopped for `cause`: not blamed, and never
+/// a clean end. Pure.
+fn ends_by_a_stop(cause: EngineStopCause, body_dropped: Arc<AtomicBool>) -> RunEnd {
     ends(
-        SeatEndCode::DatabaseCallFailed,
+        cause.seat_end(),
         WakeUpPhase::HorsiesDbCall,
         None,
-        true,
         body_dropped,
     )
 }
@@ -269,7 +265,7 @@ impl<'a> Turn<'a> {
         if remaining.is_zero() {
             let phase = self.phase.current();
             let code = resolve_wake_up_time_limit_code(self.hosted.seat_kind, phase, true);
-            return ends(code, phase, None, false, Arc::new(AtomicBool::new(true)));
+            return ends(code, phase, None, Arc::new(AtomicBool::new(true)));
         }
         let (task, control) = self.start_body(body_factory);
         // The linger signals that come while the body runs apply to the
@@ -292,7 +288,7 @@ impl<'a> Turn<'a> {
                         self.count_steps_of(&ended);
                         let code =
                             resolve_wake_up_time_limit_code(self.hosted.seat_kind, fired_in, true);
-                        ends(code, fired_in, None, false, control.dropped)
+                        ends(code, fired_in, None, control.dropped)
                     }
                 }
             }
@@ -331,8 +327,8 @@ impl<'a> Turn<'a> {
     }
 
     /// The end of a wake-up that the worker cancelled in `cancelled_in`, and
-    /// whose body then stopped with `ended`: a clean yield, or the database
-    /// failure that the body met at its stop.
+    /// whose body then stopped with `ended`: a clean yield, or the failure that
+    /// its engine met at the stop.
     ///
     /// # Panics
     ///
@@ -350,19 +346,15 @@ impl<'a> Turn<'a> {
             BodyEnd::Aborted => self.panic_at_an_abort_that_no_host_asked(),
         };
         match decision {
-            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
+            WakeUpBodyDecision::EngineStopped { cause, .. } => ends_by_a_stop(cause, body_dropped),
             WakeUpBodyDecision::Suspend { .. }
             | WakeUpBodyDecision::ReArm { .. }
             | WakeUpBodyDecision::Yield { .. }
             | WakeUpBodyDecision::WorkflowRunEnded { .. }
             | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
-            | WakeUpBodyDecision::NewSegment { .. } => ends(
-                SeatEndCode::Yielded,
-                cancelled_in,
-                None,
-                false,
-                body_dropped,
-            ),
+            | WakeUpBodyDecision::NewSegment { .. } => {
+                ends(SeatEndCode::Yielded, cancelled_in, None, body_dropped)
+            }
         }
     }
 
@@ -472,15 +464,13 @@ impl<'a> Turn<'a> {
                     .await
             }
             WakeUpBodyDecision::ReArm { next_due_at, .. } => {
-                ends(ended_how, current, Some(next_due_at), false, body_dropped)
+                ends(ended_how, current, Some(next_due_at), body_dropped)
             }
             WakeUpBodyDecision::Yield { .. }
             | WakeUpBodyDecision::WorkflowRunEnded { .. }
             | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
-            | WakeUpBodyDecision::NewSegment { .. } => {
-                ends(ended_how, current, None, false, body_dropped)
-            }
-            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
+            | WakeUpBodyDecision::NewSegment { .. } => ends(ended_how, current, None, body_dropped),
+            WakeUpBodyDecision::EngineStopped { cause, .. } => ends_by_a_stop(cause, body_dropped),
         }
     }
 
@@ -515,7 +505,6 @@ impl<'a> Turn<'a> {
                 end_of_waiting_wake_up(next_due_at),
                 self.phase.current(),
                 next_due_at,
-                false,
                 body_dropped,
             ),
         }
@@ -544,7 +533,6 @@ impl<'a> Turn<'a> {
             next_due_at: ending.next_due_at,
             next_route_id: None,
             crash_limit: hosted.policy.wake_up_crash_limit,
-            is_transient_db_error: ending.is_transient_db_error,
         };
         let (commit_outcome, reconciled_after_outcome_unknown) =
             commit_with_reconciliation(committer, &request).await?;

@@ -25,8 +25,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, EngineStopCause, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// Why the wake-up of the attempt ended.
@@ -43,9 +43,10 @@ impl Cause {
     fn of_the_wake_up(self) -> WakeUpFailureKind {
         let steps_recorded = StepsRecorded::CountFromJournal;
         match self {
-            Self::FailedDatabaseCall => {
-                WakeUpFailureKind::TransientDatabaseError { steps_recorded }
-            }
+            Self::FailedDatabaseCall => WakeUpFailureKind::EngineStopped {
+                cause: EngineStopCause::DatabaseCallFailed,
+                steps_recorded,
+            },
             Self::TimeLimitInDatabaseCall => WakeUpFailureKind::UnblamedSeatEnd {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall,
                 exit: None,
