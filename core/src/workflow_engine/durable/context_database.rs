@@ -124,12 +124,13 @@ pub(super) struct ContextTransaction<'a> {
 /// of it is written, and the pending end is pending still.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum TransactionNotBegun {
-    /// The write of the pending end found the leaf of the run or of its steps gone, so
-    /// the run is absent. The transaction that found it is rolled back, and another one
-    /// finds the same.
+    /// The write of the pending end found a leaf of the run gone, so the run is absent.
+    /// The transaction that found it is rolled back, and another one finds the same.
     #[error("a leaf of the workflow run is gone")]
     RunAbsent,
     /// The checkout, the begin or the write of the pending end failed.
+    /// [`TransactionConnection::begin`] gives this too when the leaf of the steps or of
+    /// their events is gone: the entry of the engine reads then whether it is.
     #[error(transparent)]
     Broker(#[from] BrokerError),
 }
@@ -293,8 +294,9 @@ impl TransactionConnection {
     /// Begins the transaction, and writes the pending end in it when there is one.
     ///
     /// Errors: as [`PooledConnection::begin`]; the write of the pending end failed, or
-    /// found a leaf of the run gone ([`TransactionNotBegun`]). The transaction
-    /// is rolled back, so the caller has none.
+    /// found the leaf of the run gone ([`TransactionNotBegun`]). The transaction
+    /// is rolled back, so the caller has none. The caller gives a failure on as the end of
+    /// its call, and the entry of the engine reads whether a leaf of the run is gone.
     pub(super) async fn begin(
         &mut self,
         isolation: IsolationLevel,

@@ -739,7 +739,10 @@ impl DurableContext {
             answer: &answer,
             all_members_answered,
         };
-        let taken = write_wait_answer_in_tx(tx, self.log, &self.leaves, &write, deadline).await?;
+        let written = write_wait_answer_in_tx(tx, self.log, &self.leaves, &write, deadline);
+        let LeafAnswer::Answered(taken) = written.await? else {
+            return Err(DurableBodyError::RunAbsent);
+        };
         let open_steps = facts.open_steps - 1;
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)

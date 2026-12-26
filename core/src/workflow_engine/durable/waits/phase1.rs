@@ -118,6 +118,9 @@ pub(in crate::workflow_engine::durable) enum OpenWaitSettled {
     /// The answer does not fit its record: nothing of it is written, and the
     /// wait stays open. The detail names the step and the bound.
     AnswerNotStorable(QuarantineDetail),
+    /// The leaf of the signals or of the outcomes is gone, and the transaction is
+    /// aborted: phase 1 ends, and nothing of it is written.
+    LeafGone,
 }
 
 /// The open wait of the run with its stored members.
@@ -429,6 +432,7 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         InboxAnswer::NoAnswer | InboxAnswer::MembersLeft => {
             return Ok(OpenWaitSettled::NoAnswerYet)
         }
+        InboxAnswer::LeafGone => return Ok(OpenWaitSettled::LeafGone),
     };
     let answer = match WaitOutcomeValue::of(&draft, open.step_seq) {
         Ok(answer) => answer,
@@ -449,7 +453,10 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         all_members_answered,
     };
     // the load of the record, after this, reads the taken signal with its outcome
-    let _taken = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline).await?;
+    let written = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline);
+    let LeafAnswer::Answered(_taken) = written.await? else {
+        return Ok(OpenWaitSettled::LeafGone);
+    };
     if let Some(step) = steps.iter_mut().find(|step| step.step_seq == open.step_seq) {
         step.state = DurableStepState::Succeeded;
         step.ended_at = Some(wait.db_now);
@@ -474,6 +481,8 @@ enum InboxAnswer {
     /// Nothing answers it yet, and items of its members stay in the inbox. They
     /// come before a signal and before its time.
     MembersLeft,
+    /// The leaf of the signals is gone, and the transaction is aborted.
+    LeafGone,
 }
 
 /// The members or the signal that answer the open wait: whichever comes first
@@ -483,6 +492,7 @@ enum InboxAnswer {
 /// that its sender was told is delivered always reaches the wait. When the
 /// members come first, their facts decide: a change that a member's token has
 /// seen answers nothing, and the wait then takes its signal.
+/// [`InboxAnswer::LeafGone`]: the leaf of the signals is gone.
 async fn answer_in_inbox_order(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -497,7 +507,10 @@ async fn answer_in_inbox_order(
         open.due_at,
         open.remaining_members,
     )?;
-    let signals = signals_of_wait(tx, log, wait, &signal_wait, deadline).await?;
+    let read = signals_of_wait(tx, log, wait, &signal_wait, deadline);
+    let LeafAnswer::Answered(signals) = read.await? else {
+        return Ok(InboxAnswer::LeafGone);
+    };
     match signal_wait.first_answer(&signals, wait.items) {
         FirstAnswer::Signal(signal) => Ok(InboxAnswer::Answered(signal_draft(signal))),
         FirstAnswer::Members | FirstAnswer::NoAnswerYet if wait.look.one_run_is_open() => {
@@ -543,7 +556,8 @@ async fn answer_in_inbox_order(
                 InboxAnswer::NoAnswer => signal_or_none(&signal_wait, &signals),
                 InboxAnswer::Answered(_)
                 | InboxAnswer::NotStorable(_)
-                | InboxAnswer::MembersLeft => answer,
+                | InboxAnswer::MembersLeft
+                | InboxAnswer::LeafGone => answer,
             })
         }
     }
@@ -551,15 +565,16 @@ async fn answer_in_inbox_order(
 
 /// The oldest unconsumed signal that each signal member of the open wait
 /// accepts; none, with no read, for a wait with no signal member.
+/// [`LeafAnswer::LeafGone`]: the leaf of the signals is gone.
 async fn signals_of_wait(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     wait: &Phase1Wait<'_>,
     signal_wait: &OpenSignalWait,
     deadline: WorkDeadline,
-) -> Result<Vec<UnconsumedSignal>, BrokerError> {
+) -> Result<LeafAnswer<Vec<UnconsumedSignal>>, BrokerError> {
     if signal_wait.signal_members.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LeafAnswer::Answered(Vec::new()));
     }
     read_oldest_signals_in_tx(
         tx,
