@@ -104,6 +104,11 @@ function vectorTest(fileKey: string, name: string, drift: Map<string, string>, c
 // The neutral notation of the vector files as schemas and expected values.
 // ----------------------------------------------------------------------------------------------------------------
 
+interface Section {
+  readonly title: string;
+  readonly children: readonly Section[];
+}
+
 function schemaOf(typeName: string): Schema<unknown> {
   switch (typeName) {
     case "none":
@@ -149,6 +154,15 @@ function schemaOf(typeName: string): Schema<unknown> {
       return h.json();
     case "record_order":
       return h.object({ id: h.int64(), amount: h.float() });
+    case "record_optional":
+      return h.object({ id: h.int64(), note: h.optional(h.string()) });
+    case "record_union":
+      return h.union([
+        h.object({ kind: h.enumOf(["card"]), last4: h.string() }),
+        h.object({ kind: h.enumOf(["transfer"]), iban: h.string() }),
+      ]);
+    case "recursive_section":
+      return h.recursive<Section>("Section", (section) => h.object({ title: h.string(), children: h.array(section) }));
     default:
       throw new Error(`unknown vector type ${typeName}`);
   }
@@ -237,7 +251,15 @@ function expectedOf(typeName: string, notation: unknown, vectorText: string): un
     }
 
     case "json":
+    case "record_union":
+    case "recursive_section":
       return notation;
+    case "record_optional": {
+      const fields = notation as { readonly id: string; readonly note: string | null };
+
+      return { id: BigInt(fields.id), ...(fields.note === null ? {} : { note: fields.note }) };
+    }
+
     case "record_order": {
       const fields = notation as Record<string, string>;
 
@@ -359,8 +381,7 @@ function hasBeyondInt64(notation: unknown): boolean {
 }
 
 /** The vectors whose value the client writes with another text, and that text. Every client reads both texts as one value:
- * a JavaScript number has one text for `123.0` and `123`, an `Instant` has no offset, and an optional member with no value
- * is absent. */
+ * a JavaScript number has one text for `123.0` and `123`, an `Instant` has no offset. */
 const WRITTEN_IN_ANOTHER_FORM: ReadonlyMap<string, string> = new Map([
   ["f64_integral", '{"value":123}'],
   ["f64_exponent_minus_5", '{"value":0.00001}'],
@@ -372,7 +393,6 @@ const WRITTEN_IN_ANOTHER_FORM: ReadonlyMap<string, string> = new Map([
   ["datetime_offset_east", '{"value":"2026-08-12T07:10:12.654321Z"}'],
   ["datetime_offset_west", '{"value":"2026-08-12T14:40:12.654321Z"}'],
   ["datetime_offset_whole_milliseconds", '{"value":"2026-08-12T07:10:12.500000Z"}'],
-  ["optional_none", "{}"],
   ["json_float_exponent", '{"value":{"f":0.00001,"g":10000000000000000}}'],
 ]);
 
@@ -450,17 +470,31 @@ describe("golden stored forms: task input", () => {
 // stored_forms/task_input.json: the texts that the strict read rule of the core refuses.
 // ----------------------------------------------------------------------------------------------------------------
 
+/** The text of the client reader for each refusal of the core that a vector names. */
+const REFUSAL_TEXTS: ReadonlyMap<string, RegExp> = new Map([
+  ["DuplicateKey", /^a repeated member name/u],
+  ["NonStandardConstant", /^Non-standard JSON constant is not allowed: /u],
+  ["IntegerTooLong", /^JSON integer has more than 4300 digits$/u],
+  ["TooDeep", /^JSON text is nested deeper than 300 levels$/u],
+  ["NonFiniteFloat", /^JSON number is outside the finite binary64 range$/u],
+  ["LoneSurrogate", /^JSON string holds a lone surrogate$/u],
+  ["Syntax", /./u],
+  ["Empty", /^the text is empty$/u],
+]);
+
 describe("golden stored forms: refused texts", () => {
-  const drift = new Map<string, string>([
-    ["task_input_refused_text::integer_of_4301_digits", "the bound on the length of an integer is the core's; the client reader takes no bound"],
-    ["task_input_refused_text::nested_301_levels", "the bound on the nesting depth is the core's; the client reader takes no bound"],
-  ]);
+  const drift = new Map<string, string>();
 
   for (const refused of rows(TASK_INPUT, "refused_texts")) {
     const name = text(refused, "name");
 
     vectorTest("task_input_refused_text", name, drift, () => {
-      assert.equal(parseJsonText(text(refused, "text")).ok, false, `${name}: the client reader read a text that the core refuses`);
+      const read = parseJsonText(text(refused, "text"));
+      const wanted = REFUSAL_TEXTS.get(text(refused, "core_refusal"));
+
+      assert.ok(!read.ok, `${name}: the client reader read a text that the core refuses`);
+      assert.ok(wanted, `${name}: the refusal of the core has no text of the client`);
+      assert.match(read.message, wanted, name);
     });
   }
 });

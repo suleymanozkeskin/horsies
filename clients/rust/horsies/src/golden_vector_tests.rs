@@ -93,6 +93,25 @@ struct Order {
     amount: f64,
 }
 
+#[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Payment {
+    Card { last4: String },
+    Transfer { iban: String },
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+struct Noted {
+    id: i64,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+struct Section {
+    title: String,
+    children: Vec<Section>,
+}
+
 /// The stored text of each member of a stored object, exactly as written. A member is never read into a `Value`:
 /// a `Value` holds an integer above `u64::MAX` or below `i64::MIN` as an `f64`, so the text would change before the
 /// client decodes it.
@@ -193,6 +212,21 @@ fn decodes_to_value(type_name: &str, raw_text: &str, notation: &Value) -> Result
                     id: text(notation, "id").parse().expect("an i64"),
                     amount: text(notation, "amount").parse().expect("an f64"),
                 }
+        }
+        "record_optional" => {
+            value_of_json::<Noted>(bytes)?
+                == Noted {
+                    id: text(notation, "id").parse().expect("an i64"),
+                    note: notation["note"].as_str().map(str::to_owned),
+                }
+        }
+        "record_union" => {
+            value_of_json::<Payment>(bytes)?
+                == serde_json::from_value::<Payment>(notation.clone()).expect("a payment")
+        }
+        "recursive_section" => {
+            value_of_json::<Section>(bytes)?
+                == serde_json::from_value::<Section>(notation.clone()).expect("a section")
         }
         other => return Err(format!("no Rust type for the vector type {other}")),
     })
@@ -299,6 +333,9 @@ fn written_text(type_name: &str, raw_text: &str) -> Result<String, String> {
         "map_str_i64" => written_again::<BTreeMap<String, i64>>(raw_text),
         "json" => written_again::<Value>(raw_text),
         "record_order" => written_again::<Order>(raw_text),
+        "record_optional" => written_again::<Noted>(raw_text),
+        "record_union" => written_again::<Payment>(raw_text),
+        "recursive_section" => written_again::<Section>(raw_text),
         other => Err(format!("no Rust type for the vector type {other}")),
     }
 }

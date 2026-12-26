@@ -239,7 +239,9 @@ import {
   decodeEncodedValue,
   decodeInPieces,
   decodeSchemaBytes,
+  ERROR_DATA_LEVELS_AROUND,
   encodeInPieces,
+  encodeUndeclaredDataInPieces,
   encodeSchemaBytes,
   endReason,
   notCompleted,
@@ -247,8 +249,7 @@ import {
   reviveDeclaredOrSystemError,
   schemaTypeText,
 } from "./schema.ts";
-import { encodeRefusalCode, h, schemaFailed, schemaOk } from "./schema.ts";
-import type { JsonValue } from "../api/types.ts";
+import { encodeRefusalCode, schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -913,8 +914,7 @@ function undeclaredErrorData(fields: Record<string, unknown>): SchemaResult<Uint
     return { ok: true, value: UTF8_ENCODER.encode(JSON.stringify(fields)) };
   } catch (error) {
     if (error instanceof RangeError) {
-      // SAFETY: `encodeInPieces` checks that each part of the fields is a JSON value, and refuses another one.
-      return atOnce(encodeInPieces(h.json(), fields as JsonValue, new WalkWork(STORED_VALUE_MAXIMUM)));
+      return atOnce(encodeUndeclaredDataInPieces(fields, new WalkWork(STORED_VALUE_MAXIMUM)));
     }
 
     throw error;
@@ -979,12 +979,15 @@ function* declaredErrorInPieces(
   let errorData: Uint8Array | null = null;
 
   if (matched?._dataSchema !== undefined) {
-    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes), ERROR_DATA_LEVELS_AROUND);
 
     if (!encoded.ok) {
       return isTooLarge(encoded.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`, returnFaultOf(encoded.error));
+        : wireFailure(
+            `the data of the declared error ${code} does not fit its schema (the error object is one of the JSON levels): ${encoded.error.message}`,
+            returnFaultOf(encoded.error),
+          );
     }
 
     errorData = encoded.value;

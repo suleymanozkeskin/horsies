@@ -120,7 +120,7 @@ describe("h.* primitive and composite schemas", () => {
     // SAFETY: `toWireJsonValue` on an `h.object(...)` schema always returns a plain JSON object.
     const wireJson = toWireJsonValue(schema, sampleWithoutNote) as Record<string, unknown>;
 
-    assert.equal(Object.hasOwn(wireJson, "note"), false);
+    assert.equal(wireJson["note"], null);
     const revivedWithoutNote = fromWireJsonValue(schema, wireJson);
 
     assert.equal(revivedWithoutNote.note, undefined);
@@ -130,7 +130,7 @@ describe("h.* primitive and composite schemas", () => {
   it("takes an optional member that is absent when its name is the name of a method of every object", () => {
     const schema = h.object({ name: h.string(), constructor: h.optional(h.string()), valueOf: h.optional(h.int()) });
 
-    assert.deepEqual(toWireJsonValue(schema, { name: "a" }), { name: "a" });
+    assert.deepEqual(toWireJsonValue(schema, { name: "a" }), { name: "a", constructor: null, valueOf: null });
     assert.deepEqual(toWireJsonValue(schema, { name: "a", constructor: "b", valueOf: 1 }), {
       name: "a",
       constructor: "b",
@@ -864,7 +864,7 @@ describe("h.object refuses an input member that its schema does not name", () =>
   });
 
   it("a value with exactly the named members fits, and an absent optional member fits", () => {
-    assert.deepEqual(toWireJsonValueResult(schema, { a: 1 }), { ok: true, value: { a: 1 } });
+    assert.deepEqual(toWireJsonValueResult(schema, { a: 1 }), { ok: true, value: { a: 1, note: null } });
     assert.deepEqual(toWireJsonValueResult(schema, { a: 1, note: "x" }), { ok: true, value: { a: 1, note: "x" } });
   });
 

@@ -68,11 +68,11 @@ describe("objects, arrays and members", () => {
   it("a missing required member is refused with its path; an absent optional member is not", () => {
     assert.equal(decodeRefusal(Record, '{"b":"x"}'), "$.a: missing required field");
     assert.equal(decodeSchemaBytes(Record, bytes('{"a":1}')).a, 1);
-    assert.equal(text(encodeSchemaBytes(Record, { a: 1 } as never)), '{"a":1}');
+    assert.equal(text(encodeSchemaBytes(Record, { a: 1 } as never)), '{"a":1,"b":null}');
   });
 
-  it("an optional member is written as absent when undefined, and null reads as absent", () => {
-    assert.equal(text(encodeSchemaBytes(Record, { a: 1, b: undefined })), '{"a":1}');
+  it("an optional member is written as null when undefined, and null reads as undefined", () => {
+    assert.equal(text(encodeSchemaBytes(Record, { a: 1, b: undefined })), '{"a":1,"b":null}');
     assert.equal(decodeSchemaBytes(Record, bytes('{"a":1,"b":null}')).b, undefined);
   });
 
@@ -125,15 +125,17 @@ describe("other kinds", () => {
     }
   });
 
-  it("a deep array of 300 levels is read and written by the schema itself (the depth bound is the core's)", () => {
+  it("a deep array of 200 levels is read and written by the schema itself, and 201 levels do not fit", () => {
     let schema: Schema<unknown> = h.int();
     let value: unknown = 1;
 
-    for (let level = 0; level < 300; level += 1) {
+    for (let level = 0; level < 200; level += 1) {
       schema = h.array(schema);
       value = [value];
     }
 
     assert.deepEqual(decodeSchemaBytes(schema, encodeSchemaBytes(schema, value)), value);
+
+    assert.match(encodeRefusal(h.array(schema), [value]), /expected a value of at most 200 JSON levels/u);
   });
 });

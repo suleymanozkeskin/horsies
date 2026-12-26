@@ -398,6 +398,11 @@ def is_none_type(tp: object) -> bool:
     return unwrapped is None or unwrapped is type(None)
 
 
+ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
+"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
+
+
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
@@ -418,11 +423,13 @@ def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err
 
 
 # SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
-def encode_in_pieces(value: object, work: WalkWork) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
-    """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece."""
+def encode_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
+    """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece.
+
+    `depth`: the arrays and objects that the stored form puts around the value."""
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
-    native = yield from native_in_pieces(value, work)
+    native = yield from native_in_pieces(value, work, depth=depth)
     if isinstance(native, Err):
         return native
     try:
@@ -720,7 +727,7 @@ def _workflow_run_ref_to_json(
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeWalk:
     if isinstance(value, enum.Enum):
-        return (yield from native_in_pieces(value.value, work, depth=depth + 1))
+        return (yield from native_in_pieces(value.value, work, depth=depth))  # an enum member is its value: it adds no level
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, ChildProcessIncidentId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
@@ -2867,7 +2874,7 @@ def declared_error_payload_in_pieces(
     code = error_code_of(cls)
     if code is None:
         raise HorsiesDefect('codec.error_payload', f'Err value of type {cls.__name__} is not decorated with @horsies.error')
-    data_bytes = yield from encode_in_pieces(err_obj, work)
+    data_bytes = yield from encode_in_pieces(err_obj, work, depth=MAX_VALUE_JSON_DEPTH - ERROR_DATA_DEPTH_LIMIT)
     if isinstance(data_bytes, Err):
         return data_bytes
     raw_message = getattr(err_obj, 'message', None)

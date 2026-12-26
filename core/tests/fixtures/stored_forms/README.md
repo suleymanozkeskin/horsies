@@ -103,6 +103,9 @@ file rounds one.
 | `map_str_i64` | object of decimal texts, in order | `dict[str, int]` | `BTreeMap<String, i64>` (sorted keys only) |
 | `json` | the JSON value | `JsonValue` | `serde_json::Value` |
 | `record_order` | `{"id": <decimal>, "amount": <float>}` | `Order(BaseModel)` | `Order` struct, same field order |
+| `record_union` | the object of one member: `{"kind": "card", "last4": <text>}` or `{"kind": "transfer", "iban": <text>}` | `Card \| Transfer` (`Literal` field `kind`) | `Payment` enum, `tag = "kind"` |
+| `record_optional` | `{"id": <decimal>, "note": <text or null>}`; the text holds `"note":null` | `Noted` dataclass, `note: str \| None` with no default | `Noted` struct, `Option<String>` |
+| `recursive_section` | `{"title": <text>, "children": [<the same>]}` | `Section` dataclass | `Section` struct |
 
 A date-time's Rust type is `horsies::StoredDateTime`
 (`clients/rust/horsies/src/task/stored_datetime.rs`), which writes Python's

@@ -32,7 +32,10 @@ export function declaresCodeMember(schema: SchemaInternal<unknown>): boolean {
         pending.push(kind.inner);
         break;
       case "union":
-        pending.push(...kind.variants);
+        pending.push(...kind.union.members);
+        break;
+      case "recursive":
+        pending.push(kind.recursion.body);
         break;
       case "array":
       case "bool":

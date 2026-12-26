@@ -21,13 +21,25 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, parseJsonTextInPieces, writeJsonTextInPieces } from "./json_text.ts";
-import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import {
+  IntegralFloat,
+  MAX_STORED_INTEGER_DIGITS,
+  MAX_STORED_JSON_DEPTH,
+  defineKeyOrder,
+  defineMember,
+  isEngineKey,
+  keysInTextOrder,
+  parseJsonText,
+  parseJsonTextInPieces,
+  writeJsonTextInPieces,
+} from "./json_text.ts";
+import { MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { WalkWork, atOnce } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
+import { RecordUnion, Recursion, isOptionalSchema, requireRecordMember } from "./schema_nodes.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import { base64Text, instantText, isDecimalText, isInstant, isPlainDate, isPlainDateTime, isPlainTime, plainDateText, plainDateTimeText, plainTimeText, readBase64, readInstant, readPlainDate, readPlainDateTime, readPlainTime, readUuid } from "./value_kinds.ts";
@@ -65,6 +77,7 @@ import type {
   SignalDefinition,
   RunEndHookInput,
   Schema,
+  SchemaValue,
   Signature,
   StepEndHookInput,
   TaskDefinition,
@@ -104,8 +117,15 @@ export type SchemaKind =
   | { readonly tag: "array"; readonly item: SchemaInternal<unknown> }
   | { readonly tag: "optional"; readonly inner: SchemaInternal<unknown> }
   | { readonly tag: "enum"; readonly values: readonly string[] }
-  | { readonly tag: "object"; readonly fields: Readonly<Record<string, SchemaInternal<unknown>>> }
-  | { readonly tag: "union"; readonly variants: readonly SchemaInternal<unknown>[] }
+  | {
+      readonly tag: "object";
+      readonly fields: Readonly<Record<string, SchemaInternal<unknown>>>;
+      /** The names of `fields` that only the engine writes as a key: a value of such a field is refused. */
+      readonly reservedFields: ReadonlySet<string>;
+    }
+  /** A union of records: each member is an object, or a recursive schema of one. */
+  | { readonly tag: "union"; readonly union: RecordUnion }
+  | { readonly tag: "recursive"; readonly recursion: Recursion }
   | {
       readonly tag: "nodeOutcome";
       readonly outputSchema: SchemaInternal<unknown>;
@@ -137,18 +157,9 @@ function makeSchema<T>(kind: SchemaKind): Schema<T> {
   return Object.freeze(schema);
 }
 
-/** A closed union of schemas for record shapes that no other schema kind covers: the value must fit one member. */
-export function unionSchema<T>(variants: readonly Schema<unknown>[]): Schema<T> {
-  if (variants.length === 0) {
-    throw new HorsiesDefect("unionSchema", "a union needs at least one member");
-  }
-
-  return makeSchema<T>({ tag: "union", variants: variants.map((variant) => asSchemaInternal(variant)) });
-}
-
 /** A text of the declared type of `schema` for a subject: the schema kinds and their fields. Pure. */
 export function schemaTypeText(schema: Schema<unknown>): string {
-  return schemaKindText(asSchemaInternal(schema)._kind, 0);
+  return schemaKindText(asSchemaInternal(schema)._kind, 0, new Set());
 }
 
 /** The text of a reply schema, or of an untyped reply (`EncodedValue`). Pure. */
@@ -164,7 +175,8 @@ export function replySchemaTypeText(schema: Schema<unknown> | undefined): string
  * changes only how long the text of a failure can get: no value is read or checked with it. */
 const TYPE_TEXT_DEPTH_MAXIMUM = 12;
 
-function schemaKindText(kind: SchemaKind, depth: number): string {
+/** `named`: the recursive schemas whose body the text already shows; such a schema is then written as its name. */
+function schemaKindText(kind: SchemaKind, depth: number, named: Set<Recursion>): string {
   if (depth >= TYPE_TEXT_DEPTH_MAXIMUM) {
     return "...";
   }
@@ -186,21 +198,33 @@ function schemaKindText(kind: SchemaKind, depth: number): string {
     case "none":
       return kind.tag;
     case "map":
-      return `map<${schemaKindText(kind.value._kind, depth + 1)}>`;
+      return `map<${schemaKindText(kind.value._kind, depth + 1, named)}>`;
     case "intEnum":
       return `intEnum(${kind.values.join("|")})`;
     case "enum":
       return `enum(${kind.values.join("|")})`;
     case "array":
-      return `array<${schemaKindText(kind.item._kind, depth + 1)}>`;
+      return `array<${schemaKindText(kind.item._kind, depth + 1, named)}>`;
     case "optional":
-      return `${schemaKindText(kind.inner._kind, depth + 1)} | null`;
+      return `${schemaKindText(kind.inner._kind, depth + 1, named)} | null`;
     case "union":
-      return kind.variants.map((variant) => schemaKindText(variant._kind, depth + 1)).join(" | ");
+      return kind.union.members.map((member) => schemaKindText(member._kind, depth + 1, named)).join(" | ");
+    case "recursive": {
+      const { recursion } = kind;
+
+      if (named.has(recursion)) {
+        return recursion.name;
+      }
+
+      named.add(recursion);
+
+      return `${recursion.name} = ${schemaKindText(recursion.body._kind, depth + 1, named)}`;
+    }
+
     case "object":
       return `object {${Object.entries(kind.fields)
         .sort(([left], [right]) => left.localeCompare(right))
-        .map(([name, field]) => `${name}: ${schemaKindText(field._kind, depth + 1)}`)
+        .map(([name, field]) => `${name}: ${schemaKindText(field._kind, depth + 1, named)}`)
         .join(", ")}}`;
     case "nodeOutcome":
     case "runEndHookInput":
@@ -315,22 +339,55 @@ function countedPart(work: WalkWork, part: unknown, name: string | undefined): S
 }
 
 /** The kinds of a schema whose value can hold others: the walk over one can pause. */
-type ContainerKind = Extract<SchemaKind, { readonly tag: "array" | "object" | "map" | "optional" | "union" | "json" }>;
+type ContainerKind = Extract<SchemaKind, { readonly tag: "array" | "object" | "map" | "optional" | "union" | "recursive" | "json" }>;
 
 function isContainer(kind: SchemaKind): kind is ContainerKind {
-  return kind.tag === "array" || kind.tag === "object" || kind.tag === "map" || kind.tag === "optional" || kind.tag === "union" || kind.tag === "json";
+  return kind.tag === "array" || kind.tag === "object" || kind.tag === "map" || kind.tag === "optional" || kind.tag === "union" || kind.tag === "recursive" || kind.tag === "json";
 }
+
+/** A written value above the depth bound of the core, which counts each object, array and map of the whole stored value as
+ * one level. The bound also ends the walk of a value with a cycle. */
+const TOO_DEEP = `a value of at most ${String(MAX_VALUE_JSON_DEPTH)} JSON levels`;
+
+/** The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+ * stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data. */
+const ERROR_DATA_DEPTH_LIMIT = MAX_VALUE_JSON_DEPTH - 1;
+
+/** The levels that the stored error object puts around the data of a declared error. */
+export const ERROR_DATA_LEVELS_AROUND: number =MAX_VALUE_JSON_DEPTH - ERROR_DATA_DEPTH_LIMIT;
+
+/** What an object key of a user value must not be: the engine writes these keys. */
+const NOT_AN_ENGINE_KEY = "object with no key that horsies reserves (__h_, __horsies_, __builtin_task_code__)";
+
+/** The first integer with more than `MAX_STORED_INTEGER_DIGITS` digits. */
+function firstIntegerTooLong(): bigint {
+  return 10n ** BigInt(MAX_STORED_INTEGER_DIGITS);
+}
+
+const FIRST_INTEGER_TOO_LONG: bigint = firstIntegerTooLong();
 
 /** The range of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`; the `i64` of the core). */
 export const INT64_MINIMUM: bigint = -(2n ** 63n);
 export const INT64_MAXIMUM: bigint = 2n ** 63n - 1n;
 
-/** What `h.json()` writes: finite numbers, texts that UTF-8 can encode, booleans, `null`, arrays and plain objects, with no
- * cycle. The walk is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
-function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
-  type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean; readonly part: "ROOT" | { readonly name: string | undefined } };
+/** What `h.json()` writes: finite numbers, integers of at most `MAX_STORED_INTEGER_DIGITS` digits, texts that UTF-8 can
+ * encode, booleans, `null`, arrays and plain objects, with no reserved key, no cycle and at most `MAX_VALUE_JSON_DEPTH`
+ * levels. A value with several faults is refused for the first one in the order of its text: each member, its key first.
+ * `rootDepth`: the levels around `root`. `levelsMaximum`: `MAX_VALUE_JSON_DEPTH`, or no bound for data whose depth the core
+ * judges. The walk is iterative: a deep value cannot overflow the stack. */
+function* checkJsonValue(
+  root: unknown,
+  rootPath: string,
+  work: WalkWork,
+  rootDepth: number,
+  levelsMaximum: number = MAX_VALUE_JSON_DEPTH,
+): Pieces<SchemaResult<unknown>> {
+  /** `ROOT`: the value itself. A member of an object has its key, and the path of the object for a fault of the key. */
+  type Part = "ROOT" | { readonly name: undefined } | { readonly name: string; readonly holder: string };
 
-  const stack: Step[] = [{ value: root, path: rootPath, leaving: false, part: "ROOT" }];
+  type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean; readonly part: Part; readonly depth: number };
+
+  const stack: Step[] = [{ value: root, path: rootPath, leaving: false, part: "ROOT", depth: rootDepth }];
   const ancestors = new Set<object>();
 
   for (let step = stack.pop(); step !== undefined; step = stack.pop()) {
@@ -354,7 +411,25 @@ function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Piece
       work.goesOn();
     }
 
-    if (value === null || typeof value === "boolean" || typeof value === "bigint") {
+    if (step.part !== "ROOT" && step.part.name !== undefined) {
+      if (hasLoneSurrogate(step.part.name)) {
+        return notStorable(step.part.holder, `object whose keys are ${WIRE_TEXT}`);
+      }
+
+      if (isEngineKey(step.part.name)) {
+        return notStorable(step.part.holder, NOT_AN_ENGINE_KEY);
+      }
+    }
+
+    if (value === null || typeof value === "boolean") {
+      continue;
+    }
+
+    if (typeof value === "bigint") {
+      if (value >= FIRST_INTEGER_TOO_LONG || value <= -FIRST_INTEGER_TOO_LONG) {
+        return notStorable(path, `integer of at most ${String(MAX_STORED_INTEGER_DIGITS)} digits`);
+      }
+
       continue;
     }
 
@@ -388,12 +463,16 @@ function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Piece
       return doesNotFit(path, "plain object");
     }
 
+    if (step.depth >= levelsMaximum) {
+      return notStorable(path, TOO_DEEP);
+    }
+
     ancestors.add(value);
-    stack.push({ value, path, leaving: true, part: "ROOT" });
+    stack.push({ value, path, leaving: true, part: "ROOT", depth: step.depth });
 
     if (Array.isArray(value)) {
       for (let idx = value.length - 1; idx >= 0; idx -= 1) {
-        stack.push({ value: value[idx], path: `${path}[${idx}]`, leaving: false, part: { name: undefined } });
+        stack.push({ value: value[idx], path: `${path}[${idx}]`, leaving: false, part: { name: undefined }, depth: step.depth + 1 });
       }
 
       continue;
@@ -403,11 +482,7 @@ function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Piece
     const members = value as Record<string, unknown>;
 
     for (const [position, key] of [...keysInTextOrder(members).entries()].reverse()) {
-      if (hasLoneSurrogate(key)) {
-        return notStorable(path, `object whose keys are ${WIRE_TEXT}`);
-      }
-
-      stack.push({ value: members[key], path: entryPlace(path, position), leaving: false, part: { name: key } });
+      stack.push({ value: members[key], path: entryPlace(path, position), leaving: false, part: { name: key, holder: path }, depth: step.depth + 1 });
     }
   }
 
@@ -470,9 +545,13 @@ function* reviveJsonValue(raw: unknown, rootPath: string, work: WalkWork): Piece
   return schemaOk(root);
 }
 
-function* mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
+function* mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string, work: WalkWork, depth: number): Pieces<SchemaResult<unknown>> {
   if (!(value instanceof Map)) {
     return doesNotFit(path, "Map");
+  }
+
+  if (depth >= MAX_VALUE_JSON_DEPTH) {
+    return notStorable(path, TOO_DEEP);
   }
 
   const out: Record<string, unknown> = {};
@@ -488,9 +567,16 @@ function* mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: 
       return notStorable(path, `Map whose keys are ${WIRE_TEXT}`);
     }
 
+    if (isEngineKey(key)) {
+      return notStorable(path, NOT_AN_ENGINE_KEY);
+    }
+
     const place = entryPlace(path, keys.length);
     const { _kind: memberKind } = valueSchema;
-    const normalized = isContainer(memberKind) ? yield* containerToWire(memberKind, member, place, work) : scalarToWire(memberKind, member, place);
+
+    const normalized = isContainer(memberKind)
+      ? yield* containerToWire(memberKind, member, place, work, depth + 1)
+      : scalarToWire(memberKind, member, place, depth + 1);
 
     if (!normalized.ok) {
       return normalized;
@@ -583,37 +669,51 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
 }
 
 /** `toWireJsonValue` in pieces. With a limit in `work` the walk stops as soon as the text is above it, and reads no more of the
- * value. */
-export function* wireInPieces(schema: Schema<unknown>, value: unknown, work: WalkWork, path = "$"): Pieces<SchemaResult<unknown>> {
+ * value. `depth`: the objects and arrays that the stored form puts around the value. */
+export function* wireInPieces(schema: Schema<unknown>, value: unknown, work: WalkWork, path = "$", depth = 0): Pieces<SchemaResult<unknown>> {
   const { _kind: kind } = asSchemaInternal(schema);
-  const normalized = isContainer(kind) ? yield* containerToWire(kind, value, path, work) : scalarToWire(kind, value, path);
+  const normalized = isContainer(kind) ? yield* containerToWire(kind, value, path, work, depth) : scalarToWire(kind, value, path, depth);
 
   return normalized.ok ? (countedPart(work, normalized.value, undefined) ?? normalized) : normalized;
 }
 
-function* containerToWire(kind: ContainerKind, value: unknown, path: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
+/** `depth`: the objects, arrays and maps around the value. Each recursion of a schema passes an object, an array or a map,
+ * so the depth bound ends the walk. */
+function* containerToWire(kind: ContainerKind, value: unknown, path: string, work: WalkWork, depth: number): Pieces<SchemaResult<unknown>> {
   switch (kind.tag) {
     case "json":
-      return yield* checkJsonValue(value, path, work);
+      return yield* checkJsonValue(value, path, work, depth);
     case "map":
-      return yield* mapToWire(kind.value, value, path, work);
+      return yield* mapToWire(kind.value, value, path, work, depth);
     case "optional":
       if (value === undefined) {
         return schemaOk(null);
       }
 
-      return isContainer(kind.inner._kind) ? yield* containerToWire(kind.inner._kind, value, path, work) : scalarToWire(kind.inner._kind, value, path);
+      return isContainer(kind.inner._kind)
+        ? yield* containerToWire(kind.inner._kind, value, path, work, depth)
+        : scalarToWire(kind.inner._kind, value, path, depth);
+    case "recursive": {
+      const { _kind: body } = kind.recursion.body;
+
+      return isContainer(body) ? yield* containerToWire(body, value, path, work, depth) : scalarToWire(body, value, path, depth);
+    }
+
     case "array": {
       if (!Array.isArray(value)) {
         return doesNotFit(path, "array");
+      }
+
+      if (depth >= MAX_VALUE_JSON_DEPTH) {
+        return notStorable(path, TOO_DEEP);
       }
 
       const items: unknown[] = [];
 
       for (const [idx, item] of value.entries()) {
         const normalized = isContainer(kind.item._kind)
-          ? yield* containerToWire(kind.item._kind, item, `${path}[${idx}]`, work)
-          : scalarToWire(kind.item._kind, item, `${path}[${idx}]`);
+          ? yield* containerToWire(kind.item._kind, item, `${path}[${idx}]`, work, depth + 1)
+          : scalarToWire(kind.item._kind, item, `${path}[${idx}]`, depth + 1);
 
         if (!normalized.ok) {
           return normalized;
@@ -641,20 +741,32 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
         return doesNotFit(path, "object");
       }
 
+      if (depth >= MAX_VALUE_JSON_DEPTH) {
+        return notStorable(path, TOO_DEEP);
+      }
+
       // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const record = value as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
-      for (const [key, fieldSchema] of Object.entries(kind.fields)) {
-        const fieldVal = memberOf(record, key);
+      // A member that the schema does not name has no place in the stored text: it is refused before the fields are read.
+      for (const [position, key] of keysInTextOrder(record).entries()) {
+        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+          return memberNotNamed(path, position, kind.fields);
+        }
+      }
 
-        if (fieldVal === undefined && fieldSchema._kind.tag === "optional") {
-          continue;
+      // A field of `h.optional` with no value is written `null`, as Python writes `None`.
+      for (const [key, fieldSchema] of Object.entries(kind.fields)) {
+        if (kind.reservedFields.has(key)) {
+          return notStorable(path, NOT_AN_ENGINE_KEY);
         }
 
+        const fieldVal = memberOf(record, key);
+
         const normalized = isContainer(fieldSchema._kind)
-          ? yield* containerToWire(fieldSchema._kind, fieldVal, `${path}.${key}`, work)
-          : scalarToWire(fieldSchema._kind, fieldVal, `${path}.${key}`);
+          ? yield* containerToWire(fieldSchema._kind, fieldVal, `${path}.${key}`, work, depth + 1)
+          : scalarToWire(fieldSchema._kind, fieldVal, `${path}.${key}`, depth + 1);
 
         if (!normalized.ok) {
           return normalized;
@@ -674,42 +786,38 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
         }
       }
 
-      for (const [position, key] of keysInTextOrder(record).entries()) {
-        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
-          return memberNotNamed(path, position, kind.fields);
-        }
-      }
-
       return schemaOk(out);
     }
 
     case "union": {
-      const before = work.textAtLeast;
+      const record = objectOf(value);
 
-      for (const variant of kind.variants) {
-        const normalized = isContainer(variant._kind) ? yield* containerToWire(variant._kind, value, path, work) : scalarToWire(variant._kind, value, path);
-
-        if (normalized.ok) {
-          return schemaOk(normalized.value);
-        }
-
-        // The variant took the value up to the limit, and what it went over fits it.
-        if (normalized.error.kind === "TEXT_ABOVE_LIMIT") {
-          return normalized;
-        }
-
-        work.textAtLeast = before;
+      if (record === undefined) {
+        return doesNotFit(path, "object");
       }
 
-      return doesNotFit(path, "one of the union members");
+      const choice = kind.union.choose(record);
+
+      if (choice.kind !== "ONE") {
+        return notOneMember(path, choice.kind);
+      }
+
+      const { _kind: member } = choice.member;
+
+      return isContainer(member) ? yield* containerToWire(member, value, path, work, depth) : scalarToWire(member, value, path, depth);
     }
   }
+}
+
+/** The failure of an object that is not exactly one member of a union. */
+function notOneMember<T = never>(path: string, choice: "NONE" | "SEVERAL"): SchemaResult<T> {
+  return doesNotFit(path, choice === "NONE" ? "one of the union members" : "exactly one of the union members");
 }
 
 /** The kinds of a schema whose value holds no value of another schema: the walk over one is one step. */
 type ScalarKind = Exclude<SchemaKind, ContainerKind>;
 
-function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaResult<unknown> {
+function scalarToWire(kind: ScalarKind, value: unknown, path: string, depth: number): SchemaResult<unknown> {
   switch (kind.tag) {
     case "string":
       return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
@@ -758,7 +866,7 @@ function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaRes
 
       return schemaOk(value);
     case "nodeOutcome":
-      return nodeOutcomeToWire(kind.outputSchema, kind.errors, value, path);
+      return nodeOutcomeToWire(kind.outputSchema, kind.errors, value, path, depth);
     case "runEndHookInput":
     case "stepEndHookInput":
       return doesNotFit(path, "no value from a caller: horsies writes the input of an end hook");
@@ -786,12 +894,18 @@ function nodeOutcomeToWire(
   errors: readonly AnyErrorDefinition[],
   value: unknown,
   path: string,
+  depth: number,
 ): SchemaResult<unknown> {
   const outcome = objectOf(value);
 
+  // The stored outcome is one object, so its members are one level below it.
+  if (outcome !== undefined && depth >= MAX_VALUE_JSON_DEPTH) {
+    return notStorable(path, TOO_DEEP);
+  }
+
   switch (outcome?.["kind"]) {
     case "COMPLETED": {
-      const output = toWireJsonValue(outputSchema, outcome["value"], `${path}.value`);
+      const output = atOnce(wireInPieces(outputSchema, outcome["value"], new WalkWork(undefined), `${path}.value`, depth + 1));
 
       return output.ok ? schemaOk({ kind: "ok", value: output.value }) : output;
     }
@@ -799,9 +913,9 @@ function nodeOutcomeToWire(
     case "NODE_NOT_ENDED":
       return schemaOk({ kind: "not_ended", node_id: outcome["node"] });
     case "NOT_COMPLETED":
-      return endReasonToWire(objectOf(outcome["reason"]), `${path}.reason`);
+      return endReasonToWire(objectOf(outcome["reason"]), `${path}.reason`, depth);
     default:
-      return declaredErrorToWire(errors, outcome, path);
+      return declaredErrorToWire(errors, outcome, path, depth);
   }
 }
 
@@ -810,6 +924,7 @@ function declaredErrorToWire(
   errors: readonly AnyErrorDefinition[],
   outcome: Readonly<Record<string, unknown>> | undefined,
   path: string,
+  depth: number,
 ): SchemaResult<unknown> {
   // SAFETY: `defineError` builds each error definition with the schema of its data, when it has data.
   const definition = errors.find((error) => error.code === outcome?.["kind"]) as
@@ -826,13 +941,13 @@ function declaredErrorToWire(
     return schemaOk({ kind: "err", code, message: null, data: null });
   }
 
-  const data = toWireJsonValue(definition._dataSchema, fields, path);
+  const data = atOnce(wireInPieces(definition._dataSchema, fields, new WalkWork(undefined), path, depth + 1));
 
   return data.ok ? schemaOk({ kind: "err", code, message: null, data: data.value }) : data;
 }
 
 /** The reason of a node that ended with no output and no declared error. */
-function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, path: string): SchemaResult<unknown> {
+function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, path: string, depth: number): SchemaResult<unknown> {
   const code = reason?.["code"];
   const message = reason?.["detail"] ?? null;
   const time = reason?.["endedAt"] ?? reason?.["releasedAt"];
@@ -858,15 +973,31 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
     case "BUILT_IN_FAILURE":
       return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
     case "END_JOIN_NOT_MET":
-      return schemaOk({
-        kind: "err",
-        code,
-        message,
-        data: { not_completed_node_ids: reason["notCompleted"], total_not_completed: reason["total"] },
-        ended_at: endedAt,
-      });
-    case "FAILED_OUTCOME_RETURNED":
-      return schemaOk({ kind: "err", code, message, data: returnedOutcomeEnvelope(reason["cause"]), ended_at: endedAt });
+      // Three levels: the outcome, its data, and the list of node ids.
+      return depth + 3 > MAX_VALUE_JSON_DEPTH
+        ? notStorable(path, TOO_DEEP)
+        : schemaOk({
+            kind: "err",
+            code,
+            message,
+            data: { not_completed_node_ids: reason["notCompleted"], total_not_completed: reason["total"] },
+            ended_at: endedAt,
+          });
+    case "FAILED_OUTCOME_RETURNED": {
+      const envelope = returnedOutcomeEnvelope(reason["cause"]);
+
+      // The outcome is one level, and each envelope of the chain of causes is one level.
+      let levels = 1;
+
+      for (let at = objectOf(envelope); at !== undefined; at = objectOf(at["cause"])) {
+        levels += 1;
+      }
+
+      return depth + levels > MAX_VALUE_JSON_DEPTH
+        ? notStorable(path, TOO_DEEP)
+        : schemaOk({ kind: "err", code, message, data: envelope, ended_at: endedAt });
+    }
+
     default:
       return doesNotFit(path, "a reason of a node that did not complete");
   }
@@ -884,8 +1015,13 @@ export function* readInPieces<T>(schema: Schema<T>, raw: unknown, work: WalkWork
   return isContainer(kind) ? yield* containerFromWire<T>(kind, raw, path, work) : scalarFromWire<T>(kind, raw, path);
 }
 
+/** `raw` comes from stored text, which the reader bounds at `MAX_STORED_JSON_DEPTH` levels. Each recursion of a schema passes
+ * an object, an array or a map of `raw`, so that bound ends the walk. */
 function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, work: WalkWork): Pieces<SchemaResult<T>> {
   switch (kind.tag) {
+    case "recursive":
+      // SAFETY: the body of a recursive schema gives the value type of the schema.
+      return (yield* readInPieces(kind.recursion.body, raw, work, path)) as SchemaResult<T>;
     case "json":
       // SAFETY: the schema of this kind revives the value type of the schema.
       return (yield* reviveJsonValue(raw, path, work)) as SchemaResult<T>;
@@ -937,9 +1073,15 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
       const record = raw as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
+      for (const [position, key] of keysInTextOrder(record).entries()) {
+        if (!Object.hasOwn(kind.fields, key)) {
+          return memberNotNamed(path, position, kind.fields);
+        }
+      }
+
       for (const [key, fieldSchema] of Object.entries(kind.fields)) {
         if (!Object.hasOwn(record, key) || record[key] === undefined) {
-          if (fieldSchema._kind.tag === "optional") {
+          if (isOptionalSchema(fieldSchema)) {
             continue;
           }
 
@@ -954,17 +1096,14 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
           return revived;
         }
 
-        out[key] = revived.value;
+        // An optional member with no value has no key, whether its text is `null` or has no such member.
+        if (revived.value !== undefined) {
+          out[key] = revived.value;
+        }
 
         if (work.pausesAfterPart()) {
           yield;
           work.goesOn();
-        }
-      }
-
-      for (const [position, key] of keysInTextOrder(record).entries()) {
-        if (!Object.hasOwn(kind.fields, key)) {
-          return memberNotNamed(path, position, kind.fields);
         }
       }
 
@@ -973,30 +1112,16 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
     }
 
     case "union": {
-      for (const variant of kind.variants) {
-        if (variant._kind.tag === "object") {
-          if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw instanceof IntegralFloat) {
-            continue;
-          }
+      const record = raw instanceof IntegralFloat ? undefined : objectOf(raw);
 
-          const fields = variant._kind.fields;
-          // SAFETY: the check above guarantees a plain object.
-          const record = raw as Record<string, unknown>;
-
-          if (Object.keys(record).some((key) => !Object.hasOwn(fields, key))) {
-            continue;
-          }
-        }
-
-        const revived = yield* readInPieces(variant, raw, work, path);
-
-        if (revived.ok) {
-          // SAFETY: a union is built from members of T, so a member's revived value is T.
-          return schemaOk(revived.value as T);
-        }
+      if (record === undefined) {
+        return doesNotFit(path, "object");
       }
 
-      return doesNotFit(path, "one of the union members");
+      const choice = kind.union.choose(record);
+
+      // SAFETY: a union is built from members of T, so a member's revived value is T.
+      return choice.kind === "ONE" ? ((yield* readInPieces(choice.member, raw, work, path)) as SchemaResult<T>) : notOneMember(path, choice.kind);
     }
   }
 }
@@ -1097,16 +1222,32 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
 
 /** `encodeSchemaBytes` in pieces: the walk over the value, then the write of its text. A value whose text is above the limit of `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk
  * knows it. The walk counts a lower bound: a text that is only a little longer is encoded, and the core refuses it by its real
- * size. */
-export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
-  const normalized = yield* wireInPieces(schema, value, work);
-
-  if (!normalized.ok) {
-    return normalized;
-  }
+ * size. `depth`: the objects and arrays that the stored form puts around the value (`ERROR_DATA_LEVELS_AROUND`). */
+export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork, depth = 0): Pieces<SchemaResult<Uint8Array>> {
+  const normalized = yield* wireInPieces(schema, value, work, "$", depth);
 
   // SAFETY: `wireInPieces` gives a value that `writeJsonTextInPieces` takes: scalars, arrays and objects of them.
-  const text = yield* writeJsonTextInPieces(normalized.value as WireValue, STORED_VALUE_MAXIMUM, work);
+  return normalized.ok ? yield* storedTextInPieces(normalized.value as WireValue, work) : normalized;
+}
+
+/** The bytes of the data of an error whose definition declares no data schema, for data that `JSON.stringify` cannot write:
+ * it is too long or too deeply nested. No depth bound here: the core keeps the error and refuses deep data. */
+export function* encodeUndeclaredDataInPieces(data: unknown, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
+  const checked = yield* checkJsonValue(data, "$", work, 0, Number.POSITIVE_INFINITY);
+
+  if (!checked.ok) {
+    return checked;
+  }
+
+  const above = countedPart(work, checked.value, undefined);
+
+  // SAFETY: `checkJsonValue` leaves scalars, arrays and plain objects of them, which `writeJsonTextInPieces` takes.
+  return above ?? (yield* storedTextInPieces(checked.value as WireValue, work));
+}
+
+/** The stored bytes of a checked wire value, or `VALUE_TOO_LARGE`. */
+function* storedTextInPieces(value: WireValue, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
+  const text = yield* writeJsonTextInPieces(value, STORED_VALUE_MAXIMUM, work);
 
   return text === undefined
     ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${STORED_VALUE_MAXIMUM} bytes, the largest stored value` })
@@ -2345,7 +2486,26 @@ export const h: hApi = Object.freeze({
       internalFields[k] = asSchemaInternal(v);
     }
 
-    return makeSchema({ tag: "object", fields: Object.freeze(internalFields) });
+    const reservedFields = new Set(Object.keys(internalFields).filter(isEngineKey));
+
+    return makeSchema({ tag: "object", fields: Object.freeze(internalFields), reservedFields });
+  },
+  union<M extends readonly [Schema<object>, Schema<object>, ...Schema<object>[]]>(members: M): Schema<SchemaValue<M[number]>> {
+    if (members.length < 2) {
+      throw new HorsiesDefect("h.union", `a union has two members or more, got ${String(members.length)}`);
+    }
+
+    const records = members.map((member) => asSchemaInternal<unknown>(member));
+    records.forEach(requireRecordMember);
+
+    return makeSchema<SchemaValue<M[number]>>({ tag: "union", union: new RecordUnion(records) });
+  },
+  recursive<T>(name: string, body: (self: Schema<T>) => Schema<T>): Schema<T> {
+    const recursion = new Recursion(name);
+    const self = makeSchema<T>({ tag: "recursive", recursion });
+    recursion.complete(asSchemaInternal<unknown>(body(self)));
+
+    return self;
   },
   nodeOutcome: nodeOutcomeSchema,
   runEndHookInput: runEndHookInputSchema,

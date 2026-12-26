@@ -227,7 +227,8 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `exceptionMapper` | No 0.9.0 form. Catch the error in the body and return a declared error. |
 | zod schemas, `horsies/zod` | The `h` schemas only |
 | `h.null()`, `h.boolean()`, `h.bigint()`, `h.enum([...])`, `h.record(value)`, `h.taskOutcome(contract)`, `.optional()`, `h.Infer` | `h.none()`, `h.bool()`, `h.int64()` (64 bits), `h.enumOf([...])`, `h.map(value)` (a `ReadonlyMap`), `h.nodeOutcome(definition)`, `h.optional(value)`, `h.infer` |
-| `h.union`, `h.literal`, `h.tuple`, `h.lazy`, `h.offsetDateTime`, `.nullable()`, `.default(value)` | No 0.9.0 form. Build the value from the other kinds. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
+| `h.union` of any schemas, `h.lazy` | `h.union([...])` of two or more records, and `h.recursive<T>(name, build)`. See [Unions](/horsies/typescript/tasks/wire-types/#unions). |
+| `h.literal`, `h.tuple`, `h.offsetDateTime`, `.nullable()`, `.default(value)` | No 0.9.0 form. Build the value from the other kinds. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
 | `Temporal` values for instants, dates and times; the class `Decimal` | `Instant` (`Instant.fromDate(date)`, `instant.toDate()`), plain objects such as `{ year, month, day }`, and a decimal as its text |
 | A `Date` for each time of a run, an event, a schedule or a reason | An [`Instant`](/horsies/typescript/tasks/wire-types/#times) with microseconds. Use `toDate()` for a `Date`, and `epochMicroseconds` for arithmetic. A time argument takes both. `instanceof Date` is false for such a value, and the compiler does not report it |
 | `app.send(contract, input, { delaySeconds, goodUntil, idempotencyKey })`, `sent.ok`, `handle.get({ waitMs })` | `app.send(task, input, { delay, startBy })`, `app.sendKeyed(task, input, { key: Once(...) })`, `app.wait(run, { maxWait })`. Switch on `kind`: `"SENT"`, `"NOT_SENT"`, `"MAYBE_SENT"`. |

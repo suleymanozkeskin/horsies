@@ -3572,6 +3572,13 @@ export type hApi = {
   object<S extends { readonly [field: string]: Schema<unknown> }>(
     fields: S,
   ): Schema<{ readonly [K in keyof S]: SchemaValue<S[K]> }>;
+  /** One of these records: `h.object`, or `h.recursive` of an object. The members are told apart by a required literal
+   * field (`h.enumOf(["card"])`) with different values, or by required field names that the other member does not take;
+   * `check` refuses members that overlap (`RECORD_UNION_MEMBERS_OVERLAP`). The stored form is the fields of the member. */
+  union<M extends readonly [Schema<object>, Schema<object>, ...Schema<object>[]]>(members: M): Schema<SchemaValue<M[number]>>;
+  /** A schema that holds itself. `body` runs one time, at the call, and `self` stands for the schema that it builds.
+   * TypeScript infers no recursive type, so the program writes `T`. A value of more than 200 JSON levels does not fit. */
+  recursive<T>(name: string, body: (self: Schema<T>) => Schema<T>): Schema<T>;
   /** The outcome of a graph node of this task or child workflow, for a field of the input of another node. */
   nodeOutcome<I, O, E>(task: TaskDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
   nodeOutcome<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;

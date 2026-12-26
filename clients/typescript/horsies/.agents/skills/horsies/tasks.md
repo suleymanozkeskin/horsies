@@ -90,7 +90,8 @@ Rules of a definition:
 - `h.date()` does not exist. A `Date` holds milliseconds, so it is not a schema value: use `h.instant()`.
 - Each time that a call gives (`sentAt`, `endedAt`, `at`, `fireTime`) is an `Instant`, never a `Date`. `a < b` compares two instants and `a.equals(b)` tests for the same time; `===` compares the objects. Take a difference with `a.epochMicroseconds - b.epochMicroseconds` (a `bigint`). `instanceof Date` is false for a fact.
 - A repeated key in stored JSON is refused when the value is read.
-- There is no schema for unions: build the value from these kinds.
+- `h.union([A, B])` is one of two or more records (`h.object`, or `h.recursive` of an object). A required `h.enumOf(["x"])` field with different values, or required field names that the other member does not take, tell them apart (`RECORD_UNION_MEMBERS_OVERLAP`). The stored form is the fields of the member, with no tag. There is no union of other kinds.
+- `h.recursive<T>(name, (self) => schema)` is a schema that holds itself. A written value has at most 200 JSON levels.
 
 List the implementation of every task in `Definitions` (see `configs.md`). A send of a task that no worker registered gives `NOT_SENT` with the `DEPLOY_ERROR` code `TASK_NOT_REGISTERED`.
 

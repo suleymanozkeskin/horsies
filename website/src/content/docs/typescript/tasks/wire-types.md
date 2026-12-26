@@ -182,6 +182,63 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.optional(value)` | `T \| undefined` | A field that may be `undefined`. Use it inside `h.object`. The key stays in the type: give `undefined` for no value. |
 | `h.enumOf([...])` | a union of the listed texts | One of a closed list of texts. |
 | `h.object({ ... })` | an object with those fields | A record with one schema per field. A required field that is missing is refused. A member that the schema does not name is refused too, at a send and at a read. |
+| `h.union([...])` | a union of the member types | One of two or more records. See [Unions](#unions). |
+| `h.recursive<T>(name, build)` | `T` | A schema that holds itself. See [Recursive Types](#recursive-types). |
+
+### Unions
+
+`h.union` takes two or more records. A member is `h.object`, or `h.recursive` whose body is `h.object`.
+
+```ts
+import { h } from "horsies";
+
+export const Payment = h.union([
+  h.object({ kind: h.enumOf(["card"]), last4: h.string() }),
+  h.object({ kind: h.enumOf(["transfer"]), iban: h.string() }),
+]);
+```
+
+The stored form is the fields of the member. horsies adds no tag.
+
+The members must be told apart by one of these rules:
+
+- A required literal field (`h.enumOf`) whose values are different.
+- A required field name that the other member does not take.
+
+`horsies check` refuses members that overlap with `RECORD_UNION_MEMBERS_OVERLAP`. horsies chooses the one member that fits the literal values, the required names and the known names. A refusal names a field of that member.
+
+For a value that may be absent, use `h.optional`. There is no union of other value types.
+
+### Recursive Types
+
+`h.recursive` builds a schema that holds itself. The function runs one time, at the call. `self` stands for the schema that it builds. TypeScript cannot infer a recursive type, so write it.
+
+```ts
+import { h } from "horsies";
+
+export interface Section {
+  readonly title: string;
+  readonly children: readonly Section[];
+}
+
+export const Section = h.recursive<Section>("Section", (section) =>
+  h.object({ title: h.string(), children: h.array(section) }),
+);
+```
+
+A value with a cycle does not fit: it ends at the [depth bound](#depth). A recursive schema reads a stored value of up to 300 levels.
+
+The call throws `HorsiesDefect` when the body is the schema itself, with no object, list or map between.
+
+### Depth
+
+A written value has at most 200 JSON levels. Each object, list and map is one level, and the task input object is one of them. A deeper value does not fit, and the refusal names the path. Python counts the levels in the same way.
+
+### Absent and `None`
+
+`h.optional` writes `null` for an absent value, also in a field of `h.object`. Python writes the same bytes for `None`. On a read, TypeScript takes `null` and an absent key as `undefined`, and the object has no such key.
+
+For a Python `T | None` field that a writer can omit, give it a default: `field: T | None = None`.
 
 ### Times
 

@@ -265,8 +265,17 @@ before you upgrade a 0.8 deployment.
   is removed. `h.none`, `h.bool`, `h.int64`, `h.enumOf`, `h.map`,
   `h.nodeOutcome` and `h.optional(value)` replace `h.null`, `h.boolean`,
   `h.bigint`, `h.enum`, `h.record`, `h.taskOutcome` and `.optional()`.
-  `h.union`, `h.literal`, `h.tuple`, `h.lazy`, `h.offsetDateTime`,
-  `.nullable()` and `.default()` have no 0.9.0 form. `h.instant()` holds an
+  `h.union` takes records only, two or more, and `h.recursive<T>(name, build)`
+  replaces `h.lazy`; a literal field is `h.enumOf(["x"])`.
+  `check` refuses members that a decoder cannot tell apart
+  (`RECORD_UNION_MEMBERS_OVERLAP`). `h.literal`, `h.tuple`, `h.offsetDateTime`,
+  `.nullable()` and `.default()` have no 0.9.0 form. A written value, `h.json()`
+  too, has at most 200 JSON levels, and the data of a declared error at most
+  199, in Python and TypeScript. An `h.object` field of `h.optional` with no
+  value is stored as `null`, as Python stores `None`. A value or a stored
+  text with several faults is refused for the first one in the order of its
+  text; the TypeScript client refuses a reserved key and an integer above 4300
+  digits itself, and reads at most 300 levels. `h.instant()` holds an
   `Instant` with microseconds, and `h.plainDate()`, `h.plainTime()` and
   `h.plainDateTime()` hold plain objects, in place of `Temporal` values. New
   kinds: `h.bytes()` and `h.intEnumOf([...])`. Migration: rewrite each
@@ -628,6 +637,8 @@ before you upgrade a 0.8 deployment.
   refusal of the fault that comes first in its text, in all three clients.
 
 ### Fixed
+- **Python: an enum value is no level of a value.** A value of 200 levels with
+  an enum member at its bottom was refused.
 - **A finished attempt is no longer read as lost when its child exits under
   load.** After a child exits, the worker reads the result frames that the
   child wrote until the reader ends, at most 5 s. Before, it stopped after

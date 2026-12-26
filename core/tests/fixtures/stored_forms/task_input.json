@@ -70,7 +70,12 @@
     {"name": "json_null", "parameters": [{"name": "value", "type": "json", "value": null}], "text": "{\"value\":null}"},
     {"name": "json_float_exponent", "parameters": [{"name": "value", "type": "json", "value": {"f": 1e-05, "g": 1e+16}}], "text": "{\"value\":{\"f\":1e-05,\"g\":1e+16}}"},
     {"name": "record_parameter", "parameters": [{"name": "order", "type": "record_order", "value": {"id": "7", "amount": "12.5"}}], "text": "{\"order\":{\"id\":7,\"amount\":12.5}}"},
-    {"name": "parameters_in_declaration_order", "parameters": [{"name": "b", "type": "i64", "value": "1"}, {"name": "a", "type": "str", "value": "x"}], "text": "{\"b\":1,\"a\":\"x\"}"}
+    {"name": "parameters_in_declaration_order", "parameters": [{"name": "b", "type": "i64", "value": "1"}, {"name": "a", "type": "str", "value": "x"}], "text": "{\"b\":1,\"a\":\"x\"}"},
+    {"name": "union_record_card", "parameters": [{"name": "payment", "type": "record_union", "value": {"kind": "card", "last4": "4242"}}], "text": "{\"payment\":{\"kind\":\"card\",\"last4\":\"4242\"}}"},
+    {"name": "union_record_transfer", "parameters": [{"name": "payment", "type": "record_union", "value": {"kind": "transfer", "iban": "TR00"}}], "text": "{\"payment\":{\"kind\":\"transfer\",\"iban\":\"TR00\"}}"},
+    {"name": "recursive_record", "parameters": [{"name": "section", "type": "recursive_section", "value": {"title": "a", "children": [{"title": "b", "children": []}, {"title": "c", "children": [{"title": "d", "children": []}]}]}}], "text": "{\"section\":{\"title\":\"a\",\"children\":[{\"title\":\"b\",\"children\":[]},{\"title\":\"c\",\"children\":[{\"title\":\"d\",\"children\":[]}]}]}}"},
+    {"name": "record_optional_field_none", "parameters": [{"name": "record", "type": "record_optional", "value": {"id": "1", "note": null}}], "text": "{\"record\":{\"id\":1,\"note\":null}}"},
+    {"name": "record_optional_field_some", "parameters": [{"name": "record", "type": "record_optional", "value": {"id": "1", "note": "x"}}], "text": "{\"record\":{\"id\":1,\"note\":\"x\"}}"}
   ],
   "refused_values": [
     {"name": "f64_nan", "parameters": [{"name": "value", "type": "f64", "value": "nan"}]},
@@ -100,6 +105,9 @@
     {"name": "string_for_integer", "parameters": [{"name": "value", "type": "i64"}], "text": "{\"value\":\"7\"}"},
     {"name": "float_for_integer", "parameters": [{"name": "value", "type": "i64"}], "text": "{\"value\":7.0}"},
     {"name": "unknown_member", "parameters": [{"name": "value", "type": "i64"}], "text": "{\"value\":7,\"other\":1}"},
-    {"name": "unknown_enum_value", "parameters": [{"name": "value", "type": "str_enum"}], "text": "{\"value\":\"blue\"}"}
+    {"name": "unknown_enum_value", "parameters": [{"name": "value", "type": "str_enum"}], "text": "{\"value\":\"blue\"}"},
+    {"name": "union_unknown_literal", "parameters": [{"name": "payment", "type": "record_union"}], "text": "{\"payment\":{\"kind\":\"cash\"}}"},
+    {"name": "union_missing_field_of_its_member", "parameters": [{"name": "payment", "type": "record_union"}], "text": "{\"payment\":{\"kind\":\"card\"}}"},
+    {"name": "recursive_wrong_field_below", "parameters": [{"name": "section", "type": "recursive_section"}], "text": "{\"section\":{\"title\":\"a\",\"children\":[{\"title\":1,\"children\":[]}]}}"}
   ]
 }

@@ -73,8 +73,8 @@ describe("h.int64()", () => {
     const schema = h.object({ ids: h.array(h.int64()), last: h.optional(h.int64()) });
     const value = { ids: [1n, 9_223_372_036_854_775_807n], last: undefined };
 
-    assert.equal(written(schema, value), '{"ids":[1,9223372036854775807]}');
-    assert.deepEqual(read(schema, '{"ids":[1,9223372036854775807],"last":null}'), { ids: [1n, 9_223_372_036_854_775_807n], last: undefined });
+    assert.equal(written(schema, value), '{"ids":[1,9223372036854775807],"last":null}');
+    assert.deepEqual(read(schema, '{"ids":[1,9223372036854775807],"last":null}'), { ids: [1n, 9_223_372_036_854_775_807n] });
     assert.deepEqual(read(schema, '{"ids":[1]}'), { ids: [1n] });
     assert.equal(refusedRead(schema, '{"ids":[1,9223372036854775808]}'), "$.ids[1]: expected 64-bit integer");
   });
@@ -316,27 +316,15 @@ describe("h.json()", () => {
     assert.equal(written(h.json(), { a: shared, b: shared }), '{"a":{"v":1},"b":{"v":1}}');
   });
 
-  it("writes and reads a value of 50,000 levels without a stack overflow (the depth bound is the core's)", () => {
+  it("refuses a value of 50,000 levels with a path, and a text of them, with no stack overflow", () => {
     let value: unknown = 1;
 
     for (let level = 0; level < 50_000; level += 1) {
       value = [value];
     }
 
-    const json = written(h.json(), value as never);
-
-    assert.equal(json.length, 100_001);
-
-    let back: unknown = read(h.json(), json);
-    let levels = 0;
-
-    while (Array.isArray(back)) {
-      back = back[0];
-      levels += 1;
-    }
-
-    assert.equal(levels, 50_000);
-    assert.equal(back, 1);
+    assert.equal(refusedWrite(h.json(), value as never), `$${"[0]".repeat(200)}: expected a value of at most 200 JSON levels`);
+    assert.match(refusedRead(h.json(), `${"[".repeat(50_000)}1${"]".repeat(50_000)}`), /nested deeper than 300 levels/u);
   });
 });
 
@@ -421,9 +409,9 @@ describe("the reader of stored text", () => {
     assert.equal(refusal('{"a":1,"a":2}'), "a repeated member name at character 7");
     assert.equal(refusal('{"a":1,"\\u0061":2}'), "a repeated member name at character 7");
     assert.equal(refusal('{"a":{"b":1,"b":1}}'), "a repeated member name at character 12");
-    assert.match(refusal("NaN"), /not a JSON value/u);
-    assert.match(refusal("[Infinity]"), /not a JSON value/u);
-    assert.match(refusal("[-Infinity]"), /not a JSON value/u);
+    assert.match(refusal("NaN"), /Non-standard JSON constant/u);
+    assert.match(refusal("[Infinity]"), /Non-standard JSON constant/u);
+    assert.match(refusal("[-Infinity]"), /Non-standard JSON constant/u);
     assert.equal(refusal("1e400"), "JSON number is outside the finite binary64 range");
     assert.equal(refusal('"\\ud800"'), "JSON string holds a lone surrogate");
     assert.equal(refusal('"\\udc00"'), "JSON string holds a lone surrogate");
@@ -446,10 +434,11 @@ describe("the reader of stored text", () => {
     assert.deepEqual(read(h.array(h.int()), " [ 1 ,\n 2\t,3 ] "), [1, 2, 3]);
   });
 
-  it("reads an integer of more than 4300 digits (the bound is the core's) as a bigint", () => {
-    const digits = "1".repeat(4301);
+  it("reads an integer of 4300 digits as a bigint and refuses one more digit, as the core does", () => {
+    const digits = "1".repeat(4300);
 
-    assert.equal(read(h.json(), digits), BigInt(digits));
+    assert.equal(read(h.json(), `-${digits}`), -BigInt(digits));
+    assert.match(refusedRead(h.json(), `${digits}1`), /more than 4300 digits/u);
   });
 
   it("reads the text -0 as the integer 0 and the text -0.0 as the float -0", () => {
