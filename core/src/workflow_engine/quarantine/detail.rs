@@ -736,17 +736,13 @@ pub const fn sent_call_code(call: SentCall) -> u8 {
 pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
     use QuarantineDetail as D;
     match detail {
-        D::WorkflowCodeRaised { place, message } => {
-            format!("{} raised: {}", place_words(*place), message.as_str())
-        }
+        D::WorkflowCodeRaised { place, message } => render_raised(*place, message),
         D::JournalMismatch {
             step_seq, cause, ..
         }
         | D::StepInputChanged {
             step_seq, cause, ..
-        } => {
-            format!("step {step_seq}: {}", cause.as_str())
-        }
+        } => render_step_cause(*step_seq, cause),
         D::WakeUpCrashLimitReached {
             crash_count,
             crash_limit,
@@ -761,9 +757,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             segment,
             step_limit,
         } => format!("step {step_seq}: segment {segment} reached its step limit of {step_limit}"),
-        D::RecordUnreadable { record, cause } => {
-            format!("{} did not read: {}", record_words(*record), cause.as_str())
-        }
+        D::RecordUnreadable { record, cause } => render_unreadable(*record, cause),
         D::WakeUpEndNotRecorded { wake_up_generation } => {
             format!("the wake-up of generation {wake_up_generation} ended with no recorded end")
         }
@@ -807,6 +801,21 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message } => message.as_str().to_owned(),
     }
+}
+
+/// The text of workflow code that raised. Pure.
+fn render_raised(place: CodePlace, message: &DetailText) -> String {
+    format!("{} raised: {}", place_words(place), message.as_str())
+}
+
+/// The text of a step that the replay refused. Pure.
+fn render_step_cause(step_seq: i32, cause: &DetailText) -> String {
+    format!("step {step_seq}: {}", cause.as_str())
+}
+
+/// The text of a record that did not read. Pure.
+fn render_unreadable(record: UnreadableRecord, cause: &DetailText) -> String {
+    format!("{} did not read: {}", record_words(record), cause.as_str())
 }
 
 /// The text of a run whose crash count reached the limit. Pure.

@@ -61,7 +61,17 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
     }
 }
 
-/// A detail of each of the reasons 11 to 19.
+/// A detail of a refused return with the fault `fault`.
+fn refused_return(fault: ReturnFault) -> QuarantineDetail {
+    let message = match fault {
+        ReturnFault::TypeMismatch => "expected int, got str",
+        ReturnFault::NotAResult => "the body returned int",
+        ReturnFault::ValueNotStorable => "price is not finite",
+    };
+    QuarantineDetail::return_refused(fault, message)
+}
+
+/// A detail of each of the reasons 11 to 22.
 ///
 /// Panics (a defect of the test): a reason 1 to 10.
 fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -117,15 +127,9 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
                 requested_version: 9,
             }
         }
-        QuarantineReason::ReturnTypeMismatch => {
-            QuarantineDetail::return_refused(ReturnFault::TypeMismatch, "expected int, got str")
-        }
-        QuarantineReason::ReturnNotATaskResult => {
-            QuarantineDetail::return_refused(ReturnFault::NotAResult, "the body returned int")
-        }
-        QuarantineReason::ReturnValueNotStorable => {
-            QuarantineDetail::return_refused(ReturnFault::ValueNotStorable, "price is not finite")
-        }
+        QuarantineReason::ReturnTypeMismatch => refused_return(ReturnFault::TypeMismatch),
+        QuarantineReason::ReturnNotATaskResult => refused_return(ReturnFault::NotAResult),
+        QuarantineReason::ReturnValueNotStorable => refused_return(ReturnFault::ValueNotStorable),
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
