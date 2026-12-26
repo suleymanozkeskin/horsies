@@ -24,6 +24,7 @@ use super::{load_outcomes_in, StepOutcomeRow};
 use crate::broker::error::BrokerError;
 use crate::db::Transaction;
 use crate::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepInput};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 /// The outcome of a step that the slice read or recorded.
 #[derive(Debug, Clone)]
@@ -99,7 +100,8 @@ impl StepOutcomes {
     }
 
     /// Reads the outcomes of `step_seqs` that this slice does not hold, in one
-    /// statement; none when it holds all of them.
+    /// statement; none when it holds all of them. [`LeafAnswer::LeafGone`]: the leaf of
+    /// the outcomes is gone, and the slice holds nothing more than before.
     ///
     /// Errors: the statement failed, or a row does not decode.
     pub(super) async fn read_in(
@@ -107,16 +109,16 @@ impl StepOutcomes {
         tx: &mut Transaction<'_>,
         ctx: &RootStartContext<'_>,
         step_seqs: &BTreeSet<i32>,
-    ) -> Result<(), BrokerError> {
+    ) -> Result<LeafAnswer<()>, BrokerError> {
         let missing: Vec<i32> = step_seqs
             .iter()
             .copied()
             .filter(|step_seq| !self.held.contains_key(step_seq))
             .collect();
         if missing.is_empty() {
-            return Ok(());
+            return Ok(LeafAnswer::Answered(()));
         }
-        let mut found = Box::pin(load_outcomes_in(
+        let load = Box::pin(load_outcomes_in(
             tx,
             ctx.log,
             ctx.outcomes_leaf,
@@ -124,8 +126,10 @@ impl StepOutcomes {
             ctx.begun.retention_class_id,
             &missing,
             ctx.deadline,
-        ))
-        .await?;
+        ));
+        let LeafAnswer::Answered(mut found) = load.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
         for step_seq in missing {
             let outcome = match found.remove(&step_seq) {
                 Some(outcome) => HeldOutcome::Stored(outcome),
@@ -133,7 +137,7 @@ impl StepOutcomes {
             };
             let _none_before = self.held.insert(step_seq, outcome);
         }
-        Ok(())
+        Ok(LeafAnswer::Answered(()))
     }
 }
 
