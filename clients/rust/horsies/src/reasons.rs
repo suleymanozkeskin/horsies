@@ -1028,7 +1028,7 @@ pub enum WhyUnknown {
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
-/// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
+/// send, a start, a signal, a `signal_or_start` or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
 /// schedule fire.
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),

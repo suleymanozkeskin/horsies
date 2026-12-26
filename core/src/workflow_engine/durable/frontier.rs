@@ -1713,6 +1713,11 @@ impl DurableContext {
                         InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at },
                     ));
                 }
+                Err(NoTimeToBegin::LaterThanReadable { deadline }) => {
+                    return Err(DurableBodyError::InvalidCall(
+                        InvalidDurableCall::StepDeadlineOverMaximum { deadline },
+                    ));
+                }
             };
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;

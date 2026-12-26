@@ -346,7 +346,9 @@ impl Fx {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected_workflow_name: Some(SLEEP_FLOW.to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                SLEEP_FLOW.to_owned(),
+            ),
             signal_name: super::tests::APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
@@ -448,7 +450,7 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "signal_workflow" => {
             let run = fx.sleeper().await;
             sent(
-                json!({"run": run.to_string(), "workflow": SLEEP_FLOW,
+                json!({"run": run.to_string(), "workflow": SLEEP_FLOW, "form": "GRAPH",
                        "signal": signal_of(&slot(0, 2))}),
                 b"{}",
             )
@@ -1120,8 +1122,10 @@ async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
         "signal_workflow_in_caller" => {
             let run = fx.sleeper().await;
             (
-                on_horsies(json!({"run": run.to_string(), "workflow": SLEEP_FLOW,
-                                  "signal": signal_of(&slot(0, 2))})),
+                on_horsies(
+                    json!({"run": run.to_string(), "workflow": SLEEP_FLOW, "form": "GRAPH",
+                                  "signal": signal_of(&slot(0, 2))}),
+                ),
                 b"{}".to_vec(),
             )
         }

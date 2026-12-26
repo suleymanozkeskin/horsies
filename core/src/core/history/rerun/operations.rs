@@ -592,6 +592,7 @@ fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerun
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
         | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }

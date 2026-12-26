@@ -24,7 +24,7 @@ use crate::core::workflow::WorkflowVersionNumber;
 use crate::core::TaskRegistry;
 use crate::host::DurableContextHandle;
 use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::ChildStartHook;
+use crate::worker::executor::child_host::{ChildStartHook, SeatPreparation};
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
@@ -253,11 +253,12 @@ pub struct AppCode {
     workflows: WorkflowCode,
     value_types: BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>,
     child_start: ChildStartHook,
+    seat_preparation: SeatPreparation,
     codec: AppCodec,
 }
 
 impl AppCode {
-    /// The code made of `parts`.
+    /// The code made of `parts`, of a host whose seats need no start.
     pub fn new(parts: AppCodeParts) -> AppCode {
         AppCode {
             tasks: parts.tasks,
@@ -265,6 +266,7 @@ impl AppCode {
             workflows: parts.workflows,
             value_types: parts.value_types,
             child_start: parts.child_start,
+            seat_preparation: SeatPreparation::NothingToPrepare,
             codec: parts.codec,
         }
     }
@@ -280,6 +282,21 @@ impl AppCode {
             child_start: ChildStartHook::NoHook,
             codec: AppCodec::PlainValues,
         })
+    }
+
+    /// This code, for a host that makes the seats of a child with `preparation`.
+    pub fn with_seat_preparation(mut self, preparation: SeatPreparation) -> AppCode {
+        self.seat_preparation = preparation;
+        self
+    }
+
+    /// Takes the seat preparation out, for the one child host that runs it.
+    /// Leaves [`SeatPreparation::NothingToPrepare`] behind.
+    pub fn take_seat_preparation(&mut self) -> SeatPreparation {
+        std::mem::replace(
+            &mut self.seat_preparation,
+            SeatPreparation::NothingToPrepare,
+        )
     }
 
     /// The registered tasks, async and blocking.

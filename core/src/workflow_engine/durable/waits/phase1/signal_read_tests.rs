@@ -117,7 +117,9 @@ impl Receiver {
         let prepared = prepare_signal(
             SignalSendRequest {
                 target: self.run,
-                expected_workflow_name: Some(RECEIVER.to_owned()),
+                expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                    RECEIVER.to_owned(),
+                ),
                 signal_name: name.to_owned(),
                 payload: b"1".to_vec(),
                 match_key,

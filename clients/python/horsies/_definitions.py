@@ -2073,12 +2073,27 @@ _DEFAULT_CLUSTER: Final[Cluster] = Cluster()
 _DEFAULT_CLUSTER._site = None
 
 
+# SAFETY: a program without a type checker can put any object into the lists of `Definitions`; the function reads only its class and its name.
+def _require_listed(parameter: str, listed: tuple[object, ...], classes: tuple[type, ...]) -> None:
+    """Raises `HorsiesDefect` for the first object of `listed` that is no instance of `classes`."""
+    for place, definition in enumerate(listed):
+        if isinstance(definition, classes):
+            continue
+        name = getattr(definition, 'name', None) or getattr(definition, '__name__', None) or repr(definition)
+        kinds = ' or '.join(kind.__name__ for kind in classes)
+        raise HorsiesDefect(
+            'Definitions', f'{parameter}[{place}] is {name!r}, of the type {type(definition).__name__}; `{parameter}` takes {kinds}'
+        )
+
+
 class Definitions:
     """The registry of every task, workflow and code schedule (`tasks` and `workflows` up to 10,000 each). Pure:
     `horsies check` reads it with no database. Queues, run limits, signals and published values come from the definitions
     that name them. `schedules`: the code schedules of this app (`None`: it owns none, and a worker deletes none).
     `default_retention` (7 days by default) is the retention of a definition that names none. `cluster`: the settings of
     the whole database.
+
+    An object in the wrong list, or one that is no definition, raises `HorsiesDefect`: no check and no worker would see it.
 
     The workers of one database share one registry in the database. Each worker writes its definitions there at its
     start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
@@ -2103,6 +2118,8 @@ class Definitions:
     ) -> None:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
+        _require_listed('tasks', self._tasks, (Task, DatabaseStepTask))
+        _require_listed('workflows', self._workflows, (DurableFunction, Graph))
         self._schedules = schedules
         self._cluster = cluster
         self._site = caller_site()

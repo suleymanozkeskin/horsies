@@ -314,7 +314,7 @@ describe("newSegment", () => {
   });
 
   it("gives Ok with the NewSegment value, and Err with NEW_SEGMENT_WITH_OPEN_STEPS while steps are open", () => {
-    const okCtx = contextAnswering({ answer: { kind: "yield" } });
+    const okCtx = contextAnswering({ answer: { kind: "new_segment", carry: { offset: 0, length: 0 }, target_version: 2 } });
     const segment = okCtx.newSegment(nextVersion, { orderId: "o-1" });
 
     assert.equal(segment.kind, "OK");

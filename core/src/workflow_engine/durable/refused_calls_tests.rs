@@ -400,7 +400,7 @@ async fn signal(
 ) -> String {
     let request = SignalSendRequest {
         target: some_run(),
-        expected_workflow_name: None,
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::any(),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key,
