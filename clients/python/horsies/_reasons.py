@@ -457,14 +457,14 @@ class NameKind(Enum):
     RUN_LIMIT = 'RUN_LIMIT'
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NamedTarget:
     """A target named by its registered name (a task, workflow, schedule, queue or run limit)."""
     kind: NameKind
     name: str
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SchemaVersions:
     """The schema versions that a schema reason names (`DATABASE_SCHEMA_NEWER_THAN_CLIENT` and the like)."""
     found: int
@@ -472,7 +472,7 @@ class SchemaVersions:
     oldest_served: int | None
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReasonSubject:
     """What the reason is about: the call and its target (`None` when the call names no target)."""
     call: CallName
@@ -669,12 +669,12 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepeatRefusedFirstMayArrive:
     """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     still arrive and write. A repeat at `final_from` or later gives a final answer."""
@@ -682,7 +682,7 @@ class RepeatRefusedFirstMayArrive:
     final_from: datetime
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepeatRefusedFirstStillRuns:
     """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
     refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
@@ -1467,14 +1467,14 @@ class ItemLimitReached(_RetryAfterCallChange):
         return self._items
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReturnedDeclaredError:
     """A declared error that a body returned, left encoded: its code and its encoded data."""
     code: str
     data: EncodedValue
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FailedOutcome:
     """A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED)
     and the text of the reason."""
@@ -1482,7 +1482,7 @@ class FailedOutcome:
     detail: str | None
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FailedOutcomeWithCause:
     """A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome."""
     detail: str | None
