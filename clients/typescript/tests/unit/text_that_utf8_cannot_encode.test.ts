@@ -43,7 +43,7 @@ describe("a value with a text that UTF-8 cannot encode", () => {
       const encoded = encode();
 
       assert.equal(encoded.ok, false);
-      assert.equal(!encoded.ok && encoded.error.kind, "VALUE_DOES_NOT_FIT");
+      assert.equal(!encoded.ok && encoded.error.kind, "VALUE_NOT_STORABLE");
       assert.ok(!encoded.ok && encoded.error.message.startsWith(place), encoded.ok ? "accepted" : encoded.error.message);
       assert.match(encoded.ok ? "" : encoded.error.message, /UTF-8 can encode/u);
     });

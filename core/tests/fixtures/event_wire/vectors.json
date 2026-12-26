@@ -2721,6 +2721,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RETURN_VALUE_NOT_STORABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RETURN_VALUE_NOT_STORABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RUN_LIMIT_FULL",
       "wire": [
         "FeedNotice",
@@ -7245,6 +7263,54 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_NOT_A_TASK_RESULT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_NOT_A_TASK_RESULT",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_TYPE_MISMATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_TYPE_MISMATCH",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_VALUE_NOT_STORABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_VALUE_NOT_STORABLE",
             1700000000123456789
           ]
         ]
