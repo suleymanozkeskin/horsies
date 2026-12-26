@@ -44,14 +44,28 @@ export function recordedAnswers(record: "outcomes.jsonl" | "context_outcomes.jso
   return lines.map((line) => JSON.parse(line) as RecordedAnswer);
 }
 
+/** The members of a refusal record of the fixture that hold a text for each client family. */
+interface FixtureRefusal {
+  readonly field?: string | { readonly TYPESCRIPT: string };
+  readonly cause?: FixtureRefusal;
+}
+
+/** `refused` with the text of this client as its field, also inside its cause. */
+function inTypeScript(refused: FixtureRefusal): FixtureRefusal {
+  return {
+    ...refused,
+    ...(typeof refused.field === "object" ? { field: refused.field.TYPESCRIPT } : {}),
+    ...(refused.cause === undefined ? {} : { cause: inTypeScript(refused.cause) }),
+  };
+}
+
 /** Each refusal record with the texts of this client, by its index. */
 export function refusalRecords(): readonly RefusalRecord[] {
   // SAFETY: the fixture of the core test `answer_fixtures.rs`: `field` holds the text of each client family.
-  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, "refusals.json"), "utf8")) as {
-    readonly records: readonly (RefusalRecord & { readonly field?: { readonly TYPESCRIPT: string } })[];
-  };
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, "refusals.json"), "utf8")) as { readonly records: readonly FixtureRefusal[] };
 
-  return fixture.records.map((record) => (typeof record.field === "object" ? { ...record, field: record.field.TYPESCRIPT } : record));
+  // SAFETY: each entry is a refusal record of the core once its fields are texts.
+  return fixture.records.map(inTypeScript) as unknown as readonly RefusalRecord[];
 }
 
 /** The neutral reason of each refusal record, by its index, and the outcomes of each call. */
