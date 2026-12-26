@@ -22,8 +22,10 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::claim_fence_tests::{database_target, steal_the_claim, written_by};
+use super::frontier::refused_input::StepAboveStoredMaximum;
 use super::pause_new_work_tests::command;
 use super::step_attempt_tests::{long_wake_up, step_end_hook, turn};
+use super::step_without_body::InProcessStep;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::registries::HookTargetSpec;
@@ -67,7 +69,7 @@ impl Call {
 #[derive(Debug, Clone)]
 struct StepArguments {
     task: &'static str,
-    input: Vec<u8>,
+    input: CallInput,
     end_hooks: Vec<HookTargetSpec>,
 }
 
@@ -76,7 +78,7 @@ impl StepArguments {
     fn valid(task: &'static str) -> Self {
         Self {
             task,
-            input: b"1".to_vec(),
+            input: b"1".to_vec().into(),
             end_hooks: Vec::new(),
         }
     }
@@ -281,6 +283,23 @@ async fn make(
         input,
         end_hooks,
     } = arguments.clone();
+    let input = match input {
+        CallInput::Json(text) => text,
+        CallInput::AboveStoredMaximum => {
+            let form = match call {
+                Call::Inline => InProcessStep::Inline,
+                Call::Database => InProcessStep::Database,
+                Call::Record => panic!("a recorded value has no input"),
+            };
+            let step = StepAboveStoredMaximum {
+                task_name: task,
+                candidates: &CallCandidates::NotDeclared,
+                end_hooks: &end_hooks,
+            };
+            let ended = ctx.step_above_stored_maximum(form, step).await;
+            return ended.map(|_ended| ());
+        }
+    };
     match call {
         Call::Inline => {
             let config = InlineStepConfig::default();
@@ -424,7 +443,14 @@ fn step_calls_with_work_before_the_begin() -> Vec<(Call, StepArguments)> {
                 (
                     call,
                     StepArguments {
-                        input: vec![b'1'; too_large],
+                        input: vec![b'1'; too_large].into(),
+                        ..valid.clone()
+                    },
+                ),
+                (
+                    call,
+                    StepArguments {
+                        input: CallInput::AboveStoredMaximum,
                         ..valid.clone()
                     },
                 ),
@@ -457,9 +483,10 @@ async fn hook_targets(fx: &DurableFixture) -> i64 {
         .get(0)
 }
 
-/// A call with a too large input, a call of a task that is not listed, and a call with a new
-/// end hook target answer the stop, as a valid call does: the run is not quarantined, and no
-/// hook target is registered. A lost claim comes first here too.
+/// A call with a too large input (above the limit, or above the largest stored value), a call
+/// of a task that is not listed, and a call with a new end hook target answer the stop, as a
+/// valid call does: the run is not quarantined, and no hook target is registered. A lost
+/// claim comes first here too.
 #[tokio::test]
 async fn a_call_with_work_before_its_begin_answers_the_claim_and_the_stop_first() {
     const EVENTS: [(&[Event], Answer); 2] = [
@@ -471,7 +498,12 @@ async fn a_call_with_work_before_its_begin_answers_the_claim_and_the_stop_first(
     ];
     for (call, arguments) in step_calls_with_work_before_the_begin() {
         for (events, expected) in EVENTS {
-            let named = (call, arguments.task, arguments.input.len(), events);
+            let named = (
+                call,
+                arguments.task,
+                arguments.input.replay_bytes().len(),
+                events,
+            );
             let case = Case::new().await;
             let targets = hook_targets(&case.fx).await;
 
