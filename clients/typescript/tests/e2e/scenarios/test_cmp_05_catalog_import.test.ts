@@ -271,6 +271,10 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             assert.equal(waited.kind, "STILL_OPEN", JSON.stringify(waited));
           }
 
+          await harness.waitUntil(
+            async () => ((await ledger.effects(url)).length > 0 ? true : undefined),
+            { bound: harness.STEP_BOUND, what: "the effect of A1, the child that build 1 serves" },
+          );
           await invariants.checkEffectsOnce(url, { normalize: new Set(["A1"]) });
 
           const startsBefore = await ledger.bodyStarts(url);
