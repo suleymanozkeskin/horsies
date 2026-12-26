@@ -560,7 +560,7 @@ impl JsonKind {
 }
 
 /// Scanned JSON number with its exact byte range in the input buffer.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ScannedNumber<'a> {
     pub(super) range: Range<usize>,
     pub(super) lexeme: &'a str,
@@ -821,15 +821,12 @@ impl<'a> StrictScanner<'a> {
     }
 
     /// Scan a JSON string, borrowing directly from input when unescaped or
-    /// unescaping into `scratch` when escapes are present.
+    /// unescaping via `scratch` when escapes are present.
     #[inline]
-    pub(super) fn scan_str<'s>(
+    pub(super) fn scan_str(
         &mut self,
-        scratch: &'s mut Vec<u8>,
-    ) -> Result<Cow<'a, str>, StrictJsonError>
-    where
-        's: 'a,
-    {
+        scratch: &mut Vec<u8>,
+    ) -> Result<Cow<'a, str>, StrictJsonError> {
         self.skip_ws();
         let string_start = self.pos;
         match self.bytes.get(self.pos) {
