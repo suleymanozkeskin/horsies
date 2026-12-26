@@ -46,7 +46,7 @@ export const taskEntry: TaskEntry = {
   max_attempts: 3,
   sent_at: EARLIER,
   due_at: EARLIER,
-  deadline: null,
+  start_by: null,
   state: 'ENDED',
   end_outcome: 'COMPLETED',
   ended_at: NOW,
@@ -95,7 +95,7 @@ export const taskDetail: TaskDetail = {
     trace_id: null,
     sent_at: EARLIER,
     due_at: EARLIER,
-    deadline: null,
+    start_by: null,
     lifecycle: {
       kind: 'ended',
       outcome: 'COMPLETED',
@@ -359,10 +359,10 @@ export const workers: Worker[] = [
       queues: ['default', 'bulk'],
       child_process_count: 2,
       children: [
-        { pid: 9001, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } },
+        { pid: 9001, execution: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } },
         {
           pid: 9002,
-          mode: 'ISOLATED',
+          execution: 'ISOLATED',
           state: 'DRAINING',
           occupants: 1,
           stuck: 1,
@@ -393,6 +393,18 @@ export const healthChecks: Health['checks'] = [
   { name: 'ENDING_RUNS', status: 'PASSING', detail: 'no run is ending' },
   { name: 'UNSERVED_ROUTES', status: 'PASSING', detail: 'live workers serve the 0 routes with due work' },
 ];
+
+/** A health read with one refused held call of each kind but `DEPLOY`. */
+export const health: Health = {
+  checks: healthChecks,
+  refused_held_calls: {
+    window_seconds: 86_400,
+    by_code: [
+      { kind: 'REASON', code: 'RUN_LIMIT_FULL', calls: 12 },
+      { kind: 'INVALID_CALL', code: 'INPUT_REFUSED', calls: 4 },
+    ],
+  },
+};
 
 export const runSummary: RunSummary = {
   kind: 'TASK_RUN',

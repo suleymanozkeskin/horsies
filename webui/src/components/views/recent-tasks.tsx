@@ -59,7 +59,7 @@ const STATUS_HINTS: Record<RunStatus, string> = {
   COMPLETED: 'It ended with a result.',
   FAILED: 'It ended with an error after its last attempt.',
   CANCELLED: 'It was cancelled.',
-  DEADLINE_PASSED: 'Its deadline passed before it ended.',
+  DEADLINE_PASSED: 'An attempt did not begin by its latest start.',
 };
 
 const WAITED: KeyItem = {
