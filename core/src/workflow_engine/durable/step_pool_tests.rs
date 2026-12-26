@@ -378,7 +378,7 @@ async fn a_hosted_step_runs_on_a_connection_of_the_step_pool_of_its_wake_up() {
             let _step = ctx
                 .run_database_step(DatabaseStepCall {
                     task_name: "work.db".to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 })

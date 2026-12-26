@@ -1,5 +1,5 @@
-//! 0.9.0 stored-form golden vectors for all 9 opaque text forms
-//! (`tr_`, `wr_`, `qr_`, `wk_`, `fp_`, `ct_`, `pc_`, `dc_`, `ou_`),
+//! 0.9.0 stored-form golden vectors for all opaque text forms
+//! (`tr_`, `wr_`, `qr_`, `wk_`, `fp_`, `ct_`, `pc_`, `dc_`, `ou_`, `ci_`),
 //! pre-decode UTF-8 byte caps, `TaskListCursor`, `DeferredCallRecord`, and
 //! `TaskRerunCommandPayload`.
 
@@ -19,8 +19,8 @@ use crate::core::history::reads::TaskListCursor;
 use crate::core::task::SendOnce;
 
 #[test]
-fn all_nine_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() {
-    assert_eq!(TextFormKind::ALL.len(), 9);
+fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() {
+    assert_eq!(TextFormKind::ALL.len(), 10);
     let expected_prefixes = [
         (TextFormKind::TaskRunId, "tr_"),
         (TextFormKind::WorkflowRunId, "wr_"),
@@ -31,6 +31,7 @@ fn all_nine_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversi
         (TextFormKind::PageCursor, "pc_"),
         (TextFormKind::HeldCall, "dc_"),
         (TextFormKind::OutcomeUnknown, "ou_"),
+        (TextFormKind::ChildProcessIncidentId, "ci_"),
     ];
 
     for (kind, prefix) in expected_prefixes {

@@ -781,13 +781,13 @@ fn a_claimed_task_carries_the_chain_root_of_its_row_as_its_operation_key() {
 /// origin) reaches the claimed task and, with it, the run frame.
 #[test]
 fn a_claimed_task_carries_the_lineage_of_its_row() {
-    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     let lineage = AttemptLineage::new(
         RerunEpoch::of_stored(Some(9)).expect("an epoch"),
         AttemptOrigin::SentByCaller,
-        RootOrigin::NoLongerStored,
+        AttemptOrigin::SentByCaller,
     );
     let attempt = PreparedBegunAttempt {
         lineage: lineage.clone(),
@@ -902,7 +902,7 @@ fn the_capabilities_name_the_modes_of_the_children() {
 /// its definitions declare, not the engine maximum: a worker registered with
 /// 64 KiB ends a larger result as `RESULT_TOO_LARGE`.
 #[test]
-fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
+fn the_end_writes_of_the_worker_carry_the_declared_stored_value_limit() {
     const REGISTERED_LIMIT: i64 = 65_536;
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
     let mut registered = definitions();

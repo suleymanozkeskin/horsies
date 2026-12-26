@@ -1622,12 +1622,12 @@ export function reviveFailedStep(
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
 ): SchemaResult<unknown> {
-  if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
-    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger, call);
-  }
-
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
     return schemaOk(reviveCancelledStep(site, facts, ledger, call));
+  }
+
+  if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
+    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger, call);
   }
 
   return reviveCoreEnd({ site, name: `a failed step (${code})`, code, message, rawData, endedAt: facts.endedAt, call }, ledger);

@@ -227,7 +227,6 @@ use RerunEpoch
 use ResultBlocks
 use ResultOverBound
 use ReturnedFailedOutcome
-use RootOrigin
 use RunCancelSignal
 use RunCancelState
 use RunHandle
@@ -264,6 +263,7 @@ use StepStatement
 use StepStatementFailure
 use StepStatementOutcome
 use StepStatementRefusal
+use StepStopCause
 use StepTxHandle
 use StepTxToken
 use StepValue

@@ -2,7 +2,7 @@
 
 use horsies_core::db::CommandCount;
 use horsies_core::host::{
-    StepParam, StepRow, StepStatementOutcome, StepStatementRefusal, StepValue,
+    StepParam, StepRow, StepStatementOutcome, StepStatementRefusal, StepStopCause, StepValue,
 };
 
 use crate::runs::Timestamp;
@@ -115,7 +115,7 @@ pub enum StatementFailureCause {
         /// The SQLSTATE that the database gave.
         sqlstate: String,
     },
-    /// The connection of the step was lost, or the statement was not sent on it. Nothing of the transaction of the step
+    /// The connection of the step was lost. Nothing of the transaction of the step
     /// commits, whatever the body does next. The step is not recorded and uses no attempt of its retry policy: the next
     /// wake-up runs its body again.
     ConnectionLost,
@@ -134,6 +134,13 @@ pub enum StatementRefusalCode {
     /// An earlier statement of the transaction failed, or an earlier call in it was refused, so the transaction can only
     /// roll back. The statement did not run.
     TransactionAborted,
+    /// The timeout of the step passed before the statement. It did not run, and the attempt ends with `TASK_TIMEOUT`.
+    StepTimeoutPassed,
+    /// The wake-up that runs the step passed its time limit, or its worker stopped it. The statement did not run. The
+    /// next wake-up runs the body again, and this uses no attempt.
+    WakeUpStopped,
+    /// The run ends with its running steps (a cancel, a fail or its deadline). The statement did not run.
+    WorkflowRunEnding,
     /// The statement ran and answered more than 10,000 rows.
     AnswerTooLarge,
     /// The statement ran and answered a column of a type that no value holds. Cast the column in the statement
@@ -184,6 +191,11 @@ fn refusal_code_of(refusal: &StepStatementRefusal) -> StatementRefusalCode {
     match refusal {
         StepStatementRefusal::TransactionControl { .. } => StatementRefusalCode::TransactionControl,
         StepStatementRefusal::TransactionAborted { .. } => StatementRefusalCode::TransactionAborted,
+        StepStatementRefusal::StepStopped { by } => match by {
+            StepStopCause::StepTimeout => StatementRefusalCode::StepTimeoutPassed,
+            StepStopCause::WakeUpStopped => StatementRefusalCode::WakeUpStopped,
+            StepStopCause::RunEnding => StatementRefusalCode::WorkflowRunEnding,
+        },
         StepStatementRefusal::AnswerTooLarge { .. } => StatementRefusalCode::AnswerTooLarge,
         StepStatementRefusal::ColumnTypeNotSupported { .. } => {
             StatementRefusalCode::ColumnTypeNotSupported
@@ -236,5 +248,33 @@ mod tests {
             }
         );
         assert!(refused.message.contains("COMMIT"), "{refused}");
+    }
+
+    #[test]
+    fn a_statement_after_the_stop_of_its_step_names_the_stop() {
+        let cases = [
+            (
+                StepStopCause::StepTimeout,
+                StatementRefusalCode::StepTimeoutPassed,
+            ),
+            (
+                StepStopCause::WakeUpStopped,
+                StatementRefusalCode::WakeUpStopped,
+            ),
+            (
+                StepStopCause::RunEnding,
+                StatementRefusalCode::WorkflowRunEnding,
+            ),
+        ];
+        for (by, code) in cases {
+            let refused = statement_answer_of(StepStatementOutcome::Refused(
+                StepStatementRefusal::StepStopped { by },
+            ))
+            .expect_err("a refusal");
+            assert_eq!(
+                refused.cause,
+                StatementFailureCause::RefusedByHorsies { code }
+            );
+        }
     }
 }

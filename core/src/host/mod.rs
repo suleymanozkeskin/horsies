@@ -124,7 +124,7 @@ pub use crate::worker::served_app::{ServedApp, ServedDefinitions};
 // child workflow that a task error carries.
 pub use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
-    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
+    RerunEpoch, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 
 // The version of a workflow in the code registry.
@@ -149,7 +149,7 @@ pub use crate::workflow_engine::durable::{
     DurableSuspendReason, DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem,
     DurableTaskRequest, HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError,
     InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun, RecordComputed, RecordSlot,
-    StepHandleArgument, WorkflowRunOrigin,
+    StepHandleArgument, StepStopCause, WorkflowRunOrigin,
 };
 
 // The nodes of a graph that a builder gives.

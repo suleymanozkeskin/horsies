@@ -73,6 +73,7 @@ from horsies._runs import (
     VersionMovedEvent,
     VersionMoveRefusedEvent,
     WakeUpEndedEvent,
+    ChildProcessIncidentId,
     WorkerId,
     WorkflowFailureCause,
     WorkflowRunEndedEvent,
@@ -178,8 +179,6 @@ def decode_origin_dict(raw: BridgeDict) -> Origin:
     match kind:
         case 'SENT_BY_CALLER':
             return SentByCaller()
-        case 'NO_LONGER_STORED':
-            raise HorsiesDefect('origin.decode', 'the core gave the origin kind NO_LONGER_STORED, which this client has no Origin form for')
         case 'SCHEDULED_FIRE':
             fire_us = required_field(raw, 'fire_time_us', 'origin.decode')
             if not isinstance(fire_us, int) or isinstance(fire_us, bool):
@@ -217,7 +216,7 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                     assert_never(notice.suspects)
             exit_val = notice.exit_value.value if isinstance(notice.exit_value, ev.OptionalCountPresent) else None
             return ChildProcessIncidentEvent(
-                incident_id=notice.incident_id,
+                incident_id=ChildProcessIncidentId._from_int(notice.incident_id),
                 worker=WorkerId._from_int(notice.worker_id),
                 execution=ExecutionKind(notice.execution_mode),
                 exit_kind=notice.exit_kind,

@@ -403,17 +403,6 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
     }
 }
 
-/// The root origin of a task attempt. A root origin that is no longer stored is a defect.
-fn root_origin_of(origin: &horsies_core::host::RootOrigin) -> Origin {
-    match origin {
-        horsies_core::host::RootOrigin::Known(known) => attempt_origin_of(known),
-        horsies_core::host::RootOrigin::NoLongerStored => crate::link::defect(
-            "attempt.root_origin".to_owned(),
-            "core fact missing: this attempt names no root origin".to_owned(),
-        ),
-    }
-}
-
 /// The stop cause that the client names for the cancel cause of the core.
 fn stop_cause_of_cancel(cause: horsies_core::host::CancelCause) -> StopCause {
     use horsies_core::host::CancelCause as Core;
@@ -705,7 +694,7 @@ impl Attempt {
             operation_key: attempt.operation_key(),
             worker,
             origin: attempt_origin_of(attempt.origin()),
-            root_origin: root_origin_of(attempt.root_origin()),
+            root_origin: attempt_origin_of(attempt.root_origin()),
             progress_run,
         }
     }
@@ -787,7 +776,7 @@ impl Attempt {
             fencing_token: view.fencing_token().value(),
             operation_key: view.operation_key.to_string(),
             worker,
-            root_origin: root_origin_of(&view.root_origin),
+            root_origin: attempt_origin_of(&view.root_origin),
             origin: attempt_origin_of(&view.origin),
             progress_run,
         };
@@ -3498,17 +3487,5 @@ mod first_of_tests {
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "wait_first_list");
-    }
-
-    #[test]
-    fn a_root_origin_that_is_no_longer_stored_is_a_defect() {
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            root_origin_of(&horsies_core::host::RootOrigin::NoLongerStored)
-        }));
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("a HorsiesDefect");
-        assert_eq!(defect.subject, "attempt.root_origin");
     }
 }
