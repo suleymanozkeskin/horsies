@@ -620,7 +620,8 @@ jobs:
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
       core_tests: ${{ steps.landing.outputs.core_tests }}
       rust_client_filters: ${{ steps.landing.outputs.rust_client_filters }}
-      rust_client_files: ${{ steps.landing.outputs.rust_client_files }}
+      rust_client_modules: ${{ steps.landing.outputs.rust_client_modules }}
+      rust_client_programs: ${{ steps.landing.outputs.rust_client_programs }}
       python_tests: ${{ steps.landing.outputs.python_tests }}
       typescript_tests: ${{ steps.landing.outputs.typescript_tests }}
     steps:
@@ -1342,9 +1343,12 @@ jobs:
           TESTS: ${{ needs.scope.outputs.core_tests }}
         run: .github/scripts/cargo-test.sh --locked -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
 
-      - name: Compare the public surface of the core
+      # One program: the scans of the sources, the public surface and the statement layer.
+      - name: Run the integration tests of the core
         if: needs.scope.outputs.run_rust == 'true'
-        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test all -- --test-threads 4
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1358,7 +1362,9 @@ jobs:
 
   landing-rust-client-tests:
     needs: scope
-    if: inputs.scope == 'landing' && (needs.scope.outputs.rust_client_filters != '' || needs.scope.outputs.rust_client_files != '')
+    if: >-
+      inputs.scope == 'landing' && (needs.scope.outputs.rust_client_filters != ''
+      || needs.scope.outputs.rust_client_modules != '' || needs.scope.outputs.rust_client_programs != '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1405,12 +1411,20 @@ jobs:
           TESTS: ${{ needs.scope.outputs.rust_client_filters }}
         run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 4 $TESTS
 
+      # Most test files are modules of one program (clients/rust/horsies/tests/all.rs).
       - name: Run the named test files of the Rust client
-        if: needs.scope.outputs.rust_client_files != ''
+        if: needs.scope.outputs.rust_client_modules != ''
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
-          FILES: ${{ needs.scope.outputs.rust_client_files }}
-        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --no-fail-fast $FILES -- --test-threads 4
+          MODULES: ${{ needs.scope.outputs.rust_client_modules }}
+        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --test all -- --test-threads 4 $MODULES
+
+      - name: Run the named test programs of the Rust client
+        if: ${{ !cancelled() && needs.scope.outputs.rust_client_programs != '' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PROGRAMS: ${{ needs.scope.outputs.rust_client_programs }}
+        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --no-fail-fast $PROGRAMS -- --test-threads 4
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

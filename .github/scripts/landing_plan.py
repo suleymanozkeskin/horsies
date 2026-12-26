@@ -6,6 +6,7 @@ A name in `--tests` is one of these, with spaces or line ends between them:
 - a filter of the core library tests:       workflow_engine::signals::tests
 - a filter of the Rust client library:      horsies::compile::tests
 - a test file of the Rust client:           clients/rust/horsies/tests/caller_transaction_e2e.rs
+  (tests/all.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
 or the one word `none`, for a change that no test can show, such as a text.
@@ -21,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -123,10 +125,16 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
     return NamedTests(tuple(core), tuple(client_filters), tuple(client_files), tuple(python), tuple(typescript))
 
 
+def rust_client_programs() -> frozenset[str]:
+    """The test programs of the Rust client. Every other file of its tests is a module of the program `all`."""
+    manifest = tomllib.loads((REPOSITORY / 'clients/rust/horsies/Cargo.toml').read_text(encoding='utf-8'))
+    return frozenset(program['name'] for program in manifest['test'])
+
+
 def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
     """The lines for $GITHUB_OUTPUT. The names hold no space, so a space stands between two of them."""
     core = (*(GUARDS_OF_GENERATED_FILES if 'rust' in checks else ()), *tests.core)
-    client = [f'--test {file}' for file in tests.rust_client_files]
+    programs = rust_client_programs()
     return {
         'run_rust': str('rust' in checks).lower(),
         'run_generated': str('generated' in checks).lower(),
@@ -134,7 +142,8 @@ def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'core_tests': ' '.join(core),
         'rust_client_filters': ' '.join(tests.rust_client_filters),
-        'rust_client_files': ' '.join(client),
+        'rust_client_modules': ' '.join(f'{file}::' for file in tests.rust_client_files if file not in programs),
+        'rust_client_programs': ' '.join(f'--test {file}' for file in tests.rust_client_files if file in programs),
         'python_tests': ' '.join(tests.python),
         'typescript_tests': ' '.join(tests.typescript),
     }
@@ -170,7 +179,7 @@ def main() -> int:
     for check in CHECKS:
         print(f'- {check}: ' + (f'runs, because of {checks[check]}' if check in checks else 'does not run'))
     outputs = outputs_of(checks, tests)
-    for name in ('core_tests', 'rust_client_filters', 'rust_client_files', 'python_tests', 'typescript_tests'):
+    for name in ('core_tests', 'rust_client_filters', 'rust_client_modules', 'rust_client_programs', 'python_tests', 'typescript_tests'):
         if outputs[name]:
             print(f'- {name}: {outputs[name]}')
     written = os.environ.get('GITHUB_OUTPUT')
