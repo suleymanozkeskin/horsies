@@ -128,7 +128,7 @@ from horsies._runs import (
 )
 from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
 from horsies.core.start_by import bounds_first_attempt_only
-from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
+from horsies.core.declared_members import encode_as_declared
 from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import stored_step_options_bytes
 from horsies.core.text_refusal import key_refusal, text_refusal
@@ -143,6 +143,7 @@ from horsies.core.codec import (
     decode_error_outcome,
     deadline_passed_end,
     declared_error_payload_in_pieces,
+    encode_checked_owned_in_pieces,
     extract_signal_reply_type,
     is_never_type,
     log_codec_failure,
@@ -2975,8 +2976,8 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
     data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`. Another return that the run cannot end
     with is `RETURN_REFUSED` with its reason."""
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
-        encoded = yield from encode_as_declared_in_pieces(cast('Ok[object]', result).value, ok_type, text_limit=text_limit)
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_checked_owned_in_pieces` checks that it fits `ok_type`.
+        encoded = yield from encode_checked_owned_in_pieces(cast('Ok[object]', result).value, ok_type, WalkWork(limit=text_limit))
         if isinstance(encoded, Ok):
             return {'kind': 'COMPLETED', 'output': encoded.value}
         if isinstance(encoded.error, (AboveStoredMaximum, TextAboveLimit)):

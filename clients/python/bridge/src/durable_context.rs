@@ -127,12 +127,26 @@ impl CoreDurableContext {
         &self,
         py: Python<'py>,
         meta: &[u8],
-        values: &[u8],
+        values: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyTuple>> {
+        let values_vec = if let Ok(owned) = values.cast::<crate::encode::EncodedBytes>() {
+            owned
+                .get()
+                .take_vec()
+                .ok_or_else(|| PyValueError::new_err("EncodedBytes values was already consumed"))?
+        } else if let Ok(bytes) = values.cast::<PyBytes>() {
+            bytes.as_bytes().to_vec()
+        } else {
+            return Err(PyValueError::new_err(
+                "new_segment values must be bytes or _EncodedBytes",
+            ));
+        };
         catch_defect(py, CoreComponent::DurableContext, || {
+            // `horsies_core::operations::wire::WireCall` owns `meta: Vec<u8>` (~80 B).
+            // The large `values` payload moves out of `_EncodedBytes` with zero copy.
             let call = WireCall {
                 meta: meta.to_vec(),
-                values: values.to_vec(),
+                values: values_vec,
             };
             let reply = self.handle.new_segment_wire(&call);
             PyWireReply(reply).into_pyobject(py)

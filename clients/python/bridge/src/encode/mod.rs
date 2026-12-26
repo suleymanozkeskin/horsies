@@ -5,6 +5,8 @@
 mod blocks;
 mod text;
 
+use std::sync::{Mutex, PoisonError};
+
 use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -53,6 +55,51 @@ impl UnsortedSet {
     fn items<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
         self.items.bind(py).clone()
     }
+}
+
+/// Rust-owned encoded JSON bytes handed across Python without a CPython
+/// `PyBytes` copy or a `.to_vec()` copy when returned to Rust.
+#[pyclass(module = "horsies._core", name = "_EncodedBytes", frozen)]
+pub struct EncodedBytes {
+    bytes: Mutex<Option<Vec<u8>>>,
+}
+
+impl EncodedBytes {
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: Mutex::new(Some(bytes)),
+        }
+    }
+
+    pub(crate) fn take_vec(&self) -> Option<Vec<u8>> {
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+#[pymethods]
+impl EncodedBytes {
+    fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let guard = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.as_deref() {
+            Some(slice) => Ok(PyBytes::new(py, slice)),
+            None => Err(PyValueError::new_err("EncodedBytes was already consumed")),
+        }
+    }
+}
+
+/// Encode a JSON-native Python value into a Rust-owned `_EncodedBytes` buffer
+/// so body return wrappers can hand ownership directly back to `horsies-core`
+/// without copying into CPython `PyBytes` and back into `Vec<u8>`.
+#[pyfunction]
+fn encode_user_value_owned(value: &Bound<'_, PyAny>) -> PyResult<EncodedBytes> {
+    let mut out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
+    write_json_value(&mut out, value, 0)?;
+    let mut buf = vec![0u8; out.len()];
+    out.copy_into(&mut buf);
+    Ok(EncodedBytes::from_vec(buf))
 }
 
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
@@ -220,7 +267,9 @@ fn write_unsorted_set(
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RawJson>()?;
     module.add_class::<UnsortedSet>()?;
-    module.add_function(wrap_pyfunction!(encode_user_value, module)?)
+    module.add_class::<EncodedBytes>()?;
+    module.add_function(wrap_pyfunction!(encode_user_value, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_user_value_owned, module)?)
 }
 
 #[cfg(test)]

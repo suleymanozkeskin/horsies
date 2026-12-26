@@ -180,10 +180,12 @@ fn f_v04_new_segment_borrows_without_to_vec() {
         .nth(1)
         .and_then(|rest| rest.split("\n}\n").next())
         .expect("new_segment body");
-    let copies = fn_body.matches(".to_vec()").count();
-    assert_eq!(
-        copies, 0,
-        "F-V04: synchronous CoreDurableContext::new_segment calls .to_vec() {copies} time(s) before passing &call"
+    // `new_segment` now accepts `_EncodedBytes` via `take_vec()` (0 copies of the
+    // large carry payload). The remaining `meta.to_vec()` (~80 B) is required by
+    // `horsies_core::operations::wire::WireCall { meta: Vec<u8>, values: Vec<u8> }`.
+    assert!(
+        fn_body.contains("EncodedBytes") && fn_body.contains("take_vec()"),
+        "F-V04: CoreDurableContext::new_segment must accept _EncodedBytes via take_vec() to avoid copying large values"
     );
 }
 

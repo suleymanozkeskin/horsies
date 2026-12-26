@@ -464,6 +464,17 @@ def encode_native_bytes(native: object, original: object) -> Ok[bytes] | Err[Enc
         return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(original)))
 
 
+# SAFETY: `native` is JSON-native (may contain `_core._RawJson`/`_core._UnsortedSet`), and `original` is the source user value for UTF-8 error paths.
+def encode_native_owned(native: object, original: object) -> Ok[_core._EncodedBytes] | Err[EncodeFailure]:
+    """Encode into a Rust-owned `_EncodedBytes` handle so body returns transfer to `horsies-core` with zero copy."""
+    try:
+        return Ok(_core.encode_user_value_owned(native))
+    except OverflowError:
+        return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
+    except (TypeError, ValueError) as err:
+        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(original)))
+
+
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
 """Half of a UTF-16 pair. A Python text has one only alone, and UTF-8 has no form for it."""
 
@@ -1150,6 +1161,27 @@ def encode_checked_in_pieces(
     if isinstance(native, Err):
         return Err(native.error)
     encoded = encode_native_bytes(native.value, value)
+    if isinstance(encoded, Err):
+        return Err(encoded.error)
+    checked = yield from check_native_in_pieces(native.value, declared, work)
+    return Err(checked.error) if isinstance(checked, Err) else encoded
+
+
+# SAFETY: `value` is a user value of any type and `declared` is a Python type expression.
+def encode_checked_owned_in_pieces(
+    value: object, declared: object, work: WalkWork
+) -> Pieces[Ok[_core._EncodedBytes | bytes] | Err[EncodeFailure | DecodeFailure]]:
+    """Like `encode_checked_in_pieces`, returning Rust-owned `_EncodedBytes` so body returns cross into Rust with zero copy."""
+    if isinstance(value, EncodedValue):
+        raw = value.text.encode('utf-8')
+        if unwrap_type(declared) is EncodedValue:
+            return Ok(raw)
+        checked = yield from check_native_in_pieces(_core._RawJson(value.text), declared, work)
+        return Err(checked.error) if isinstance(checked, Err) else Ok(raw)
+    native = yield from native_in_pieces(value, work, for_encode=True)
+    if isinstance(native, Err):
+        return Err(native.error)
+    encoded = encode_native_owned(native.value, value)
     if isinstance(encoded, Err):
         return Err(encoded.error)
     checked = yield from check_native_in_pieces(native.value, declared, work)

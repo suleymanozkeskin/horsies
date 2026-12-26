@@ -1457,11 +1457,26 @@ fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
     }
 }
 
+/// Extract owned bytes from a Python body answer value: moves out of
+/// `_EncodedBytes` with zero copies, falling back to `PyBytes::as_bytes().to_vec()`.
+fn take_output_bytes(value: &Bound<'_, PyAny>) -> Result<Vec<u8>, &'static str> {
+    if let Ok(owned) = value.cast::<crate::encode::EncodedBytes>() {
+        return owned
+            .get()
+            .take_vec()
+            .ok_or("EncodedBytes output was already consumed");
+    }
+    if let Ok(bytes) = value.cast::<PyBytes>() {
+        return Ok(bytes.as_bytes().to_vec());
+    }
+    Err("output must be bytes or _EncodedBytes")
+}
+
 /// A required bytes member of a Python body answer. A missing member is a client defect, not empty bytes.
 fn required_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Vec<u8> {
     match d.get_item(key) {
-        Ok(Some(value)) if !value.is_none() => match value.cast::<PyBytes>() {
-            Ok(bytes) => bytes.as_bytes().to_vec(),
+        Ok(Some(value)) if !value.is_none() => match take_output_bytes(&value) {
+            Ok(bytes) => bytes,
             Err(err) => panic!("client defect: {subject}.{key} is not bytes: {err}"),
         },
         Ok(_) => panic!("client defect: {subject} names no {key}"),
@@ -1571,8 +1586,8 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => RawTaskResult::Ok(ResultBlocks::from_vec(b.as_bytes().to_vec())),
+            Some(val) => match take_output_bytes(&val) {
+                Ok(b) => RawTaskResult::Ok(ResultBlocks::from_vec(b)),
                 Err(_) => task_unhandled("task runner OK output must be bytes"),
             },
             None => task_unhandled("task runner OK missing 'output'"),
@@ -1625,8 +1640,8 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => StandInResult::Completed(b.as_bytes().to_vec()),
+            Some(val) => match take_output_bytes(&val) {
+                Ok(b) => StandInResult::Completed(b),
                 Err(_) => stand_in_unhandled("stand-in OK output must be bytes"),
             },
             None => stand_in_unhandled("stand-in OK missing 'output'"),
@@ -1674,8 +1689,8 @@ fn decode_db_step_result(
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => returned_step_output(b.as_bytes().to_vec()),
+            Some(val) => match take_output_bytes(&val) {
+                Ok(b) => returned_step_output(b),
                 Err(_) => Err(DatabaseStepBodyError::Unhandled(
                     "database step OK output must be bytes".to_owned(),
                 )),
@@ -1966,7 +1981,7 @@ mod tests {
             let payload = vec![b'a'; 65_536];
             let dict = PyDict::new(py);
             dict.set_item("kind", "OK").expect("set kind");
-            dict.set_item("output", PyBytes::new(py, &payload))
+            dict.set_item("output", crate::encode::EncodedBytes::from_vec(payload))
                 .expect("set output");
             let obj: Py<PyAny> = dict.into_any().unbind();
             let (decoded, stats) =
@@ -1989,7 +2004,7 @@ mod tests {
             let payload = format!("\"{}\"", "b".repeat(65_536)).into_bytes();
             let dict = PyDict::new(py);
             dict.set_item("kind", "COMPLETED").expect("set kind");
-            dict.set_item("output", PyBytes::new(py, &payload))
+            dict.set_item("output", crate::encode::EncodedBytes::from_vec(payload))
                 .expect("set output");
             let (decoded, stats) =
                 crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
@@ -2011,7 +2026,7 @@ mod tests {
             let payload = format!("\"{}\"", "c".repeat(65_536)).into_bytes();
             let dict = PyDict::new(py);
             dict.set_item("kind", "OK").expect("set kind");
-            dict.set_item("output", PyBytes::new(py, &payload))
+            dict.set_item("output", crate::encode::EncodedBytes::from_vec(payload))
                 .expect("set output");
             let obj: Py<PyAny> = dict.into_any().unbind();
             let (decoded, stats) =
@@ -2034,7 +2049,7 @@ mod tests {
             let payload = vec![b'd'; 65_536];
             let dict = PyDict::new(py);
             dict.set_item("kind", "OK").expect("set kind");
-            dict.set_item("output", PyBytes::new(py, &payload))
+            dict.set_item("output", crate::encode::EncodedBytes::from_vec(payload))
                 .expect("set output");
             let obj: Py<PyAny> = dict.into_any().unbind();
             let (decoded, stats) =

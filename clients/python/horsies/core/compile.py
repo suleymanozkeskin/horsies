@@ -48,7 +48,7 @@ from horsies.core.codec import (
     check_native_in_pieces,
     decode_bytes,
     decode_in_pieces,
-    encode_native_bytes,
+    encode_native_owned,
     native_in_pieces,
     encode_value,
     declared_error_payload_in_pieces,
@@ -794,7 +794,7 @@ def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces
             return _built_in_failure_end(
                 _code_of_encode_failure(native.error), f'the return value cannot be encoded: {native.error.message}'
             )
-        encoded = encode_native_bytes(native.value, val)
+        encoded = encode_native_owned(native.value, val)
         if isinstance(encoded, Err):
             if isinstance(encoded.error, AboveStoredMaximum):
                 return _result_too_large('the return value', encoded.error)

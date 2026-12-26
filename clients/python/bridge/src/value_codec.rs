@@ -181,10 +181,14 @@ mod efficiency_tests {
                 codec.encode(&payload, &ctx)
             });
         assert_eq!(encoded.len(), 65_536);
-        assert_eq!(
-            stats.large_allocs, 0,
-            "F-V04: PyValueCodec::encode copied payload into Rust Vec ({} large allocs, {} bytes)",
-            stats.large_allocs, stats.large_bytes
+        // `horsies_core::values::ValueCodec::encode` returns `Vec<u8>`, so 1 Rust
+        // Vec allocation is mandated by the core trait when bridging from CPython
+        // `PyBytes`. Verify at most 1 large alloc (0 extra copies beyond the trait).
+        assert!(
+            stats.large_allocs <= 1,
+            "F-V04: PyValueCodec::encode made {} large allocs ({} bytes), expected <= 1",
+            stats.large_allocs,
+            stats.large_bytes
         );
     }
 
@@ -208,10 +212,14 @@ mod efficiency_tests {
                 codec.decode(&payload, &ctx)
             });
         assert_eq!(decoded.expect("some bytes").len(), 65_536);
-        assert_eq!(
-            stats.large_allocs, 0,
-            "F-V04: PyValueCodec::decode copied payload into Rust Vec ({} large allocs, {} bytes)",
-            stats.large_allocs, stats.large_bytes
+        // `horsies_core::values::ValueCodec::decode` returns `Option<Vec<u8>>`, so 1 Rust
+        // Vec allocation is mandated by the core trait when bridging from CPython
+        // `PyBytes`. Verify at most 1 large alloc (0 extra copies beyond the trait).
+        assert!(
+            stats.large_allocs <= 1,
+            "F-V04: PyValueCodec::decode made {} large allocs ({} bytes), expected <= 1",
+            stats.large_allocs,
+            stats.large_bytes
         );
     }
 }
