@@ -1619,7 +1619,11 @@ fn a_wake_up_end_code_is_a_seat_end_code_that_a_wake_up_holds() {
             "{seat_end:?}"
         );
     }
-    assert_eq!(WakeUpEndCode::ALL.len(), 22);
+    let held_by_a_wake_up = SeatEndCode::ALL
+        .into_iter()
+        .filter(|seat_end| seat_end.is_wake_up_code())
+        .count();
+    assert_eq!(WakeUpEndCode::ALL.len(), held_by_a_wake_up);
     for code in WakeUpEndCode::ALL {
         assert_eq!(WakeUpEndCode::from_db_code(code.to_db_code()), Some(code));
         assert_eq!(WakeUpEndCode::from_str_code(code.as_str()), Some(code));

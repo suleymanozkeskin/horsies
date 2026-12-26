@@ -27,6 +27,12 @@ reads the state of the three wake-ups."""
 SLEEPER_SLEEP: Final = timedelta(minutes=10)
 """Far above the scenario: the sleeper is read while it sleeps, and cancelled at the end."""
 LIMIT_NAME: Final = 'obs04_limit'
+CUT_CHUNK: Final = b'x' * 250
+CUT_CHUNKS_WRITTEN: Final = 4
+CUT_CHUNKS_STORED: Final = 2
+CUT_LIMIT: Final = horsies.OutputLimit.at_most(1_000)
+"""A stored chunk of 250 bytes takes 363: its header byte and its row count too. Two chunks take 726, a third would pass
+1,000."""
 BAD_LIMIT: Final = horsies.RunLimit(LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
 
 
@@ -62,6 +68,8 @@ class Program:
     """Its inline step stands at the gate `HELD_GATE`, so its wake-up keeps its seat."""
     sleeper: horsies.DurableFunction[WorkIn, WorkOut, Never]
     step: horsies.Task[WorkIn, WorkOut, Never]
+    cut_output: horsies.Task[WorkIn, WorkOut, Never]
+    """Writes `CUT_CHUNKS_WRITTEN` chunks of output; its output limit takes `CUT_CHUNKS_STORED` of them."""
 
 
 @functools.cache
@@ -71,6 +79,12 @@ def program() -> Program:
     @horsies.task('obs04_step', execution=execution, timeout=BODY_TIMEOUT)
     async def step(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut]:
         _ = attempt
+        return horsies.Ok(WorkOut(label=value.label))
+
+    @horsies.task('obs04_cut_output', execution=execution, timeout=BODY_TIMEOUT, output_limit=CUT_LIMIT)
+    async def cut_output(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut]:
+        for _ in range(CUT_CHUNKS_WRITTEN):
+            await attempt.output.write(CUT_CHUNK)
         return horsies.Ok(WorkOut(label=value.label))
 
     @horsies.durable_function('obs04_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
@@ -158,12 +172,13 @@ def program() -> Program:
         return g.end(output=finish, completes_when=horsies.AllOf(finish))
 
     definitions = horsies.Definitions(
-        tasks=(step, held_step),
+        tasks=(step, held_step, cut_output),
         workflows=(graph, wait_bad, child, bad, segment, segment_below, segment_at, held, sleeper),
     )
     return Program(
         definitions=definitions, graph=graph, wait_bad=wait_bad, child=child, bad=bad, segment=segment,
         segment_below=segment_below, segment_at=segment_at, held=held, sleeper=sleeper, step=step,
+        cut_output=cut_output,
     )
 
 

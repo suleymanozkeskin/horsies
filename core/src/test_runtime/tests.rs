@@ -166,6 +166,7 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
             true => vec![SignalDeclaration {
                 name: APPROVAL.to_owned(),
                 buffer_limit: 4,
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             }],
             false => Vec::new(),
         },

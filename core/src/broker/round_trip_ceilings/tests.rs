@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +21,13 @@ use uuid::Uuid;
 
 use super::{
     RoundTrips, Written, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED,
-    END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, ONE_SEND_WRITES,
-    PUBLISHED_WORKFLOW_VALUE_READ, SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED,
-    SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
-    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
+    END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, NOTICE_OWED_BY_ONE_SEND,
+    NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY,
+    SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT,
+    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, SEND_WHOSE_KEY_EXISTS,
+    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE,
+    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
+    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -34,10 +38,12 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::owed_notices::PumpPool;
+use crate::broker::pools::transaction_mode_core_pool_for_test_url;
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::{ExecutionMode, RetentionKind};
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
@@ -71,6 +77,9 @@ use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::start_statement::{
+    start_in_one_statement, ClassCompare, OneStatementStart, StartLineage,
 };
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
@@ -229,6 +238,10 @@ async fn a_send_of_one_item_or_of_a_thousand_takes_one_round_trip() {
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let _knows_the_class = send_item(&fx, &item).await;
+    // The first send of one item on a connection reads the answer of its statement before it
+    // prepares the statement of the doorbell. Each later one goes in one round trip.
+    let first = counted_short_send(&fx, vec![item.clone()]).await;
+    assert_eq!(first, 2, "the first send of one item on its connection");
     for size in [1, 1_000] {
         let count = counted_short_send(&fx, vec![item.clone(); size]).await;
         within("send, unkeyed", count, SEND_ONE_UNKEYED);
@@ -269,16 +282,26 @@ async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) 
     (*rows, entries.iter().sum())
 }
 
-/// What `send` writes to the tables of [`ONE_SEND_WRITES`].
+/// The writes of one send with the notice `notice`: [`ONE_SEND_WRITES`], then the notice.
+fn writes_with(notice: Written) -> Vec<Written> {
+    ONE_SEND_WRITES.into_iter().chain([notice]).collect()
+}
+
+/// What `send` writes to the tables of [`ONE_SEND_WRITES`] and to the outbox of the
+/// notices, in the order of [`writes_with`].
 async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec<Written> {
     let client = crate::test_support::connect(fx.pool.url()).await;
+    let tables: Vec<&'static str> = writes_with(NOTICE_OWED_BY_ONE_SEND)
+        .into_iter()
+        .map(|written| written.table)
+        .collect();
     let mut before = Vec::new();
-    for Written { table, .. } in ONE_SEND_WRITES {
+    for table in tables.iter().copied() {
         before.push(rows_and_entries(&client, table).await);
     }
     send.await;
     let mut written = Vec::new();
-    for (Written { table, .. }, (rows, entries)) in ONE_SEND_WRITES.into_iter().zip(before) {
+    for (table, (rows, entries)) in tables.into_iter().zip(before) {
         let (rows_now, entries_now) = rows_and_entries(&client, table).await;
         written.push(Written {
             table,
@@ -289,6 +312,7 @@ async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec
     written
 }
 
+/// The statement for one item owes no notice row; the transaction owes one.
 #[tokio::test]
 async fn a_send_writes_exactly_the_rows_and_index_entries_that_its_promises_need() {
     let fx = TaskSendFixture::new().await;
@@ -298,18 +322,158 @@ async fn a_send_writes_exactly_the_rows_and_index_entries_that_its_promises_need
         let _count = counted_short_send(&fx, vec![item.clone()]).await;
     })
     .await;
-    assert_eq!(one, ONE_SEND_WRITES);
+    assert_eq!(one, writes_with(NOTICE_RUNG_WITH_ONE_SEND));
     let by_transaction = written_by(&fx, async {
         let _sent = send_item(&fx, &item).await;
     })
     .await;
-    assert_eq!(by_transaction, ONE_SEND_WRITES, "the transaction");
+    assert_eq!(
+        by_transaction,
+        writes_with(NOTICE_OWED_BY_ONE_SEND),
+        "the transaction"
+    );
 }
 
-/// The sends of a client, with the read of the defaults and the drains of the notices: a
-/// send that silently took the transaction would show as 11 more.
+/// One send of one item on a warm pool: its two statements by name, in one round trip. No
+/// transaction command is in the count, so each of the two is a transaction of its own.
 #[tokio::test]
-async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
+async fn a_send_of_one_item_is_its_two_statements_in_one_round_trip() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _knows_the_class = send_item(&fx, &item).await;
+    let _warm = counted_short_send(&fx, vec![item.clone()]).await;
+    let config = PrepareSendConfig::default();
+    let batch = prepare_task_send_batch(&TaskSendBatch::new(vec![item]), &config).expect("a send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+
+    let sent = send_in_one_statement(&fx.core, LOG, NoticeDrain::LeaveInOutbox, request);
+    let (round_trips, statements, answer) = counted_named(&fx.core, sent).await;
+
+    assert!(
+        matches!(answer, Ok(OneStatementSend::Sent(_))),
+        "{answer:?}"
+    );
+    assert_eq!(statements, SEND_OF_ONE_ITEM_STATEMENTS);
+    assert_eq!(round_trips, SEND_ONE_UNKEYED);
+}
+
+/// One send of the item `item` with the statement for one item on `pool`, with `drain`.
+async fn send_one_with_the_statement(
+    pool: &CorePool,
+    drain: NoticeDrain<'_>,
+    item: &TaskSendItem,
+) -> (RoundTrips, Vec<String>) {
+    let config = PrepareSendConfig::default();
+    let batch =
+        prepare_task_send_batch(&TaskSendBatch::new(vec![item.clone()]), &config).expect("a send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+    let sent = send_in_one_statement(pool, LOG, drain, request);
+    let (round_trips, statements, answer) = counted_named(pool, sent).await;
+    assert!(
+        matches!(answer, Ok(OneStatementSend::Sent(_))),
+        "{answer:?}"
+    );
+    (round_trips, statements)
+}
+
+/// A pool for a transaction pooler on the database of `fx` that made one send by the
+/// transaction, so it knows the retention class of `item`.
+async fn pool_for_a_transaction_pooler(fx: &TaskSendFixture, item: &TaskSendItem) -> CorePool {
+    let pool = transaction_mode_core_pool_for_test_url(fx.pool.url(), 2);
+    let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare send");
+    let drain = NoticeDrain::LeaveInOutbox;
+    let _knows_the_class = send_task(&pool, LOG, drain, &prepared, SendMode::Fresh)
+        .await
+        .expect("send");
+    pool
+}
+
+/// Through a transaction pooler a send of one item is its first statement alone, in one
+/// round trip: no second statement is written, and the commit owes the notice.
+#[tokio::test]
+async fn a_send_of_one_item_for_a_transaction_pooler_is_one_statement_that_owes_its_notice() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let pool = pool_for_a_transaction_pooler(&fx, &item).await;
+    let _warm = send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+
+    let written = written_by(&fx, async {
+        let (round_trips, statements) =
+            send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+        assert_eq!(statements, [SEND_OF_ONE_ITEM_STATEMENTS[0]]);
+        assert_eq!(round_trips, SEND_ONE_UNKEYED);
+    })
+    .await;
+
+    assert_eq!(written, writes_with(NOTICE_OWED_BY_ONE_SEND));
+    pool.close();
+}
+
+/// A send of one item starts a drain of the owed notices exactly when its commit owes
+/// one: through a transaction pooler it pokes the pump of its process, and on a pool that
+/// keeps its sessions it does not.
+#[tokio::test]
+async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let client = wire::client_on(fx.pool.url());
+    // The first send of a client goes by the transaction, and its pool then knows the class.
+    for _warm in 0..2 {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+        });
+        let opened = wire::call(&client, "send_task", args, b"1").await;
+        assert!(matches!(opened, WireReply::Answered { .. }));
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let pooled = pool_for_a_transaction_pooler(&fx, &item).await;
+    crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+
+    let before = pools.pump().counts();
+    let _rung = send_one_with_the_statement(pools.main(), NoticeDrain::Pump(&pools), &item).await;
+    let after_the_pair = pools.pump().counts();
+    assert_eq!(
+        (after_the_pair.pokes, after_the_pair.runs),
+        (before.pokes, before.runs),
+        "a send that rings its doorbell starts no drain"
+    );
+
+    let _owed = send_one_with_the_statement(&pooled, NoticeDrain::Pump(&pools), &item).await;
+    assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    let after_the_drain = pools.pump().counts();
+    assert!(
+        after_the_drain.drains > before.drains,
+        "{after_the_drain:?}"
+    );
+    let reader = crate::test_support::connect(fx.pool.url()).await;
+    assert_eq!(
+        rows_and_entries(&reader, "horsies_notice_outbox").await.0,
+        0
+    );
+    pooled.close();
+}
+
+/// The sends of a client, with the read of the defaults: each send is one round trip, and
+/// no drain of owed notices follows it. A send that silently took the transaction would
+/// show as 11 more round trips and one drain.
+#[tokio::test]
+async fn a_warm_client_sends_with_one_round_trip_and_no_drain() {
     const SENDS: RoundTrips = 20;
     let fx = TaskSendFixture::new().await;
     let client = wire::client_on(fx.pool.url());
@@ -325,19 +489,193 @@ async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
             }
         }
     };
+    // The first send goes by the transaction, and its commit starts a drain on the main pool.
+    send().await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    // The first send by the statement prepares the statement of the doorbell on its
+    // connection. The pool gives the connection that came back last, so each later send has
+    // that connection.
     for _warm in 0..2 {
         send().await;
     }
-    let on = client.connected_in_test();
-    let pools = on.open_pools().expect("the pools of the client");
+    let pump_before = pools.pump().counts();
     let (count, ()) = counted(pools.main(), async {
         for _send in 0..SENDS {
             send().await;
         }
     })
     .await;
-    assert!(count >= SENDS, "{count} statements for {SENDS} sends");
-    within("sends of a client with their drains", count, 2 * SENDS + 2);
+    let pump_after = pools.pump().counts();
+    eprintln!("ROUND_TRIPS sends of a warm client = {count} for {SENDS} sends");
+    assert_eq!(count, SENDS, "one round trip for each send");
+    assert_eq!(
+        (pump_after.runs, pump_after.drains),
+        (pump_before.runs, pump_before.drains),
+        "no drain follows a send of one item"
+    );
+}
+
+/// One send of `plain_task` by `client` that names no priority and no retention.
+async fn send_with_left_out_options(client: &crate::client::ClientCore) {
+    let args = json!({
+        "task": wire::task("plain_task"),
+        "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+    });
+    match wire::call(client, "send_task", args, b"1").await {
+        WireReply::Answered { .. } => {}
+        WireReply::Refused { meta } => {
+            panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+        }
+    }
+}
+
+/// The statement that drains the owed notices of a pool, by its name. The drain of a
+/// send runs in a task of its own beside the sends: one counted send can show its own
+/// drain and the one of the send before it. So the statements of a send leave it out.
+const NOTICE_DRAIN_STATEMENT: &str = "send_owed_notices";
+
+/// Runs `work`, the send `path`, and gives the statements that `pool` sent meanwhile,
+/// each with its count, without the drains of owed notices ([`NOTICE_DRAIN_STATEMENT`]),
+/// and the answer of `work`. Prints the statements for the report.
+async fn statements_of_a_send<T, F: Future<Output = T>>(
+    path: &str,
+    pool: &CorePool,
+    work: F,
+) -> (BTreeMap<&'static str, RoundTrips>, T) {
+    let before = pool.sent_by_name().so_far();
+    let answer = work.await;
+    let mut sent = pool.sent_by_name().since(&before);
+    let _drains: Option<RoundTrips> = sent.remove(NOTICE_DRAIN_STATEMENT);
+    eprintln!("STATEMENTS_BY_NAME {path} = {sent:?}");
+    (sent, answer)
+}
+
+/// A deploy changes an option that the pool of a client remembers. The first send after
+/// it asks the statement, which writes nothing. A read of the registry shows the other
+/// option, so the call builds the send again with a read of the registry, and the
+/// statement writes that send. No statement of a transaction goes. The next send takes
+/// one statement: the pool remembers the options of the registry again.
+#[tokio::test]
+async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_takes_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let deployed = crate::test_support::sql::query(
+        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("the deploy of the priority");
+    assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_left_out_options(&client);
+
+    let (after_the_deploy, ()) =
+        statements_of_a_send("first send after a deploy", pools.main(), send()).await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(SEND_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
+/// A deploy that gives the plain task other stored options with the same attempts: a copy
+/// of its options row with another id. The priority of its queue and its retention class
+/// stay.
+const OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK: &str = "\
+    WITH copy AS ( \
+        INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+        SELECT (SELECT max(options_id) + 1 FROM horsies.horsies_task_options), \
+               gen_random_uuid(), o.options \
+        FROM horsies.horsies_task_options o \
+        JOIN horsies.horsies_task_names t ON t.options_id = o.options_id \
+        WHERE t.name = 'plain_task' \
+        RETURNING options_id \
+    ) \
+    UPDATE horsies.horsies_task_names t SET options_id = copy.options_id \
+    FROM copy WHERE t.name = 'plain_task'";
+
+/// The first send of a client after a deploy gave the task other stored options, with the
+/// same attempts, priority and class. The statement compares the id of the stored options
+/// and writes nothing. The read shows another id, so the call builds its send again and
+/// one statement writes it: the statements of [`SEND_AFTER_A_DEPLOY`], and no transaction.
+/// The next send takes one statement.
+#[tokio::test]
+async fn the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let deployed = crate::test_support::sql::query(OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK)
+        .execute(&fx.pool)
+        .await
+        .expect("the deploy of the stored options");
+    assert_eq!(
+        deployed.rows_affected(),
+        1,
+        "the deploy gave the task other stored options"
+    );
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_left_out_options(&client);
+
+    let (after_the_deploy, ()) = statements_of_a_send(
+        "first send after a deploy of other stored options",
+        pools.main(),
+        send(),
+    )
+    .await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(SEND_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
+/// A send of a client whose key exists. The statement writes nothing. A read of the
+/// registry shows that it still gives the remembered options, so the transaction of the
+/// same send answers with the run of the key. The call builds no second send: the
+/// statement of the send and the read of the defaults go once each, and every statement
+/// of the send is in the pinned list.
+#[tokio::test]
+async fn a_send_of_a_client_whose_key_exists_takes_one_statement_before_its_transaction() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let keyed = || async {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": {
+                "input": wire::whole(b"1"),
+                "due": { "kind": "now" },
+                "key": wire::key("order-1"),
+            },
+        });
+        match wire::call(&client, "send_task", args, b"1").await {
+            WireReply::Answered { meta, .. } => {
+                let document: serde_json::Value =
+                    serde_json::from_slice(&meta).expect("the answer is JSON");
+                document["answer"]["item"]["kind"].clone()
+            }
+            WireReply::Refused { meta } => {
+                panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+            }
+        }
+    };
+    assert_eq!(keyed().await, json!("sent"));
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let (sent, kind) = statements_of_a_send("send whose key exists", pools.main(), keyed()).await;
+
+    assert_eq!(kind, json!("replayed"));
+    assert_eq!(sent, BTreeMap::from(SEND_WHOSE_KEY_EXISTS));
 }
 
 #[tokio::test]
@@ -653,7 +991,186 @@ async fn a_workflow_start_stays_within_its_ceiling() {
     let h = graph_harness().await;
     let _warm = start_item(&h).await;
     let (count, _) = counted(&h.pool, start_item(&h)).await;
-    within("workflow start", count, WORKFLOW_START);
+    within(
+        "workflow start by the transaction",
+        count,
+        WORKFLOW_START_BY_TRANSACTION,
+    );
+    h.teardown().await;
+}
+
+/// One start of `wf.main` by the statement for one run, which must write it.
+async fn start_item_in_one_statement(h: &GraphTestHarness) -> Uuid {
+    let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+    let prepared =
+        prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    let started = start_in_one_statement(
+        &h.pool,
+        LOG,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartLineage::Caller,
+        ClassCompare::NotCompared,
+    )
+    .await
+    .expect("the statement answers");
+    match started {
+        OneStatementStart::Started(answer) => match answer.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other @ StartWorkflowItemOutcome::Replayed { .. } => {
+                panic!("expected Started: {other:?}")
+            }
+        },
+        OneStatementStart::NotWritten(why) => panic!("the statement starts the run: {why:?}"),
+    }
+}
+
+/// The rows and the index entries of `tables` of the database of `h`, in the order of
+/// `tables`.
+async fn rows_and_entries_of_tables(
+    h: &GraphTestHarness,
+    tables: &[&'static str],
+) -> Vec<(i64, i64)> {
+    let mut counts = Vec::with_capacity(tables.len());
+    for &table in tables {
+        counts.push(rows_and_entries(h.db.client(), table).await);
+    }
+    counts
+}
+
+/// One start of one run on a warm pool is its one statement by name, in one round trip:
+/// no transaction command is in the count. It writes one run, one wake-up entry, one feed
+/// group and one owed notice, as the transaction does.
+#[tokio::test]
+async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
+    const TABLES: [&str; 4] = [
+        "horsies_workflow_runs",
+        "horsies_wake_up_queue",
+        "horsies_feed_pending",
+        "horsies_notice_outbox",
+    ];
+    let h = graph_harness().await;
+    let _knows_the_class = start_item(&h).await;
+    let _warm = start_item_in_one_statement(&h).await;
+    let before = rows_and_entries_of_tables(&h, &TABLES).await;
+
+    let (round_trips, statements, _run) =
+        counted_named(&h.pool, start_item_in_one_statement(&h)).await;
+
+    assert_eq!(statements, ["wf_start_one_run_in_one_statement"]);
+    assert_eq!(round_trips, WORKFLOW_START_ONE_RUN);
+    let by_statement: Vec<(i64, i64)> = rows_and_entries_of_tables(&h, &TABLES)
+        .await
+        .iter()
+        .zip(&before)
+        .map(|(after, before)| (after.0 - before.0, after.1 - before.1))
+        .collect();
+    let before = rows_and_entries_of_tables(&h, &TABLES).await;
+    let _by_transaction = start_item(&h).await;
+    let by_transaction: Vec<(i64, i64)> = rows_and_entries_of_tables(&h, &TABLES)
+        .await
+        .iter()
+        .zip(&before)
+        .map(|(after, before)| (after.0 - before.0, after.1 - before.1))
+        .collect();
+    assert_eq!(by_statement, by_transaction, "{TABLES:?}");
+    assert_eq!(by_statement.iter().map(|table| table.0).sum::<i64>(), 4);
+    h.teardown().await;
+}
+
+/// One start of `wf.main` by `client` whose retention is `retention`; `Null` names none.
+async fn start_with_retention(client: &crate::client::ClientCore, retention: serde_json::Value) {
+    let mut item = wire::workflow_item(wire::whole(b"{\"n\":1}"));
+    item["retention"] = retention;
+    let args = json!({
+        "workflow": { "name": "wf.main", "version": 1, "form": { "kind": "graph" } },
+        "item": item,
+    });
+    match wire::call(client, "start_workflow", args, b"{\"n\":1}").await {
+        WireReply::Answered { .. } => {}
+        WireReply::Refused { meta } => {
+            panic!("the start answers: {}", String::from_utf8_lossy(&meta))
+        }
+    }
+}
+
+/// The statements of the start `path`: as [`statements_of_a_send`], for a start that
+/// gives no answer to the test. The drain of the notice of a start has the same statement
+/// ([`NOTICE_DRAIN_STATEMENT`]).
+async fn statements_of_a_start(
+    path: &str,
+    pool: &CorePool,
+    work: impl Future<Output = ()>,
+) -> BTreeMap<&'static str, RoundTrips> {
+    let (sent, ()) = statements_of_a_send(path, pool, work).await;
+    sent
+}
+
+/// A start that names no retention, by a client whose pool remembers the class of the
+/// version: the one statement, with no read of the class and no transaction.
+#[tokio::test]
+async fn a_warm_client_starts_a_run_that_names_no_retention_with_one_statement() {
+    let h = graph_harness().await;
+    let client = wire::client_on(h.db.url());
+    let start = || start_with_retention(&client, serde_json::Value::Null);
+    for _warm in 0..2 {
+        start().await;
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let sent = statements_of_a_start("start of a warm client", pools.main(), start()).await;
+
+    assert_eq!(sent, BTreeMap::from(START_OF_A_WARM_CLIENT));
+    h.teardown().await;
+}
+
+/// A deploy changes the retention class of the version that the pool of a client
+/// remembers. The first start after it asks the statement, which writes nothing. A read
+/// shows the other class, so the call builds the start again with a read of the registry,
+/// and the statement writes that start. No statement of a transaction goes. The next start
+/// takes one statement.
+///
+/// The counts hold only when the pool has read the new class before, so the test makes one
+/// start in that class first.
+#[tokio::test]
+async fn the_first_start_of_a_client_after_a_deploy_builds_again_and_the_next_takes_one_statement()
+{
+    const DAYS_OF_THE_DEPLOY: i16 = 30;
+    let config = HarnessConfig::default().with_workflow_class_below(RetentionKind::Period {
+        days: DAYS_OF_THE_DEPLOY,
+    });
+    let h = GraphTestHarness::new(config).await;
+    let client = wire::client_on(h.db.url());
+    let new_class = json!({ "kind": "days", "days": DAYS_OF_THE_DEPLOY });
+    start_with_retention(&client, new_class).await;
+    let start = || start_with_retention(&client, serde_json::Value::Null);
+    for _warm in 0..2 {
+        start().await;
+    }
+    let deployed =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_versions \
+                 SET retention_class_id = ( \
+                     SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                     WHERE family = 2 AND retention_class_id <> $1)",
+                &[&h.workflow_class_id],
+            )
+            .await
+            .expect("the deploy of the class");
+    assert!(deployed >= 1, "the deploy changed a version");
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let after_the_deploy =
+        statements_of_a_start("first start after a deploy", pools.main(), start()).await;
+    let next = statements_of_a_start("next start", pools.main(), start()).await;
+
+    assert_eq!(after_the_deploy, BTreeMap::from(START_AFTER_A_DEPLOY));
+    assert_eq!(next, BTreeMap::from(START_OF_A_WARM_CLIENT));
     h.teardown().await;
 }
 

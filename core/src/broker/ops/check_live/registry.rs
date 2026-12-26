@@ -20,6 +20,7 @@ use crate::broker::registries::{
     RegistrationRequest, RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
+use crate::workflow_engine::signals::MatchKeyRule;
 
 static DROPPED_VERSIONS: TypedStatement = TypedStatement::new(
     "check_live_dropped_versions",
@@ -62,6 +63,24 @@ static AWAITED_SIGNALS: TypedStatement = TypedStatement::new(
         ParameterType::TextArray,
         ParameterType::TextArray,
         ParameterType::Text,
+        ParameterType::Int8,
+    ],
+);
+
+/// The registered signals whose match key rule differs from the declared one.
+static SIGNAL_RULES: TypedStatement = TypedStatement::new(
+    "check_live_signal_match_key_rules",
+    "SELECT d.workflow, d.signal, sn.match_key_rule AS stored, d.rule AS declared \
+     FROM unnest($1::text[], $2::text[], $3::smallint[]) AS d(workflow, signal, rule) \
+     JOIN horsies.horsies_workflows f ON f.name = d.workflow \
+     JOIN horsies.horsies_signal_names sn ON sn.workflow_id = f.workflow_id AND sn.name = d.signal \
+     WHERE sn.match_key_rule <> d.rule \
+     ORDER BY d.workflow, d.signal \
+     LIMIT $4::bigint",
+    &[
+        ParameterType::TextArray,
+        ParameterType::TextArray,
+        ParameterType::Int2Array,
         ParameterType::Int8,
     ],
 );
@@ -142,6 +161,7 @@ pub(super) async fn registry_findings(
     let mut conn = checkout_batch(pool, &DROPPED_VERSIONS, deadline).await?;
     let mut findings = dropped_versions(&mut conn, log, declared, deadline).await?;
     findings.extend(awaited_signals(&mut conn, log, declared, deadline).await?);
+    findings.extend(changed_signal_rules(&mut conn, log, declared, deadline).await?);
     findings.extend(referenced_tasks(&mut conn, log, declared, deadline).await?);
     findings.extend(unbuilt_graphs(&mut conn, log, declared, deadline).await?);
     findings.extend(limit_seeds(&mut conn, log, declared, deadline).await?);
@@ -228,6 +248,53 @@ async fn awaited_signals(
             workflow: column(row, &AWAITED_SIGNALS, "workflow")?,
             signal: column(row, &AWAITED_SIGNALS, "signal")?,
             awaiting_runs: count_of(AWAITED_SIGNALS.name(), "awaiting_runs", awaiting)?,
+        });
+    }
+    Ok(findings)
+}
+
+async fn changed_signal_rules(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    declared: &RegistrationRequest,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let mut workflows: Vec<&str> = Vec::new();
+    let mut signals: Vec<&str> = Vec::new();
+    let mut rules: Vec<i16> = Vec::new();
+    for workflow in &declared.workflows {
+        for signal in &workflow.signals {
+            workflows.push(&workflow.name);
+            signals.push(&signal.name);
+            rules.push(signal.match_key_rule.stored_code());
+        }
+    }
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
+    let read = SIGNAL_RULES
+        .bind()
+        .value(&workflows)
+        .value(&signals)
+        .value(&rules)
+        .value(&limit)
+        .finish();
+    let rows = query_on(conn, log, &read, deadline).await?;
+    let rule_of =
+        |row: &tokio_postgres::Row, name: &'static str| -> Result<MatchKeyRule, BrokerError> {
+            let code: i16 = column(row, &SIGNAL_RULES, name)?;
+            Ok(
+                MatchKeyRule::of_stored_code(code).map_err(|reason| RowDecodeError::Shape {
+                    statement: SIGNAL_RULES.name(),
+                    reason,
+                })?,
+            )
+        };
+    let mut findings = Vec::with_capacity(rows.len());
+    for row in &rows {
+        findings.push(LiveFinding::SignalMatchKeyRuleDiffers {
+            workflow: column(row, &SIGNAL_RULES, "workflow")?,
+            signal: column(row, &SIGNAL_RULES, "signal")?,
+            stored: rule_of(row, "stored")?,
+            declared: rule_of(row, "declared")?,
         });
     }
     Ok(findings)

@@ -55,6 +55,7 @@ use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::hooks::HookTargetCache;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 
 /// The end of a dry replay whose run input did not read for `cause`. Pure.
@@ -318,6 +319,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         version_move: super::MoveReplay::OwnVersion,
         pending_record: None,
         staged_segment_refusals: Vec::new(),
+        segment_call: super::segment_input::SegmentCall::NotAccepted,
         origin,
         root_origin,
     }
@@ -368,7 +370,10 @@ async fn load_version_meta_in(
 
 /// The run row, its version, and the steps and outcomes of its active
 /// segment, in one read transaction; none when the run or its version has
-/// no row.
+/// no row, or when the leaf of the run row, of the steps, of the outcomes or of the
+/// causes of the cancelled steps is gone. The caller rolls back in every case.
+///
+/// Errors: a statement failed, or a stored fact broke its contract.
 async fn read_journal(
     tx: &mut crate::db::Transaction<'_>,
     inputs: &DryReplayInputs<'_>,
@@ -376,7 +381,7 @@ async fn read_journal(
 ) -> Result<Option<Journal>, BrokerError> {
     let (log, run) = (inputs.log, inputs.run);
     let deadline = inputs.pool.worker_parent_work_deadline();
-    let Some(row) = load_durable_run_row_in(
+    let load = load_durable_run_row_in(
         tx,
         log,
         &leaves.run_leaf,
@@ -384,10 +389,10 @@ async fn read_journal(
         run.retention_class_id,
         false,
         deadline,
-    )
-    .await?
-    else {
-        return Ok(None);
+    );
+    let row = match load.await? {
+        LeafAnswer::Answered(Some(row)) => row,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(None),
     };
     let (_now, stored_value_limit) =
         read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
@@ -396,7 +401,7 @@ async fn read_journal(
     else {
         return Ok(None);
     };
-    let steps = load_active_segment_steps_in(
+    let load = load_active_segment_steps_in(
         tx,
         log,
         &leaves.steps_leaf,
@@ -404,9 +409,11 @@ async fn read_journal(
         run.retention_class_id,
         row.segment_first_seq,
         deadline,
-    )
-    .await?;
-    let outcomes = load_active_segment_outcomes_in(
+    );
+    let LeafAnswer::Answered(steps) = load.await? else {
+        return Ok(None);
+    };
+    let load = load_active_segment_outcomes_in(
         tx,
         log,
         leaves,
@@ -414,10 +421,14 @@ async fn read_journal(
         run.retention_class_id,
         row.segment_first_seq,
         deadline,
-    )
-    .await?;
-    let cancelled_causes =
-        super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline).await?;
+    );
+    let LeafAnswer::Answered(outcomes) = load.await? else {
+        return Ok(None);
+    };
+    let read = super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline);
+    let LeafAnswer::Answered(cancelled_causes) = read.await? else {
+        return Ok(None);
+    };
     Ok(Some((
         row,
         version_meta,

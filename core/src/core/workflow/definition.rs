@@ -127,7 +127,9 @@ impl WorkflowTimerDuration {
 /// Wake-up crash and timing budgets for a workflow version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowWakeUpPolicy {
-    /// Consecutive blamed wake-up crashes before quarantine (`1..=32,767`).
+    /// The crash count at which a run is quarantined (`1..=32,767`): blamed
+    /// wake-ups, refused statements and unreadable records since the last wake-up
+    /// that ran well.
     pub wake_up_crash_limit: i16,
     /// Total time limit of one wake-up (must exceed `time_slice + linger`).
     pub wake_up_time_limit: Duration,
@@ -633,6 +635,7 @@ mod tests {
         bad_graph.signal_names.push(SignalDeclaration {
             name: "sig".to_owned(),
             buffer_limit: 10,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         assert_eq!(
             bad_graph.validate(),
@@ -653,6 +656,7 @@ mod tests {
         durable.signal_names.push(SignalDeclaration {
             name: "approved".to_owned(),
             buffer_limit: 16,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         durable.published_value_names.push("progress".to_owned());
         assert!(durable.validate().is_ok());
@@ -661,6 +665,7 @@ mod tests {
         reserved.signal_names.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         assert_eq!(
             reserved.validate(),

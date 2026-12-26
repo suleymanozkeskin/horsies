@@ -427,7 +427,7 @@ async fn a_node_keyed_by_the_value_of_a_signal_starts_in_the_slice_that_locks_it
         let wait = GraphSignalWaitNodeSpec {
             signal_name: ORDER.to_owned(),
             match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-            match_key_digest: None,
+            match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,
         };

@@ -447,7 +447,7 @@ async fn commit_rerun(
         .await
         .map_err(EndedRerun::failed)?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(|failure| EndedRerun::failed(BrokerError::from(failure)))?;
     let written = match write_rerun_in_tx(&mut tx, log, prepared, mode, deadline).await {
@@ -598,6 +598,7 @@ fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerun
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::OutcomeUnknown { .. }
         | SendTaskError::Broker(_)) => Err(TaskRerunError::Send(other)),
     }
