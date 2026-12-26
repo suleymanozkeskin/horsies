@@ -21,7 +21,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, parseJsonTextInPieces, writeJsonTextInPieces } from "./json_text.ts";
+import { IntegralFloat, KEY_ORDER, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, parseJsonTextInPieces, scalarTextWithin, utf8Length, writeJsonTextInPieces } from "./json_text.ts";
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { WalkWork, atOnce } from "./pieces.ts";
@@ -84,6 +84,13 @@ import type {
 const CODEC_HEADER_PLAIN = 0x00;
 const CODEC_HEADER_ENCODED = 0x01;
 
+export interface ObjectFieldEntry {
+  readonly key: string;
+  readonly schema: SchemaInternal<unknown>;
+  readonly keyColonJson: string;
+  readonly keyColonBytes: number;
+}
+
 export type SchemaKind =
   | { readonly tag: "string" }
   | { readonly tag: "int" }
@@ -104,7 +111,11 @@ export type SchemaKind =
   | { readonly tag: "array"; readonly item: SchemaInternal<unknown> }
   | { readonly tag: "optional"; readonly inner: SchemaInternal<unknown> }
   | { readonly tag: "enum"; readonly values: readonly string[] }
-  | { readonly tag: "object"; readonly fields: Readonly<Record<string, SchemaInternal<unknown>>> }
+  | {
+      readonly tag: "object";
+      readonly fields: Readonly<Record<string, SchemaInternal<unknown>>>;
+      readonly fieldEntries: readonly ObjectFieldEntry[];
+    }
   | { readonly tag: "union"; readonly variants: readonly SchemaInternal<unknown>[] }
   | {
       readonly tag: "nodeOutcome";
@@ -667,7 +678,11 @@ function* containerToWire(kind: ContainerKind, value: unknown, path: string, wor
       const record = value as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
-      for (const [key, fieldSchema] of Object.entries(kind.fields)) {
+      for (let i = 0; i < kind.fieldEntries.length; i += 1) {
+        // SAFETY: `i < kind.fieldEntries.length`.
+        const entry = kind.fieldEntries[i] as ObjectFieldEntry;
+        const key = entry.key;
+        const fieldSchema = entry.schema;
         const fieldVal = memberOf(record, key);
 
         if (fieldVal === undefined && fieldSchema._kind.tag === "optional") {
@@ -964,7 +979,12 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
       const record = raw as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
-      for (const [key, fieldSchema] of Object.entries(kind.fields)) {
+      for (let i = 0; i < kind.fieldEntries.length; i += 1) {
+        // SAFETY: `i < kind.fieldEntries.length`.
+        const entry = kind.fieldEntries[i] as ObjectFieldEntry;
+        const key = entry.key;
+        const fieldSchema = entry.schema;
+
         if (!Object.hasOwn(record, key) || record[key] === undefined) {
           if (fieldSchema._kind.tag === "optional") {
             continue;
@@ -1117,27 +1137,627 @@ function scalarFromWire<T>(kind: ScalarKind, raw: unknown, path: string): Schema
   }
 }
 
+interface DirectEncodeState {
+  out: string;
+  bytes: number;
+  readonly hardLimit: number;
+  readonly limitKind: "TEXT_ABOVE_LIMIT" | "VALUE_TOO_LARGE";
+  readonly limitValue: number;
+  readonly work: WalkWork;
+}
+
+function encodeLimitFailure(state: DirectEncodeState): SchemaResult<never> {
+  return state.limitKind === "TEXT_ABOVE_LIMIT"
+    ? schemaFailed({
+        kind: "TEXT_ABOVE_LIMIT",
+        limitBytes: state.limitValue,
+        message: `the JSON text of the value is above the limit of ${String(state.limitValue)} bytes`,
+      })
+    : schemaFailed({
+        kind: "VALUE_TOO_LARGE",
+        message: `the encoded value is over ${STORED_VALUE_MAXIMUM} bytes, the largest stored value`,
+      });
+}
+
+function appendAscii(state: DirectEncodeState, chunk: string): SchemaResult<never> | undefined {
+  state.bytes += chunk.length;
+
+  if (state.bytes > state.hardLimit) {
+    return encodeLimitFailure(state);
+  }
+
+  state.out += chunk;
+
+  return undefined;
+}
+
+function appendPremeasured(state: DirectEncodeState, chunk: string, chunkBytes: number): SchemaResult<never> | undefined {
+  state.bytes += chunkBytes;
+
+  if (state.bytes > state.hardLimit) {
+    return encodeLimitFailure(state);
+  }
+
+  state.out += chunk;
+
+  return undefined;
+}
+
+function appendUtf8(state: DirectEncodeState, chunk: string): SchemaResult<never> | undefined {
+  state.bytes += utf8Length(chunk);
+
+  if (state.bytes > state.hardLimit) {
+    return encodeLimitFailure(state);
+  }
+
+  state.out += chunk;
+
+  return undefined;
+}
+
+function encodeScalarDirect(kind: ScalarKind, value: unknown, path: string, state: DirectEncodeState): SchemaResult<never> | undefined {
+  switch (kind.tag) {
+    case "string": {
+      if (typeof value !== "string") {
+        return doesNotFit(path, "string");
+      }
+
+      if (hasLoneSurrogate(value)) {
+        return notStorable(path, WIRE_TEXT);
+      }
+
+      const text = scalarTextWithin(value, state.hardLimit);
+
+      return text === undefined ? encodeLimitFailure(state) : appendUtf8(state, text);
+    }
+
+    case "int":
+      return typeof value === "number" && Number.isSafeInteger(value)
+        ? appendAscii(state, String(value + 0))
+        : doesNotFit(path, "safe integer");
+    case "float":
+      if (typeof value !== "number") {
+        return doesNotFit(path, "finite number");
+      }
+
+      if (!Number.isFinite(value)) {
+        return notStorable(path, "finite number");
+      }
+
+      return appendAscii(state, Object.is(value, -0) ? "-0.0" : String(value));
+    case "bool":
+      return typeof value === "boolean"
+        ? appendAscii(state, value ? "true" : "false")
+        : doesNotFit(path, "boolean");
+    case "int64":
+      return typeof value === "bigint" && value >= INT64_MINIMUM && value <= INT64_MAXIMUM
+        ? appendAscii(state, value.toString())
+        : doesNotFit(path, "64-bit integer (bigint)");
+    case "instant":
+      return isInstant(value) ? appendAscii(state, `"${instantText(value)}"`) : doesNotFit(path, "Instant");
+    case "plainDate":
+      return isPlainDate(value) ? appendAscii(state, `"${plainDateText(value)}"`) : doesNotFit(path, "plain date");
+    case "plainTime":
+      return isPlainTime(value) ? appendAscii(state, `"${plainTimeText(value)}"`) : doesNotFit(path, "plain time");
+    case "plainDateTime":
+      return isPlainDateTime(value)
+        ? appendAscii(state, `"${plainDateTimeText(value)}"`)
+        : doesNotFit(path, "plain date-time");
+    case "bytes":
+      return value instanceof Uint8Array
+        ? appendAscii(state, `"${base64Text(value)}"`)
+        : doesNotFit(path, "Uint8Array");
+    case "uuid": {
+      const canonical = typeof value === "string" ? readUuid(value) : null;
+
+      return canonical === null ? doesNotFit(path, "uuid text") : appendAscii(state, `"${canonical}"`);
+    }
+
+    case "decimal":
+      return typeof value === "string" && isDecimalText(value)
+        ? appendAscii(state, `"${value}"`)
+        : doesNotFit(path, "decimal text");
+    case "intEnum":
+      return typeof value === "number" && kind.values.includes(value)
+        ? appendAscii(state, String(value + 0))
+        : doesNotFit(path, `one of ${kind.values.join(", ")}`);
+    case "none":
+      return value === null ? appendAscii(state, "null") : doesNotFit(path, "null");
+    case "enum": {
+      if (typeof value !== "string" || !kind.values.includes(value)) {
+        return doesNotFit(path, `one of ${kind.values.join(", ")}`);
+      }
+
+      const text = scalarTextWithin(value, state.hardLimit);
+
+      return text === undefined ? encodeLimitFailure(state) : appendUtf8(state, text);
+    }
+
+    case "nodeOutcome": {
+      const wire = nodeOutcomeToWire(kind.outputSchema, kind.errors, value, path);
+
+      if (!wire.ok) {
+        return wire;
+      }
+
+      // SAFETY: `nodeOutcomeToWire` returns a JSON-serializable wire value.
+      const text = atOnce(writeJsonTextInPieces(wire.value as WireValue, state.hardLimit - state.bytes, state.work));
+
+      return text === undefined ? encodeLimitFailure(state) : appendUtf8(state, text);
+    }
+
+    case "runEndHookInput":
+    case "stepEndHookInput":
+      return doesNotFit(path, "no value from a caller: horsies writes the input of an end hook");
+  }
+}
+
+type JsonEncodeFrame =
+  | { readonly kind: "ARRAY"; readonly items: readonly unknown[]; readonly path: string; index: number }
+  | {
+      readonly kind: "OBJECT";
+      readonly members: Record<string, unknown>;
+      readonly keys: readonly string[];
+      readonly path: string;
+      index: number;
+    };
+
+function* encodeJsonDirectInPieces(
+  root: unknown,
+  rootPath: string,
+  state: DirectEncodeState,
+): Pieces<SchemaResult<never> | undefined> {
+  const work = state.work;
+  const ancestors = new Set<object>();
+  const stack: JsonEncodeFrame[] = [];
+
+  const emitJsonValue = (value: unknown, path: string): SchemaResult<never> | undefined => {
+    if (value === null) {
+      return appendAscii(state, "null");
+    }
+
+    if (typeof value === "boolean") {
+      return appendAscii(state, value ? "true" : "false");
+    }
+
+    if (typeof value === "bigint") {
+      return appendAscii(state, value.toString());
+    }
+
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        return notStorable(path, "finite number");
+      }
+
+      return appendAscii(state, Object.is(value, -0) ? "-0.0" : String(value));
+    }
+
+    if (typeof value === "string") {
+      if (hasLoneSurrogate(value)) {
+        return notStorable(path, WIRE_TEXT);
+      }
+
+      const text = scalarTextWithin(value, state.hardLimit);
+
+      return text === undefined ? encodeLimitFailure(state) : appendUtf8(state, text);
+    }
+
+    if (typeof value !== "object") {
+      return doesNotFit(path, "JSON value");
+    }
+
+    if (ancestors.has(value)) {
+      return doesNotFit(path, "JSON value without a cycle");
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      return doesNotFit(path, "plain object");
+    }
+
+    ancestors.add(value);
+
+    if (Array.isArray(value)) {
+      const openErr = appendAscii(state, "[");
+
+      if (openErr !== undefined) {
+        return openErr;
+      }
+
+      stack.push({ kind: "ARRAY", items: value, path, index: 0 });
+
+      return undefined;
+    }
+
+    const openErr = appendAscii(state, "{");
+
+    if (openErr !== undefined) {
+      return openErr;
+    }
+
+    // SAFETY: prototype check above leaves a plain object.
+    const members = value as Record<string, unknown>;
+    const keys = keysInTextOrder(members);
+
+    stack.push({ kind: "OBJECT", members, keys, path, index: 0 });
+
+    return undefined;
+  };
+
+  const rootErr = emitJsonValue(root, rootPath);
+
+  if (rootErr !== undefined) {
+    return rootErr;
+  }
+
+  while (stack.length > 0) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
+    const frame = stack[stack.length - 1];
+
+    if (frame === undefined) {
+      break;
+    }
+
+    if (frame.kind === "ARRAY") {
+      if (frame.index >= frame.items.length) {
+        const closeErr = appendAscii(state, "]");
+
+        if (closeErr !== undefined) {
+          return closeErr;
+        }
+
+        ancestors.delete(frame.items);
+        stack.pop();
+        continue;
+      }
+
+      if (frame.index > 0) {
+        const commaErr = appendAscii(state, ",");
+
+        if (commaErr !== undefined) {
+          return commaErr;
+        }
+      }
+
+      const idx = frame.index;
+
+      frame.index += 1;
+
+      const err = emitJsonValue(frame.items[idx], `${frame.path}[${idx}]`);
+
+      if (err !== undefined) {
+        return err;
+      }
+    } else {
+      if (frame.index >= frame.keys.length) {
+        const closeErr = appendAscii(state, "}");
+
+        if (closeErr !== undefined) {
+          return closeErr;
+        }
+
+        ancestors.delete(frame.members);
+        stack.pop();
+        continue;
+      }
+
+      if (frame.index > 0) {
+        const commaErr = appendAscii(state, ",");
+
+        if (commaErr !== undefined) {
+          return commaErr;
+        }
+      }
+
+      const pos = frame.index;
+      // SAFETY: `pos < frame.keys.length`.
+      const key = frame.keys[pos] as string;
+
+      frame.index += 1;
+
+      if (hasLoneSurrogate(key)) {
+        return notStorable(frame.path, `object whose keys are ${WIRE_TEXT}`);
+      }
+
+      const keyText = scalarTextWithin(key, state.hardLimit);
+
+      if (keyText === undefined) {
+        return encodeLimitFailure(state);
+      }
+
+      const keyErr = appendUtf8(state, keyText) ?? appendAscii(state, ":");
+
+      if (keyErr !== undefined) {
+        return keyErr;
+      }
+
+      const err = emitJsonValue(frame.members[key], entryPlace(frame.path, pos));
+
+      if (err !== undefined) {
+        return err;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function* encodeContainerDirectInPieces(
+  kind: ContainerKind,
+  value: unknown,
+  path: string,
+  state: DirectEncodeState,
+): Pieces<SchemaResult<never> | undefined> {
+  const work = state.work;
+
+  switch (kind.tag) {
+    case "json":
+      return yield* encodeJsonDirectInPieces(value, path, state);
+    case "optional":
+      if (value === undefined) {
+        return appendAscii(state, "null");
+      }
+
+      return isContainer(kind.inner._kind)
+        ? yield* encodeContainerDirectInPieces(kind.inner._kind, value, path, state)
+        : encodeScalarDirect(kind.inner._kind, value, path, state);
+    case "array": {
+      if (!Array.isArray(value)) {
+        return doesNotFit(path, "array");
+      }
+
+      const openErr = appendAscii(state, "[");
+
+      if (openErr !== undefined) {
+        return openErr;
+      }
+
+      const itemKind = kind.item._kind;
+      const itemIsContainer = isContainer(itemKind);
+
+      for (let idx = 0; idx < value.length; idx += 1) {
+        if (idx > 0) {
+          const commaErr = appendAscii(state, ",");
+
+          if (commaErr !== undefined) {
+            return commaErr;
+          }
+        }
+
+        const err = itemIsContainer
+          ? yield* encodeContainerDirectInPieces(itemKind, value[idx], `${path}[${idx}]`, state)
+          : encodeScalarDirect(itemKind, value[idx], `${path}[${idx}]`, state);
+
+        if (err !== undefined) {
+          return err;
+        }
+
+        if (work.pausesAfterPart()) {
+          yield;
+          work.goesOn();
+        }
+      }
+
+      return appendAscii(state, "]");
+    }
+
+    case "map": {
+      if (!(value instanceof Map)) {
+        return doesNotFit(path, "Map");
+      }
+
+      const openErr = appendAscii(state, "{");
+
+      if (openErr !== undefined) {
+        return openErr;
+      }
+
+      const memberKind = kind.value._kind;
+      const memberIsContainer = isContainer(memberKind);
+      let index = 0;
+
+      // SAFETY: `instanceof Map` gives a Map; each key is checked as a string below.
+      for (const [key, member] of value as Map<unknown, unknown>) {
+        if (typeof key !== "string") {
+          return doesNotFit(path, "Map with string keys");
+        }
+
+        if (hasLoneSurrogate(key)) {
+          return notStorable(path, `Map whose keys are ${WIRE_TEXT}`);
+        }
+
+        if (index > 0) {
+          const commaErr = appendAscii(state, ",");
+
+          if (commaErr !== undefined) {
+            return commaErr;
+          }
+        }
+
+        const keyText = scalarTextWithin(key, state.hardLimit);
+
+        if (keyText === undefined) {
+          return encodeLimitFailure(state);
+        }
+
+        const keyErr = appendUtf8(state, keyText) ?? appendAscii(state, ":");
+
+        if (keyErr !== undefined) {
+          return keyErr;
+        }
+
+        const place = entryPlace(path, index);
+
+        const err = memberIsContainer
+          ? yield* encodeContainerDirectInPieces(memberKind, member, place, state)
+          : encodeScalarDirect(memberKind, member, place, state);
+
+        if (err !== undefined) {
+          return err;
+        }
+
+        index += 1;
+
+        if (work.pausesAfterPart()) {
+          yield;
+          work.goesOn();
+        }
+      }
+
+      return appendAscii(state, "}");
+    }
+
+    case "object": {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        return doesNotFit(path, "object");
+      }
+
+      const openErr = appendAscii(state, "{");
+
+      if (openErr !== undefined) {
+        return openErr;
+      }
+
+      // SAFETY: runtime check above guarantees a non-null non-array object.
+      const record = value as Record<string, unknown>;
+      const entries = kind.fieldEntries;
+      let wrote = 0;
+
+      for (let i = 0; i < entries.length; i += 1) {
+        // SAFETY: `i < entries.length`.
+        const entry = entries[i] as ObjectFieldEntry;
+        const fieldVal = memberOf(record, entry.key);
+
+        if (fieldVal === undefined && entry.schema._kind.tag === "optional") {
+          continue;
+        }
+
+        if (wrote > 0) {
+          const commaErr = appendAscii(state, ",");
+
+          if (commaErr !== undefined) {
+            return commaErr;
+          }
+        }
+
+        const keyErr = appendPremeasured(state, entry.keyColonJson, entry.keyColonBytes);
+
+        if (keyErr !== undefined) {
+          return keyErr;
+        }
+
+        const fieldKind = entry.schema._kind;
+
+        const err = isContainer(fieldKind)
+          ? yield* encodeContainerDirectInPieces(fieldKind, fieldVal, `${path}.${entry.key}`, state)
+          : encodeScalarDirect(fieldKind, fieldVal, `${path}.${entry.key}`, state);
+
+        if (err !== undefined) {
+          return err;
+        }
+
+        wrote += 1;
+
+        if (work.pausesAfterPart()) {
+          yield;
+          work.goesOn();
+        }
+      }
+
+      if (KEY_ORDER in record) {
+        const ordered = keysInTextOrder(record);
+
+        for (let pos = 0; pos < ordered.length; pos += 1) {
+          // SAFETY: `pos < ordered.length`.
+          const key = ordered[pos] as string;
+
+          if (!Object.hasOwn(kind.fields, key) && record[key] !== undefined) {
+            return memberNotNamed(path, pos, kind.fields);
+          }
+        }
+      } else {
+        let pos = 0;
+
+        for (const key in record) {
+          if (!Object.hasOwn(record, key)) {
+            continue;
+          }
+
+          if (!Object.hasOwn(kind.fields, key) && record[key] !== undefined) {
+            return memberNotNamed(path, pos, kind.fields);
+          }
+
+          pos += 1;
+        }
+      }
+
+      return appendAscii(state, "}");
+    }
+
+    case "union": {
+      const savedOut = state.out;
+      const savedBytes = state.bytes;
+
+      for (let i = 0; i < kind.variants.length; i += 1) {
+        // SAFETY: `i < kind.variants.length`.
+        const variant = kind.variants[i] as SchemaInternal<unknown>;
+
+        const err = isContainer(variant._kind)
+          ? yield* encodeContainerDirectInPieces(variant._kind, value, path, state)
+          : encodeScalarDirect(variant._kind, value, path, state);
+
+        if (err === undefined) {
+          return undefined;
+        }
+
+        if (!err.ok && (err.error.kind === "TEXT_ABOVE_LIMIT" || err.error.kind === "VALUE_TOO_LARGE")) {
+          return err;
+        }
+
+        state.out = savedOut;
+        state.bytes = savedBytes;
+      }
+
+      return doesNotFit(path, "one of the union members");
+    }
+  }
+}
+
 /** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. */
 export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {
   return atOnce(encodeInPieces(schema, value, new WalkWork(undefined)));
 }
 
-/** `encodeSchemaBytes` in pieces: the walk over the value, then the write of its text. A value whose text is above the limit of `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk
- * knows it. The walk counts a lower bound: a text that is only a little longer is encoded, and the core refuses it by its real
- * size. */
+/** `encodeSchemaBytes` in pieces: validates and writes canonical JSON directly in one pass without an intermediate wire
+ * tree or `parts.join`. Stops immediately when UTF-8 bytes exceed `work.limitBytes` (giving `TEXT_ABOVE_LIMIT`) or
+ * `STORED_VALUE_MAXIMUM` (giving `VALUE_TOO_LARGE`). */
 export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
-  const normalized = yield* wireInPieces(schema, value, work);
+  const { _kind: kind } = asSchemaInternal(schema);
+  const hasLimit = work.limitBytes !== undefined && work.limitBytes <= STORED_VALUE_MAXIMUM;
 
-  if (!normalized.ok) {
-    return normalized;
+  const state: DirectEncodeState = {
+    out: "",
+    bytes: 0,
+    hardLimit: hasLimit ? work.limitBytes : STORED_VALUE_MAXIMUM,
+    limitKind: hasLimit ? "TEXT_ABOVE_LIMIT" : "VALUE_TOO_LARGE",
+    limitValue: hasLimit ? work.limitBytes : STORED_VALUE_MAXIMUM,
+    work,
+  };
+
+  const err = isContainer(kind)
+    ? yield* encodeContainerDirectInPieces(kind, value, "$", state)
+    : encodeScalarDirect(kind, value, "$", state);
+
+  if (err !== undefined) {
+    return err;
   }
 
-  // SAFETY: `wireInPieces` gives a value that `writeJsonTextInPieces` takes: scalars, arrays and objects of them.
-  const text = yield* writeJsonTextInPieces(normalized.value as WireValue, STORED_VALUE_MAXIMUM, work);
-
-  return text === undefined
-    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${STORED_VALUE_MAXIMUM} bytes, the largest stored value` })
-    : schemaOk(UTF8_ENCODER.encode(text));
+  return schemaOk(UTF8_ENCODER.encode(state.out));
 }
 
 /** The code of the refusal of a value that did not encode: `VALUE_TOO_LARGE` for one over the stored value bound, else
@@ -2375,12 +2995,28 @@ export const h: hApi = Object.freeze({
     fields: S,
   ): Schema<{ readonly [K in keyof S]: S[K] extends Schema<infer T> ? T : never }> {
     const internalFields: Record<string, SchemaInternal<unknown>> = {};
+    const fieldEntries: ObjectFieldEntry[] = [];
 
     for (const [k, v] of Object.entries(fields)) {
-      internalFields[k] = asSchemaInternal(v);
+      const schema = asSchemaInternal(v);
+      const keyColonJson = `${JSON.stringify(k)}:`;
+
+      internalFields[k] = schema;
+      fieldEntries.push(
+        Object.freeze({
+          key: k,
+          schema,
+          keyColonJson,
+          keyColonBytes: utf8Length(keyColonJson),
+        }),
+      );
     }
 
-    return makeSchema({ tag: "object", fields: Object.freeze(internalFields) });
+    return makeSchema({
+      tag: "object",
+      fields: Object.freeze(internalFields),
+      fieldEntries: Object.freeze(fieldEntries),
+    });
   },
   nodeOutcome: nodeOutcomeSchema,
   runEndHookInput: runEndHookInputSchema,

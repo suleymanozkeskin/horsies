@@ -621,7 +621,7 @@ export function writeJsonText(value: WireValue): string {
 }
 
 /** The UTF-8 length of `text`, a part of a JSON text: it has no lone surrogate, as a stored value has none. Pure. */
-function utf8Length(text: string): number {
+export function utf8Length(text: string): number {
   let length = text.length;
 
   for (let at = 0; at < text.length; at += 1) {
@@ -638,7 +638,7 @@ function utf8Length(text: string): number {
 
 /** The text of `scalar`, or `undefined` when it is longer than `maximum` units. A text whose escaped form is past the longest
  * string of the runtime makes `JSON.stringify` throw a `RangeError`: it is longer than every bound of a stored value. */
-function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
+export function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
   if (typeof scalar === "string" && scalar.length > maximum) {
     return undefined;
   }
@@ -654,8 +654,7 @@ function scalarTextWithin(scalar: null | boolean | number | bigint | string, max
   }
 }
 
-/** `writeJsonText` in pieces, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes, before its parts are
- * joined. The join of the parts is one piece. */
+/** `writeJsonText` in pieces, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes. */
 export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: WalkWork): Pieces<string | undefined> {
   if (value === null || typeof value !== "object") {
     const text = scalarTextWithin(value, maximum);
@@ -663,18 +662,21 @@ export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: 
     return text === undefined || utf8Length(text) > maximum ? undefined : text;
   }
 
-  const parts: string[] = [];
+  let out = Array.isArray(value) ? "[" : "{";
   const stack: WriteFrame[] = [frameOf(value)];
-
-  parts.push(Array.isArray(value) ? "[" : "{");
   let length = 1;
 
   /** Adds `part`; `false` when the text is then longer than `maximum`. */
   const add = (part: string): boolean => {
-    parts.push(part);
     length += utf8Length(part);
 
-    return length <= maximum;
+    if (length > maximum) {
+      return false;
+    }
+
+    out += part;
+
+    return true;
   };
 
   while (stack.length > 0) {
@@ -742,5 +744,5 @@ export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: 
     stack.push(frameOf(member));
   }
 
-  return parts.join("");
+  return out;
 }
