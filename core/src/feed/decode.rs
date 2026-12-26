@@ -328,38 +328,56 @@ impl NameCache {
 
     fn remember(&self, read: &DecodeFacts) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.task_names.extend(read.task_names.clone());
-        known
-            .workflow_versions
-            .extend(read.workflow_versions.clone());
-        known.schedule_names.extend(read.schedule_names.clone());
-        known.error_codes.extend(read.error_codes.clone());
-        known.signal_names.extend(read.signal_names.clone());
+        for (&id, name) in &read.task_names {
+            let _ = known.task_names.entry(id).or_insert_with(|| name.clone());
+        }
+        for (&id, value) in &read.workflow_versions {
+            let _ = known
+                .workflow_versions
+                .entry(id)
+                .or_insert_with(|| value.clone());
+        }
+        for (&id, name) in &read.schedule_names {
+            let _ = known
+                .schedule_names
+                .entry(id)
+                .or_insert_with(|| name.clone());
+        }
+        for (&id, name) in &read.error_codes {
+            let _ = known.error_codes.entry(id).or_insert_with(|| name.clone());
+        }
+        for (&id, name) in &read.signal_names {
+            let _ = known.signal_names.entry(id).or_insert_with(|| name.clone());
+        }
     }
 
     fn answer(&self, needs: &Needs, incidents: HashMap<i64, Vec<SuspectGroup>>) -> DecodeFacts {
         let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        let pick = |wanted: &BTreeSet<i32>| wanted.iter().copied().collect::<Vec<_>>();
         DecodeFacts {
-            task_names: pick(&needs.task_names)
-                .into_iter()
-                .filter_map(|id| known.task_names.get(&id).map(|name| (id, name.clone())))
+            task_names: needs
+                .task_names
+                .iter()
+                .filter_map(|&id| known.task_names.get(&id).map(|name| (id, name.clone())))
                 .collect(),
-            workflow_versions: pick(&needs.workflow_versions)
-                .into_iter()
-                .filter_map(|id| known.workflow_versions.get(&id).map(|v| (id, v.clone())))
+            workflow_versions: needs
+                .workflow_versions
+                .iter()
+                .filter_map(|&id| known.workflow_versions.get(&id).map(|v| (id, v.clone())))
                 .collect(),
-            schedule_names: pick(&needs.schedule_names)
-                .into_iter()
-                .filter_map(|id| known.schedule_names.get(&id).map(|name| (id, name.clone())))
+            schedule_names: needs
+                .schedule_names
+                .iter()
+                .filter_map(|&id| known.schedule_names.get(&id).map(|name| (id, name.clone())))
                 .collect(),
-            error_codes: pick(&needs.error_codes)
-                .into_iter()
-                .filter_map(|id| known.error_codes.get(&id).map(|name| (id, name.clone())))
+            error_codes: needs
+                .error_codes
+                .iter()
+                .filter_map(|&id| known.error_codes.get(&id).map(|name| (id, name.clone())))
                 .collect(),
-            signal_names: pick(&needs.signal_names)
-                .into_iter()
-                .filter_map(|id| known.signal_names.get(&id).map(|name| (id, name.clone())))
+            signal_names: needs
+                .signal_names
+                .iter()
+                .filter_map(|&id| known.signal_names.get(&id).map(|name| (id, name.clone())))
                 .collect(),
             incidents,
         }
@@ -699,6 +717,7 @@ pub(crate) fn end_cause_of(
 /// The step change event `event` of the run `run`, at the step `step`.
 fn step_recorded(
     event: &PackedEvent,
+    body: &[u8],
     run: Uuid,
     step: u32,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
@@ -706,7 +725,7 @@ fn step_recorded(
         run,
         event_seq: event.number,
         step,
-        kind: step_kind_of(event)?,
+        kind: step_kind_of(event, body)?,
         state: step_state_of(event)?,
     })
 }
@@ -808,13 +827,21 @@ fn decode_workflow_started(
 }
 
 /// The signal name of the first four bytes of `data`.
-fn signal_name_of(event: &PackedEvent, facts: &DecodeFacts) -> Result<String, EventDecodeError> {
-    let id = i32_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
-        kind: event.kind,
+fn signal_name_of_data(
+    kind: u8,
+    data: &[u8],
+    facts: &DecodeFacts,
+) -> Result<String, EventDecodeError> {
+    let id = i32_at(data, 0).ok_or(EventDecodeError::DataShape {
+        kind,
         expected: "4 bytes: signal name id",
-        bytes: event.data.len(),
+        bytes: data.len(),
     })?;
     name_of(&facts.signal_names, "signal name", i64::from(id))
+}
+
+fn signal_name_of(event: &PackedEvent, facts: &DecodeFacts) -> Result<String, EventDecodeError> {
+    signal_name_of_data(event.kind, &event.data, facts)
 }
 
 /// A kind 5 event: a plain signal, or the end request (the signal of the
@@ -1048,8 +1075,10 @@ fn command_action_of(event: &PackedEvent) -> Result<WorkflowCommand, EventDecode
 /// The command facts of the data of a state change or a command event: 16
 /// bytes (an operator), 32 (a task run) or 36 (a durable function run).
 /// Empty data: no command.
-fn command_facts(event: &PackedEvent) -> Result<Option<CommandFacts>, EventDecodeError> {
-    let data = event.data.as_slice();
+fn command_facts(
+    event: &PackedEvent,
+    data: &[u8],
+) -> Result<Option<CommandFacts>, EventDecodeError> {
     let id_at = |from: usize| -> Option<Uuid> { Uuid::from_slice(data.get(from..from + 16)?).ok() };
     let shape = || EventDecodeError::DataShape {
         kind: event.kind,
@@ -1075,11 +1104,11 @@ fn command_facts(event: &PackedEvent) -> Result<Option<CommandFacts>, EventDecod
 }
 
 /// The kind of the step of a step change event.
-fn step_kind_of(event: &PackedEvent) -> Result<WorkflowStepKind, EventDecodeError> {
-    let code = i16_at(&event.data, STEP_CHANGE_KIND_OFFSET).ok_or(EventDecodeError::DataShape {
+fn step_kind_of(event: &PackedEvent, body: &[u8]) -> Result<WorkflowStepKind, EventDecodeError> {
+    let code = i16_at(body, STEP_CHANGE_KIND_OFFSET).ok_or(EventDecodeError::DataShape {
         kind: event.kind,
         expected: "step kind code in step change event body",
-        bytes: event.data.len(),
+        bytes: body.len(),
     })?;
     WorkflowStepKind::from_db_code(code).ok_or(EventDecodeError::CodeNotInCatalog {
         kind: event.kind,
@@ -1104,19 +1133,23 @@ fn inbox_item_kind(event: &PackedEvent) -> Result<InboxItemKind, EventDecodeErro
     }
 }
 
-fn released_child_id(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
-    uuid_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
+fn released_child_id(event: &PackedEvent, body: &[u8]) -> Result<Uuid, EventDecodeError> {
+    uuid_at(body, 0).ok_or(EventDecodeError::DataShape {
         kind: event.kind,
         expected: "16 bytes: released child workflow run id",
-        bytes: event.data.len(),
+        bytes: body.len(),
     })
 }
 
-fn require_trailer_step(event: &PackedEvent, step: Option<u32>) -> Result<u32, EventDecodeError> {
+fn require_trailer_step(
+    event: &PackedEvent,
+    body_len: usize,
+    step: Option<u32>,
+) -> Result<u32, EventDecodeError> {
     step.ok_or(EventDecodeError::DataShape {
         kind: event.kind,
         expected: "1-based step number in workflow event trailer",
-        bytes: event.data.len(),
+        bytes: body_len,
     })
 }
 
@@ -1137,28 +1170,26 @@ fn decode_workflow_event(
             expected: "a body and a trailer of 6 bytes",
             bytes: event.data.len(),
         })?;
-    let body_event = PackedEvent {
-        data: body.to_vec(),
-        ..event.clone()
-    };
     let step = trailer
         .step
         .and_then(|s| u32::try_from(s).ok().filter(|&n| n >= 1));
-    let event = &body_event;
     let seq = event.number;
     let decoded = match stored_kind {
         WorkflowEventKind::StateChange => match ended_state_of(trailer) {
-            Some(end) => ended(event, run, end, facts)?,
-            None => state_changed(event, run, trailer)?,
+            Some(end) => ended(event, body, run, end, facts)?,
+            None => state_changed(event, body, run, trailer)?,
         },
         WorkflowEventKind::Quarantined => quarantined(event, run)?,
-        WorkflowEventKind::NonTaskStepChange => {
-            step_recorded(event, run, require_trailer_step(event, step)?)?
-        }
+        WorkflowEventKind::NonTaskStepChange => step_recorded(
+            event,
+            body,
+            run,
+            require_trailer_step(event, body.len(), step)?,
+        )?,
         WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
             event_seq: seq,
-            signal: signal_name_of(event, facts)?,
+            signal: signal_name_of_data(event.kind, body, facts)?,
         },
         WorkflowEventKind::DuplicateInboxDropped => WorkflowRunEvent::DuplicateInboxItemDropped {
             run,
@@ -1167,42 +1198,50 @@ fn decode_workflow_event(
         WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepReleased {
             run,
             event_seq: seq,
-            step: require_trailer_step(event, step)?,
-            child: released_child_id(event)?,
+            step: require_trailer_step(event, body.len(), step)?,
+            child: released_child_id(event, body)?,
         },
         WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
             run,
             event_seq: seq,
             action: command_action_of(event)?,
-            command: command_facts(event)?,
+            command: command_facts(event, body)?,
             reason: event.reason.clone(),
         },
         WorkflowEventKind::VersionMoveRefused => WorkflowRunEvent::VersionMoveRefused {
             run,
             event_seq: seq,
-            version: version_of(event, facts)?,
-            detail: move_refusal_detail(event, facts)?,
+            version: version_of(event, body, facts)?,
+            detail: move_refusal_detail(event, body, facts)?,
         },
         WorkflowEventKind::VersionMoved => WorkflowRunEvent::VersionMoved {
             run,
             event_seq: seq,
-            version: version_of(event, facts)?,
+            version: version_of(event, body, facts)?,
         },
-        WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, run, trailer)?,
-        WorkflowEventKind::SignalConsumed => {
-            signal_consumed(event, run, facts, require_trailer_step(event, step)?)?
-        }
+        WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, body, run, trailer)?,
+        WorkflowEventKind::SignalConsumed => signal_consumed(
+            event,
+            body,
+            run,
+            facts,
+            require_trailer_step(event, body.len(), step)?,
+        )?,
     };
     Ok(FeedEvent::WorkflowRun(decoded))
 }
 
 /// The version number that a version move event moved to (or was refused to):
 /// the registry row of the second version id of its body.
-fn version_of(event: &PackedEvent, facts: &DecodeFacts) -> Result<u16, EventDecodeError> {
-    let id = i32_at(&event.data, 4).ok_or(EventDecodeError::DataShape {
+fn version_of(
+    event: &PackedEvent,
+    body: &[u8],
+    facts: &DecodeFacts,
+) -> Result<u16, EventDecodeError> {
+    let id = i32_at(body, 4).ok_or(EventDecodeError::DataShape {
         kind: event.kind,
         expected: "at least 8 bytes: from and to workflow version ids",
-        bytes: event.data.len(),
+        bytes: body.len(),
     })?;
     facts
         .workflow_versions
@@ -1219,18 +1258,19 @@ fn version_of(event: &PackedEvent, facts: &DecodeFacts) -> Result<u16, EventDeco
 /// registry name.
 fn move_refusal_detail(
     event: &PackedEvent,
+    body: &[u8],
     facts: &DecodeFacts,
 ) -> Result<String, EventDecodeError> {
     let shape = || EventDecodeError::DataShape {
         kind: event.kind,
         expected: "a refused version move: two version ids and the fact of its difference",
-        bytes: event.data.len(),
+        bytes: body.len(),
     };
-    if event.data.len() < 8 {
+    if body.len() < 8 {
         return Err(shape());
     }
     let difference =
-        MoveDifference::from_stored(event.detail, i32_at(&event.data, 8)).ok_or_else(shape)?;
+        MoveDifference::from_stored(event.detail, i32_at(body, 8)).ok_or_else(shape)?;
     Ok(match difference {
         MoveDifference::JournalMismatch { step_seq } => {
             format!("the code does not make the recorded call at step {step_seq}")
@@ -1256,6 +1296,7 @@ fn move_refusal_detail(
 /// trailer.
 fn state_after_of(
     event: &PackedEvent,
+    body_len: usize,
     trailer: WorkflowEventTrailer,
 ) -> Result<WorkflowRunStateCode, EventDecodeError> {
     let stored = trailer
@@ -1264,7 +1305,7 @@ fn state_after_of(
         .ok_or(EventDecodeError::DataShape {
             kind: event.kind,
             expected: "stored workflow run state after state change",
-            bytes: event.data.len(),
+            bytes: body_len,
         })?;
     Ok(match stored {
         WorkflowRunState::Active => WorkflowRunStateCode::Active,
@@ -1282,6 +1323,7 @@ fn state_after_of(
 
 fn state_changed(
     event: &PackedEvent,
+    body: &[u8],
     run: Uuid,
     trailer: WorkflowEventTrailer,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
@@ -1296,8 +1338,8 @@ fn state_changed(
         run,
         event_seq: event.number,
         cause,
-        state: state_after_of(event, trailer)?,
-        command: command_facts(event)?,
+        state: state_after_of(event, body.len(), trailer)?,
+        command: command_facts(event, body)?,
         reason: event.reason.clone(),
     })
 }
@@ -1358,6 +1400,7 @@ pub(crate) fn workflow_end_cause_of_stored(
 /// code the id of the code (4 bytes).
 fn ended(
     event: &PackedEvent,
+    body: &[u8],
     run: Uuid,
     end: RunEndKind,
     facts: &DecodeFacts,
@@ -1374,17 +1417,17 @@ fn ended(
             event_seq: event.number,
         });
     }
-    let (cause, command) = match (end, event.data.len()) {
+    let (cause, command) = match (end, body.len()) {
         (RunEndKind::Failed, 4) => {
-            let id = i32_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
+            let id = i32_at(body, 0).ok_or(EventDecodeError::DataShape {
                 kind: event.kind,
                 expected: "the id of the error code of a failed run",
-                bytes: event.data.len(),
+                bytes: body.len(),
             })?;
             let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
             (failed_end_cause_of_code(&text)?, None)
         }
-        (RunEndKind::Completed, _) => (WorkflowRunEndCause::NoCause, command_facts(event)?),
+        (RunEndKind::Completed, _) => (WorkflowRunEndCause::NoCause, command_facts(event, body)?),
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, _) => {
             let cause = workflow_end_cause_of_stored(end, stored).ok_or(
                 EventDecodeError::CodeNotInCatalog {
@@ -1393,7 +1436,7 @@ fn ended(
                     code: i64::from(event.detail),
                 },
             )?;
-            (cause, command_facts(event)?)
+            (cause, command_facts(event, body)?)
         }
     };
     Ok(WorkflowRunEvent::Ended {
@@ -1467,6 +1510,7 @@ fn quarantined(event: &PackedEvent, run: Uuid) -> Result<WorkflowRunEvent, Event
 
 fn end_hook_not_started(
     event: &PackedEvent,
+    body: &[u8],
     run: Uuid,
     trailer: WorkflowEventTrailer,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
@@ -1477,13 +1521,13 @@ fn end_hook_not_started(
             code: i64::from(event.detail),
         },
     )?;
-    let hook = <[u8; 2]>::try_from(event.data.as_slice())
+    let hook = <[u8; 2]>::try_from(body)
         .ok()
         .and_then(|bytes| u16::try_from(i16::from_be_bytes(bytes)).ok())
         .ok_or(EventDecodeError::DataShape {
             kind: event.kind,
             expected: "2 bytes: non-negative hook index",
-            bytes: event.data.len(),
+            bytes: body.len(),
         })?;
     Ok(WorkflowRunEvent::EndHookNotStarted {
         run,
@@ -1501,18 +1545,18 @@ const SIGNAL_CONSUMED_DATA_BYTES: usize = 28;
 
 fn signal_consumed(
     event: &PackedEvent,
+    body: &[u8],
     run: Uuid,
     facts: &DecodeFacts,
     step: u32,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
-    let data =
-        <[u8; SIGNAL_CONSUMED_DATA_BYTES]>::try_from(event.data.as_slice()).map_err(|_| {
-            EventDecodeError::DataShape {
-                kind: event.kind,
-                expected: "28 bytes: signal name id, dedup digest, signal seq",
-                bytes: event.data.len(),
-            }
-        })?;
+    let data = <[u8; SIGNAL_CONSUMED_DATA_BYTES]>::try_from(body).map_err(|_| {
+        EventDecodeError::DataShape {
+            kind: event.kind,
+            expected: "28 bytes: signal name id, dedup digest, signal seq",
+            bytes: body.len(),
+        }
+    })?;
     let mut name_bytes = [0_u8; 4];
     name_bytes.copy_from_slice(&data[..4]);
     let mut seq_bytes = [0_u8; 8];
@@ -1539,4 +1583,46 @@ fn signal_consumed(
 /// Whether `text` is the reserved signal name of the end request.
 pub(crate) fn is_end_request_signal(text: &str) -> bool {
     text == END_REQUEST_SIGNAL
+}
+
+#[cfg(test)]
+mod fd01_decode_tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    #[test]
+    fn fd01_decode_workflow_event_makes_zero_packed_event_or_body_clones() {
+        // StateChange -> Active (detail=1 Created, trailer: state_after=1 Active, step=0)
+        let mut data = Vec::with_capacity(6);
+        data.extend_from_slice(&0i32.to_be_bytes());
+        data.push(1); // WorkflowRunState::Active
+        data.push(0); // reserved
+        let event = PackedEvent {
+            kind: 8,
+            at: Utc::now(),
+            subject: Some(Uuid::from_u128(1)),
+            code: WorkflowEventKind::StateChange.to_db_code(),
+            detail: WorkflowStateChangeCause::Started.to_db_code(),
+            number: 1,
+            reason: None,
+            data,
+        };
+        let facts = DecodeFacts::default();
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        for _ in 0..100 {
+            let decoded = decode_workflow_event(&event, &facts).expect("decodes");
+            assert!(matches!(
+                decoded,
+                FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged { .. })
+            ));
+        }
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(
+            after - before,
+            0,
+            "FD-01: decode_workflow_event allocated {} heap blocks across 100 events (expected 0)",
+            after - before
+        );
+    }
 }
