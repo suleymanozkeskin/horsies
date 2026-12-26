@@ -2792,3 +2792,12 @@ replace = "bool_and(r.ended_how IN (26, 29)) OVER"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-failed-give-back-ends-the-tries-of-its-claim-step"
+file = "core/src/worker/worker.rs"
+find = "                GiveBackEnd::Kept => break,"
+replace = "                GiveBackEnd::Kept => {}"
+command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+expect = "fail"
+timeout_minutes = 45

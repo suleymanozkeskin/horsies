@@ -163,12 +163,11 @@ enum GiveBackEnd {
     /// The database answered: the claim went back, or it was no longer the
     /// claim of this worker.
     Answered,
-    /// The give-back waited in the server until its bound, behind a lock of the
-    /// entry: the worker keeps the claim for its next try.
-    KeptAfterAWait,
-    /// The give-back failed for another cause (a lost connection, a checkout
-    /// that failed, a deadlock): the worker keeps the claim for its next try.
-    KeptAfterAnotherFailure,
+    /// The give-back failed: it waited in the server until its bound, behind a
+    /// lock of the entry, or it met another failure (a lost connection, a
+    /// checkout that failed, a deadlock). The worker keeps the claim for its
+    /// next try.
+    Kept,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -1310,9 +1309,12 @@ impl WorkerCoordinator {
     /// Each try waits at most 1 s for the lock of its entry (the lock bound of
     /// `horsies_give_back_unbegun_wake_up`) and takes no lock of the run. The
     /// call sends no more try once `stop` is cancelled, or after a try that
-    /// failed for another cause than a wait in the server: then the database or
-    /// the connection is in trouble. A claim that was not tried stays kept and
-    /// due: the next claim step tries it, or the stop of the worker releases it.
+    /// failed. A try that waited in the server until its bound took that time
+    /// from the claims of this step, and the session that holds one entry can
+    /// hold the others too; another failure says that the database or the
+    /// connection is in trouble. So one call ends at most one try at its lock
+    /// bound. A claim that was not tried stays kept and due: the next claim step
+    /// tries it, or the stop of the worker releases it.
     pub(crate) async fn give_back_kept_wake_up_claims(&self, stop: &CancellationToken) {
         let due_at = StdInstant::now();
         let mut one_answered = false;
@@ -1324,8 +1326,7 @@ impl WorkerCoordinator {
             };
             match self.give_back_or_keep(claim).await {
                 GiveBackEnd::Answered => one_answered = true,
-                GiveBackEnd::KeptAfterAWait => {}
-                GiveBackEnd::KeptAfterAnotherFailure => break,
+                GiveBackEnd::Kept => break,
             }
         }
         if one_answered {
@@ -1382,10 +1383,7 @@ impl WorkerCoordinator {
                      not given back ({error}); the worker tries the give-back again at its first \
                      claim step after {delay:?}"
                 );
-                match error.waited_in_the_server() {
-                    true => GiveBackEnd::KeptAfterAWait,
-                    false => GiveBackEnd::KeptAfterAnotherFailure,
-                }
+                GiveBackEnd::Kept
             }
         }
     }
