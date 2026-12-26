@@ -192,6 +192,91 @@ class DeadlineReadingTests(unittest.TestCase):
         self.assertAlmostEqual(result["l_ms"], 14.5, places=3)
         self.assertAlmostEqual(result["bigs"][0]["v_mib"], 2.0, places=3)
 
+    def test_vmstat_oom_kills_and_outside_cap_subtraction(self) -> None:
+        vmstat_file = BENCH_DIR / f".bench-vmstat-{os.getpid()}"
+        try:
+            vmstat_file.write_text("nr_free_pages 1234\noom_kill 7\npgfault 99\n")
+            self.assertEqual(bench.vmstat_oom_kills(vmstat_file), 7)
+            vmstat_file.write_text("nr_free_pages 1234\npgfault 99\n")
+            with self.assertRaises(RuntimeError):
+                bench.vmstat_oom_kills(vmstat_file)
+        finally:
+            if vmstat_file.exists():
+                vmstat_file.unlink()
+        self.assertEqual(bench.outside_cap_oom_kills(2, [1, 1, 0]), 0)
+        self.assertEqual(bench.outside_cap_oom_kills(3, [1, 0, 0]), 2)
+        self.assertEqual(bench.outside_cap_oom_kills(0, [1]), 0)
+
+    def test_sweep_matrix_has_ts_thread_192_wide_and_incomp_cells(self) -> None:
+        names = {cell.name for cell in bench.sweep_matrix()}
+        self.assertIn("ts-thread-idle-s192", names)
+        self.assertNotIn("py-thread-idle-s192", names)
+        self.assertNotIn("rs-thread-idle-s192", names)
+        for client in ("py", "rs", "ts"):
+            for mode in ("async", "thread", "isolated"):
+                self.assertIn(f"{client}-{mode}-idle-wide64", names)
+                self.assertIn(f"{client}-{mode}-idle-wide128", names)
+                self.assertIn(f"{client}-{mode}-idle-incomp128", names)
+
+    def test_sweep_tables_report_residual_and_new_arms(self) -> None:
+        out_dir = BENCH_DIR / f".bench-sweep-test-{os.getpid()}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            def write_cell(name: str, scenario: str, kind: str, size: int, worker_peak: float, worker_af: float,
+                           pg_peak: float, pg_af: float, worker_anon: float, pg_as: float) -> None:
+                cdir = out_dir / name
+                cdir.mkdir()
+                (cdir / "result.json").write_text(json.dumps({
+                    "name": name,
+                    "client": "py",
+                    "mode": "async",
+                    "load": "idle",
+                    "scenario": scenario,
+                    "ready": True,
+                    "observed": True,
+                    "bigs_completed": True,
+                    "cap_hits": [],
+                    "caps": {"worker": "4g", "postgres": "2816m"},
+                    "inputs": False,
+                    "storage": "default",
+                    "bigs_planned": [{"kind": kind, "size": size}],
+                    "bigs": [{"kind": kind, "size": size, "stored_mib": size / bench.MIB, "v_mib": 1.0}],
+                    "worker_peak_mib": worker_peak,
+                    "pg_peak_mib": pg_peak,
+                    "memory": {
+                        "worker": {
+                            "anon_max_mib": worker_anon, "file_max_mib": 10.0, "shmem_max_mib": 0.0,
+                            "anon_plus_shmem_max_mib": worker_anon, "anon_plus_file_max_mib": worker_af,
+                            "max_gap_s": 0.05,
+                        },
+                        "postgres": {
+                            "anon_max_mib": 100.0, "file_max_mib": 20.0, "shmem_max_mib": 50.0,
+                            "anon_plus_shmem_max_mib": pg_as, "anon_plus_file_max_mib": pg_af,
+                            "max_gap_s": 0.05,
+                        },
+                    },
+                }))
+
+            write_cell("py-async-idle-base", "base", "str", bench.KIB, 100.0, 99.0, 200.0, 198.0, 80.0, 150.0)
+            write_cell("py-async-idle-wide64", "wide64", "wide", 64 * bench.MIB, 500.0, 495.0, 300.0, 294.0, 400.0, 220.0)
+            write_cell("py-async-idle-incomp128", "incomp128", "incomp", 128 * bench.MIB, 600.0, 594.0, 400.0, 392.0, 450.0, 310.0)
+            md = bench.sweep_tables(out_dir)
+        finally:
+            for child in list(out_dir.rglob("*"))[::-1]:
+                if child.is_file():
+                    child.unlink()
+                elif child.is_dir():
+                    child.rmdir()
+            out_dir.rmdir()
+        self.assertIn("| worker residual |", md)
+        self.assertIn("| pg residual |", md)
+        self.assertIn("5 (1.0%)", md)
+        self.assertIn("6 (2.0%)", md)
+        self.assertIn("### Wide text arm: one emoji outside the BMP", md)
+        self.assertIn("### Incompressible text arm: high-entropy ASCII", md)
+        self.assertIn("| py | wide |", md)
+        self.assertIn("| py | incomp |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
