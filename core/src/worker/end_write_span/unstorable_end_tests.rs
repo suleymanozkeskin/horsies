@@ -74,8 +74,8 @@ fn a_value_that_the_codec_refuses_is_left_out() {
         storable_end(completed(Some(b"13")), fault, DETAIL),
         Some(with_failure(
             &completed(None),
-            BuiltInCode::WorkerSerializationError,
-            "the result cannot be stored: the row is refused",
+            BuiltInCode::ResultNotStorable,
+            "the result is not stored: the value codec refused it: the row is refused",
         ))
     );
     assert_eq!(
@@ -119,7 +119,7 @@ fn a_failure_with_an_unregistered_code_names_it_in_its_message() {
             None,
         ))
     );
-    let own_code = BuiltInCode::WorkerSerializationError.as_str();
+    let own_code = BuiltInCode::ResultNotStorable.as_str();
     for code in [mismatch, own_code] {
         assert_eq!(
             storable_end(failed(code, None, None), fault, DETAIL),
@@ -140,8 +140,8 @@ fn an_end_with_other_refused_content_keeps_only_the_cause() {
     stopped.seat_end = Some(SeatEndCode::StoppedAtStopRequest);
     let least = with_failure(
         &completed(None),
-        BuiltInCode::WorkerSerializationError,
-        "the end of the attempt cannot be stored: the row is refused",
+        BuiltInCode::ResultNotStorable,
+        "the end of the attempt is not stored: the database refused it: the row is refused",
     );
 
     assert_eq!(
@@ -284,10 +284,7 @@ async fn an_end_that_breaks_a_constraint_of_the_end_table_ends_its_run_with_the_
 
     let written = write_held_end(&batcher, &ends, end).await;
 
-    let texts = [
-        "cannot be stored",
-        "horsies_task_run_ends_stop_ends_cancelled",
-    ];
-    let code = BuiltInCode::WorkerSerializationError;
+    let texts = ["is not stored", "horsies_task_run_ends_stop_ends_cancelled"];
+    let code = BuiltInCode::ResultNotStorable;
     assert_replaced(&fx, &written, stopped, code, texts).await;
 }

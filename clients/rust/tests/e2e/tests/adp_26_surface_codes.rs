@@ -815,7 +815,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
     let end = wait_for_task_end(&app, &run, STEP_BOUND).await;
     // guarantee: X4
     assert!(
-        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::BuiltInFailure(_)) && Reason::code(&failed.reason) == ReasonCode::WorkerSerializationError),
+        matches!(&end, Err(WaitError::NotCompleted(failed)) if matches!(failed.reason, TaskRunEndReason::BuiltInFailure(_)) && Reason::code(&failed.reason) == ReasonCode::TaskRunRecordUnreadable),
         "cause of the damaged stored options: {end:?}"
     );
 

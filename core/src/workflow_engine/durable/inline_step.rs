@@ -104,6 +104,7 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
     RootOrigin, TaskAttempt, TaskRunOrigin,
@@ -1065,7 +1066,7 @@ fn attempt_end_of(
 
 /// The end of an inline attempt whose body returned `plain`: its result, or
 /// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
-/// limit, or the failure `WORKER_SERIALIZATION_ERROR` for an output that the
+/// limit, or the failure `RESULT_NOT_STORABLE` for an output that the
 /// codec refuses for another cause. Neither failure starts another attempt.
 /// Calls the codec; writes nothing.
 fn end_of_returned_body(
@@ -1092,8 +1093,8 @@ fn end_of_returned_body(
         // retry repeats them.
         Err(refused) => InlineFailure::of_built_in(
             InlineFailureCause::BodyEnded,
-            BuiltInCode::WorkerSerializationError,
-            format!("the output of the inline step is not stored: {refused}"),
+            BuiltInCode::ResultNotStorable,
+            StorageRefusedBy::ValueCodec.message(&refused.to_string()),
             AfterFailure::EndStep,
         ),
     };

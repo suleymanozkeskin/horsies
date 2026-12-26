@@ -521,7 +521,7 @@ async fn a_result_that_the_codec_refuses_for_half_of_t_self_ends_its_run_as_fail
     let sent = write.sent();
     assert!(sent[..5].iter().all(holds_result), "{sent:?}");
     let (code, message) = bare_failure_of(&sent[5]);
-    assert_eq!(code, BuiltInCode::WorkerSerializationError.as_str());
+    assert_eq!(code, BuiltInCode::ResultNotStorable.as_str());
     assert!(message.contains("the row is refused"), "{message}");
     assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
@@ -568,7 +568,7 @@ async fn an_end_whose_content_is_refused_is_replaced_at_once() {
     assert_eq!(write.sends_after(start), vec![Duration::ZERO; 2]);
     let sent = write.sent();
     let (code, message) = bare_failure_of(&sent[1]);
-    assert_eq!(code, BuiltInCode::WorkerSerializationError.as_str());
+    assert_eq!(code, BuiltInCode::ResultNotStorable.as_str());
     assert!(message.contains("the row is refused"), "{message}");
 }
 

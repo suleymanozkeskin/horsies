@@ -305,7 +305,7 @@ mod tests {
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
             "WORKER_RESOLUTION_ERROR",
-            "WORKER_SERIALIZATION_ERROR",
+            "RESULT_NOT_STORABLE",
             "NEIGHBOUR_BLOCKED_LOOP",
         ]);
         assert_python_members::<ContractCode>(&["RETURN_TYPE_MISMATCH"]);

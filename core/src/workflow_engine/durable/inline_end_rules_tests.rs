@@ -161,7 +161,7 @@ async fn an_inline_output_that_the_codec_refuses_fails_its_step() {
         codec: Arc::new(RefusingOneValue),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
-    let code = BuiltInCode::WorkerSerializationError.as_str();
+    let code = BuiltInCode::ResultNotStorable.as_str();
     let run = fx.start_parent(b"{}").await;
 
     let body = || async { Ok(REFUSED_OUTPUT.to_vec()) };

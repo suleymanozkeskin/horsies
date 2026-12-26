@@ -256,7 +256,7 @@ pub enum ReasonCode {
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -316,7 +316,7 @@ pub enum FailureCause {
     FailedOutcomeReturned,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -469,7 +469,7 @@ code_parts!(BuiltInCode => FailureCause {
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
+    FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, ResultNotStorable, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
@@ -540,6 +540,7 @@ pub enum ApplyRefusedDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
@@ -553,8 +554,8 @@ code_set!(ApplyRefusedDeploy => DeployCode {
     WorkflowVersionNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `apply_refused`.
@@ -605,6 +606,7 @@ pub enum BatchSendDeploy {
     BatchTooLarge,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -625,9 +627,9 @@ code_set!(BatchSendDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    TaskNotQueued, DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_send`.
@@ -727,6 +729,7 @@ pub enum BatchStartDeploy {
     BatchTooLarge,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -746,9 +749,9 @@ code_set!(BatchStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -840,6 +843,7 @@ pub enum ChangeWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -856,9 +860,9 @@ code_set!(ChangeWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `change_wait`.
@@ -983,6 +987,7 @@ pub enum CommandDeploy {
     DatabaseDropped,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -999,9 +1004,9 @@ code_set!(CommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -1037,6 +1042,7 @@ pub enum CommandRequestEndDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1054,9 +1060,9 @@ code_set!(CommandRequestEndDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClusterSettingsNotRegistered,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -1178,6 +1184,7 @@ pub enum DurableStepReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1194,9 +1201,9 @@ code_set!(DurableStepReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_read`.
@@ -1275,6 +1282,7 @@ pub enum EndHooksReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1291,9 +1299,9 @@ code_set!(EndHooksReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `end_hooks_read`.
@@ -1370,6 +1378,7 @@ pub enum FeedReadDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1385,10 +1394,10 @@ code_set!(FeedReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -1463,6 +1472,7 @@ pub enum FeedRegisterDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1478,10 +1488,10 @@ code_set!(FeedRegisterDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -1558,6 +1568,7 @@ pub enum FeedUnregisterDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1573,10 +1584,10 @@ code_set!(FeedUnregisterDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -1672,6 +1683,7 @@ pub enum GraphStepReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1688,9 +1700,9 @@ code_set!(GraphStepReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_read`.
@@ -1770,6 +1782,7 @@ pub enum HeldAnswerDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1786,9 +1799,10 @@ code_set!(HeldAnswerDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `held_answer`.
@@ -1865,6 +1879,7 @@ pub enum InputReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1881,9 +1896,9 @@ code_set!(InputReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `input_read`.
@@ -1970,6 +1985,7 @@ pub enum KeyedBatchSendDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -1990,9 +2006,10 @@ code_set!(KeyedBatchSendDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_send`.
@@ -2095,6 +2112,7 @@ pub enum KeyedBatchStartDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2114,9 +2132,9 @@ code_set!(KeyedBatchStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -2222,6 +2240,7 @@ pub enum KeyedSendDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2242,9 +2261,9 @@ code_set!(KeyedSendDeploy => DeployCode {
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    TaskNotQueued, DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_send`.
@@ -2343,6 +2362,7 @@ pub enum KeyedStartDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2362,9 +2382,9 @@ code_set!(KeyedStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -2465,6 +2485,7 @@ pub enum KeyedTaskRerunDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2484,10 +2505,10 @@ code_set!(KeyedTaskRerunDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_task_rerun`.
@@ -2576,6 +2597,7 @@ pub enum KeyedWorkflowRerunDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2595,9 +2617,9 @@ code_set!(KeyedWorkflowRerunDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -2675,6 +2697,7 @@ pub enum LimitReadDeploy {
     DatabaseDropped,
     RunLimitNotRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2690,9 +2713,9 @@ code_set!(LimitReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
@@ -2766,6 +2789,7 @@ pub enum LimitRunsReadDeploy {
     DatabaseDropped,
     RunLimitNotRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2781,9 +2805,9 @@ code_set!(LimitRunsReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
@@ -2868,6 +2892,7 @@ pub enum LimitSetMaxOpenDeploy {
     RunLimitNotRegistered,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2884,9 +2909,10 @@ code_set!(LimitSetMaxOpenDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_set_max_open`.
@@ -2959,6 +2985,7 @@ pub enum ListRunsDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -2974,7 +3001,7 @@ code_set!(ListRunsDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -3112,7 +3139,7 @@ pub enum NodeEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -3127,7 +3154,7 @@ code_set!(NodeEndFailure => FailureCause {
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
+    UnhandledMaybeOutcome, WorkerResolutionError, ResultNotStorable, TaskCancelled, ValueTooLargeToRecord,
     ValueTooLargeToPublish, FailedByOperator, FailedByRun,
 });
 
@@ -3146,6 +3173,7 @@ pub enum OpsReadDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3161,7 +3189,7 @@ code_set!(OpsReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -3227,6 +3255,7 @@ pub enum OpsRegisteredWorkflowDeploy {
     WorkflowVersionNotRegistered,
     NameNeverRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3243,9 +3272,9 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, WorkflowVersionNotRegistered, NameNeverRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -3433,6 +3462,7 @@ pub enum OutboxInstallDeploy {
     DatabaseDropped,
     AppDatabaseReadRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
@@ -3452,7 +3482,7 @@ code_set!(OutboxInstallDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
@@ -3531,6 +3561,7 @@ pub enum OutputWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3547,9 +3578,9 @@ code_set!(OutputWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `output_wait`.
@@ -3667,6 +3698,7 @@ pub enum PublishedReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3683,9 +3715,9 @@ code_set!(PublishedReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_read`.
@@ -3761,6 +3793,7 @@ pub enum PublishedWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3777,9 +3810,9 @@ code_set!(PublishedWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_wait`.
@@ -3859,6 +3892,7 @@ pub enum QueueCommandDeploy {
     QueueNotRegistered,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3875,9 +3909,10 @@ code_set!(QueueCommandDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -3950,6 +3985,7 @@ pub enum QueueReadDeploy {
     DatabaseDropped,
     QueueNotRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -3965,9 +4001,9 @@ code_set!(QueueReadDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
@@ -4040,6 +4076,7 @@ pub enum ReadByIdDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4055,7 +4092,7 @@ code_set!(ReadByIdDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -4122,6 +4159,7 @@ pub enum ReadPagesDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4138,9 +4176,9 @@ code_set!(ReadPagesDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -4595,6 +4633,7 @@ pub enum ReplayTestDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4610,7 +4649,7 @@ code_set!(ReplayTestDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -4687,6 +4726,7 @@ pub enum ReplyWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4703,9 +4743,9 @@ code_set!(ReplyWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `reply_wait`.
@@ -4781,6 +4821,7 @@ pub enum RunForKeyDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4797,9 +4838,9 @@ code_set!(RunForKeyDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -4875,6 +4916,7 @@ pub enum RunWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4891,9 +4933,9 @@ code_set!(RunWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_wait`.
@@ -4977,6 +5019,7 @@ pub enum ScheduleChangeDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -4994,9 +5037,9 @@ code_set!(ScheduleChangeDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleNotRegistered, ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
 });
 
@@ -5087,6 +5130,7 @@ pub enum ScheduleCreateDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5104,7 +5148,7 @@ code_set!(ScheduleCreateDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleTargetNotRegistered, ClusterSettingsNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -5197,6 +5241,7 @@ pub enum ScheduleFireDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5214,7 +5259,7 @@ code_set!(ScheduleFireDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotServedForTaskMode, RetentionClassNotRegistered,
     ScheduleNotRegistered, ScheduleTargetNotRegistered, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -5301,6 +5346,7 @@ pub enum ScheduleFiresDeploy {
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5317,9 +5363,9 @@ code_set!(ScheduleFiresDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -5404,6 +5450,7 @@ pub enum SchedulePauseDeploy {
     ScheduleTargetNotRegistered,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5420,7 +5467,7 @@ code_set!(SchedulePauseDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -5497,6 +5544,7 @@ pub enum ScheduleReadDeploy {
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5513,9 +5561,9 @@ code_set!(ScheduleReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -5600,6 +5648,7 @@ pub enum SendDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5619,10 +5668,10 @@ code_set!(SendDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge,
-    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -5844,6 +5893,7 @@ pub enum SignalDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5861,9 +5911,9 @@ code_set!(SignalDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ClusterSettingsNotRegistered, ClientClockSkewTooLarge,
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -5911,6 +5961,7 @@ pub enum SignalOrStartDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -5930,9 +5981,9 @@ code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -6101,6 +6152,7 @@ pub enum StartDeploy {
     ValueOverRegisteredLimit,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6120,9 +6172,9 @@ code_set!(StartDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, OptionsOfDefinitionDiffer, ClusterSettingsNotRegistered,
     SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 
@@ -6211,6 +6263,7 @@ pub enum StateReadDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6227,9 +6280,9 @@ code_set!(StateReadDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `state_read`.
@@ -6341,7 +6394,7 @@ pub enum StepEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -6354,7 +6407,7 @@ code_set!(StepEndFailure => FailureCause {
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
-    WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    ResultNotStorable, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `task_rerun`.
@@ -6385,6 +6438,7 @@ pub enum TaskRerunDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6404,10 +6458,10 @@ code_set!(TaskRerunDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, QueueNotRegistered,
     QueueNotServedForTaskMode, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
     ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
-    DatabaseConnectionVariableRefused,
+    RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
+    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_rerun`.
@@ -6519,7 +6573,7 @@ pub enum TaskRunEndFailure {
     UnhandledFailedOutcome,
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -6531,7 +6585,7 @@ code_set!(TaskRunEndFailure => FailureCause {
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultNotStorable, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
@@ -6551,6 +6605,7 @@ pub enum TestClockAdvanceDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6566,10 +6621,10 @@ code_set!(TestClockAdvanceDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -6641,6 +6696,7 @@ pub enum TestClockNowDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6656,7 +6712,7 @@ code_set!(TestClockNowDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
+    DatabaseDropped, DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused,
@@ -6731,6 +6787,7 @@ pub enum TestCreateDeploy {
     ScheduleNameOwnedByData,
     ScheduleNameOwnedByOtherSet,
     RegistryIdRangeExhausted,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6750,7 +6807,7 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
     RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    ScheduleNameOwnedByOtherSet, RegistryIdRangeExhausted, DatabaseDataCorrupted,
+    ScheduleNameOwnedByOtherSet, RegistryIdRangeExhausted, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
@@ -6826,6 +6883,7 @@ pub enum TestRunDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6841,10 +6899,10 @@ code_set!(TestRunDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -6905,6 +6963,7 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -6920,10 +6979,10 @@ code_set!(TestRunUntilIdleDeploy => DeployCode {
     DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -6996,6 +7055,7 @@ pub enum TokenChangeWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7012,9 +7072,9 @@ code_set!(TokenChangeWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_change_wait`.
@@ -7093,6 +7153,7 @@ pub enum TokenPublishedWaitDeploy {
     RunErrorCodeUnknown,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7109,9 +7170,9 @@ code_set!(TokenPublishedWaitDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_published_wait`.
@@ -7218,6 +7279,7 @@ pub enum TxBatchSendCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7242,10 +7304,10 @@ code_set!(TxBatchSendCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_send`.
@@ -7345,6 +7407,7 @@ pub enum TxBatchStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7369,10 +7432,10 @@ code_set!(TxBatchStartCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_start`.
@@ -7471,6 +7534,7 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7495,10 +7559,10 @@ code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
@@ -7601,6 +7665,7 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7625,10 +7690,10 @@ code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
@@ -7708,6 +7773,7 @@ pub enum TxKeyedSendCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7732,10 +7798,10 @@ code_set!(TxKeyedSendCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_send`.
@@ -7833,6 +7899,7 @@ pub enum TxKeyedStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7857,10 +7924,10 @@ code_set!(TxKeyedStartCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_start`.
@@ -7955,6 +8022,7 @@ pub enum TxRerunCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -7979,10 +8047,10 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -8058,6 +8126,7 @@ pub enum TxSendCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8082,10 +8151,10 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -8180,6 +8249,7 @@ pub enum TxSignalCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8204,10 +8274,10 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -8288,6 +8358,7 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8312,10 +8383,10 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -8415,6 +8486,7 @@ pub enum TxStartCallerCause {
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8439,10 +8511,10 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    TransactionAlreadyAborted,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -8509,6 +8581,7 @@ pub enum VersionMoveDeploy {
     WorkflowVersionNotRegistered,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8525,9 +8598,10 @@ code_set!(VersionMoveDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClientClockSkewTooLarge,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `version_move`.
@@ -8603,6 +8677,7 @@ pub enum WorkerDrainDeploy {
     DatabaseDropped,
     ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8619,9 +8694,9 @@ code_set!(WorkerDrainDeploy => DeployCode {
     DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
-    DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `worker_drain`.
@@ -8703,6 +8778,7 @@ pub enum WorkflowRerunDeploy {
     RunValueUnreadable,
     ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
@@ -8722,9 +8798,9 @@ code_set!(WorkflowRerunDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, RetentionClassNotRegistered,
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused,
 });
 

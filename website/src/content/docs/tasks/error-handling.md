@@ -269,6 +269,7 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
 | `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
 | `RESULT_TOO_LARGE`, `STORED_INPUT_UNREADABLE` | A stored value is over its size limit, or cannot be decoded. |
+| `RESULT_NOT_STORABLE` | The body ran, but its result cannot be stored: it is not valid JSON, the value codec refused it, or the database refused it. No retry takes it. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read, so no attempt began. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |

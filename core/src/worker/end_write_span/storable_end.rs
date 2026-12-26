@@ -6,10 +6,10 @@
 //!
 //! | What is refused | The end that takes the place |
 //! |---|---|
-//! | the result, by the value codec | failed with `WORKER_SERIALIZATION_ERROR`, no retry |
+//! | the result, by the value codec | failed with `RESULT_NOT_STORABLE`, no retry |
 //! | the error data, by the value codec | the reported failure with no error data |
 //! | the error code: no definition registers it | failed with `RETURN_TYPE_MISMATCH`: the message holds the code and the message of the reported failure, and its retry stays |
-//! | another field | failed with `WORKER_SERIALIZATION_ERROR`, no error data, no exit facts, no retry |
+//! | another field | failed with `RESULT_NOT_STORABLE`, no error data, no exit facts, no retry |
 //!
 //! Every worker registers the two codes, so no replacement meets the refusal
 //! of an unregistered code.
@@ -24,6 +24,7 @@
 
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunKind};
 use crate::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::worker::finalize_batch::RowFault;
 
 /// The code of an end whose reported error code is in no registered
@@ -31,7 +32,7 @@ use crate::worker::finalize_batch::RowFault;
 const CODE_OF_UNREGISTERED_CODE: &str = BuiltInCode::ReturnTypeMismatch.as_str();
 
 /// The code of an end whose reported content cannot be stored.
-const CODE_OF_REFUSED_CONTENT: &str = BuiltInCode::WorkerSerializationError.as_str();
+const CODE_OF_REFUSED_CONTENT: &str = BuiltInCode::ResultNotStorable.as_str();
 
 /// The end that takes the place of `item`, an attempt end of its worker that
 /// cannot be stored for `fault`; `detail` is the text of the refusal. `None`
@@ -66,7 +67,7 @@ fn without_refused_value(item: EndTaskRunItem, detail: &str) -> Option<EndTaskRu
     let kind = match item.kind {
         EndTaskRunKind::Completed { result: Some(_) } => EndTaskRunKind::Failed {
             error_code: CODE_OF_REFUSED_CONTENT.to_owned(),
-            error_message: Some(format!("the result cannot be stored: {detail}")),
+            error_message: Some(StorageRefusedBy::ValueCodec.message(detail)),
             error_data: None,
             retry: None,
         },
@@ -145,7 +146,7 @@ fn without_details(item: &EndTaskRunItem, detail: &str) -> Option<EndTaskRunItem
             exit_facts: None,
             kind: EndTaskRunKind::Failed {
                 error_code: CODE_OF_REFUSED_CONTENT.to_owned(),
-                error_message: Some(format!("the end of the attempt cannot be stored: {detail}")),
+                error_message: Some(StorageRefusedBy::Database.message(detail)),
                 error_data: None,
                 retry: None,
             },

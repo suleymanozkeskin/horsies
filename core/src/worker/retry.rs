@@ -6,7 +6,7 @@
 //! The stored `task_options` text is read once, when the task is dispatched,
 //! into [`StoredOptions`]. A value that does not fit the rule that wrote it is
 //! not replaced by a default: the task fails before user code runs, with
-//! `WORKER_SERIALIZATION_ERROR` (see `StoredOptions::run_permit`). The text
+//! `TASK_RUN_RECORD_UNREADABLE` (see `StoredOptions::run_permit`). The text
 //! is read by Python's `loads_json` rule (`core::codec::python_loads`): an
 //! int of up to 4300 digits reads, and an object that repeats a key does not.
 //! The `retry_policy` is read by Python's `RetryPolicy` rule
@@ -26,6 +26,7 @@ use rand::RngExt;
 
 mod stored_policy;
 
+use crate::catalog::BuiltInCode;
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
 use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
 use crate::core::task::{OutputLimit, OUTPUT_LIMIT_MAXIMUM_BYTES, UNLIMITED_OUTPUT_TEXT};
@@ -212,7 +213,7 @@ pub enum RunPermit {
     RunWithoutTimeout,
     /// Run, and end the attempt as `TASK_TIMEOUT` after this time.
     RunWithTimeout(Duration),
-    /// Fail the task before user code runs, with `WORKER_SERIALIZATION_ERROR`
+    /// Fail the task before user code runs, with `TASK_RUN_RECORD_UNREADABLE`
     /// and this message.
     Refuse(String),
 }
@@ -614,9 +615,7 @@ pub fn admit_retry<'a>(
         StoredRetry::NoPolicy | StoredRetry::Invalid { .. } => return RetryAdmission::NoPolicy,
     };
     match error_code {
-        Some(code) if !code.is_empty() && rule.retry_for.iter().any(|entry| entry == code) => {
-            RetryAdmission::Admitted(rule)
-        }
+        Some(code) if rule.names_code(code) => RetryAdmission::Admitted(rule),
         Some(_) | None => RetryAdmission::CodeNotListed,
     }
 }
@@ -684,11 +683,13 @@ impl RetryRule {
     }
 
     /// Whether the policy retries an end with the error code `error_code`: it
-    /// names the code. A stored policy can name `RESULT_TOO_LARGE`, and no policy
-    /// retries it: the same body returns the same size again.
+    /// names the code, and the code is not a built-in code that no policy
+    /// retries ([`BuiltInCode::is_retryable_by_policy`]). `create` refuses such a
+    /// code, and a stored policy can still name it.
     pub fn names_code(&self, error_code: &str) -> bool {
         !error_code.is_empty()
-            && error_code != crate::catalog::BuiltInCode::ResultTooLarge.as_str()
+            && BuiltInCode::from_str_code(error_code)
+                .is_none_or(BuiltInCode::is_retryable_by_policy)
             && self.retry_for.iter().any(|entry| entry == error_code)
     }
 }

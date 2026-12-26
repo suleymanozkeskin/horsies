@@ -284,7 +284,7 @@ pub enum BuiltInCode {
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultNotStorable,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
