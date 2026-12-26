@@ -742,7 +742,7 @@ fn step_batch_items<In: Value, T, E>(
                 ..invalid
             })?;
         items.push(DurableTaskBatchItem {
-            plain_input: request.plain_input.into(),
+            plain_input: request.plain_input,
             priority_override: request.priority_override,
             limit_key_json: request.limit_key_json,
             end_hooks: request.end_hooks,
