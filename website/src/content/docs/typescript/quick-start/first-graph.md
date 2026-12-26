@@ -118,7 +118,7 @@ export { definitions };
 export const app = created.value;
 ```
 
-`workflows: { wakeUpCrashLimit: 3 }` sets the number of crashes of the wake-ups of one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets this policy.
+`workflows: { wakeUpCrashLimit: 3 }` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets this policy.
 
 Check the graph, then run the worker:
 

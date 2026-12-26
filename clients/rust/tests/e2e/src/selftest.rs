@@ -572,11 +572,13 @@ fn the_wake_up_ends_split_into_progress_and_loss_as_the_catalog_says() {
         WakeUpEndCode::SeatOccupantLeaseExpired,
         WakeUpEndCode::SeatDefect,
         WakeUpEndCode::DatabaseCallFailed,
+        WakeUpEndCode::DatabaseStatementRefused,
+        WakeUpEndCode::RecordUnreadable,
     ];
     assert_eq!(
         progress.len() + losses.len(),
-        22,
-        "the catalog has 22 wake-up end codes"
+        24,
+        "the catalog has 24 wake-up end codes"
     );
     assert!(progress.iter().all(|code| !is_wake_up_loss(*code)));
     assert!(losses.iter().all(|code| is_wake_up_loss(*code)));

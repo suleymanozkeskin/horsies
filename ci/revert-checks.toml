@@ -2723,3 +2723,63 @@ replace = '''        "; -- ",
 command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29) THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29) THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-decision-at-the-crash-limit-counts-the-wake-up-that-fails"
+file = "core/src/workflow_engine/engine_failure.rs"
+find = "    let crash_count = failed.begun.wake_up_crash_count.saturating_add(1);"
+replace = "    let crash_count = failed.begun.wake_up_crash_count;"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-quarantine-not-written-ends-as-a-failed-database-call"
+file = "core/src/workflow_engine/engine_failure.rs"
+find = "            FailedWakeUpEnd::DueAgain(EngineStopCause::DatabaseCallFailed)"
+replace = "            FailedWakeUpEnd::DueAgain(stop)"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::a_refused_quarantine_leaves_the_run_due_again_and_the_next_wake_up_writes_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-crash-limit-quarantine-reads-the-count-under-the-run-lock"
+file = "core/baseline/0005_workflow_functions.sql"
+find = '''    IF p_crash_limit IS NOT NULL
+       AND (
+           v_run.wake_up_crash_count + 1 < p_crash_limit
+'''
+replace = '''    IF false
+       AND (
+           v_run.wake_up_crash_count + 1 < p_crash_limit
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::an_ending_that_came_during_a_wake_up_wins_over_its_crash_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-delay-after-a-stopped-engine-counts-a-refused-statement"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "bool_and(r.ended_how IN (26, 28, 29)) OVER"
+replace = "bool_and(r.ended_how IN (26, 29)) OVER"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
+expect = "fail"
+timeout_minutes = 45

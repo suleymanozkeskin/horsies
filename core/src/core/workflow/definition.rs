@@ -127,7 +127,9 @@ impl WorkflowTimerDuration {
 /// Wake-up crash and timing budgets for a workflow version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowWakeUpPolicy {
-    /// Consecutive blamed wake-up crashes before quarantine (`1..=32,767`).
+    /// The crash count at which a run is quarantined (`1..=32,767`): blamed
+    /// wake-ups, refused statements and unreadable records since the last wake-up
+    /// that ran well.
     pub wake_up_crash_limit: i16,
     /// Total time limit of one wake-up (must exceed `time_slice + linger`).
     pub wake_up_time_limit: Duration,
