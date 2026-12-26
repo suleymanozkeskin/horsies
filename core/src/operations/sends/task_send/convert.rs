@@ -215,6 +215,8 @@ fn statement_failure(failure: &StatementFailure, site: &CallSite) -> Failure {
 impl RefusalOf for SendTaskError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
+        let time_refused = |item, code, field| item_invalid_call(site, item, code, field, &detail);
+        let start_by_refused = |item, code| time_refused(item, code, CallField::StartBy);
         match self {
             SendTaskError::Validation(error) => error.failure(site),
             SendTaskError::ClusterSettingsNotRegistered => {
@@ -227,20 +229,17 @@ impl RefusalOf for SendTaskError {
             SendTaskError::ClientClockSkewTooLarge { .. } => {
                 deploy(DeployCode::ClientClockSkewTooLarge, &detail)
             }
-            SendTaskError::DueTimeOverMaximum { item_index, .. } => item_invalid_call(
-                site,
+            SendTaskError::DueTimeOverMaximum { item_index, .. } => time_refused(
                 item_index,
                 InvalidCallCode::DueTimeOverMaximum,
                 CallField::Delay,
-                &detail,
             ),
-            SendTaskError::DeadlineNotAfterDueTime { item_index, .. } => item_invalid_call(
-                site,
-                item_index,
-                InvalidCallCode::DeadlineNotAfterDueTime,
-                CallField::StartBy,
-                &detail,
-            ),
+            SendTaskError::DeadlineOverMaximum { item_index, .. } => {
+                start_by_refused(item_index, InvalidCallCode::DueTimeOverMaximum)
+            }
+            SendTaskError::DeadlineNotAfterDueTime { item_index, .. } => {
+                start_by_refused(item_index, InvalidCallCode::DeadlineNotAfterDueTime)
+            }
             SendTaskError::RetentionClassNotRegistered { .. } => {
                 deploy(DeployCode::RetentionClassNotRegistered, &detail)
             }

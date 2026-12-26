@@ -41,7 +41,6 @@ pub const MAX_CANCEL_GRACE_MICROS: i64 = i64::MAX;
     horsies_core_derive::ManifestSchema,
     horsies_core_derive::EventSchema,
 )]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionMode {
     /// One attempt at a time in its own child process.

@@ -320,7 +320,7 @@ fn a_signal_or_a_wait_of_the_wrong_match_key_form_is_refused_with_the_code_of_it
                 "workflow_run_id": Uuid::from_u128(1).to_string(),
                 "retention": {"kind": "not_known"},
             },
-            "expected_workflow_name": null,
+            "expected": {"definition": {"kind": "not_known"}, "form": "DURABLE_FUNCTION"},
             "signal_name": "approval",
             "payload": payload,
             "match_key": match_key,

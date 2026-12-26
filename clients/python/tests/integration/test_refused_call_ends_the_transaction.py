@@ -147,6 +147,29 @@ async def test_a_call_that_the_client_refuses_leaves_a_psycopg_transaction_able_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_send_while_another_statement_runs_on_an_asyncpg_connection_is_no_lost_connection(db_url: str) -> None:
+    """asyncpg refuses the second statement and keeps the connection: the call names what the driver said."""
+    async with await _open(db_url) as rt:
+        # SAFETY: the asyncpg package has no type stubs; the real connection is passed to the adapter
+        connection: Any = await cast('Any', asyncpg).connect(db_url)
+        try:
+            transaction = connection.transaction()
+            await transaction.start()
+            running = asyncio.ensure_future(connection.execute('SELECT pg_sleep(1)'))
+            await asyncio.sleep(0.1)
+            assert not running.done(), 'the first statement ended before the send'
+            with pytest.raises(horsies.HorsiesDefect, match='another operation is in progress'):
+                _ = await rt.app.transaction(connection).now.send(_work, 1)
+            await running
+            assert not connection.is_closed()
+            await transaction.rollback()
+            assert await connection.fetchval('SELECT 1') == 1
+        finally:
+            await connection.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_call_that_the_client_refuses_leaves_an_asyncpg_transaction_able_only_to_roll_back(db_url: str) -> None:
     async with await _open(db_url) as rt:
         # SAFETY: the asyncpg package has no type stubs; the real connection is passed to the adapter
