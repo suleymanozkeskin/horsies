@@ -169,26 +169,43 @@ fn checked_with_telemetry(
     )
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn creating_a_client_with_a_trace_endpoint_installs_the_span_sink() {
-    let _captured = crate::telemetry::hierarchy::capture_into();
-    assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
-    let endpoint = crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
-        .expect("an endpoint");
-    let client = ClientCore::create(checked_with_telemetry(
-        small_config("postgresql://postgres@127.0.0.1:1/postgres"),
-        SendsAndStarts::Allowed,
-        CheckedWorker::NoWorker,
-        empty_definitions(),
-        crate::client::GiveUpAfter::default(),
-        OtlpEndpoint::Endpoint(endpoint.clone()),
-    ));
-    assert_eq!(
-        crate::telemetry::hierarchy::installed_endpoint().as_deref(),
-        Some(endpoint.as_str())
-    );
-    let _closed = client.close().await;
+/// The test installs a span sink, which is one for the whole process, so it runs in its own.
+mod span_sink_tests {
+    use super::*;
+    use crate::test_support::own_process::OwnProcess;
+
+    const OWN_PROCESS: OwnProcess =
+        OwnProcess::of_module("client::client_core::tests::span_sink_tests", "sc_");
+
+    #[test]
+    fn the_test_with_a_span_sink_runs_in_a_process_of_its_own() {
+        OWN_PROCESS.run_module();
+    }
+
+    #[tokio::test]
+    async fn creating_a_client_with_a_trace_endpoint_installs_the_span_sink() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let _captured = crate::telemetry::hierarchy::capture_into();
+        assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+        let endpoint =
+            crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
+                .expect("an endpoint");
+        let client = ClientCore::create(checked_with_telemetry(
+            small_config("postgresql://postgres@127.0.0.1:1/postgres"),
+            SendsAndStarts::Allowed,
+            CheckedWorker::NoWorker,
+            empty_definitions(),
+            crate::client::GiveUpAfter::default(),
+            OtlpEndpoint::Endpoint(endpoint.clone()),
+        ));
+        assert_eq!(
+            crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+            Some(endpoint.as_str())
+        );
+        let _closed = client.close().await;
+    }
 }
 
 fn client_on(url: &str) -> ClientCore {

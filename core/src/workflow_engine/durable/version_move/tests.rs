@@ -100,14 +100,14 @@ fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
 /// Runs the next due wake-up of a `dur.mv` run with `body` as its code.
 async fn turn<F>(h: &GraphTestHarness, body: F) -> DurableWakeUpReport
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     h.durable_turn_of("dur.mv", body).await
 }
 
 async fn turn_of<F>(h: &GraphTestHarness, workflow: &str, body: F) -> DurableWakeUpReport
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     h.durable_turn_of(workflow, body).await
 }
