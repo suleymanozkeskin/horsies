@@ -142,9 +142,9 @@ pub(super) async fn apply_signal_command(
         Err(ValueFailure::StaysQueued(failure)) => return Err(failure),
     };
     run_script(tx, apply, &SAVEPOINT_RELAY_APPLY).await?;
-    let disposition = match &call {
-        PlainCall::Signal(prepared) => apply_signal(tx, apply, prepared).await?,
-        PlainCall::SignalOrStart(prepared) => apply_signal_or_start(tx, apply, prepared).await?,
+    let disposition = match call {
+        PlainCall::Signal(mut prepared) => apply_signal(tx, apply, &mut prepared).await?,
+        PlainCall::SignalOrStart(prepared) => apply_signal_or_start(tx, apply, &prepared).await?,
     };
     match disposition {
         ApplyDisposition::Answered {
@@ -332,8 +332,8 @@ fn plain_call(
 
 /// The receiving run of a held signal at its apply.
 enum ReceivingRun {
-    /// The run exists: the signal, with the location of the run.
-    Found(Box<PreparedSignal>),
+    /// The run exists; its location is now recorded on `PreparedSignal`.
+    Found,
     /// The run does not exist, and a queued command can still make it.
     StartStillQueued { workflow_run_id: Uuid },
     /// The run does not exist, and no queued command makes it: the refusal
@@ -341,26 +341,26 @@ enum ReceivingRun {
     Absent(CallRefusedAtApply),
 }
 
-/// Finds the receiving run of `prepared`. A signal whose run the call did not
-/// find (a call of the caller's own transaction may start it) finds the run
-/// here, under the lock order of the relay: the retention class of the run
-/// replaces the class that holds the call.
+/// Finds the receiving run of `prepared` and updates its target location in
+/// place without cloning `PreparedSignal` or its payload bytes. A signal whose
+/// run the call did not find (a call of the caller's own transaction may start
+/// it) finds the run here, under the lock order of the relay: the retention
+/// class of the run replaces the class that holds the call.
 ///
 /// Errors: the failure of a read.
 async fn receiving_run(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
-    prepared: &PreparedSignal,
+    prepared: &mut PreparedSignal,
 ) -> Result<ReceivingRun, RelayError> {
     match prepared.target_knowledge() {
-        SignalTargetKnowledge::Located => {
-            return Ok(ReceivingRun::Found(Box::new(prepared.clone())))
-        }
+        SignalTargetKnowledge::Located => return Ok(ReceivingRun::Found),
         SignalTargetKnowledge::NotYetLocated => {}
     }
     let workflow_run_id = prepared.target().workflow_run_id;
     if let WorkflowReadOutcome::Found(location) = locate_receiver(tx, apply, prepared).await? {
-        return Ok(ReceivingRun::Found(located_at(prepared, location)));
+        set_located(prepared, location);
+        return Ok(ReceivingRun::Found);
     }
     // On the heap: the apply of every signal holds this future.
     let look = apply
@@ -372,7 +372,10 @@ async fn receiving_run(
     }
     // Another relay can have applied the start after the first read.
     Ok(match locate_receiver(tx, apply, prepared).await? {
-        WorkflowReadOutcome::Found(location) => ReceivingRun::Found(located_at(prepared, location)),
+        WorkflowReadOutcome::Found(location) => {
+            set_located(prepared, location);
+            ReceivingRun::Found
+        }
         WorkflowReadOutcome::Absent(reason) => {
             ReceivingRun::Absent(absence_refusal(workflow_run_id, reason))
         }
@@ -393,27 +396,25 @@ async fn locate_receiver(
         .map_err(|error| RelayError::Broker(error.into_broker()))
 }
 
-/// The signal of `prepared` for its run at `location`. Pure.
-fn located_at(prepared: &PreparedSignal, location: WorkflowRunLocation) -> Box<PreparedSignal> {
-    let mut located = prepared.clone();
-    located.target = location;
-    located.target_knowledge = SignalTargetKnowledge::Located;
-    Box::new(located)
+/// Records `location` on `prepared` in place without cloning its payload. Pure.
+fn set_located(prepared: &mut PreparedSignal, location: WorkflowRunLocation) {
+    prepared.target = location;
+    prepared.target_knowledge = SignalTargetKnowledge::Located;
 }
 
 async fn apply_signal(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
-    held: &PreparedSignal,
+    prepared: &mut PreparedSignal,
 ) -> Result<ApplyDisposition, RelayError> {
-    let located = match receiving_run(tx, apply, held).await? {
-        ReceivingRun::Found(located) => located,
+    match receiving_run(tx, apply, prepared).await? {
+        ReceivingRun::Found => {}
         ReceivingRun::StartStillQueued { workflow_run_id } => {
             return Ok(ApplyDisposition::WaitsForStart { workflow_run_id })
         }
         ReceivingRun::Absent(refusal) => return Ok(ApplyDisposition::Refused(refusal)),
-    };
-    let prepared = located.as_ref();
+    }
+    let prepared: &PreparedSignal = prepared;
     let receiver = prepared.target();
     let locked =
         lock_run_exclusive_in(tx, apply.log, receiver.workflow_run_id, apply.deadline).await;

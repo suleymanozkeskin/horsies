@@ -501,14 +501,20 @@ impl Deref for SendOptionsFingerprint {
     }
 }
 
-/// The binary form of the options that the caller of a send gave. Each option
-/// that the caller left out has its own mark. The attempts and the run limit
-/// come from the definition of the task, so they are not in it; nor are the
-/// facts of one call (`task_run_id`, `sent_at`, `trace`).
-pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOptionsFingerprint {
-    let queue_bytes = item.queue_override.as_ref().map_or(0, |q| 4 + q.len());
+/// Encodes caller-given task send options directly from borrowed parts into
+/// stack storage without requiring a `TaskSendItem`.
+pub(crate) fn encode_send_options_parts(
+    queue_override: Option<&str>,
+    priority: i16,
+    priority_source: OptionSource,
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    due: TaskSendDue,
+    deadline: Option<TaskSendDeadline>,
+) -> SendOptionsFingerprint {
+    let queue_bytes = queue_override.map_or(0, |q| 4 + q.len());
     let mut out = SendOptionsFingerprint::with_capacity(43 + queue_bytes);
-    match &item.queue_override {
+    match queue_override {
         None => out.push(0),
         Some(queue) => {
             out.push(1);
@@ -516,9 +522,9 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOption
             out.extend(queue.as_bytes());
         }
     }
-    out.push_given_option(item.priority, item.priority_source);
-    out.push_given_option(item.retention_class_id, item.retention_source);
-    match item.due {
+    out.push_given_option(priority, priority_source);
+    out.push_given_option(retention_class_id, retention_source);
+    match due {
         TaskSendDue::Immediate => out.push(0),
         TaskSendDue::At(at) => {
             out.push(1);
@@ -529,7 +535,7 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOption
             out.extend(&delay.as_micros().to_be_bytes());
         }
     }
-    match item.deadline {
+    match deadline {
         None => out.push(0),
         Some(TaskSendDeadline::At { instant, scope }) => {
             out.push(1);
@@ -543,6 +549,22 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOption
         }
     }
     out
+}
+
+/// The binary form of the options that the caller of a send gave. Each option
+/// that the caller left out has its own mark. The attempts and the run limit
+/// come from the definition of the task, so they are not in it; nor are the
+/// facts of one call (`task_run_id`, `sent_at`, `trace`).
+pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOptionsFingerprint {
+    encode_send_options_parts(
+        item.queue_override.as_deref(),
+        item.priority,
+        item.priority_source,
+        item.retention_class_id,
+        item.retention_source,
+        item.due,
+        item.deadline,
+    )
 }
 
 fn prepare_single_item(

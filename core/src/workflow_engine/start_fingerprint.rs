@@ -60,21 +60,25 @@ impl Deref for WorkflowStartOptionsFingerprint {
     }
 }
 
-/// The binary form of the options that the caller of a start gave. Each option
-/// that the caller left out has its own mark.
-pub(crate) fn encode_workflow_start_options_fingerprint(
-    item: &WorkflowStartItem,
+/// Encodes caller-given workflow start options directly from parts into stack
+/// storage without requiring a `WorkflowStartItem`.
+pub(crate) fn encode_workflow_start_options_parts(
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    priority_override: Option<i16>,
+    due: WorkflowStartDue,
+    deadline: WorkflowStartDeadline,
 ) -> WorkflowStartOptionsFingerprint {
     let mut out = WorkflowStartOptionsFingerprint::new();
-    out.push_given_option(item.retention_class_id, item.retention_source);
-    match item.priority_override {
+    out.push_given_option(retention_class_id, retention_source);
+    match priority_override {
         None => out.push(0),
         Some(priority) => {
             out.push(1);
             out.extend(&priority.to_be_bytes());
         }
     }
-    match item.due {
+    match due {
         WorkflowStartDue::Immediate => out.push(0),
         WorkflowStartDue::At(at) => {
             out.push(1);
@@ -85,7 +89,7 @@ pub(crate) fn encode_workflow_start_options_fingerprint(
             out.extend(&delay.as_micros().to_be_bytes());
         }
     }
-    match item.deadline {
+    match deadline {
         WorkflowStartDeadline::OfVersion => out.push(0),
         WorkflowStartDeadline::At(instant) => {
             out.push(1);
@@ -98,6 +102,41 @@ pub(crate) fn encode_workflow_start_options_fingerprint(
         WorkflowStartDeadline::NoDeadline => out.push(3),
     }
     out
+}
+
+/// The binary form of the options that the caller of a start gave. Each option
+/// that the caller left out has its own mark.
+pub(crate) fn encode_workflow_start_options_fingerprint(
+    item: &WorkflowStartItem,
+) -> WorkflowStartOptionsFingerprint {
+    encode_workflow_start_options_parts(
+        item.retention_class_id,
+        item.retention_source,
+        item.priority_override,
+        item.due,
+        item.deadline,
+    )
+}
+
+/// Computes the 128-bit domain-separated `request_digest` for a root workflow
+/// start directly from borrowed name, plain input, and options parts.
+pub(crate) fn compute_workflow_start_digest_parts(
+    workflow_name: &str,
+    plain_input: &[u8],
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    priority_override: Option<i16>,
+    due: WorkflowStartDue,
+    deadline: WorkflowStartDeadline,
+) -> Uuid {
+    let options_fp = encode_workflow_start_options_parts(
+        retention_class_id,
+        retention_source,
+        priority_override,
+        due,
+        deadline,
+    );
+    workflow_request_digest(workflow_name, plain_input, &options_fp)
 }
 
 /// Computes the 128-bit domain-separated `request_digest` for a root workflow
