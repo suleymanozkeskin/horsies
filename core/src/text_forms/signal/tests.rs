@@ -17,7 +17,9 @@ fn prepared(match_key: SignalMatchKey, dedup: SignalDedup) -> PreparedSignal {
                 workflow_run_id: Uuid::from_u128(7),
                 retention_class_id: 3,
             },
-            expected_workflow_name: Some("wf.sig".to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                "wf.sig".to_owned(),
+            ),
             signal_name: "approval".to_owned(),
             payload: b"\"yes\"".to_vec(),
             match_key,
@@ -38,7 +40,8 @@ fn a_lost_signal_text_round_trips_with_and_without_a_match_key() {
             SignalDedup::ByKey("order-1".to_owned()),
         ),
     ] {
-        let signal = prepared(key, dedup);
+        let mut signal = prepared(key, dedup);
+        signal.expected.form = crate::operations::reads::ExpectedForm::Graph;
         let text = OutcomeUnknownSignal {
             signal: signal.clone(),
         }
@@ -50,6 +53,28 @@ fn a_lost_signal_text_round_trips_with_and_without_a_match_key() {
             signal
         );
     }
+}
+
+#[test]
+fn an_expected_form_that_no_writer_gives_is_malformed() {
+    let signal = prepared(SignalMatchKey::NoKey, SignalDedup::ByRequestId);
+    let mut buf = vec![LostCallSubtag::Signal.byte()];
+    write_prepared_signal(&mut buf, &signal).expect("write");
+    // After the subtag: the run id, the class, the name flag, and the name with its length.
+    let form_at = 1 + 16 + 2 + 1 + 4 + "wf.sig".len();
+    assert_eq!(
+        buf[form_at], 0,
+        "the form byte of a signal to a run of any form"
+    );
+    buf[form_at] = 9;
+    let text = encode_text_form(TextFormKind::OutcomeUnknown, &buf).expect("text");
+    assert!(matches!(
+        OutcomeUnknownSignal::parse(&text),
+        Err(TextFormError::Malformed {
+            reason: "invalid expected workflow form",
+            ..
+        })
+    ));
 }
 
 #[test]

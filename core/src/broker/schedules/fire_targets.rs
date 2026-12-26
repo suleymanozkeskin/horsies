@@ -816,6 +816,7 @@ fn task_fire_failure(fire: &UnwrittenFire<'_>, error: SendTaskError) -> FireFail
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
         | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }
@@ -869,6 +870,8 @@ fn workflow_fire_failure(fire: &UnwrittenFire<'_>, error: StartWorkflowError) ->
         }
         StartWorkflowError::Broker(error) => FireFailure::Error(ScheduleError::Broker(error)),
         other @ (StartWorkflowError::Validation(_)
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }
         | StartWorkflowError::ClusterSettingsNotRegistered
         | StartWorkflowError::OptionsOfDefinitionDiffer { .. }) => {
             FireFailure::Error(fire.refused_by(other))

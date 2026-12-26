@@ -1,7 +1,8 @@
 """A child of a worker that the user's own program started with `app.serve()`.
 
 The worker starts each child as `python <interpreter options> -m horsies.core.worker.child_launch script <path>
-<arguments> <socket descriptor> <worker pid>` (or `module <name> ...`). `child_launch` records the child start here, then
+<arguments> <socket descriptor> <worker pid>` (or `module <name> ...`; `import_path` has the form for a program that changed
+`sys.path`). `child_launch` records the child start here, then
 runs the program of the worker again with its own arguments (`runpy`, `__main__`). When that program reaches `app.serve()`,
 `serve()` finds the child start and serves as the child. A program that ends without reaching `serve()` ends the child
 without a handshake; the worker reports the exit.
@@ -15,11 +16,12 @@ import sys
 import threading
 from collections.abc import Generator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NoReturn, final
 
 from horsies._codes import ServeInvalid
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies.core.settings import app_locator_of_this_process
+from horsies.core.worker.import_path import words_before_the_module
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
     NotRerunnableEntry,
@@ -71,25 +73,26 @@ def current_child_start() -> ChildStart | None:
     return _child_start
 
 
-def _child_start_arguments(entry: WorkerEntry, module_of_horsies: str) -> list[str] | None:
+@final
+@dataclass(frozen=True, slots=True)
+class LaunchArguments:
+    """The arguments (after the interpreter) of a child that runs the program of the worker again, and of the preload
+    process whose children run it."""
+
+    child: list[str]
+    preload: list[str]
+
+
+def launch_arguments(entry: WorkerEntry) -> LaunchArguments | None:
+    """The arguments that run `entry` again; `None` when the entry cannot be run again."""
     match entry:
         case ScriptEntry(interpreter_options=options, path=path, arguments=arguments):
-            return [*options, '-m', module_of_horsies, SCRIPT_KIND, path, *arguments]
+            before, program = [*options, *words_before_the_module()], (SCRIPT_KIND, path, *arguments)
         case ModuleEntry(interpreter_options=options, module=module, arguments=arguments):
-            return [*options, '-m', module_of_horsies, MODULE_KIND, module, *arguments]
+            before, program = [*options, *words_before_the_module()], (MODULE_KIND, module, *arguments)
         case NotRerunnableEntry():
             return None
-
-
-def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
-    """The arguments (after the interpreter) of a child for `entry`; `None` when the entry cannot be run again."""
-    return _child_start_arguments(entry, CHILD_LAUNCH_MODULE)
-
-
-def preload_launch_arguments(entry: WorkerEntry) -> list[str] | None:
-    """The arguments (after the interpreter) of the preload process whose children run `entry`; `None` when the entry
-    cannot be run again."""
-    return _child_start_arguments(entry, PRELOAD_MODULE)
+    return LaunchArguments(child=[*before, CHILD_LAUNCH_MODULE, *program], preload=[*before, PRELOAD_MODULE, *program])
 
 
 _serve_runs = threading.Lock()
