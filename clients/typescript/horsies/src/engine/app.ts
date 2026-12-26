@@ -1520,14 +1520,14 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
+          const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
+          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName, meta });
           const ledger = ctx.ledger;
           const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
           const code = (): string => `the body of the durable function ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`;
 
           return durableBodyAnswer(ledger, code, async () => {
-            const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {

@@ -104,7 +104,7 @@ import type {
 import type { WireCall } from "../_catalog/wire_common.ts";
 import { readThrown, thrownText } from "../thrown-facts.ts";
 import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
-import type { NativeCoreDurableContext, NativeWireReply } from "./bridge.ts";
+import type { NativeCoreDurableContext, NativeDurableContextMeta, NativeWireReply } from "./bridge.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   DurableFunctionDefinitionInternal,
@@ -2167,11 +2167,16 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   readonly #rootOrigin: Origin;
   readonly #workflowName: string;
 
-  constructor(nativeCtx: NativeCoreDurableContext, valueCodec: ValueCodec | undefined, workflowName: string) {
+  constructor(
+    nativeCtx: NativeCoreDurableContext,
+    valueCodec: ValueCodec | undefined,
+    workflowName: string,
+    preloadedMeta?: NativeDurableContextMeta,
+  ) {
     this.#native = nativeCtx;
     this.#valueCodec = valueCodec;
     this.#workflowName = workflowName;
-    const meta = unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
+    const meta = preloadedMeta ?? unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
     this.#origin = parseOriginJson(meta.originJson);
     this.#rootOrigin = parseOriginJson(meta.rootOriginJson);
   }
@@ -4309,7 +4314,11 @@ interface WaitFirstOptions {
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */
 export function createWorkflowContext(
   nativeCtx: NativeCoreDurableContext,
-  options: { readonly valueCodec?: ValueCodec | undefined; readonly workflowName: string },
+  options: {
+    readonly valueCodec?: ValueCodec | undefined;
+    readonly workflowName: string;
+    readonly meta?: NativeDurableContextMeta | undefined;
+  },
 ): WorkflowContextWithLedger {
-  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName);
+  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName, options.meta);
 }
