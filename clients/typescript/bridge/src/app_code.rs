@@ -469,7 +469,6 @@ pub fn build_app_code_parts_from_dto(
     dto: CodeManifestDto,
     callbacks: &RegisteredHostCallbacks,
 ) -> Result<AppCodeParts, String> {
-
     let tasks = build_task_registry(dto.tasks, &dto.blocking_tasks, callbacks.task_body.as_ref())?;
     let database_steps = build_database_steps(dto.database_steps, callbacks.db_step_body.as_ref())?;
 
@@ -567,6 +566,20 @@ pub fn build_child_start_hooks(
         });
     }
     Ok(ChildStartHook::Run(hooks))
+}
+
+/// Maximum UTF-8 byte length of a `RegisteredName` (matches `horsies_core::refusal::RegisteredName::new`).
+const REGISTERED_NAME_MAX_BYTES: usize = 255;
+
+/// Borrowed key of the code of a workflow version, validating the name and version without cloning `name`.
+pub fn borrowed_workflow_code_key<'a>(
+    name: &'a str,
+    version: &WideNumber,
+) -> Option<(&'a str, horsies_core::host::WorkflowVersionNumber)> {
+    if name.is_empty() || name.len() > REGISTERED_NAME_MAX_BYTES || name.as_bytes().contains(&0) {
+        return None;
+    }
+    Some((name, code_key_version(&version.0)?))
 }
 
 /// The key of the code of a workflow version, or none when the code key
@@ -1628,7 +1641,8 @@ mod tests {
         }
         json.push('"');
         let input = Uint8Array::new(json.into_bytes());
-        let (parsed, counts) = crate::efficiency_alloc::measure_allocs(|| declared_error_data(Some(input)));
+        let (parsed, counts) =
+            crate::efficiency_alloc::measure_allocs(|| declared_error_data(Some(input)));
         assert!(parsed.is_some());
         assert!(
             counts.large_allocs <= 1,

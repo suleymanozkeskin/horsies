@@ -5,7 +5,7 @@ use std::sync::Arc;
 use horsies_core::catalog::CodeEnum;
 use horsies_core::client::ClientCore;
 use horsies_core::client::ClientFamily;
-use horsies_core::host::WorkflowCodeKey;
+use horsies_core::host::WorkflowVersionNumber;
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
@@ -24,8 +24,8 @@ use serde::Deserialize;
 use tokio::sync::RwLock;
 
 use crate::app_code::{
-    build_app_code_parts, build_workflow_code, make_async_stand_in, make_db_step_stand_in,
-    workflow_code_key, DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation,
+    borrowed_workflow_code_key, build_app_code_parts, build_workflow_code, make_async_stand_in,
+    make_db_step_stand_in, DurableWorkflowEntryDto, GraphWorkflowEntryDto, NativeDbStepInvocation,
     NativeDurableAnswer, NativeDurableInvocation, NativeGraphAnswer, NativeGraphInvocation,
     NativeHostCallbacks, NativeTaskAnswer, NativeTaskInvocation, RegisteredHostCallbacks,
 };
@@ -108,7 +108,7 @@ struct DeployManifestDto {
 /// not a declaration for the check (as it is for the registration of
 /// `create`, `build_workflow_code`). Pure.
 fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
-    let mut keys: std::collections::HashSet<WorkflowCodeKey> =
+    let mut keys: std::collections::HashSet<(&str, WorkflowVersionNumber)> =
         std::collections::HashSet::with_capacity(
             dto.durable_workflows.len() + dto.graph_workflows.len(),
         );
@@ -121,7 +121,7 @@ fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
         .iter()
         .map(|entry| ("graph workflow", &entry.name, &entry.version));
     for (form, name, version) in durable.chain(graphs) {
-        let Some(key) = workflow_code_key(name, version) else {
+        let Some(key) = borrowed_workflow_code_key(name, version) else {
             return Some(format!(
                 "{form} {name:?} version {}: the name or the version is outside the code key",
                 version.0
