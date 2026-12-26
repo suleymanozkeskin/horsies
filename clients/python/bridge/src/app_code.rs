@@ -51,6 +51,7 @@ use horsies_core::testing::{
 use horsies_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -1157,7 +1158,11 @@ impl PyCoroStart {
             return Ok(None);
         };
         let coro = make(py)?;
-        let fresh_ctx = py.import("contextvars")?.call_method0("copy_context")?;
+        static COPY_CONTEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let copy_context = COPY_CONTEXT.get_or_try_init(py, || {
+            Ok::<_, PyErr>(py.import("contextvars")?.getattr("copy_context")?.unbind())
+        })?;
+        let fresh_ctx = copy_context.bind(py).call0()?;
         let coro = match &self.occupant {
             Some(occupant) => {
                 let occupant = occupant.bind(py);
