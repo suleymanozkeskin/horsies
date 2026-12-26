@@ -3,7 +3,7 @@
 #   native_tests.sh [files at once, default 4]
 #
 # Each test makes databases of its own, so the files do not meet. The output of a file is printed in one piece when the
-# file ends. The exit code is 1 when a file failed, or when there is no file.
+# file ends. The exit code is 1 when a file failed or passed no test, or when there is no file.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
@@ -14,6 +14,11 @@ if [ "${1:-}" = "--file" ]; then
   output="$3/$(basename "$file")"
   code=0
   bun test --timeout 120000 "./$file" >"$output.log" 2>&1 || code=$?
+  # `bun test` ends with 0 when a file holds no test.
+  if [ "$code" -eq 0 ] && ! grep -qE '^ [1-9][0-9]* pass$' "$output.log"; then
+    echo "the file passed no test" >>"$output.log"
+    code=125
+  fi
   [ "$code" -eq 0 ] || touch "$output.red"
   printf '== %s: exit code %s\n%s\n' "$file" "$code" "$(cat "$output.log")"
   exit 0

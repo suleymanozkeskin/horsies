@@ -205,6 +205,7 @@ jobs:
           uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
           .github/scripts/test_revert_checks_apply.py
           .github/scripts/test_group_verify.py
+          .github/scripts/test_run_scenarios.py
           .github/scripts/test_lock_files_agree.py
           ci/test_select_tests.py
 
@@ -946,6 +947,150 @@ jobs:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker and
+  # support), on PostgreSQL 16. The test worker binary is the worker, its
+  # children and the scheduler; each test has a database of its own on the
+  # server of HORSIES_TEST_DATABASE_URL.
+  rust-e2e:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The tests of a worker behind a transaction pooler run in the job
+      # `rust-pgbouncer` of tests-full.yml, which starts the pooler.
+      - name: Test the worker crate
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: .github/scripts/cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- --skip transaction_pooler
+
+      - name: Test the support crate
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: .github/scripts/cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # The live scenarios of the Rust client.
+  rust-scenarios:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    name: rust-scenarios (${{ matrix.part }} of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # As in the job `rust`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          scripts/run_scenarios.py rust --part "$PART/3"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

@@ -1,0 +1,50 @@
+"""The rule of scripts/run_scenarios.py that a file which passed no test is red."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'run_scenarios.py'
+spec = importlib.util.spec_from_file_location('run_scenarios', SCRIPT)
+assert spec is not None and spec.loader is not None
+run_scenarios = importlib.util.module_from_spec(spec)
+sys.modules['run_scenarios'] = run_scenarios
+spec.loader.exec_module(run_scenarios)
+
+
+@pytest.mark.parametrize(
+    ('output', 'passed'),
+    [
+        ('running 3 tests\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.01s\n', 3),
+        ('test result: ok. 2 passed; 0 failed\n\n     Running tests/b.rs\ntest result: ok. 1 passed; 0 failed; 0 ignored\n', 3),
+        ('test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s\n', 0),
+        ('bun test v1.4.4\n\n 6 pass\n 1 skip\n 0 fail\nRan 7 tests across 1 file. [35.13s]\n', 6),
+        (' 0 pass\n 0 fail\nRan 0 tests across 1 file. [265.00ms]\n', 0),
+        ('tests/a.py ....  [100%]\n\n============ 4 passed in 27.42s ============\n', 4),
+        ('=========== 1 skipped, 2 passed, 3 warnings in 2.51s ===========\n', 2),
+        ('============ 3 skipped in 0.51s ============\n', 0),
+        ('a worker says: 5 passed the gate\n', 0),
+        ('', 0),
+    ],
+)
+def test_the_passed_tests_of_each_kind_of_program_are_counted(output: str, passed: int) -> None:
+    assert run_scenarios.passed_tests(output) == passed
+
+
+@pytest.mark.parametrize(
+    ('program', 'exit_code'),
+    [
+        ('print("test result: ok. 1 passed; 0 failed")', 0),
+        ('print("test result: ok. 0 passed; 0 failed")', run_scenarios.NO_TEST_PASSED),
+        ('import sys; print(" 1 pass"); sys.exit(3)', 3),
+    ],
+)
+def test_a_file_that_passed_no_test_is_red(tmp_path: Path, program: str, exit_code: int) -> None:
+    file = run_scenarios.ScenarioFile('probe', (sys.executable, '-c', program), tmp_path)
+    ended = run_scenarios.run_file(file, 0, 'horsies_probe', tmp_path)
+    assert ended.exit_code == exit_code
+    assert ('passed no test' in ended.log.read_text()) == (exit_code == run_scenarios.NO_TEST_PASSED)
