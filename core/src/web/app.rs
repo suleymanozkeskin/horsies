@@ -10,10 +10,11 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{NestedPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -378,6 +379,13 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
     .into_response()
 }
 
+fn body_of_asset(bytes: Cow<'static, [u8]>) -> Body {
+    match bytes {
+        Cow::Borrowed(slice) => Body::from(Bytes::from_static(slice)),
+        Cow::Owned(owned) => Body::from(owned),
+    }
+}
+
 async fn serve_spa(State(state): State<WebState>, request: Request) -> Response {
     let path = request.uri().path();
     let inner_path = path.trim_start_matches('/');
@@ -387,8 +395,8 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
     if let Some(asset_path) = safe_asset_path(path) {
         if let Some(asset) = state.assets.get(&asset_path) {
             return (
-                [(header::CONTENT_TYPE, asset.content_type)],
-                Body::from(asset.bytes.into_owned()),
+                [(header::CONTENT_TYPE, asset.content_type.as_ref())],
+                body_of_asset(asset.bytes),
             )
                 .into_response();
         }
@@ -414,4 +422,23 @@ fn assets_missing(detail: &str) -> Response {
         detail,
     )
     .into_response()
+}
+
+#[cfg(test)]
+mod wb01_tests {
+    use super::*;
+
+    #[test]
+    fn wb01_borrowed_spa_asset_body_makes_zero_payload_copies() {
+        static LARGE_JS: [u8; 256 * 1024] = [b'a'; 256 * 1024];
+        crate::test_support::allocator::start_peak_of_this_thread();
+        let base = crate::test_support::allocator::held_bytes_of_this_thread();
+        let body = body_of_asset(Cow::Borrowed(&LARGE_JS));
+        let peak_delta = crate::test_support::allocator::peak_bytes_of_this_thread() - base;
+        drop(body);
+        assert!(
+            peak_delta < 4096,
+            "WB-01: body_of_asset copied borrowed 256 KiB asset ({peak_delta} B peak)"
+        );
+    }
 }
