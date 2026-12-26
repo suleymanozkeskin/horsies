@@ -40,6 +40,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::{
@@ -63,7 +65,7 @@ use crate::broker::process_listener::{
     SESSION_CAPABILITY_TIMEOUT,
 };
 use crate::client::ConnectInputs;
-use crate::core::PostgresConfig;
+use crate::core::{PostgresConfig, SessionDatabase};
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
     TypedStatement, UrlError,
@@ -524,7 +526,8 @@ fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
 
 /// Step 2 of the connect: the session check of the process, on the listener that
 /// `plan` names. `kept` is the listener of the process. The listener of an app's
-/// check closes when this function ends.
+/// check closes when this function ends. It connects with the plan of the main
+/// pool when the session URL is the URL of that pool.
 ///
 /// Errors: [`ProcessConnectError::SessionCheck`], or the settings that the pools
 /// refused.
@@ -539,7 +542,12 @@ async fn check_session(
     let checked = match plan.session {
         SessionUse::CheckedOnTheKeptListener => check_worker_session(&open, kept, log).await,
         SessionUse::CheckedOnItsOwnListener => {
-            let own = listener_of(config, plan);
+            let own = match &config.session_database {
+                SessionDatabase::SameAsDatabaseUrl => {
+                    ProcessListener::on_loaded_plan(Arc::clone(open.main().connect_plan()))
+                }
+                SessionDatabase::Separate { .. } => listener_of(config, plan),
+            };
             probe_session_listen_capability(open.main(), &own, SESSION_CAPABILITY_TIMEOUT)
                 .await
                 .map_err(SessionCheckFailure::from)

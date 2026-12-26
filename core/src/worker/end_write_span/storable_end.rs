@@ -53,7 +53,7 @@ pub(super) fn storable_end(
         AttemptEndedBy::Worker => match fault {
             RowFault::ValueRefusedByCodec => without_refused_value(item, detail, retry),
             RowFault::ErrorCodeNotRegistered => with_registered_code(item),
-            RowFault::ContentRefused => without_details(item, detail, retry),
+            RowFault::ContentRefused => without_details(&item, detail, retry),
         },
         AttemptEndedBy::Recovery
         | AttemptEndedBy::TaskRunCancel
@@ -136,7 +136,7 @@ fn with_registered_code(item: EndTaskRunItem) -> Option<EndTaskRunItem> {
 /// end cannot be stored, and `retry`. When `item` is such an end already, its
 /// retry is left out too; `None` when it has none. Pure.
 fn without_details(
-    item: EndTaskRunItem,
+    item: &EndTaskRunItem,
     detail: &str,
     retry: Option<EndTaskRunRetry>,
 ) -> Option<EndTaskRunItem> {
@@ -166,6 +166,6 @@ fn without_details(
             error_data: None,
             retry,
         },
-        ..item
+        ..*item
     })
 }
