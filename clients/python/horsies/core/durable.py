@@ -118,7 +118,8 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import DecodeFailure
+from horsies.core.codec_failures import DecodeFailure, EncodeFailure
+from horsies.core.codec_plan import plan_of
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
@@ -2825,8 +2826,10 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
     _ = wc.decode_ctx_reply_answer(meta, values)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) -> BridgeDict:
+# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
+def encode_durable_end(
+    result: object, ledger: LookedAtLedger, ok_type: object, ok_plan: _core.TypePlan | None = None
+) -> BridgeDict:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -2848,19 +2851,26 @@ def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) 
                 out['error_data'] = data
             return out
         case BodyEndClean():
-            return encode_durable_return_dict(result, ok_type)
+            return encode_durable_return_dict(result, ok_type, ok_plan)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
+# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
+def encode_durable_return_dict(
+    result: object, ok_type: object, ok_plan: _core.TypePlan | None = None
+) -> BridgeDict:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise."""
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encoded_or_defect` checks that it fits `ok_type`.
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and the native plan checks that it fits `ok_type`.
         val = cast('Ok[object]', result).value
-        return {'kind': 'COMPLETED', 'output': encoded_or_defect(val, 'durable body', 'the return value', declared=ok_type)}
+        plan = plan_of(ok_type) if ok_plan is None else ok_plan
+        ok, payload = plan.encode_output(val)
+        if not ok:
+            _phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
+            raise HorsiesDefect('durable body', f'the return value cannot be encoded: {failure.message}')
+        return {'kind': 'COMPLETED', 'output': payload}
     if isinstance(result, Err):
         # SAFETY: `isinstance(result, Err)` above holds; the payload has any type, and `extract_declared_error_payload` checks that it is a declared error.
         err_val = cast('Err[object]', result).error
@@ -2901,16 +2911,24 @@ def wrap_async_durable_body(
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
         ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
-            )
-            res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
+            ok_in, val_in = in_plan.decode_bytes(core_ctx.input_bytes)
+            if not ok_in:
+                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {cast("DecodeFailure", val_in).message}')
+            res = await wf._body(ctx, val_in)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type, ok_plan)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -2931,16 +2949,24 @@ def wrap_blocking_durable_body(
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
         ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
-            )
-            res = wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
+            ok_in, val_in = in_plan.decode_bytes(core_ctx.input_bytes)
+            if not ok_in:
+                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {cast("DecodeFailure", val_in).message}')
+            res = wf._body(ctx, val_in)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type, ok_plan)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

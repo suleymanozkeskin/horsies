@@ -11,6 +11,12 @@
     clippy::unused_result_ok
 )]
 
+pub use crate::core::codec::type_plan::{
+    CheckFailure, CheckFailureCode, CheckMode, CheckOk, CompiledTypePlan, HazardPathSeg, IntRange,
+    JsonParseHazard, JsonParseHazardKind, LiteralToken, NodeId, OpaqueIdKind, RecordFieldDesc,
+    RecordUnionMemberDesc, TypeNodeDesc, TypePlanDesc, TypePlanError, UnionLiteralFieldDesc,
+    UnionMemberDesc,
+};
 pub use crate::core::codec::{
     JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason, UserValueRefused,
     MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH,

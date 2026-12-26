@@ -1,14 +1,33 @@
-//! The JSON text of a value that the Python codec made JSON-native: the bytes
-//! that horsies stores. The text is byte for byte the text of `json.dumps`
-//! (`text`).
+//! Native Rust single-pass typed JSON encoder and decoder for the Python client.
+//!
+//! Exports:
+//! - `encode_user_value(value)` — fast single-pass JSON-native encoder (0
+//!   intermediate `Vec<u8>`, stack `ryu`/`itoa`, SWAR/LUT string escaping).
+//! - `parse_json_bytes(raw)` — fast streaming UTF-8 JSON parser directly into
+//!   Python primitives without `raw.decode('utf-8')`.
+//! - `CodecHelpers`, `TypePlan`, `EncodedOutput`, `EncodeStepper`,
+//!   `DecodeStepper` — compiled immutable type plans for zero-overhead single-pass
+//!   typed encode and decode with time-sliced stepping and lock-free Python callbacks.
 
 mod blocks;
+mod error;
+mod json_scan;
+pub(crate) mod output;
+mod plan;
 mod text;
+mod walk_decode;
+mod walk_encode;
 
 use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::PyBytes;
+
+use self::error::{FailureKind, WalkError};
+pub(crate) use self::output::EncodedOutput;
+pub use self::plan::{CodecHelpers, TypePlan};
+pub use self::walk_decode::DecodeStepper;
+pub use self::walk_encode::EncodeStepper;
 
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
@@ -20,123 +39,60 @@ fn encode_user_value<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let mut out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
-    write_json_value(&mut out, value, 0)?;
-    Ok(PyBytes::new(py, &out.into_bytes()))
-}
-
-fn write_json_value(
-    out: &mut blocks::OutputBlocks,
-    value: &Bound<'_, PyAny>,
-    depth: usize,
-) -> PyResult<()> {
-    if depth > MAX_VALUE_JSON_DEPTH {
-        return Err(PyValueError::new_err(format!(
-            "value nesting depth exceeds {MAX_VALUE_JSON_DEPTH}"
-        )));
-    }
-    if value.is_none() {
-        return out
-            .push(b"null")
-            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
-    }
-    if let Ok(b) = value.cast::<PyBool>() {
-        return text::push_bool(out, b.is_true())
-            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
-    }
-    if let Ok(i) = value.cast::<PyInt>() {
-        return write_py_int(out, i);
-    }
-    if let Ok(f) = value.cast::<PyFloat>() {
-        return match text::push_float(out, f.value()) {
-            Ok(()) => Ok(()),
-            Err(text::FloatStop::NotFinite(_)) => Err(PyValueError::new_err(
+    match walk_encode::encode_json_native_into(py, value, &mut out, MAX_VALUE_JSON_DEPTH) {
+        Ok(()) => out.into_pybytes(py),
+        Err(WalkError::Py(e)) => Err(e),
+        Err(WalkError::Failure(f)) => match f.kind {
+            FailureKind::TypeCannotCrossWire { type_name } => Err(PyTypeError::new_err(format!(
+                "value of type {type_name} is not JSON-native"
+            ))),
+            FailureKind::ObjectKeyNotText { .. } => {
+                Err(PyTypeError::new_err("JSON object key must be str"))
+            }
+            FailureKind::NumberNotFinite { .. } => Err(PyValueError::new_err(
                 "non-finite float (NaN or Infinity) is not allowed",
             )),
-            Err(text::FloatStop::OverBound(_)) => Err(PyValueError::new_err(
+            FailureKind::OverBound { .. } => Err(PyValueError::new_err(
                 "encoded value exceeds STORED_VALUE_MAXIMUM",
             )),
-        };
+            FailureKind::NestingTooDeep { limit } => Err(PyValueError::new_err(format!(
+                "value nesting depth exceeds {limit}"
+            ))),
+            _ => Err(PyValueError::new_err(f.message())),
+        },
     }
-    if let Ok(s) = value.cast::<PyString>() {
-        return write_py_string(out, s);
-    }
-    if let Ok(list) = value.cast::<PyList>() {
-        return write_sequence(out, list.iter(), depth + 1);
-    }
-    if let Ok(tuple) = value.cast::<PyTuple>() {
-        return write_sequence(out, tuple.iter(), depth + 1);
-    }
-    if let Ok(dict) = value.cast::<PyDict>() {
-        return write_py_dict(out, dict, depth + 1);
-    }
-    let ty_name = value.get_type().name()?.to_string_lossy().into_owned();
-    Err(PyTypeError::new_err(format!(
-        "value of type {ty_name} is not JSON-native"
-    )))
 }
 
-fn write_py_int(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyInt>) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
-    if let Ok(v) = value.extract::<i64>() {
-        return text::push_i64(out, v).map_err(over);
+/// Fast UTF-8 JSON bytes -> Python JSON primitives (`parse_json_bytes` native path).
+/// Returns `(True, obj)` or `(False, detail_str)` with no user value bytes in `detail_str`.
+#[pyfunction]
+fn parse_json_bytes<'py>(
+    py: Python<'py>,
+    raw: &Bound<'py, PyBytes>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let slice = raw.as_bytes();
+    if let Err(err) = std::str::from_utf8(slice) {
+        let msg = format!(
+            "byte {} does not start a valid UTF-8 sequence",
+            err.valid_up_to()
+        );
+        return Ok((false, msg).into_pyobject(py)?.into_any());
     }
-    if let Ok(v) = value.extract::<u64>() {
-        return text::push_u64(out, v).map_err(over);
+    let max_int_digits = walk_decode::py_int_max_str_digits(py);
+    match walk_decode::parse_slice_to_py(py, slice, max_int_digits) {
+        Ok(obj) => Ok((true, obj).into_pyobject(py)?.into_any()),
+        Err(WalkError::Failure(f)) => Ok((false, f.problem()).into_pyobject(py)?.into_any()),
+        Err(WalkError::Py(e)) => Err(e),
     }
-    let text_obj = value.str()?;
-    let decimal = text_obj
-        .to_str()
-        .map_err(|_| PyValueError::new_err("integer string representation is not valid UTF-8"))?;
-    out.push(decimal.as_bytes()).map_err(over)
-}
-
-fn write_py_string(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyString>) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
-    let text_str = value
-        .to_str()
-        .map_err(|_| PyValueError::new_err("string contains a lone UTF-16 surrogate"))?;
-    out.push(b"\"").map_err(over)?;
-    text::push_escaped(out, text_str).map_err(over)?;
-    out.push(b"\"").map_err(over)
-}
-
-fn write_sequence<'py>(
-    out: &mut blocks::OutputBlocks,
-    items: impl Iterator<Item = Bound<'py, PyAny>>,
-    depth: usize,
-) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
-    out.push(b"[").map_err(over)?;
-    for (idx, item) in items.enumerate() {
-        if idx > 0 {
-            out.push(b",").map_err(over)?;
-        }
-        write_json_value(out, &item, depth)?;
-    }
-    out.push(b"]").map_err(over)
-}
-
-fn write_py_dict(
-    out: &mut blocks::OutputBlocks,
-    dict: &Bound<'_, PyDict>,
-    depth: usize,
-) -> PyResult<()> {
-    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
-    out.push(b"{").map_err(over)?;
-    for (idx, (key, val)) in dict.iter().enumerate() {
-        if idx > 0 {
-            out.push(b",").map_err(over)?;
-        }
-        let key_str = key
-            .cast::<PyString>()
-            .map_err(|_| PyTypeError::new_err("JSON object key must be str"))?;
-        write_py_string(out, key_str)?;
-        out.push(b":").map_err(over)?;
-        write_json_value(out, &val, depth)?;
-    }
-    out.push(b"}").map_err(over)
 }
 
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(encode_user_value, module)?)
+    module.add_function(wrap_pyfunction!(encode_user_value, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_json_bytes, module)?)?;
+    module.add_class::<CodecHelpers>()?;
+    module.add_class::<TypePlan>()?;
+    module.add_class::<EncodedOutput>()?;
+    module.add_class::<EncodeStepper>()?;
+    module.add_class::<DecodeStepper>()?;
+    Ok(())
 }

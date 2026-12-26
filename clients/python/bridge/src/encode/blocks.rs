@@ -2,8 +2,17 @@
 //! each, with a bound on the total.
 //!
 //! A block never grows past its bound and a full block never moves, so the
-//! output has no copy by doubling: the bytes written stay where they were
-//! written until one join of their exact size.
+//! output has no copy by doubling: peak memory during encoding stays at ~1x
+//! stored size plus at most one partial block.
+//!
+//! Turning blocks into a `ResultBlocks` moves the `Vec<Vec<u8>>` with zero
+//! copies. Turning blocks into a Python `bytes` object copies each block
+//! directly into `PyBytes::new_with` and frees each 1 MiB source block
+//! immediately so resident memory stays ~1x instead of 2-3x.
+
+use horsies_core::host::ResultBlocks;
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 /// The bytes of one full block. A block is allocated at the size that it
 /// needs, up to this bound.
@@ -33,13 +42,83 @@ impl OutputBlocks {
         }
     }
 
+    pub(super) fn with_initial_capacity(bound: usize, hint: usize) -> Self {
+        let initial = hint.min(bound).min(BLOCK_BYTES);
+        Self {
+            full: Vec::new(),
+            current: if initial > 0 {
+                Vec::with_capacity(initial)
+            } else {
+                Vec::new()
+            },
+            written: 0,
+            bound,
+        }
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.written
+    }
+
+    #[inline]
+    pub(super) fn bound(&self) -> usize {
+        self.bound
+    }
+
+    #[inline]
+    pub(super) fn remaining(&self) -> usize {
+        self.bound.saturating_sub(self.written)
+    }
+
+    /// Append one byte on the inline fast path when room exists in `current`.
+    #[inline(always)]
+    pub(super) fn push_byte(&mut self, byte: u8) -> Result<(), OverBound> {
+        if self.written < self.bound && self.current.len() < self.current.capacity() {
+            self.current.push(byte);
+            self.written += 1;
+            return Ok(());
+        }
+        self.push_byte_slow(byte)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_byte_slow(&mut self, byte: u8) -> Result<(), OverBound> {
+        if self.written >= self.bound {
+            return Err(OverBound);
+        }
+        if self.current.len() == BLOCK_BYTES {
+            self.full.push(std::mem::take(&mut self.current));
+        }
+        self.reserve_for(1);
+        self.current.push(byte);
+        self.written += 1;
+        Ok(())
+    }
+
     /// Append `bytes`. Returns `OverBound`, with nothing written, when the
     /// total would pass the bound.
+    #[inline(always)]
     pub(super) fn push(&mut self, bytes: &[u8]) -> Result<(), OverBound> {
-        match self.written.checked_add(bytes.len()) {
-            Some(total) if total <= self.bound => {}
-            Some(_) | None => return Err(OverBound),
+        let len = bytes.len();
+        if let Some(total) = self.written.checked_add(len) {
+            if total <= self.bound && self.current.capacity() - self.current.len() >= len {
+                self.current.extend_from_slice(bytes);
+                self.written = total;
+                return Ok(());
+            }
         }
+        self.push_slow(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_slow(&mut self, bytes: &[u8]) -> Result<(), OverBound> {
+        let total = match self.written.checked_add(bytes.len()) {
+            Some(total) if total <= self.bound => total,
+            Some(_) | None => return Err(OverBound),
+        };
         let mut rest = bytes;
         while !rest.is_empty() {
             if self.current.len() == BLOCK_BYTES {
@@ -51,8 +130,20 @@ impl OutputBlocks {
             self.current.extend_from_slice(now);
             rest = later;
         }
-        self.written += bytes.len();
+        self.written = total;
         Ok(())
+    }
+
+    /// Append another `OutputBlocks` in order without joining it first.
+    pub(super) fn push_blocks(&mut self, other: &OutputBlocks) -> Result<(), OverBound> {
+        match self.written.checked_add(other.written) {
+            Some(total) if total <= self.bound => {}
+            Some(_) | None => return Err(OverBound),
+        }
+        for block in &other.full {
+            self.push(block)?;
+        }
+        self.push(&other.current)
     }
 
     /// Make room in the current block for `extra` more bytes: its capacity
@@ -60,19 +151,76 @@ impl OutputBlocks {
     fn reserve_for(&mut self, extra: usize) {
         let needed = self.current.len() + extra;
         if needed > self.current.capacity() {
-            let target = needed.next_power_of_two().min(BLOCK_BYTES);
+            let target = needed
+                .checked_next_power_of_two()
+                .unwrap_or(BLOCK_BYTES)
+                .clamp(64, BLOCK_BYTES);
+            let target = target.min(self.bound.saturating_sub(self.written - self.current.len()).max(needed));
+            let target = target.min(BLOCK_BYTES);
             self.current.reserve_exact(target - self.current.len());
         }
     }
 
-    /// The bytes as one buffer of their exact size.
-    pub(super) fn into_bytes(self) -> Vec<u8> {
+    /// Convert the blocks into `horsies_core::host::ResultBlocks`.
+    /// Single-block outputs move with zero copy; multi-block outputs transfer
+    /// block-by-block freeing each 1 MiB source block immediately.
+    pub(super) fn into_result_blocks(mut self) -> ResultBlocks {
+        if self.full.is_empty() {
+            return ResultBlocks::from_vec(self.current);
+        }
+        let mut out = ResultBlocks::with_bound(self.bound);
+        for block in &mut self.full {
+            let _ = out.append(block);
+            *block = Vec::new();
+        }
+        if !self.current.is_empty() {
+            let _ = out.append(&self.current);
+            self.current = Vec::new();
+        }
+        out
+    }
+
+    /// The bytes as one `Vec<u8>`. Zero copies when only one block exists;
+    /// frees each 1 MiB source block as it copies when multiple blocks exist.
+    pub(super) fn into_bytes(mut self) -> Vec<u8> {
+        if self.full.is_empty() {
+            return self.current;
+        }
         let mut joined = Vec::with_capacity(self.written);
-        for block in self.full {
-            joined.extend_from_slice(&block);
+        for block in &mut self.full {
+            joined.extend_from_slice(block);
+            *block = Vec::new();
         }
         joined.extend_from_slice(&self.current);
         joined
+    }
+
+    /// Copy the blocks directly into a Python `bytes` object without an
+    /// intermediate joined `Vec<u8>`, freeing each 1 MiB block immediately
+    /// after copying it into the destination slice.
+    pub(super) fn into_pybytes<'py>(mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let total = self.written;
+        PyBytes::new_with(py, total, |dst| {
+            let mut offset = 0usize;
+            for block in &mut self.full {
+                let len = block.len();
+                dst[offset..offset + len].copy_from_slice(block);
+                offset += len;
+                *block = Vec::new();
+            }
+            let tail_len = self.current.len();
+            dst[offset..offset + tail_len].copy_from_slice(&self.current);
+            self.current = Vec::new();
+            Ok(())
+        })
+    }
+
+    /// Iterate over all byte slices in order without copying.
+    pub(super) fn iter_slices(&self) -> impl Iterator<Item = &[u8]> {
+        self.full
+            .iter()
+            .map(Vec::as_slice)
+            .chain(std::iter::once(self.current.as_slice()))
     }
 }
 
@@ -89,7 +237,7 @@ mod tests {
         blocks.push(&chunk[5..]).expect("under the bound");
         blocks.push(&chunk).expect("under the bound");
 
-        assert_eq!(blocks.written, 2 * chunk.len());
+        assert_eq!(blocks.len(), 2 * chunk.len());
         let joined = blocks.into_bytes();
         assert_eq!(&joined[..chunk.len()], chunk.as_slice());
         assert_eq!(&joined[chunk.len()..], chunk.as_slice());
@@ -101,9 +249,10 @@ mod tests {
         blocks.push(b"123456").expect("under the bound");
 
         assert_eq!(blocks.push(b"78901"), Err(OverBound));
+        assert_eq!(blocks.len(), 6);
 
-        assert_eq!(blocks.written, 6);
         blocks.push(b"7890").expect("at the bound");
+        assert_eq!(blocks.push_byte(b'x'), Err(OverBound));
         assert_eq!(blocks.into_bytes(), b"1234567890");
     }
 
@@ -120,5 +269,15 @@ mod tests {
             .iter()
             .all(|block| block.capacity() <= BLOCK_BYTES));
         assert!(blocks.current.capacity() <= BLOCK_BYTES);
+    }
+
+    #[test]
+    fn single_block_into_bytes_is_zero_copy() {
+        let mut blocks = OutputBlocks::new(usize::MAX);
+        blocks.push(b"hello world").expect("under the bound");
+        let ptr_before = blocks.current.as_ptr();
+        let joined = blocks.into_bytes();
+        assert_eq!(joined.as_ptr(), ptr_before);
+        assert_eq!(joined, b"hello world");
     }
 }

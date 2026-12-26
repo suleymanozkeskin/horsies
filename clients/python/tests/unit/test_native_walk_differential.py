@@ -1,0 +1,672 @@
+"""Differential, behavioral, re-entrancy, time-slicing, and early-stop tests for the native Rust codec walk."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import enum
+import json
+import math
+import sys
+import time as time_mod
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Any, Literal, NotRequired, Required, Sequence, TypedDict, cast
+
+import pydantic
+import pytest
+
+import horsies._core as _core
+from horsies import (
+    ChangeToken,
+    Completed,
+    DurableRunRef,
+    EncodedValue,
+    Err,
+    FeedPosition,
+    GraphRunRef,
+    Ok,
+    PageCursor,
+    QuarantineId,
+    TaskRunId,
+    TaskRunRef,
+    WorkerId,
+    WorkflowRunId,
+)
+from horsies.core import codec as _codec
+from horsies.core.codec import decode_bytes, decode_parsed, encode_value, parse_json_bytes
+from horsies.core.codec_failures import (
+    BytesNotJson,
+    CoreRefusedValue,
+    DatetimeNotTimezoneAware,
+    DatetimeOutsideUtcYears,
+    DecodeFailure,
+    EncodeFailure,
+    MemberMissing,
+    MemberNotInType,
+    NestingTooDeep,
+    NoUnionBranch,
+    NumberNotFinite,
+    ObjectKeyNotText,
+    TextNotUtf8,
+    TypeCannotCrossWire,
+    ValueRefused,
+    WrongJsonKind,
+)
+from horsies.core.codec_plan import encode_typed_bytes, plan_of
+from horsies.core.declared_members import encode_as_declared
+
+
+# --- Reference pure-Python oracle (mirrors pre-native behavior) ---
+
+
+def _ref_encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
+    if isinstance(value, EncodedValue):
+        return Ok(value.text.encode('utf-8'))
+    native = _codec.to_json_native(value, depth=0)
+    if isinstance(native, Err):
+        return native
+    try:
+        return Ok(_core.encode_user_value(native.value))
+    except (TypeError, ValueError) as err:
+        return Err(CoreRefusedValue(str(err), path=_codec._place_of_a_text_that_is_not_utf8(value)))
+
+
+def _ref_decode_bytes(raw: bytes, target_type: object) -> Ok[object] | Err[DecodeFailure]:
+    unwrapped = _codec.unwrap_type(target_type)
+    if unwrapped is EncodedValue:
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as err:
+            return Err(TextNotUtf8(err.start))
+        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
+    try:
+        parsed = json.loads(raw.decode('utf-8'))
+    except UnicodeDecodeError as err:
+        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
+    except (ValueError, RecursionError) as err:
+        return Err(BytesNotJson(str(err)))
+    try:
+        decoded = _codec._reader_of(unwrapped)(parsed, None)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
+    if isinstance(decoded, Ok):
+        _codec._keep_text_of_hook_input(decoded.value, raw)
+    return decoded
+
+
+def _ref_encode_as_declared(value: object, declared: object) -> Ok[bytes] | Err[EncodeFailure | DecodeFailure]:
+    encoded = _ref_encode_value(value)
+    if isinstance(encoded, Err):
+        return Err(encoded.error)
+    decoded = _ref_decode_bytes(encoded.value, declared)
+    return Err(decoded.error) if isinstance(decoded, Err) else encoded
+
+
+# --- Test domain types ---
+
+
+class Color(enum.StrEnum):
+    RED = 'red'
+    GREEN = 'green'
+    BLUE = 'blue'
+
+
+class Level(enum.IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+class PlainEnum(enum.Enum):
+    A = 'alpha'
+    B = 42
+
+
+class CustomMissingEnum(enum.Enum):
+    YES = 'yes'
+    NO = 'no'
+
+    @classmethod
+    def _missing_(cls, value: object) -> CustomMissingEnum | None:
+        if isinstance(value, str) and value.lower() == 'y':
+            return cls.YES
+        return None
+
+
+class Perms(enum.Flag):
+    READ = 1
+    WRITE = 2
+
+
+@dataclass(frozen=True, slots=True)
+class SlottedPoint:
+    x: int
+    y: float
+    label: str | None = None
+
+
+@dataclass
+class DictPoint:
+    x: int
+    y: int
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class KwOnlyItem:
+    id: int
+    name: str
+    active: bool = True
+    computed: int = field(init=False, default=99)
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedPositive:
+    n: int
+
+    def __post_init__(self) -> None:
+        if self.n <= 0:
+            raise ValueError('n must be positive')
+
+
+@dataclass(frozen=True, slots=True)
+class GenericBox[T]:
+    item: T
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class TreeNode:
+    name: str
+    children: list[TreeNode]
+
+
+class TotalTD(TypedDict):
+    a: int
+    b: str
+
+
+class PartialTD(TypedDict, total=False):
+    req: Required[int]
+    opt: NotRequired[str]
+
+
+class PlainPydantic(pydantic.BaseModel):
+    id: int
+    name: str
+    score: float = 1.5
+
+
+class ConstrainedPydantic(pydantic.BaseModel):
+    count: int = pydantic.Field(gt=0)
+    tag: str
+
+    @pydantic.field_validator('tag')
+    @classmethod
+    def _non_empty(cls, v: str) -> str:
+        if not v:
+            raise ValueError('tag cannot be empty')
+        return v
+
+
+class AliasedPydantic(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(populate_by_name=True)
+    user_id: int = pydantic.Field(validation_alias=pydantic.AliasChoices('uid', 'user_id'))
+    name: str
+
+
+class ExtraAllowPydantic(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra='allow')
+    id: int
+
+
+class RootListModel(pydantic.RootModel[list[int]]):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class CardPay:
+    kind: Literal['card']
+    last4: str
+
+
+@dataclass(frozen=True, slots=True)
+class WirePay:
+    kind: Literal['wire']
+    iban: str
+
+
+type PaymentUnion = CardPay | WirePay
+
+
+@dataclass(frozen=True, slots=True)
+class BigEnvelope:
+    uid: uuid.UUID
+    when: datetime
+    day: date
+    tod: time
+    span: timedelta
+    price: Decimal
+    blob: bytes
+    color: Color
+    level: Level
+    plain: PlainEnum
+    point: SlottedPoint
+    dpoint: DictPoint
+    td: TotalTD
+    ptd: PartialTD
+    pm: PlainPydantic
+    pay: PaymentUnion
+    pair: tuple[int, str]
+    nums: tuple[int, ...]
+    empty_t: tuple[()]
+    bag: set[str]
+    fbag: frozenset[int]
+    lookup: dict[Color, list[int]]
+    maybe: int | None
+    union_scalar: int | str | float
+    box: GenericBox[Decimal]
+    tree: TreeNode
+
+
+def _assert_same_encode_result(
+    got: Ok[bytes] | Err[EncodeFailure | DecodeFailure],
+    ref: Ok[bytes] | Err[EncodeFailure | DecodeFailure],
+    context: str,
+) -> None:
+    if isinstance(ref, Ok):
+        assert isinstance(got, Ok), f'{context}: native failed with {got!r} while reference succeeded'
+        assert got.value == ref.value, f'{context}: bytes differ: {got.value!r} != {ref.value!r}'
+    else:
+        assert isinstance(got, Err), f'{context}: native succeeded with {got!r} while reference failed with {ref.error!r}'
+        assert type(got.error) is type(ref.error), (
+            f'{context}: failure class mismatch: {type(got.error).__name__} ({got.error!r}) '
+            f'!= {type(ref.error).__name__} ({ref.error!r})'
+        )
+        assert got.error.path == ref.error.path, (
+            f'{context}: failure path mismatch: {got.error.path!r} != {ref.error.path!r}'
+        )
+
+
+def _assert_same_decode_result(
+    got: Ok[object] | Err[DecodeFailure],
+    ref: Ok[object] | Err[DecodeFailure],
+    context: str,
+) -> None:
+    if isinstance(ref, Ok):
+        assert isinstance(got, Ok), f'{context}: native failed with {got!r} while reference succeeded'
+        if isinstance(ref.value, float) and isinstance(got.value, float):
+            assert got.value == ref.value
+            assert math.copysign(1.0, got.value) == math.copysign(1.0, ref.value)
+        else:
+            assert got.value == ref.value, f'{context}: decoded mismatch: {got.value!r} != {ref.value!r}'
+            assert type(got.value) is type(ref.value), f'{context}: type mismatch: {type(got.value)} != {type(ref.value)}'
+    else:
+        assert isinstance(got, Err), f'{context}: native succeeded with {got!r} while reference failed with {ref.error!r}'
+        assert type(got.error) is type(ref.error), (
+            f'{context}: failure class mismatch: {type(got.error).__name__} ({got.error!r}) '
+            f'!= {type(ref.error).__name__} ({ref.error!r})'
+        )
+        assert got.error.path == ref.error.path, (
+            f'{context}: failure path mismatch: {got.error.path!r} != {ref.error.path!r}'
+        )
+
+
+def test_differential_all_valid_types_and_roundtrips() -> None:
+    sample_uuid = uuid.UUID('12345678-1234-4567-89ab-123456789abc')
+    tz_plus3 = timezone(timedelta(hours=3))
+    env = BigEnvelope(
+        uid=sample_uuid,
+        when=datetime(2026, 6, 15, 14, 30, 5, 123456, tzinfo=tz_plus3),
+        day=date(2026, 6, 15),
+        tod=time(9, 45, 12, 500),
+        span=timedelta(days=-2, seconds=3661, microseconds=42),
+        price=Decimal('199.950'),
+        blob=b'\x00\x01\x02hello\xff',
+        color=Color.BLUE,
+        level=Level.HIGH,
+        plain=PlainEnum.B,
+        point=SlottedPoint(x=-42, y=-0.0, label='İstanbul "🚀"\n\t\\'),
+        dpoint=DictPoint(x=1, y=2, tags=['a', 'b']),
+        td={'a': 7, 'b': 'ok'},
+        ptd={'req': 10},
+        pm=PlainPydantic(id=3, name='alice', score=2.25),
+        pay=CardPay(kind='card', last4='4242'),
+        pair=(1, 'two'),
+        nums=(10, 20, 30),
+        empty_t=(),
+        bag={'zeta', 'alpha', 'mu'},
+        fbag=frozenset({3, 1, 2}),
+        lookup={Color.RED: [1, 2], Color.GREEN: []},
+        maybe=None,
+        union_scalar=1.25,
+        box=GenericBox(item=Decimal('-0.0001'), note='boxed'),
+        tree=TreeNode('root', [TreeNode('a', []), TreeNode('b', [TreeNode('c', [])])]),
+    )
+
+    cases: list[tuple[str, object, object]] = [
+        ('none', None, None),
+        ('bool_true', True, bool),
+        ('bool_false', False, bool),
+        ('int_zero', 0, int),
+        ('int_i64_min', -(1 << 63), int),
+        ('int_i64_max', (1 << 63) - 1, int),
+        ('int_u64_max', (1 << 64) - 1, int),
+        ('int_huge', 10**80 + 7, int),
+        ('int_neg_huge', -(10**80 + 7), int),
+        ('float_neg_zero', -0.0, float),
+        ('float_pos_zero', 0.0, float),
+        ('float_subnormal', 5e-324, float),
+        ('float_small_exp', 1e-5, float),
+        ('float_small_fixed', 1e-4, float),
+        ('float_large_fixed', 1e15, float),
+        ('float_large_exp', 1e16, float),
+        ('float_max', sys.float_info.max, float),
+        ('float_from_int', 5, float),
+        ('str_ascii_escapes', 'a"b\\c\x00\x08\x0c\n\r\t\x1f', str),
+        ('str_unicode', 'İbrahim 山田 🚀', str),
+        ('bytes_empty', b'', bytes),
+        ('bytes_1', b'a', bytes),
+        ('bytes_2', b'ab', bytes),
+        ('bytes_3', b'abc', bytes),
+        ('bytes_bin', bytes(range(256)), bytes),
+        ('uuid', sample_uuid, uuid.UUID),
+        ('datetime_utc', datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc), datetime),
+        ('datetime_offset', datetime(2026, 12, 31, 23, 59, 59, 999999, tzinfo=tz_plus3), datetime),
+        ('date', date(2026, 2, 28), date),
+        ('time', time(23, 59, 59, 123456), time),
+        ('timedelta', timedelta(days=3, microseconds=7), timedelta),
+        ('decimal', Decimal('1234567890.000123'), Decimal),
+        ('decimal_neg_zero', Decimal('-0.0'), Decimal),
+        ('encoded_value_root', EncodedValue('{"b": 2, "a": 1}', 16), EncodedValue),
+        ('encoded_value_in_list', [EncodedValue('{"a": 1}', 8)], list[EncodedValue]),
+        ('enum_str', Color.RED, Color),
+        ('enum_int', Level.LOW, Level),
+        ('enum_plain', PlainEnum.A, PlainEnum),
+        ('enum_missing', CustomMissingEnum.YES, CustomMissingEnum),
+        ('enum_flag', Perms.READ | Perms.WRITE, Perms),
+        ('literal_str', 'go', Literal['go', 'stop']),
+        ('literal_mixed', 1, Literal[True, 1, 'x', None]),
+        ('literal_enum', Color.GREEN, Literal[Color.RED, Color.GREEN]),
+        ('literal_bytes', b'hi', Literal[b'hi', b'lo']),
+        ('kwonly_dc', KwOnlyItem(id=1, name='k'), KwOnlyItem),
+        ('validated_dc', ValidatedPositive(n=5), ValidatedPositive),
+        ('constrained_pm', ConstrainedPydantic(count=3, tag='ok'), ConstrainedPydantic),
+        ('aliased_pm', AliasedPydantic(user_id=7, name='bob'), AliasedPydantic),
+        ('root_model', RootListModel([1, 2, 3]), RootListModel),
+        ('completed', Completed(42), Completed[int]),
+        ('optional_some', 'hi', str | None),
+        ('optional_none', None, str | None),
+        ('union_wire_pay', WirePay(kind='wire', iban='DE89'), PaymentUnion),
+        ('cross_rep_dict_to_dc', {'x': 1, 'y': 2.5}, SlottedPoint),
+        ('cross_rep_str_to_uuid', str(sample_uuid), uuid.UUID),
+        ('cross_rep_tuple_to_list', (1, 2, 3), list[int]),
+        ('cross_rep_list_to_set', [3, 1, 2], set[int]),
+        ('annotated', 7, Annotated[int, 'meta']),
+        ('big_envelope', env, BigEnvelope),
+    ]
+
+    for name, val, tp in cases:
+        got_enc = encode_as_declared(val, tp)
+        ref_enc = _ref_encode_as_declared(val, tp)
+        _assert_same_encode_result(got_enc, ref_enc, f'encode_as_declared({name})')
+        assert isinstance(got_enc, Ok)
+
+        got_dec = decode_bytes(got_enc.value, tp)
+        ref_dec = _ref_decode_bytes(got_enc.value, tp)
+        _assert_same_decode_result(got_dec, ref_dec, f'decode_bytes({name})')
+
+        if tp is not EncodedValue:
+            parsed = json.loads(got_enc.value.decode('utf-8'))
+            got_dp = decode_parsed(parsed, tp)
+            _assert_same_decode_result(got_dp, ref_dec, f'decode_parsed({name})')
+
+    # Verify opaque IDs & run refs round-trip identically
+    task_id = TaskRunId._from_uuid(sample_uuid)
+    wf_id = WorkflowRunId._from_uuid(sample_uuid)
+    q_id = QuarantineId._from_parts(sample_uuid, sample_uuid)
+    w_id = WorkerId._from_text('worker-01')
+    for name, val, tp in (
+        ('TaskRunId', task_id, TaskRunId),
+        ('WorkflowRunId', wf_id, WorkflowRunId),
+        ('QuarantineId', q_id, QuarantineId),
+        ('WorkerId', w_id, WorkerId),
+    ):
+        got_enc = encode_as_declared(val, tp)
+        ref_enc = _ref_encode_as_declared(val, tp)
+        _assert_same_encode_result(got_enc, ref_enc, name)
+        assert isinstance(got_enc, Ok)
+        _assert_same_decode_result(decode_bytes(got_enc.value, tp), _ref_decode_bytes(got_enc.value, tp), name)
+
+
+def test_differential_all_refusal_cases_and_no_value_leakage() -> None:
+    secret = 'SUPER_SECRET_USER_VALUE_987654321'
+
+    dc_with_extra = DictPoint(x=1, y=2)
+    object.__setattr__(dc_with_extra, secret, 123)
+
+    extra_pm = ExtraAllowPydantic.model_validate({'id': 1, secret: 'leak'})
+    invalid_pm = PlainPydantic.model_construct(id='not-an-int', name='ok', score=1.0)
+
+    encode_refusals: list[tuple[str, object, object]] = [
+        ('non_finite_nan', float('nan'), float),
+        ('non_finite_inf', float('inf'), float),
+        ('non_finite_neg_inf', float('-inf'), float),
+        ('non_finite_decimal_nan', Decimal('NaN'), Decimal),
+        ('non_finite_decimal_inf', Decimal('Infinity'), Decimal),
+        ('naive_datetime', datetime(2026, 1, 1, 0, 0), datetime),
+        ('utc_underflow', datetime(1, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=1))), datetime),
+        ('utc_overflow', datetime(9999, 12, 31, 23, 59, tzinfo=timezone(timedelta(hours=-1))), datetime),
+        ('lone_surrogate_str', f'{secret}\ud800', str),
+        ('lone_surrogate_key', {f'{secret}\ud800': 1}, dict[str, int]),
+        ('non_str_dict_key', {123: 'v'}, dict[str, str]),
+        ('unsupported_type', object(), object),
+        ('bool_for_int', True, int),
+        ('float_for_int', 1.5, int),
+        ('str_for_int', secret, int),
+        ('int_for_bool', 1, bool),
+        ('extra_dc_attr', dc_with_extra, DictPoint),
+        ('extra_pm_attr', extra_pm, ExtraAllowPydantic),
+        ('invalid_model_construct', invalid_pm, PlainPydantic),
+        ('post_init_rejected', {'n': -5}, ValidatedPositive),
+        ('pydantic_validator_rejected', {'count': 0, 'tag': secret}, ConstrainedPydantic),
+        ('typed_dict_missing', {'a': 1}, TotalTD),
+        ('typed_dict_extra', {'a': 1, 'b': 'x', secret: 9}, TotalTD),
+        ('literal_mismatch', secret, Literal['a', 'b']),
+        ('union_mismatch', {'kind': 'cash', 'val': secret}, PaymentUnion),
+        ('nested_field_error', {'a': 'bad', 'b': 'ok'}, TotalTD),
+    ]
+
+    for name, val, tp in encode_refusals:
+        got = encode_as_declared(val, tp)
+        ref = _ref_encode_as_declared(val, tp)
+        _assert_same_encode_result(got, ref, f'refusal encode({name})')
+        assert isinstance(got, Err)
+        assert secret not in got.error.message, f'{name} leaked user secret in error: {got.error.message!r}'
+
+    decode_refusals: list[tuple[str, bytes, object]] = [
+        ('bad_utf8', b'\xff\xfe', str),
+        ('bad_utf8_encoded_value', b'abc\xff', EncodedValue),
+        ('truncated_json', b'{"a":1', TotalTD),
+        ('trailing_garbage', b'{"a":1,"b":"x"} extra', TotalTD),
+        ('malformed_after_type_error', b'{"a":"wrong","b":', TotalTD),
+        ('missing_field', b'{"a":1}', TotalTD),
+        ('extra_field', f'{{"a":1,"b":"ok","{secret}":1}}'.encode(), TotalTD),
+        ('wrong_kind_root', b'123', TotalTD),
+        ('wrong_kind_nested', b'{"a":true,"b":"ok"}', TotalTD),
+        ('bad_base64', b'"not!valid!b64"', bytes),
+        ('bad_uuid', f'"{secret}"'.encode(), uuid.UUID),
+        ('bad_datetime', f'"{secret}"'.encode(), datetime),
+        ('naive_datetime_wire', b'"2026-01-01T00:00:00"', datetime),
+        ('bad_date', f'"{secret}"'.encode(), date),
+        ('bad_time', f'"{secret}"'.encode(), time),
+        ('bad_decimal', f'"{secret}"'.encode(), Decimal),
+        ('decimal_nan_wire', b'"NaN"', Decimal),
+        ('bad_enum', f'"{secret}"'.encode(), Color),
+        ('bad_literal', f'"{secret}"'.encode(), Literal['a', 'b']),
+        ('bad_tuple_len', b'[1]', tuple[int, str]),
+        ('bad_dict_key_enum', f'{{"{secret}":[1]}}'.encode(), dict[Color, list[int]]),
+        ('bad_union_none', b'null', int | str),
+        ('bad_union_record', f'{{"kind":"unknown","x":"{secret}"}}'.encode(), PaymentUnion),
+    ]
+
+    for name, raw, tp in decode_refusals:
+        got = decode_bytes(raw, tp)
+        ref = _ref_decode_bytes(raw, tp)
+        _assert_same_decode_result(got, ref, f'refusal decode({name})')
+        assert isinstance(got, Err)
+        assert secret not in got.error.message, f'{name} leaked user secret in error: {got.error.message!r}'
+
+    # Duplicate keys in JSON must be rejected at decode time
+    dup_res = decode_bytes(b'{"a":1,"a":2,"b":"ok"}', TotalTD)
+    assert isinstance(dup_res, Err) and isinstance(dup_res.error, BytesNotJson)
+
+    # Nesting depth bounds: 200 accepted on encode, 201 refused
+    deep_ok: Any = 1
+    for _ in range(200):
+        deep_ok = [deep_ok]
+    deep_bad = [deep_ok]
+    assert isinstance(encode_value(deep_ok), Ok)
+    res_bad = encode_value(deep_bad)
+    assert isinstance(res_bad, Err) and isinstance(res_bad.error, NestingTooDeep)
+
+    # Decode nesting depth > 300 refused cleanly without stack overflow
+    deep_json = b'[' * 305 + b'1' + b']' * 305
+    res_deep_dec = decode_bytes(deep_json, object)
+    assert isinstance(res_deep_dec, Err) and isinstance(res_deep_dec.error, BytesNotJson)
+
+
+def test_reentrant_user_property_and_destructor_do_not_deadlock() -> None:
+    """User property access and object finalization during encode may re-enter the codec without deadlock."""
+    reentered: list[bytes] = []
+
+    class ReentrantPayload:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        def __del__(self) -> None:
+            res = encode_as_declared({'deleted': self._n}, dict[str, int])
+            if isinstance(res, Ok):
+                reentered.append(res.value)
+
+    @dataclass
+    class Outer:
+        items: list[int]
+
+        @property
+        def dynamic_trigger(self) -> int:
+            return 1
+
+    class CustomMapping(dict[str, object]):
+        def items(self) -> Any:
+            inner = encode_as_declared(SlottedPoint(x=1, y=2.0), SlottedPoint)
+            assert isinstance(inner, Ok)
+            reentered.append(inner.value)
+            dec = decode_bytes(inner.value, SlottedPoint)
+            assert isinstance(dec, Ok)
+            _ = ReentrantPayload(7)
+            return super().items()
+
+    m = CustomMapping({'a': 1, 'b': 2})
+    stepper = plan_of(dict[str, int]).start_encode(m)
+    res = stepper.step(5_000)
+    assert res is not None
+    ok, payload = cast('tuple[bool, bytes]', res)
+    assert ok and payload == b'{"a":1,"b":2}'
+    assert len(reentered) >= 1
+
+
+def test_time_sliced_encode_and_decode_steppers_match_one_shot() -> None:
+    items = [SlottedPoint(x=i, y=i * 0.5, label=f'item-{i}') for i in range(10_000)]
+    plan = plan_of(list[SlottedPoint])
+
+    one_shot_ok, one_shot_bytes = plan.encode_bytes(items)
+    assert one_shot_ok
+    expected_bytes = cast('bytes', one_shot_bytes)
+
+    # Tiny 1-microsecond budget forces multiple Pause yields across the 10k items
+    enc_stepper = plan.start_encode(items, as_output=False)
+    enc_pauses = 0
+    while True:
+        stepped = enc_stepper.step(1)
+        if stepped is None:
+            enc_pauses += 1
+            continue
+        ok, payload = cast('tuple[bool, bytes]', stepped)
+        assert ok
+        assert payload == expected_bytes
+        break
+    assert enc_pauses >= 1
+
+    # Zero-copy EncodedOutput stepper also matches byte-for-byte
+    out_stepper = plan.start_encode(items, as_output=True)
+    while True:
+        stepped = out_stepper.step(50)
+        if stepped is None:
+            continue
+        ok, output_handle = cast('tuple[bool, _core.EncodedOutput]', stepped)
+        assert ok
+        assert len(output_handle) == len(expected_bytes)
+        assert output_handle.to_bytes() == expected_bytes
+        break
+
+    # Sliced decode stepper yields and produces exact equal objects
+    dec_stepper = plan.start_decode(expected_bytes)
+    dec_pauses = 0
+    while True:
+        stepped = dec_stepper.step(1)
+        if stepped is None:
+            dec_pauses += 1
+            continue
+        ok, decoded = cast('tuple[bool, list[SlottedPoint]]', stepped)
+        assert ok
+        assert decoded == items
+        break
+    assert dec_pauses >= 1
+
+
+def test_size_limit_stops_walk_immediately() -> None:
+    """Encoding stops as soon as the byte bound is crossed instead of materializing the whole value."""
+    huge = ['x' * 100 for _ in range(500_000)]  # would be ~51 MiB if walked fully
+    plan = plan_of(list[str])
+
+    t0 = time_mod.perf_counter()
+    ok, payload = plan.encode_bytes(huge, limit=1_024)
+    elapsed_ms = (time_mod.perf_counter() - t0) * 1_000.0
+
+    assert not ok
+    phase, failure = cast('tuple[str, EncodeFailure]', payload)
+    assert phase == 'over_bound'
+    assert isinstance(failure, CoreRefusedValue)
+    assert elapsed_ms < 50.0, f'size-limit walk took {elapsed_ms:.1f} ms; should stop immediately'
+
+
+def test_shared_realistic_corpus_round_trip(tmp_path: Path) -> None:
+    """Verify the shared realistic corpus models decode and re-encode byte-for-byte."""
+    corpus_dir = Path(__file__).resolve().parents[4] / 'crossclient' / 'bench_corpus'
+    sys.path.insert(0, str(corpus_dir))
+    try:
+        import generate as gen  # type: ignore[import-not-found]
+        import models_py  # type: ignore[import-not-found]
+
+        for size_name in ('1kb', '100kb'):
+            target = gen.TARGET_SIZES[size_name]
+            for dataset, model_cls, builder in (
+                ('order_batch', models_py.OrderBatch, gen.generate_order_batch),
+                ('document', models_py.Document, gen.generate_document),
+                ('event_batch', models_py.EventBatch, gen.generate_event_batch),
+            ):
+                raw_text = gen.canonical_dumps(builder(gen.DEFAULT_SEED, target))
+                raw_bytes = raw_text.encode('utf-8')
+                decoded = decode_bytes(raw_bytes, model_cls)
+                assert isinstance(decoded, Ok), f'{dataset}_{size_name} decode failed: {decoded}'
+                reencoded = encode_as_declared(decoded.value, model_cls)
+                assert isinstance(reencoded, Ok), f'{dataset}_{size_name} re-encode failed: {reencoded}'
+                assert reencoded.value == raw_bytes, f'{dataset}_{size_name} round-trip bytes differed!'
+    finally:
+        if str(corpus_dir) in sys.path:
+            sys.path.remove(str(corpus_dir))

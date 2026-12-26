@@ -392,7 +392,7 @@ def is_none_type(tp: object) -> bool:
     return unwrapped is None or unwrapped is type(None)
 
 
-# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
+# SAFETY: `value` is a user value of any type: the native encoder checks its type and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
 
@@ -401,13 +401,9 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
-    native = to_json_native(value, depth=0)
-    if isinstance(native, Err):
-        return native
-    try:
-        return Ok(_core.encode_user_value(native.value))
-    except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
+    from horsies.core.codec_plan import encode_any_bytes
+
+    return encode_any_bytes(value)
 
 
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
@@ -749,14 +745,12 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
 def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     """Parse UTF-8 JSON bytes into Python primitives.
 
-    `Err`: bytes that are not UTF-8, a text that is not JSON, and an integer above the digit limit of Python
-    (`sys.get_int_max_str_digits`), which are all a `ValueError`; and a text that nests too deep for the parser."""
-    try:
-        return Ok(json.loads(raw.decode('utf-8')))
-    except UnicodeDecodeError as err:
-        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
-    except (ValueError, RecursionError) as err:
-        return Err(BytesNotJson(str(err)))
+    `Err`: bytes that are not UTF-8, a text that is not JSON, an integer above the digit limit of Python
+    (`sys.get_int_max_str_digits`), or nesting beyond `MAX_STORED_JSON_DEPTH`."""
+    ok, payload = _core.parse_json_bytes(raw)
+    if ok:
+        return Ok(payload)
+    return Err(BytesNotJson(cast('str', payload)))
 
 
 # SAFETY: the function reads only the class name of the value, for an error message.
@@ -764,7 +758,7 @@ def _found(value: object) -> str:
     return type(value).__name__
 
 
-# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. The bytes are parsed to JSON and decoded by `decode_parsed`.
+# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the native compiled plan reads it directly from bytes.
 def decode_bytes(
     raw: bytes,
     target_type: object,
@@ -776,23 +770,9 @@ def decode_bytes(
     Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
-    unwrapped = unwrap_type(target_type)
-    if unwrapped is EncodedValue:
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError as err:
-            return Err(TextNotUtf8(err.start))
-        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
-    parsed = parse_json_bytes(raw)
-    if isinstance(parsed, Err):
-        return parsed
-    try:
-        decoded = decode_parsed(parsed.value, unwrapped, error_map=error_map)
-    except RecursionError:
-        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
-    if isinstance(decoded, Ok):
-        _keep_text_of_hook_input(decoded.value, raw)
-    return decoded
+    from horsies.core.codec_plan import decode_typed_bytes
+
+    return decode_typed_bytes(raw, target_type, error_map=error_map)
 
 
 # SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
@@ -814,7 +794,7 @@ def stored_text_of_hook_input(value: object) -> bytes | None:
     return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
 
 
-# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
+# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the native compiled plan checks the value before it uses a part of it.
 def decode_parsed(
     value: object,
     target_type: object,
@@ -822,7 +802,9 @@ def decode_parsed(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Decode an already-parsed JSON value into `target_type`."""
-    return _reader_of(target_type)(value, error_map)
+    from horsies.core.codec_plan import decode_typed_parsed
+
+    return decode_typed_parsed(value, target_type, error_map=error_map)
 
 
 # --- Readers: a reader is made once for a declared type, and then reads each value with no look at the type expression

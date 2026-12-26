@@ -133,15 +133,30 @@ def _default_of(record: WireRecord, name: str) -> object:
 class WireEncoder:
     """Encodes metadata and collects value-slot bytes into one contiguous buffer."""
 
-    __slots__ = ('_values',)
+    __slots__ = ('_first', '_values')
 
     def __init__(self) -> None:
-        self._values = bytearray()
+        self._first: bytes | None = None
+        self._values: bytearray | None = None
 
     def slot(self, data: bytes) -> dict[str, int]:
-        offset = len(self._values)
         length = len(data)
-        self._values.extend(data)
+        if self._values is not None:
+            offset = len(self._values)
+            if length:
+                self._values.extend(data)
+            return {'offset': offset, 'length': length}
+        if self._first is None:
+            if length:
+                self._first = data
+            return {'offset': 0, 'length': length}
+        if not length:
+            return {'offset': len(self._first), 'length': 0}
+        buf = bytearray(self._first)
+        offset = len(buf)
+        buf.extend(data)
+        self._values = buf
+        self._first = None
         return {'offset': offset, 'length': length}
 
     def epoch_micros(self, value: datetime) -> int:
@@ -158,7 +173,11 @@ class WireEncoder:
 
     def finish(self, meta_obj: object) -> tuple[bytes, bytes]:
         meta = json.dumps(meta_obj, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
-        return meta, bytes(self._values)
+        if self._values is not None:
+            return meta, bytes(self._values)
+        if self._first is not None:
+            return meta, self._first
+        return meta, b''
 
 
 class WireDecoder:

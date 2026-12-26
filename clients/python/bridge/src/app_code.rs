@@ -40,6 +40,7 @@ use horsies_core::host::{
     StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
     TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    MAX_RESULT_VALUE_BYTES,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -1435,12 +1436,30 @@ fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
     }
 }
 
+/// Extract a Python `EncodedOutput` (zero-copy `ResultBlocks` move) or `PyBytes`.
+fn extract_result_blocks(val: &Bound<'_, PyAny>) -> Option<ResultBlocks> {
+    if let Ok(encoded) = val.cast::<crate::encode::EncodedOutput>() {
+        return encoded.get().take_blocks();
+    }
+    val.cast::<PyBytes>()
+        .ok()
+        .map(|b| ResultBlocks::from_vec(b.as_bytes().to_vec()))
+}
+
+/// Extract a Python `EncodedOutput` (zero-copy `Vec<u8>` move for single block) or `PyBytes`.
+fn extract_output_vec(val: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
+    if let Ok(encoded) = val.cast::<crate::encode::EncodedOutput>() {
+        return encoded.get().take_vec();
+    }
+    val.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec())
+}
+
 /// A required bytes member of a Python body answer. A missing member is a client defect, not empty bytes.
 fn required_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Vec<u8> {
     match d.get_item(key) {
-        Ok(Some(value)) if !value.is_none() => match value.cast::<PyBytes>() {
-            Ok(bytes) => bytes.as_bytes().to_vec(),
-            Err(err) => panic!("client defect: {subject}.{key} is not bytes: {err}"),
+        Ok(Some(value)) if !value.is_none() => match extract_output_vec(&value) {
+            Some(bytes) => bytes,
+            None => panic!("client defect: {subject}.{key} is not bytes or EncodedOutput"),
         },
         Ok(_) => panic!("client defect: {subject} names no {key}"),
         Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
@@ -1452,9 +1471,9 @@ fn optional_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<Vec
     match d.get_item(key) {
         Ok(None) => None,
         Ok(Some(value)) if value.is_none() => None,
-        Ok(Some(value)) => match value.cast::<PyBytes>() {
-            Ok(bytes) => Some(bytes.as_bytes().to_vec()),
-            Err(err) => panic!("client defect: {subject}.{key} is not bytes: {err}"),
+        Ok(Some(value)) => match extract_output_vec(&value) {
+            Some(bytes) => Some(bytes),
+            None => panic!("client defect: {subject}.{key} is not bytes or EncodedOutput"),
         },
         Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
     }
@@ -1541,12 +1560,19 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
     };
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => RawTaskResult::Ok(ResultBlocks::from_vec(b.as_bytes().to_vec())),
-                Err(_) => task_unhandled("task runner OK output must be bytes"),
+            Some(val) => match extract_result_blocks(&val) {
+                Some(blocks) => RawTaskResult::Ok(blocks),
+                None => task_unhandled("task runner OK output must be bytes"),
             },
             None => task_unhandled("task runner OK missing 'output'"),
         },
+        "OVER_BOUND" => {
+            if let Err(over) = ResultBlocks::with_bound(0).append(b"x") {
+                RawTaskResult::OverBound(over)
+            } else {
+                unreachable!("zero-bound ResultBlocks always rejects a non-empty append")
+            }
+        }
         "DECLARED_ERROR" => {
             let subject = "task runner result DECLARED_ERROR";
             let code = required_text(d, "error_code", subject);
@@ -1593,12 +1619,19 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
     };
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => StandInResult::Completed(b.as_bytes().to_vec()),
-                Err(_) => stand_in_unhandled("stand-in OK output must be bytes"),
+            Some(val) => match extract_output_vec(&val) {
+                Some(bytes) => StandInResult::Completed(bytes),
+                None => stand_in_unhandled("stand-in OK output must be bytes"),
             },
             None => stand_in_unhandled("stand-in OK missing 'output'"),
         },
+        "OVER_BOUND" => StandInResult::Failed(StandInFailure {
+            error_code: OperationalCode::WorkerSerializationError.as_str().to_owned(),
+            error_message: Some(format!(
+                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+            )),
+            error_data: None,
+        }),
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
             error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
             error_message: optional_text(d, "error_message", "stand-in result DECLARED_ERROR"),
@@ -1640,9 +1673,9 @@ fn decode_db_step_result(
     };
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
-            Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => Ok(b.as_bytes().to_vec()),
-                Err(_) => Err(DatabaseStepBodyError::Unhandled(
+            Some(val) => match extract_output_vec(&val) {
+                Some(bytes) => Ok(bytes),
+                None => Err(DatabaseStepBodyError::Unhandled(
                     "database step OK output must be bytes".to_owned(),
                 )),
             },
@@ -1650,6 +1683,13 @@ fn decode_db_step_result(
                 "database step OK missing 'output'".to_owned(),
             )),
         },
+        "OVER_BOUND" => Err(DatabaseStepBodyError::Declared {
+            error_code: OperationalCode::WorkerSerializationError.as_str().to_owned(),
+            error_message: Some(format!(
+                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+            )),
+            error_data: None,
+        }),
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
             error_code: required_text(d, "error_code", "database step result DECLARED_ERROR"),
             error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
