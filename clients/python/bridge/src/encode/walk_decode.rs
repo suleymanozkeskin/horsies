@@ -28,8 +28,8 @@ use super::plan::{
 };
 use super::text::decode_base64_to_pybytes;
 
-/// Check the time budget every N decoded items inside the main loop.
-const STEP_CHECK_MASK: u32 = 1023;
+/// Check the time budget every N decoded items when a slice deadline is active.
+const STEP_CHECK_MASK: u32 = 3;
 
 /// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
 const CORE_MAX_INT_DIGITS: usize = 4300;

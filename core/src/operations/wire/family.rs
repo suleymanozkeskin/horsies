@@ -68,7 +68,7 @@ macro_rules! wire_family {
             $crate::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::operations::wire::run::run_one::<$op>(call).await ),*
+                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one::<$op>(call)).await ),*
             }
         }
 
@@ -154,7 +154,7 @@ macro_rules! wire_caller_family {
             $crate::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller).await ),*
+                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller)).await ),*
             }
         }
 
@@ -169,7 +169,7 @@ macro_rules! wire_caller_family {
             $crate::refusal::Refusal,
         > {
             match name {
-                $( Name::$op => $crate::operations::wire::run::run_one_in_database_step::<$op>(args, area, tx).await ),*
+                $( Name::$op => $crate::own_frame::in_own_frame(|| $crate::operations::wire::run::run_one_in_database_step::<$op>(args, area, tx)).await ),*
             }
         }
     };

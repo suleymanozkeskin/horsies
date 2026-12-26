@@ -23,7 +23,8 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
+    PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyIterator, PyList, PySet, PyString,
+    PyTuple,
 };
 
 use super::blocks::{OutputBlocks, OverBound};
@@ -37,8 +38,8 @@ use super::plan::{
 use super::text::{self, FloatStop};
 use super::walk_decode::{decode_slice_node, py_int_max_str_digits};
 
-/// Check the time budget every N encoded items inside the main loop.
-const STEP_CHECK_MASK: u32 = 1023;
+/// Check the time budget every N encoded items when a slice deadline is active.
+const STEP_CHECK_MASK: u32 = 3;
 
 /// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
 const CORE_MAX_INT_DIGITS: usize = 4300;
@@ -225,6 +226,11 @@ enum EncodeFrame {
         index: usize,
         len: usize,
     },
+    ListIter {
+        elem: NodeId,
+        iter: Py<PyIterator>,
+        index: usize,
+    },
     TupleFixed {
         node: NodeId,
         seq: Py<PyAny>,
@@ -260,6 +266,10 @@ enum EncodeFrame {
         is_pylist: bool,
         index: usize,
         len: usize,
+    },
+    AnyListIter {
+        iter: Py<PyIterator>,
+        index: usize,
     },
     AnyDict {
         entries: Vec<(Py<PyAny>, Py<PyAny>)>,
@@ -315,8 +325,10 @@ impl EncodeState {
         for frame in &self.frames {
             match frame {
                 EncodeFrame::List { index, .. }
+                | EncodeFrame::ListIter { index, .. }
                 | EncodeFrame::TupleFixed { index, .. }
-                | EncodeFrame::AnyList { index, .. } => {
+                | EncodeFrame::AnyList { index, .. }
+                | EncodeFrame::AnyListIter { index, .. } => {
                     path.push(PathSeg::Index(index.saturating_sub(1)));
                 }
                 EncodeFrame::Dict { index, .. } | EncodeFrame::AnyDict { index, .. } => {
@@ -396,6 +408,27 @@ impl EncodeState {
         };
         match frame {
             EncodeFrame::List { .. } => unreachable!("handled above"),
+            EncodeFrame::ListIter { elem, iter, index } => {
+                let elem_node = *elem;
+                let iter_ref = iter.clone_ref(py);
+                let next_opt = iter_ref.bind(py).clone().next();
+                match next_opt {
+                    None => {
+                        self.out.push_byte(b']').map_err(|_| self.over_bound())?;
+                        let _ = self.frames.pop();
+                        return Ok(());
+                    }
+                    Some(Err(err)) => return Err(WalkError::Py(err)),
+                    Some(Ok(item)) => {
+                        let i = *index;
+                        *index += 1;
+                        if i > 0 {
+                            self.out.push_byte(b',').map_err(|_| self.over_bound())?;
+                        }
+                        return self.encode_value_step(py, helpers, elem_node, &item);
+                    }
+                }
+            }
             EncodeFrame::TupleFixed {
                 node,
                 seq,
@@ -564,6 +597,26 @@ impl EncodeState {
                 }
                 let item = seq_get_item(py, seq_ref.bind(py), !is_list, is_list, i)?;
                 self.encode_any_step(py, helpers, &item)
+            }
+            EncodeFrame::AnyListIter { iter, index } => {
+                let iter_ref = iter.clone_ref(py);
+                let next_opt = iter_ref.bind(py).clone().next();
+                match next_opt {
+                    None => {
+                        self.out.push_byte(b']').map_err(|_| self.over_bound())?;
+                        let _ = self.frames.pop();
+                        return Ok(());
+                    }
+                    Some(Err(err)) => return Err(WalkError::Py(err)),
+                    Some(Ok(item)) => {
+                        let i = *index;
+                        *index += 1;
+                        if i > 0 {
+                            self.out.push_byte(b',').map_err(|_| self.over_bound())?;
+                        }
+                        self.encode_any_step(py, helpers, &item)
+                    }
+                }
             }
             EncodeFrame::AnyDict { entries, index } => {
                 if *index >= entries.len() {
@@ -776,19 +829,30 @@ impl EncodeState {
                             },
                         )));
                     }
-                    let is_pylist = val.cast::<PyList>().is_ok();
-                    let len = val.len()?;
+                    let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+                    let is_exact_list = ty_ptr == py.get_type::<PyList>().as_type_ptr();
+                    let is_exact_tuple = ty_ptr == py.get_type::<PyTuple>().as_type_ptr();
                     self.out.push_byte(b'[').map_err(|_| self.over_bound())?;
-                    if len == 0 {
-                        return self.out.push_byte(b']').map_err(|_| self.over_bound());
+                    if is_exact_list || is_exact_tuple {
+                        let len = val.len()?;
+                        if len == 0 {
+                            return self.out.push_byte(b']').map_err(|_| self.over_bound());
+                        }
+                        self.frames.push(EncodeFrame::List {
+                            elem,
+                            seq: val.clone().unbind(),
+                            is_pylist: is_exact_list,
+                            index: 0,
+                            len,
+                        });
+                    } else {
+                        let iter = val.try_iter()?;
+                        self.frames.push(EncodeFrame::ListIter {
+                            elem,
+                            iter: iter.unbind(),
+                            index: 0,
+                        });
                     }
-                    self.frames.push(EncodeFrame::List {
-                        elem,
-                        seq: val.clone().unbind(),
-                        is_pylist,
-                        index: 0,
-                        len,
-                    });
                     return Ok(());
                 }
                 self.encode_cross_representation(py, helpers, node_id, val)
@@ -1437,18 +1501,28 @@ impl EncodeState {
                     },
                 )));
             }
-            let is_pylist = val.cast::<PyList>().is_ok();
-            let len = val.len()?;
+            let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+            let is_exact_list = ty_ptr == py.get_type::<PyList>().as_type_ptr();
+            let is_exact_tuple = ty_ptr == py.get_type::<PyTuple>().as_type_ptr();
             self.out.push_byte(b'[').map_err(|_| self.over_bound())?;
-            if len == 0 {
-                return self.out.push_byte(b']').map_err(|_| self.over_bound());
+            if is_exact_list || is_exact_tuple {
+                let len = val.len()?;
+                if len == 0 {
+                    return self.out.push_byte(b']').map_err(|_| self.over_bound());
+                }
+                self.frames.push(EncodeFrame::AnyList {
+                    seq: val.clone().unbind(),
+                    is_pylist: is_exact_list,
+                    index: 0,
+                    len,
+                });
+            } else {
+                let iter = val.try_iter()?;
+                self.frames.push(EncodeFrame::AnyListIter {
+                    iter: iter.unbind(),
+                    index: 0,
+                });
             }
-            self.frames.push(EncodeFrame::AnyList {
-                seq: val.clone().unbind(),
-                is_pylist,
-                index: 0,
-                len,
-            });
             return Ok(());
         }
         if val.cast::<PySet>().is_ok() || val.cast::<PyFrozenSet>().is_ok() {

@@ -276,6 +276,51 @@ impl Dice {
     }
 }
 
+/// Asserts that two texts of one float have the same form. Their last digit can differ: where a float lies in the middle of
+/// two shortest texts, Rust's formatter takes the upper one, and Python takes the even one
+/// ([`a_float_in_the_middle_of_two_texts_has_the_text_of_python`]).
+#[track_caller]
+fn assert_same_digits(text: &str, of_rust: &str) {
+    if text == of_rust {
+        return;
+    }
+    assert_eq!(text.len(), of_rust.len(), "{text} and {of_rust}");
+    let differing = text
+        .bytes()
+        .zip(of_rust.bytes())
+        .filter(|(ours, theirs)| ours != theirs);
+    assert_eq!(differing.count(), 1, "{text} and {of_rust}");
+}
+
+/// Python's `repr` of floats that lie in the middle of two shortest texts: the text with the even last digit.
+#[test]
+fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
+    let table: [(f64, &str); 8] = [
+        (2.0_f64.powi(-25), "2.9802322387695312e-08"),
+        (5.0 * 2.0_f64.powi(-23), "5.960464477539062e-07"),
+        (9.0 * 2.0_f64.powi(-23), "1.0728836059570312e-06"),
+        (2.0_f64.powi(-24), "5.960464477539063e-08"),
+        (3.0 * 2.0_f64.powi(-24), "1.7881393432617188e-07"),
+        (1_281_733_275_774_077.25, "1281733275774077.2"),
+        (2_128_560_656_839_984.25, "2128560656839984.2"),
+        (28_449_252_590_942.6875, "28449252590942.688"),
+    ];
+    for (float, python) in table {
+        assert_eq!(to_json_string(&float).expect("finite"), python);
+        assert_eq!(serde_json::from_str::<f64>(python).expect("reads"), float);
+    }
+}
+
+/// A float that serde_json's fast reader gives back as the next float.
+#[test]
+fn a_float_reads_back_with_every_bit() {
+    let float = 4.765420593485791e+108_f64;
+    let text = JsonText::of(&float, TextRule::Stored).expect("finite");
+    assert_eq!(text.get(), "4.765420593485791e+108");
+    let back: f64 = text.decode().expect("reads");
+    assert_eq!(back.to_bits(), float.to_bits());
+}
+
 /// Enough values that each exponent of an `f64` comes several times. Engine tuning: more values find a rarer fault.
 const RANDOM_FLOATS: usize = 200_000;
 
@@ -309,16 +354,16 @@ fn a_random_float_has_the_text_of_python() {
         .chain(random.take(RANDOM_FLOATS))
         .filter(|float| float.is_finite())
     {
-        assert_eq!(
-            written(&|text| push_float(text, float)),
-            python_float_text(&format!("{float:e}")),
-        );
+        let text = written(&|text| push_float(text, float));
+        assert_same_digits(&text, &python_float_text(&format!("{float:e}")));
+        let back: f64 = serde_json::from_str(&text).expect("the text of a float reads");
+        assert_eq!(back.to_bits(), float.to_bits(), "{text}");
         let narrow = float as f32;
         if narrow.is_finite() {
-            assert_eq!(
-                written(&|text| push_float(text, narrow)),
-                python_float_text(&format!("{narrow:e}")),
-            );
+            let text = written(&|text| push_float(text, narrow));
+            assert_same_digits(&text, &python_float_text(&format!("{narrow:e}")));
+            let back: f32 = serde_json::from_str(&text).expect("the text of a float reads");
+            assert_eq!(back.to_bits(), narrow.to_bits(), "{text}");
         }
     }
 }
@@ -460,10 +505,58 @@ fn a_user_value_has_its_two_rules_in_the_order_of_the_text() {
     assert!(matches!(after_nan, Err(JsonTextRefused::NotJsonNative(_))));
 }
 
+thread_local! {
+    static COUNTED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The text of `value` within `limit` bytes, and the counts of its progress for each 100 bytes.
+fn within<T: Serialize>(
+    value: &T,
+    limit: usize,
+) -> (Result<usize, BoundedTextRefused>, Vec<usize>) {
+    COUNTED.with(|counted| counted.borrow_mut().clear());
+    let bound = WriteBound {
+        limit,
+        count_every: 100,
+        counted: |bytes| COUNTED.with(|counted| counted.borrow_mut().push(bytes)),
+    };
+    let length = strict_text_within(value, TextRule::UserValue, bound).map(|(text, _)| text.len());
+    (length, COUNTED.with(|counted| counted.borrow().clone()))
+}
+
+#[test]
+fn a_write_stops_at_its_limit_and_tells_its_progress() {
+    let rows = vec!["a row of text"; 100];
+    let whole = to_json_string(&rows).expect("a text").len();
+
+    let (written, counts) = within(&rows, whole);
+    assert_eq!(written.expect("the limit is the size"), whole);
+    assert!(
+        counts.len() >= whole / 200 && counts.iter().all(|bytes| *bytes >= 100),
+        "{counts:?}"
+    );
+    assert!(whole - counts.iter().sum::<usize>() < 200, "{counts:?}");
+
+    let (above, _) = within(&rows, whole - 1);
+    assert!(matches!(above, Err(BoundedTextRefused::AboveLimit { limit }) if limit == whole - 1));
+    let (above, counts) = within(&rows, 250);
+    assert!(matches!(
+        above,
+        Err(BoundedTextRefused::AboveLimit { limit: 250 })
+    ));
+    assert!(counts.iter().sum::<usize>() <= 250, "{counts:?}");
+    let (above, counts) = within(&"x".repeat(10_000), 1_000);
+    assert!(matches!(
+        above,
+        Err(BoundedTextRefused::AboveLimit { limit: 1_000 })
+    ));
+    assert_eq!(counts, []);
+}
+
 /// Two keys with equal hashes are no repeated key: a read of the object tells.
 #[test]
 fn a_key_with_the_hash_of_another_key_is_no_repeat() {
-    let mut writer = Writer::new(TextRule::Stored);
+    let mut writer = Writer::new(TextRule::Stored, None);
     let mut object = Container::open(&mut writer, ContainerEnd::Object).expect("one level");
     object.key("first").expect("a new key");
     object.writer.text.push_str("1,\"second\":");

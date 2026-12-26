@@ -6,7 +6,7 @@
 //! - escapes only `"`, `\` and U+0000..=U+001F (`\b \f \n \r \t`, else `\u00xx`
 //!   lowercase); U+007F, U+2028 and U+2029 stay raw;
 //! - floats in Python's exact `repr` form (`1e-05`, `1e+16`, `123.0`, `-0.0`)
-//!   formatted on the stack via `ryu`;
+//!   formatted on the stack via `zmij` (exact Python midpoint tie-breaking);
 //! - integers via `itoa` (2-digit lookup table);
 //! - RFC 4648 standard base64 encode/decode matching Python
 //!   `base64.b64encode` / `base64.b64decode(..., validate=True)`.
@@ -132,7 +132,8 @@ pub(super) enum FloatStop {
 }
 
 /// Write a finite float in the exact `repr` form of Python with zero heap
-/// allocations, using `ryu` for shortest-roundtrip decimal digits.
+/// allocations, using `zmij` for shortest-roundtrip decimal digits matching
+/// Python's midpoint tie-breaking.
 #[inline]
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
     if !value.is_finite() {
@@ -146,17 +147,20 @@ pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), Float
         };
         return out.push(bytes).map_err(FloatStop::OverBound);
     }
-    let mut ryu_buf = ryu::Buffer::new();
-    let raw = ryu_buf.format_finite(value).as_bytes();
+    let mut zmij_buf = zmij::Buffer::new();
+    let raw = zmij_buf.format_finite(value).as_bytes();
+    if (1e-4..1e16).contains(&value.abs()) && !raw.contains(&b'e') {
+        return out.push(raw).map_err(FloatStop::OverBound);
+    }
     let mut stack = [0u8; 40];
-    let len = format_python_float_from_ryu(raw, &mut stack);
+    let len = format_python_float_from_zmij(raw, &mut stack);
     out.push(&stack[..len]).map_err(FloatStop::OverBound)
 }
 
-/// Reformat `ryu::Buffer::format_finite(value)` (non-zero finite f64) into
+/// Reformat `zmij::Buffer::format_finite(value)` (non-zero finite f64) into
 /// Python's exact `repr(float)` notation inside `dst` (at most 32 bytes).
 ///
-/// `ryu` emits either:
+/// `zmij` emits either:
 /// - decimal with `.` (e.g. `123.0`, `0.0001`, `123456789012345.0`, `-0.00001`)
 /// - scientific with `e` (e.g. `1e16`, `1.23e-5`, `5e-324`, `1.7976931348623157e308`)
 ///
@@ -164,7 +168,7 @@ pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), Float
 /// onto the stack, then format using Python's exact exponent rule (`-4..=15`
 /// fixed, else scientific with explicit `e+XX`/`e-XX` and at least 2 exponent
 /// digits). Zero heap allocations.
-fn format_python_float_from_ryu(raw: &[u8], dst: &mut [u8; 40]) -> usize {
+fn format_python_float_from_zmij(raw: &[u8], dst: &mut [u8; 40]) -> usize {
     let mut pos = 0usize;
     let negative = raw.first() == Some(&b'-');
     if negative {

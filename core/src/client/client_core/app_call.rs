@@ -121,7 +121,8 @@ impl ClientCore {
     ///    with remembered options of the registry asks for a new build when the
     ///    registry gives other options and no copy of it is written or can be:
     ///    then the steps 3 and 4 run once more, and that build reads the
-    ///    registry.
+    ///    registry. A close of the client waits for a call that writes
+    ///    ([`Connected::register_call`]).
     ///
     /// The bound of the call holds the steps 2 to 4.
     ///
@@ -174,6 +175,7 @@ impl ClientCore {
             let (connected, operation) = self
                 .ready_for_first_try((&mut source, defaults), &subject, terms.wait, &within)
                 .await?;
+            let _until_the_answer = connected.register_call(&operation.lost_reply());
             let dispatched = dispatch_within_bound_or_build_again(
                 &connected,
                 operation,

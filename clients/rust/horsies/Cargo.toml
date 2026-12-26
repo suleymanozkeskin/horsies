@@ -24,7 +24,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# `float_roundtrip`: a program gets back each float that it gives, with every bit.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "signal"] }
 thiserror = "2"
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
@@ -67,6 +68,11 @@ harness = false
 [[test]]
 name = "isolated_step_reruns_live"
 path = "tests/isolated_step_reruns_live.rs"
+harness = false
+
+[[test]]
+name = "large_returns_live"
+path = "tests/large_returns_live.rs"
 harness = false
 
 [[test]]

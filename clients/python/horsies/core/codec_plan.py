@@ -22,6 +22,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal, cast, get_args, get_origin
 
 import horsies._core as _core
+from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._runs import (
     ChangeToken,
@@ -51,11 +52,13 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
+    TextAboveLimit,
     TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
 )
+from horsies.core.pieces import Pieces
 
 # Kind bitflags matching `bridge/src/encode/plan.rs`.
 _KIND_NONE: Final[int] = 1 << 0
@@ -744,3 +747,115 @@ def decode_typed_parsed(
     if ok:
         return Ok(payload)
     return Err(cast('DecodeFailure', payload))
+
+
+_PIECE_BUDGET_US: Final[int] = 5_000
+"""Slice budget (5 ms) for incremental native encode/decode pieces."""
+
+
+# SAFETY: `value` is any user object; the compiled plan checks it while writing canonical UTF-8 JSON bytes in 5 ms pieces.
+def encode_plan_bytes_in_pieces(
+    plan: _core.TypePlan,
+    value: object,
+    *,
+    limit: int | None = None,
+) -> Pieces[Ok[bytes] | Err[EncodeFailure | DecodeFailure]]:
+    """Single-pass native encode into `bytes` yielding every ~5 ms for the event loop and progress counters."""
+    effective = STORED_VALUE_MAXIMUM if limit is None else min(limit, STORED_VALUE_MAXIMUM)
+    stepper = plan.start_encode(value, limit=effective, as_output=False)
+    while True:
+        stepped = stepper.step(_PIECE_BUDGET_US)
+        if stepped is None:
+            yield
+            continue
+        ok, payload = cast('tuple[bool, object]', stepped)
+        if ok:
+            return Ok(cast('bytes', payload))
+        phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
+        if phase == 'over_bound':
+            if limit is not None:
+                return Err(TextAboveLimit(limit))
+            return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
+        return Err(failure)
+
+
+# SAFETY: `value` is any user object; the compiled plan writes zero-copy `EncodedOutput` blocks in 5 ms pieces.
+def encode_plan_output_in_pieces(
+    plan: _core.TypePlan,
+    value: object,
+    *,
+    limit: int | None = None,
+) -> Pieces[Ok[_core.EncodedOutput] | Err[tuple[str, EncodeFailure | DecodeFailure]]]:
+    """Single-pass native encode into zero-copy `EncodedOutput`, yielding every ~5 ms."""
+    effective = STORED_VALUE_MAXIMUM if limit is None else min(limit, STORED_VALUE_MAXIMUM)
+    stepper = plan.start_encode(value, limit=effective, as_output=True)
+    while True:
+        stepped = stepper.step(_PIECE_BUDGET_US)
+        if stepped is None:
+            yield
+            continue
+        ok, payload = cast('tuple[bool, object]', stepped)
+        if ok:
+            return Ok(cast('_core.EncodedOutput', payload))
+        phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
+        if phase == 'over_bound':
+            if limit is not None:
+                return Err(('over_bound', TextAboveLimit(limit)))
+            return Err(('over_bound', AboveStoredMaximum(STORED_VALUE_MAXIMUM)))
+        return Err((phase, failure))
+
+
+# SAFETY: `value` is any user object.
+def encode_any_bytes_in_pieces(
+    value: object,
+    *,
+    limit: int | None = None,
+) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
+    """Single-pass untyped native encode into `bytes` in ~5 ms pieces."""
+    effective = STORED_VALUE_MAXIMUM if limit is None else min(limit, STORED_VALUE_MAXIMUM)
+    stepper = any_plan().start_encode(value, limit=effective, as_output=False)
+    while True:
+        stepped = stepper.step(_PIECE_BUDGET_US)
+        if stepped is None:
+            yield
+            continue
+        ok, payload = cast('tuple[bool, object]', stepped)
+        if ok:
+            return Ok(cast('bytes', payload))
+        phase, failure = cast('tuple[str, EncodeFailure]', payload)
+        if phase == 'over_bound':
+            if limit is not None:
+                return Err(TextAboveLimit(limit))
+            return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
+        return Err(failure)
+
+
+# SAFETY: `target_type` is a Python type expression.
+def decode_plan_bytes_in_pieces(
+    plan: _core.TypePlan,
+    raw: bytes,
+    *,
+    error_map: Mapping[str, type] | None = None,
+) -> Pieces[Ok[object] | Err[DecodeFailure]]:
+    """Single-pass native streaming decode yielding every ~5 ms."""
+    stepper = plan.start_decode(raw, error_map)
+    while True:
+        stepped = stepper.step(_PIECE_BUDGET_US)
+        if stepped is None:
+            yield
+            continue
+        ok, payload = cast('tuple[bool, object]', stepped)
+        if ok:
+            return Ok(payload)
+        return Err(cast('DecodeFailure', payload))
+
+
+# SAFETY: `target_type` is a Python type expression.
+def decode_typed_bytes_in_pieces(
+    raw: bytes,
+    target_type: object,
+    *,
+    error_map: Mapping[str, type] | None = None,
+) -> Pieces[Ok[object] | Err[DecodeFailure]]:
+    """Single-pass native streaming decode from UTF-8 JSON bytes into `target_type`, yielding every ~5 ms."""
+    return (yield from decode_plan_bytes_in_pieces(plan_of(target_type), raw, error_map=error_map))

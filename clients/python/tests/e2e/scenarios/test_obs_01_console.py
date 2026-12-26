@@ -59,7 +59,7 @@ async def read_all(
     """Every event after `after`, window by window, until the feed answers empty."""
     events: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     while True:
-        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        window = await app.feed.acknowledge_and_read(name, acknowledge_to=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return events
         # guarantee: O1
@@ -389,7 +389,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             assert isinstance(removed, horsies.ReaderRemoved), (name, removed)
             again = await app.feed.unregister(name)
             assert isinstance(again, horsies.ReaderAlreadyAbsent), (name, again)
-            gone = await app.feed.read(name, after=starts[name], max_wait=FEED_WAIT)
+            gone = await app.feed.acknowledge_and_read(name, acknowledge_to=starts[name], max_wait=FEED_WAIT)
             assert isinstance(gone, horsies.NotRead) and isinstance(gone.reason, horsies.FeedReaderNotRegistered), (name, gone)
 
         # outcome_everywhere (the program) and the effects of the program, once each.
@@ -409,7 +409,7 @@ async def read_in_pages(
     position = start
     pages = 0
     while True:
-        window = await app.feed.read(name, after=position, max_wait=FEED_WAIT)
+        window = await app.feed.acknowledge_and_read(name, acknowledge_to=position, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return events
         assert isinstance(window, horsies.FeedWindow), window
@@ -560,7 +560,7 @@ async def read_to_sent_event(
     seen: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     deadline = await database_time(app) + END_BOUND
     while await database_time(app) < deadline:
-        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        window = await app.feed.acknowledge_and_read(name, acknowledge_to=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             continue
         assert isinstance(window, horsies.FeedWindow), window
