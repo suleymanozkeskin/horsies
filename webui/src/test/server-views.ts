@@ -179,6 +179,10 @@ export const runningTask = {
       "error_message": null
     }
   ],
+  "output": {
+    "kind": "stored",
+    "cuts": []
+  },
   "published_values": []
 } satisfies TaskDetail;
 
@@ -259,6 +263,15 @@ export const failedTask = {
       "error_message": "the child process ended by signal 9"
     }
   ],
+  "output": {
+    "kind": "stored",
+    "cuts": [
+      {
+        "attempt": 1,
+        "last_chunk": 8412
+      }
+    ]
+  },
   "published_values": []
 } satisfies TaskDetail;
 
@@ -323,6 +336,10 @@ export const completedTask = {
       "error_message": null
     }
   ],
+  "output": {
+    "kind": "gone",
+    "partition": "horsies_task_run_output_c1_20261223"
+  },
   "published_values": [
     {
       "name": "customer",

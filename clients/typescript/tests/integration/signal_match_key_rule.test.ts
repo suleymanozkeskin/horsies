@@ -278,6 +278,9 @@ describe("a signal whose match key does not have the declared form", () => {
   for (const [signal, options, codes] of [
     [Keyed, {}, ["SIGNAL_MATCH_KEY_MISSING"]],
     [Plain, { matchKey: "o-1" }, ["SIGNAL_MATCH_KEY_NOT_TAKEN"]],
+    [Keyed, { matchKey: "" }, ["SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"]],
+    [Keyed, { matchKey: "k".repeat(256) }, ["SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"]],
+    [Keyed, { matchKey: "k".repeat(255) }, []],
     [Keyed, { matchKey: "o-1" }, []],
     [Plain, {}, []],
   ] as const) {

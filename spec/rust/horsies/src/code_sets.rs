@@ -11270,6 +11270,18 @@ reason_set!(RecordedPublishedReadReason {
     InvalidCall
 });
 
+/// The reasons of `workflow_context.new_segment:Err`.
+#[derive(Debug, Clone)]
+pub enum NewSegmentReason {
+    NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
+    InvalidCall(InvalidCall<RecordedValueInvalid>),
+}
+
+reason_set!(NewSegmentReason {
+    NewSegmentWithOpenSteps,
+    InvalidCall
+});
+
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone)]
 pub enum ChangeOfTaskEndReason {
@@ -11757,7 +11769,7 @@ pub mod in_root {
         LimitReadReason, LimitReadTransient, LimitRunsReadDeploy, LimitRunsReadInvalid,
         LimitRunsReadReason, LimitRunsReadTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid,
         LimitSetMaxOpenReason, LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid,
-        ListRunsReason, ListRunsTransient, MaybeReason, NoWaitBatchSendReason,
+        ListRunsReason, ListRunsTransient, MaybeReason, NewSegmentReason, NoWaitBatchSendReason,
         NoWaitBatchStartReason, NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason,
         NoWaitKeyedSendReason, NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason,
         NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,

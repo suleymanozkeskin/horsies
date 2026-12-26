@@ -175,6 +175,7 @@ pub(crate) enum EndHookTargetData {
 pub(crate) struct SignalSpecData {
     pub(crate) name: &'static str,
     pub(crate) buffer_limit: u32,
+    pub(crate) match_key_rule: horsies_core::host::MatchKeyRule,
 }
 
 /// One declared wait target of a workflow version (`.other_target`).

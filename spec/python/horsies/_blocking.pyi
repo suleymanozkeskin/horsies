@@ -1343,9 +1343,11 @@ class WorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](
         self, workflow: DurableFunction[In, object, object], input: In
-    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-        name, this or another registered version)."""
+        name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+        segment right after this call: with another `ctx` call between them, such an input holds the run
+        (`WORKFLOW_CODE_RAISED`)."""
     def origin(self) -> Origin:
         """What made this workflow run."""
     def root_origin(self) -> Origin:

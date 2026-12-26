@@ -587,6 +587,20 @@ def signals_of_one_name_with_two_buffer_limits() -> Extra:
     return one_workflow(make_workflow('inv_flow', plain_body, signals=(Small, Large)))
 
 
+def signals_of_one_name_with_two_match_key_rules() -> Extra:
+    @horsies.signal('inv.signal', buffer_limit=2)
+    @dataclass(frozen=True)
+    class Plain(Signal):
+        count: int
+
+    @horsies.signal('inv.signal', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+    @dataclass(frozen=True)
+    class Keyed(Signal):
+        count: int
+
+    return one_workflow(make_workflow('inv_flow', plain_body, signals=(Plain, Keyed)))
+
+
 def signal_of_the_reserved_end_request_name() -> Extra:
     @horsies.signal('horsies.end_request', buffer_limit=2)
     @dataclass(frozen=True)
@@ -617,6 +631,74 @@ def graph_waits_for_a_signal_it_does_not_declare() -> Extra:
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         wait = g.signal_wait('w', Note, until=timedelta(minutes=1))
         node = g.task('n', task, value, waits_for=AllOf(wait))
+        return g.end(output=node, completes_when=AllOf(node))
+
+    return Extra(tasks=(task,), workflows=(graph,))
+
+
+def graph_waits_with_a_match_key(rule: horsies.MatchKey, match_key: str | None) -> Extra:
+    """A graph whose signal wait gives `match_key` for a signal that declares `rule`."""
+    task = make_task('inv_task', Retry.none())
+
+    @horsies.signal('inv_note', buffer_limit=1, match_key=rule)
+    @dataclass(frozen=True)
+    class Note(Signal):
+        text: str
+
+    @horsies.graph(
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), signals=(Note,)
+    )
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        wait = g.signal_wait('w', Note, until=timedelta(minutes=1), match_key=match_key)
+        node = g.task('n', task, value, waits_for=AllOf(wait))
+        return g.end(output=node, completes_when=AllOf(node))
+
+    return Extra(tasks=(task,), workflows=(graph,))
+
+
+def graph_waits_without_its_match_key() -> Extra:
+    return graph_waits_with_a_match_key(horsies.MatchKey.REQUIRED, None)
+
+
+def graph_waits_with_a_match_key_that_the_signal_does_not_take() -> Extra:
+    return graph_waits_with_a_match_key(horsies.MatchKey.NOT_TAKEN, 'k')
+
+
+def graph_names_an_unlisted_task() -> Extra:
+    unlisted = make_task('inv_unlisted', Retry.none())
+
+    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        node = g.task('n', unlisted, value)
+        return g.end(output=node, completes_when=AllOf(node))
+
+    return Extra(tasks=(), workflows=(graph,))
+
+
+def graph_picks_a_task_outside_its_candidates() -> Extra:
+    task = make_task('inv_task', Retry.none())
+    other = make_task('inv_other', Retry.none())
+
+    @horsies.graph(
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
+    )
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        picked = task
+        node = g.task('n', picked, value, among=(other,))
+        return g.end(output=node, completes_when=AllOf(node))
+
+    return Extra(tasks=(task, other), workflows=(graph,))
+
+
+def graph_picks_a_task_beside_its_other_targets() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    @horsies.graph(
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
+    )
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        picked = task
+        node = g.task('n', picked, value)
         return g.end(output=node, completes_when=AllOf(node))
 
     return Extra(tasks=(task,), workflows=(graph,))
@@ -803,6 +885,21 @@ def body_picks_a_task_beside_its_other_targets() -> Extra:
     return Extra((task,), (flow,))
 
 
+def body_gives_its_context_to_code_that_is_not_read() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    async def run_it(ctx: AsyncWorkflowContext, value: int) -> None:
+        ignore(await ctx.run_step(task, value))
+
+    helpers = {'run': run_it}
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        await helpers['run'](ctx, value)
+        return Ok(value)
+
+    return Extra((task,), (make_workflow('inv_flow', body, other_targets=(task,)),))
+
+
 def body_leaves_a_stop_request_unread() -> Extra:
     @horsies.task(
         'inv_task', execution=Execution.ISOLATED, timeout=TASK_TIMEOUT, on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY
@@ -945,6 +1042,11 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
             check_refuses('SIGNAL_BUFFER_LIMIT_CONFLICT', 'SIGNAL_NAME_REPEATED'),
         ),
         _m(
+            'signals_of_one_name_with_two_match_key_rules',
+            signals_of_one_name_with_two_match_key_rules,
+            check_refuses('SIGNAL_MATCH_KEY_RULE_CONFLICT', 'SIGNAL_NAME_REPEATED'),
+        ),
+        _m(
             'signal_of_the_reserved_end_request_name',
             signal_of_the_reserved_end_request_name,
             check_refuses('SIGNAL_NAME_RESERVED'),
@@ -974,6 +1076,28 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
             'body_picks_a_task_beside_its_other_targets',
             body_picks_a_task_beside_its_other_targets,
             check_refuses('WAIT_TARGETS_NOT_DECLARED'),
+        ),
+        _m(
+            'graph_picks_a_task_beside_its_other_targets',
+            graph_picks_a_task_beside_its_other_targets,
+            check_refuses('WAIT_TARGETS_NOT_DECLARED'),
+        ),
+        _m(
+            'graph_picks_a_task_outside_its_candidates',
+            graph_picks_a_task_outside_its_candidates,
+            check_refuses('NODE_DEFINITION_NOT_IN_CANDIDATES'),
+        ),
+        _m('graph_names_an_unlisted_task', graph_names_an_unlisted_task, check_refuses('NODE_DEFINITION_NOT_IN_DEFINITIONS')),
+        _m('graph_waits_without_its_match_key', graph_waits_without_its_match_key, check_refuses('SIGNAL_MATCH_KEY_MISSING')),
+        _m(
+            'graph_waits_with_a_match_key_that_the_signal_does_not_take',
+            graph_waits_with_a_match_key_that_the_signal_does_not_take,
+            check_refuses('SIGNAL_MATCH_KEY_NOT_TAKEN'),
+        ),
+        _m(
+            'body_gives_its_context_to_code_that_is_not_read',
+            body_gives_its_context_to_code_that_is_not_read,
+            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
         ),
         _m('body_leaves_a_stop_request_unread', body_leaves_a_stop_request_unread, Passes(frozenset({'STOP_REQUEST_NOT_READ'}))),
         _m(

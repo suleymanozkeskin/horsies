@@ -21013,6 +21013,87 @@ impl FromAnyRefusal for RecordedPublishedReadReason {
     }
 }
 
+/// The reasons of `workflow_context.new_segment:Err`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewSegmentReason {
+    NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
+    InvalidCall(InvalidCall<RecordedValueInvalid>),
+}
+
+reason_set!(NewSegmentReason {
+    NewSegmentWithOpenSteps,
+    InvalidCall
+});
+
+impl FromAnyRefusal for NewSegmentReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::NewSegmentWithOpenSteps(found) => {
+                Ok(NewSegmentReason::NewSegmentWithOpenSteps(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NewSegmentReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::DeployError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfTaskEndReason {
@@ -23228,6 +23309,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "RecordedPublishedReadReason",
         &["workflow_context.published:NotRead"],
     ),
+    ("NewSegmentReason", &["workflow_context.new_segment:Err"]),
     ("ChangeOfTaskEndReason", &["change_of.end.task:NotRead"]),
     (
         "ChangeOfWorkflowEndReason",
@@ -25129,7 +25211,7 @@ pub mod in_root {
         LimitReadReason, LimitReadTransient, LimitRunsReadDeploy, LimitRunsReadInvalid,
         LimitRunsReadReason, LimitRunsReadTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid,
         LimitSetMaxOpenReason, LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid,
-        ListRunsReason, ListRunsTransient, MaybeReason, NoWaitBatchSendReason,
+        ListRunsReason, ListRunsTransient, MaybeReason, NewSegmentReason, NoWaitBatchSendReason,
         NoWaitBatchStartReason, NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason,
         NoWaitKeyedSendReason, NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason,
         NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,

@@ -1122,7 +1122,7 @@ pub(crate) fn new_segment<In: Value>(
     target_workflow: &'static str,
     target_version: u16,
     input: &In,
-) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+) -> Result<NewSegment, NewSegmentReason> {
     let call = CallName::Start;
     if target_workflow != inner.workflow_name {
         crate::link::defect(
@@ -1160,11 +1160,21 @@ pub(crate) fn new_segment<In: Value>(
         ),
         Err(DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps {
             open_steps,
-        })) => Err(NewSegmentWithOpenSteps {
-            open_steps: crate::link::narrowed::<_, u32>("new_segment", open_steps),
+        })) => Err(NewSegmentReason::NewSegmentWithOpenSteps(
+            NewSegmentWithOpenSteps {
+                open_steps: crate::link::narrowed::<_, u32>("new_segment", open_steps),
+                subject: subject_none(call),
+                detail: format!("{open_steps} open step(s) remain in the current segment"),
+            },
+        )),
+        Err(DurableBodyError::NewSegment(
+            too_large @ NewSegmentError::CarryValueTooLarge { .. },
+        )) => Err(NewSegmentReason::InvalidCall(InvalidCall {
+            code: RecordedValueInvalid::ValueTooLarge,
+            field: "input".to_owned(),
             subject: subject_none(call),
-            detail: format!("{open_steps} open step(s) remain in the current segment"),
-        }),
+            detail: too_large.to_string(),
+        })),
         Err(other) => crate::link::defect("new_segment".to_owned(), other.to_string()),
     }
 }
