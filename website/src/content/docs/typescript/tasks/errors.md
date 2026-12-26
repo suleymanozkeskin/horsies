@@ -127,6 +127,7 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 | `RETURN_NOT_A_TASK_RESULT` | The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run. |
 | `RETURN_VALUE_NOT_STORABLE` | The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a number that is not finite. The recorded steps stay: a corrected build and an unblock complete the run. |
 | `RESULT_REFUSED_BY_STORAGE` | The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RESULT_DOES_NOT_READ_BACK` | The function returned a value that reads back from its stored form as another value. Only the Python client gives this reason. The recorded steps stay: a corrected build and an unblock complete the run. |
 
 A cancel, a fail or a passed deadline of the run is no quarantine reason. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The function of `ctx.record` can run after such a stop, and its value is dropped.
 

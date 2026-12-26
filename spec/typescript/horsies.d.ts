@@ -1294,7 +1294,9 @@ export type QuarantineReason =
   /** The function returned a value, or the data of a declared error, of the declared type that has no stored form. */
   | "RETURN_VALUE_NOT_STORABLE"
   /** The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run. */
-  | "RESULT_REFUSED_BY_STORAGE";
+  | "RESULT_REFUSED_BY_STORAGE"
+  /** The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run. */
+  | "RESULT_DOES_NOT_READ_BACK";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {

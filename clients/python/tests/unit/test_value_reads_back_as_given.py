@@ -179,9 +179,10 @@ def test_the_data_of_a_declared_error_has_the_same_rule() -> None:
 
 
 @pytest.mark.parametrize(('result', 'text'), [(Ok(Doubled(3)), 'size: Doubled reads back'), (Err(SizeRefused(3)), 'size: SizeRefused reads back')])
-def test_a_durable_body_that_returns_such_a_value_is_a_defect_of_its_code(result: object, text: str) -> None:  # SAFETY: `Ok` or `Err` of a case
-    with pytest.raises(horsies.HorsiesDefect, match=text):
-        at_once(durable_return_in_pieces(result, Doubled), None)
+def test_the_return_of_such_a_value_from_a_durable_body_is_refused_with_its_own_reason(result: object, text: str) -> None:  # SAFETY: `Ok` or `Err` of a case
+    end = at_once(durable_return_in_pieces(result, Doubled), None)
+    assert (end['kind'], end['error_code']) == ('RETURN_REFUSED', 'RESULT_DOES_NOT_READ_BACK'), end
+    assert text in str(end['message'])
 
 
 def test_a_tuple_with_an_unpacked_part_has_no_wire_form() -> None:

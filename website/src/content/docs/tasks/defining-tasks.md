@@ -309,7 +309,8 @@ class Parcel:
 
 - A task body that returns it ends with `RESULT_DOES_NOT_READ_BACK`.
 - A send, a start or a signal with it is refused as an input that does not fit.
-- `ctx.record`, `ctx.publish`, a step input and the return of a durable function raise a `HorsiesDefect`.
+- A durable function that returns it does not end: its run is quarantined with the reason `RESULT_DOES_NOT_READ_BACK`. A corrected build and an unblock complete the run.
+- `ctx.record`, `ctx.publish` and a step input raise a `HorsiesDefect`.
 
 The message names the class and the field. horsies compares only values of a type that can differ: a dataclass with `__post_init__`, a field with `init=False` or its own `__init__`, and a pydantic model with a validator, `model_post_init` or its own `__init__`. A class whose code changes nothing the second time, such as one that strips a text, passes.
 

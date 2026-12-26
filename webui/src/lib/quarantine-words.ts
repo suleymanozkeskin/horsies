@@ -25,6 +25,7 @@ export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
   RETURN_NOT_A_TASK_RESULT: 'the function returned no result',
   RETURN_VALUE_NOT_STORABLE: 'the returned value cannot be stored',
   RESULT_REFUSED_BY_STORAGE: 'the text of the returned value is no JSON',
+  RESULT_DOES_NOT_READ_BACK: 'the result reads back as another value',
 };
 
 /** What the code does now at a step, as the two lines of a card. */

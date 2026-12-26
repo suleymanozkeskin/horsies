@@ -152,6 +152,7 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
       case "RETURN_NOT_A_TASK_RESULT":
       case "RETURN_VALUE_NOT_STORABLE":
       case "RESULT_REFUSED_BY_STORAGE":
+      case "RESULT_DOES_NOT_READ_BACK":
         printLine(`leaving run ${rawId} alone (reason=${quarantine.reason})`);
         action = `left alone (reason=${quarantine.reason})`;
         break;

@@ -791,6 +791,9 @@ pub enum QuarantineReason {
     /// The text of the returned value is no JSON, so no row can hold it. The detail names the fault of the text. A corrected
     /// build and `unblock` complete the run.
     ResultRefusedByStorage,
+    /// The function returned a value, or the data of a declared error, that reads back from its stored form as another
+    /// value. Only the Python client gives it. A corrected build and `unblock` complete the run.
+    ResultDoesNotReadBack,
 }
 
 code_text!(QuarantineReason);

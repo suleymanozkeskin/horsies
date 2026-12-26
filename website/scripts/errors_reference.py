@@ -141,6 +141,7 @@ QUARANTINE = {
     "RETURN_NOT_A_TASK_RESULT": "The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_VALUE_NOT_STORABLE": "The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RESULT_REFUSED_BY_STORAGE": "The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run.",
+    "RESULT_DOES_NOT_READ_BACK": "The function returned a value, or the data of a declared error, that reads back from its stored form as another value. The message names the class and the field. The recorded steps stay: a corrected build and an unblock complete the run. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal).",
 }
 
 

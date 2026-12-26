@@ -305,6 +305,9 @@ pub enum ReturnFault {
     ValueNotStorable,
     /// A text that is no JSON, so no row can hold it.
     RefusedByStorage,
+    /// A value, or the data of a declared error, whose stored form reads back as
+    /// another value.
+    ReadsBackAsAnother,
 }
 
 /// The detail of a quarantine: one variant per reason.
@@ -405,6 +408,8 @@ pub enum QuarantineDetail {
     ReturnValueNotStorable { message: DetailText },
     /// 23: the text of the returned value is no JSON.
     ResultRefusedByStorage { message: DetailText },
+    /// 24: the returned value reads back from its stored form as another value.
+    ResultDoesNotReadBack { message: DetailText },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -450,6 +455,7 @@ impl QuarantineDetail {
             Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
             Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
             Self::ResultRefusedByStorage { .. } => QuarantineReason::ResultRefusedByStorage,
+            Self::ResultDoesNotReadBack { .. } => QuarantineReason::ResultDoesNotReadBack,
         }
     }
 
@@ -462,7 +468,7 @@ impl QuarantineDetail {
     }
 
     /// The detail of a function whose return the run cannot end with (reasons
-    /// 20 to 23). Pure.
+    /// from 20). Pure.
     pub fn return_refused(fault: ReturnFault, message: &str) -> Self {
         let message = DetailText::cut(message);
         match fault {
@@ -470,6 +476,7 @@ impl QuarantineDetail {
             ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
             ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
             ReturnFault::RefusedByStorage => Self::ResultRefusedByStorage { message },
+            ReturnFault::ReadsBackAsAnother => Self::ResultDoesNotReadBack { message },
         }
     }
 
@@ -614,7 +621,8 @@ impl QuarantineDetail {
             Self::ReturnTypeMismatch { .. }
             | Self::ReturnNotATaskResult { .. }
             | Self::ReturnValueNotStorable { .. }
-            | Self::ResultRefusedByStorage { .. } => &mut data,
+            | Self::ResultRefusedByStorage { .. }
+            | Self::ResultDoesNotReadBack { .. } => &mut data,
         };
         data.bytes
     }
@@ -807,7 +815,8 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::ReturnTypeMismatch { message }
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message }
-        | D::ResultRefusedByStorage { message } => message.as_str().to_owned(),
+        | D::ResultRefusedByStorage { message }
+        | D::ResultDoesNotReadBack { message } => message.as_str().to_owned(),
     }
 }
 

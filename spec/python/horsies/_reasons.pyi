@@ -395,6 +395,8 @@ class QuarantineReason(StrEnum):
     """The function returned a value, or the data of a declared error, of the declared type that has no stored form."""
     RESULT_REFUSED_BY_STORAGE = "RESULT_REFUSED_BY_STORAGE"
     """The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run."""
+    RESULT_DOES_NOT_READ_BACK = "RESULT_DOES_NOT_READ_BACK"
+    """The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run."""
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
     `check` names `CREATE` or `CHECK`."""

@@ -91,6 +91,10 @@ fn a_refused_return_quarantines_with_the_reason_of_its_fault() {
             ReturnFault::RefusedByStorage,
             QuarantineReason::ResultRefusedByStorage,
         ),
+        (
+            ReturnFault::ReadsBackAsAnother,
+            QuarantineReason::ResultDoesNotReadBack,
+        ),
     ] {
         let end = HostBodyEnd::ReturnRefused {
             fault,

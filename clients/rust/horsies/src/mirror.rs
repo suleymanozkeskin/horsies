@@ -1298,6 +1298,9 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::ResultRefusedByStorage => {
             horsies_core::catalog::QuarantineReason::ResultRefusedByStorage
         }
+        QuarantineReason::ResultDoesNotReadBack => {
+            horsies_core::catalog::QuarantineReason::ResultDoesNotReadBack
+        }
     }
 }
 
@@ -1368,6 +1371,9 @@ pub(crate) fn quarantine_reason_of_core(
         }
         horsies_core::catalog::QuarantineReason::ResultRefusedByStorage => {
             QuarantineReason::ResultRefusedByStorage
+        }
+        horsies_core::catalog::QuarantineReason::ResultDoesNotReadBack => {
+            QuarantineReason::ResultDoesNotReadBack
         }
     }
 }

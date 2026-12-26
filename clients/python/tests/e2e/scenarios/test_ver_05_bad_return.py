@@ -15,7 +15,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, when_range_open
 from tests.e2e.scenarios.helpers_a import live_worker_id
 from tests.e2e.scenarios.helpers_h import wait_quarantined
-from tests.e2e.scenarios.programs.bad_return import PRICE, RETURN_VARIABLE, BadReturn, Item, program
+from tests.e2e.scenarios.programs.bad_return import PRICE, RETURN_VARIABLE, BadReturn, Item, Quote, program
 from tests.e2e.scenarios.programs.common import Mode
 
 END_BOUND: Final = timedelta(seconds=60)
@@ -23,6 +23,7 @@ REASONS: Final = {
     BadReturn.NOT_FINITE: horsies.QuarantineReason.RETURN_VALUE_NOT_STORABLE,
     BadReturn.ANOTHER_TYPE: horsies.QuarantineReason.RETURN_TYPE_MISMATCH,
     BadReturn.NO_RESULT: horsies.QuarantineReason.RETURN_NOT_A_TASK_RESULT,
+    BadReturn.CHANGED_WHEN_MADE: horsies.QuarantineReason.RESULT_DOES_NOT_READ_BACK,
 }
 
 
@@ -50,6 +51,6 @@ async def test_ver_05_a_corrected_build_and_an_unblock_complete_a_run_whose_buil
         await live_worker_id(app, corrected.pid)
         unblocked = await app.unblock(run, quarantine=held.id, reason='the build returns the price')
         assert isinstance(unblocked, horsies.Applied), unblocked
-        assert await app.wait(run, max_wait=END_BOUND) == horsies.Completed(PRICE)
+        assert await app.wait(run, max_wait=END_BOUND) == horsies.Completed(Quote(PRICE))
         assert len(ledger.body_starts(scenario.url, 'ver05_price')) == 1, 'the recorded step ran again'
         await inv.check_no_stuck_run(app)

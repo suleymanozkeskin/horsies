@@ -550,7 +550,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (22 variants, explicit DB smallint 1..=23 bijection; 8 is unused)
+// 5. QuarantineReason (an explicit DB smallint for each variant; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -603,10 +603,14 @@ pub enum QuarantineReason {
     /// fault is in the writer of the text, and the value of the function can be
     /// good.
     ResultRefusedByStorage,
+    /// The function returned a value, or the data of a declared error, whose
+    /// stored form reads back as another value (a class that changes a field when
+    /// it is made).
+    ResultDoesNotReadBack,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -629,6 +633,7 @@ impl QuarantineReason {
         Self::ReturnNotATaskResult,
         Self::ReturnValueNotStorable,
         Self::ResultRefusedByStorage,
+        Self::ResultDoesNotReadBack,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -655,6 +660,7 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
+            Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
         }
     }
 
@@ -682,11 +688,12 @@ impl QuarantineReason {
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
+            "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=23`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (from 1; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -711,10 +718,11 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => 21,
             Self::ReturnValueNotStorable => 22,
             Self::ResultRefusedByStorage => 23,
+            Self::ResultDoesNotReadBack => 24,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=23`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -739,6 +747,7 @@ impl QuarantineReason {
             21 => Some(Self::ReturnNotATaskResult),
             22 => Some(Self::ReturnValueNotStorable),
             23 => Some(Self::ResultRefusedByStorage),
+            24 => Some(Self::ResultDoesNotReadBack),
             _ => None,
         }
     }
@@ -3612,6 +3621,9 @@ mod tests {
         assert_eq!(
             shared,
             [
+                // One fault in two places: a task ends with it, and it quarantines
+                // the run of a durable function.
+                ("RESULT_DOES_NOT_READ_BACK", both()),
                 ("RESULT_REFUSED_BY_STORAGE", both()),
                 ("RETURN_NOT_A_TASK_RESULT", both()),
                 ("RETURN_TYPE_MISMATCH", both()),
@@ -3628,7 +3640,6 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 22);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 78);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
@@ -3817,16 +3828,73 @@ mod tests {
         assert!(BuiltInCode::StepTransactionAborted.is_retryable_by_policy());
     }
 
+    fn highest_quarantine_reason() -> i16 {
+        QuarantineReason::ALL
+            .into_iter()
+            .map(QuarantineReason::to_db_code)
+            .max()
+            .expect("the enum has a reason")
+    }
+
+    /// A plain SQL file cannot read the enum, so it states the highest reason as a
+    /// number, four times. A bound that is behind refuses the newest reason.
+    #[test]
+    fn each_sql_bound_of_a_quarantine_reason_is_the_highest_reason_of_the_enum() {
+        let highest = highest_quarantine_reason().to_string();
+        let files = [
+            (
+                "core/baseline/0001_schema.sql",
+                include_str!("../../baseline/0001_schema.sql"),
+            ),
+            (
+                "core/baseline/0005_workflow_functions.sql",
+                include_str!("../../baseline/0005_workflow_functions.sql"),
+            ),
+        ];
+        let mut bounds = 0;
+        for (file, text) in files {
+            for (place, line) in text.lines().enumerate() {
+                // An event of kind 2 is a quarantine: its code is the reason.
+                if !line.contains("quarantine_reason") && !line.contains("kind <> 2 OR") {
+                    continue;
+                }
+                let Some((_, bound)) = line.split_once("BETWEEN 1 AND ") else {
+                    continue;
+                };
+                let digits = bound
+                    .split(|character: char| !character.is_ascii_digit())
+                    .next();
+                assert_eq!(
+                    digits,
+                    Some(highest.as_str()),
+                    "{file}:{}: this bound is the highest quarantine reason of the enum. Leave the bound of \
+                     v_event_code in horsies_end_workflow_run (0005): it is the ending cause of a run, another list",
+                    place + 1
+                );
+                bounds += 1;
+            }
+        }
+        assert_eq!(
+            bounds, 4,
+            "the bounds of a quarantine reason in the SQL files"
+        );
+    }
+
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=23 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=23_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=23 but 8");
-            assert_eq!(reason.to_db_code(), code);
+        // QuarantineReason: an explicit schema mapping, not the order of the variants.
+        for reason in QuarantineReason::ALL {
+            assert_eq!(
+                QuarantineReason::from_db_code(reason.to_db_code()),
+                Some(reason)
+            );
         }
+        let unused: Vec<i16> = (1..=highest_quarantine_reason())
+            .filter(|code| QuarantineReason::from_db_code(*code).is_none())
+            .collect();
+        assert_eq!(unused, [8]);
         assert_eq!(QuarantineReason::from_db_code(0), None);
-        assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(24), None);
+        assert_eq!(QuarantineReason::from_db_code(i16::MAX), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
@@ -3842,6 +3910,7 @@ mod tests {
         assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
         assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
         assert_eq!(QuarantineReason::ResultRefusedByStorage.to_db_code(), 23);
+        assert_eq!(QuarantineReason::ResultDoesNotReadBack.to_db_code(), 24);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {

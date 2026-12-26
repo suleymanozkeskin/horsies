@@ -122,7 +122,7 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, ReadsBackAsAnother, TextAboveLimit, has_no_stored_form
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from horsies.core.pieces import Pieces, at_once, in_turns
@@ -2902,12 +2902,16 @@ def durable_end_in_pieces(
             return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit))
 
 
-def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> BridgeDict:
+def _refused_return(failure: EncodeFailure | DecodeFailure | ReadsBackAsAnother, message: str) -> BridgeDict:
     """The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
     recorded steps stay: a corrected build completes it after an unblock."""
-    reason = (
-        QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
-    )
+    match failure:
+        case ReadsBackAsAnother():
+            reason = QuarantineReason.RESULT_DOES_NOT_READ_BACK
+        case _ if has_no_stored_form(failure):
+            reason = QuarantineReason.RETURN_VALUE_NOT_STORABLE
+        case _:
+            reason = QuarantineReason.RETURN_TYPE_MISMATCH
     return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
 
 
@@ -2939,7 +2943,7 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
         code, message, data_bytes = payload.value
         changed = yield from error_difference_after_read_in_pieces(err_val, data_bytes)
         if changed is not None:
-            raise HorsiesDefect('durable body', f'the data of the declared error does not read back as it was returned: {changed.message}')
+            return _refused_return(changed, f'the data of the declared error does not read back as it was returned: {changed.message}')
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
