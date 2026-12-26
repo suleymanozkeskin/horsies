@@ -180,12 +180,21 @@ pub(crate) const TYPED_WAIT_LIVE: RoundTrips = 1;
 /// task name.
 pub(crate) const TYPED_WAIT_ENDED: RoundTrips = 2;
 
-/// A workflow start of one item: `BEGIN`, the clock and settings, the period
-/// ranges, the workflow versions, the root start id locks, the admission of
-/// the ranges, the route priorities, the inserts, the notices owed, `COMMIT`.
-/// One statement writes a run: its row, its queue entry and its feed event.
-/// The retention class read is served from the cache of the pool.
-pub(crate) const WORKFLOW_START: RoundTrips = 10;
+/// A start of one workflow run by an app that names its version, with no run
+/// limit and no key conflict: one statement in autocommit
+/// (`workflow_engine::start_statement::one_statement`). It takes the call lock
+/// and the root start lock, admits the id range, and writes the route
+/// priority, the key, the run with its feed event, its wake-up entry and the
+/// notice owed. The transaction took 10 for it.
+pub(crate) const WORKFLOW_START_ONE_RUN: RoundTrips = 1;
+
+/// Every other workflow start of one item: `BEGIN`, the clock and settings,
+/// the period ranges, the workflow versions, the root start id locks, the
+/// admission of the ranges, the route priorities, the inserts, the notices
+/// owed, `COMMIT`. One statement writes a run: its row, its queue entry and
+/// its feed event. The retention class read is served from the cache of the
+/// pool.
+pub(crate) const WORKFLOW_START_BY_TRANSACTION: RoundTrips = 10;
 
 /// The claim of a due wake-up with no permit pool: one statement in
 /// autocommit.

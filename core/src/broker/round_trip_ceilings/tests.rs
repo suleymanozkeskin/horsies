@@ -25,7 +25,8 @@ use super::{
     PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY, SEND_BY_TRANSACTION_KEYED,
     SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT, SEND_ONE_KEYED, SEND_ONE_UNKEYED,
     SEND_WHOSE_KEY_EXISTS, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
-    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
+    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION,
+    WORKFLOW_START_ONE_RUN,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -73,6 +74,9 @@ use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::start_statement::{
+    start_in_one_statement, OneStatementStart, StartLineage,
 };
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
@@ -816,7 +820,130 @@ async fn a_workflow_start_stays_within_its_ceiling() {
     let h = graph_harness().await;
     let _warm = start_item(&h).await;
     let (count, _) = counted(&h.pool, start_item(&h)).await;
-    within("workflow start", count, WORKFLOW_START);
+    within(
+        "workflow start by the transaction",
+        count,
+        WORKFLOW_START_BY_TRANSACTION,
+    );
+    h.teardown().await;
+}
+
+/// One start of `wf.main` by the statement for one run, which must write it.
+async fn start_item_in_one_statement(h: &GraphTestHarness) -> Uuid {
+    let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+    let prepared =
+        prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    let started = start_in_one_statement(
+        &h.pool,
+        LOG,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartLineage::Caller,
+    )
+    .await
+    .expect("the statement answers");
+    match started {
+        OneStatementStart::Started(answer) => match answer.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other @ StartWorkflowItemOutcome::Replayed { .. } => {
+                panic!("expected Started: {other:?}")
+            }
+        },
+        OneStatementStart::NotWritten(why) => panic!("the statement starts the run: {why:?}"),
+    }
+}
+
+/// The rows and the index entries of `tables` of the database of `h`, in the order of
+/// `tables`.
+async fn rows_and_entries_of_tables(
+    h: &GraphTestHarness,
+    tables: &[&'static str],
+) -> Vec<(i64, i64)> {
+    let mut counts = Vec::with_capacity(tables.len());
+    for &table in tables {
+        counts.push(rows_and_entries(h.db.client(), table).await);
+    }
+    counts
+}
+
+/// One start of one run on a warm pool is its one statement by name, in one round trip:
+/// no transaction command is in the count. It writes one run, one wake-up entry, one feed
+/// group and one owed notice, as the transaction does.
+#[tokio::test]
+async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
+    const TABLES: [&str; 4] = [
+        "horsies_workflow_runs",
+        "horsies_wake_up_queue",
+        "horsies_feed_pending",
+        "horsies_notice_outbox",
+    ];
+    let h = graph_harness().await;
+    let _knows_the_class = start_item(&h).await;
+    let _warm = start_item_in_one_statement(&h).await;
+    let before = rows_and_entries_of_tables(&h, &TABLES).await;
+
+    let (round_trips, statements, _run) =
+        counted_named(&h.pool, start_item_in_one_statement(&h)).await;
+
+    assert_eq!(statements, ["wf_start_one_run_in_one_statement"]);
+    assert_eq!(round_trips, WORKFLOW_START_ONE_RUN);
+    let by_statement: Vec<(i64, i64)> = rows_and_entries_of_tables(&h, &TABLES)
+        .await
+        .iter()
+        .zip(&before)
+        .map(|(after, before)| (after.0 - before.0, after.1 - before.1))
+        .collect();
+    let before = rows_and_entries_of_tables(&h, &TABLES).await;
+    let _by_transaction = start_item(&h).await;
+    let by_transaction: Vec<(i64, i64)> = rows_and_entries_of_tables(&h, &TABLES)
+        .await
+        .iter()
+        .zip(&before)
+        .map(|(after, before)| (after.0 - before.0, after.1 - before.1))
+        .collect();
+    assert_eq!(by_statement, by_transaction, "{TABLES:?}");
+    assert_eq!(by_statement.iter().map(|table| table.0).sum::<i64>(), 4);
+    h.teardown().await;
+}
+
+/// The starts of a client that names the retention of its runs, with the drains of the
+/// notices: a start that silently took the transaction would show as 9 more.
+#[tokio::test]
+async fn a_warm_client_starts_a_run_with_one_statement_and_at_most_one_drain() {
+    const STARTS: RoundTrips = 20;
+    let h = graph_harness().await;
+    let client = wire::client_on(h.db.url());
+    let start = || async {
+        let args = json!({
+            "workflow": { "name": "wf.main", "version": 1, "form": { "kind": "graph" } },
+            "item": wire::workflow_item(wire::whole(b"{\"n\":1}")),
+        });
+        match wire::call(&client, "start_workflow", args, b"{\"n\":1}").await {
+            WireReply::Answered { .. } => {}
+            WireReply::Refused { meta } => {
+                panic!("the start answers: {}", String::from_utf8_lossy(&meta))
+            }
+        }
+    };
+    for _warm in 0..2 {
+        start().await;
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let (count, ()) = counted(pools.main(), async {
+        for _start in 0..STARTS {
+            start().await;
+        }
+    })
+    .await;
+    assert!(count >= STARTS, "{count} statements for {STARTS} starts");
+    within(
+        "starts of a client with their drains",
+        count,
+        2 * STARTS + 2,
+    );
     h.teardown().await;
 }
 
