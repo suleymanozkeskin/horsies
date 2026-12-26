@@ -373,9 +373,23 @@ export interface PublishedValue {
   value: ShownValue;
 }
 
+/** The live output of one attempt that was cut. */
+export interface CutOutput {
+  attempt: number;
+  /** The number of the last stored chunk; 0 when no chunk was stored. */
+  last_chunk: number;
+}
+
+/** What the database holds of the live output of a task run. */
+export type TaskOutput =
+  | { kind: 'stored'; cuts: CutOutput[] }
+  /** The partition of the output does not exist; nothing says why. */
+  | { kind: 'gone'; partition: string };
+
 export interface TaskDetail {
   run: TaskRun;
   attempts: Attempt[];
+  output: TaskOutput;
   published_values: PublishedValue[];
 }
 

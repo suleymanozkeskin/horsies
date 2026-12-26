@@ -493,8 +493,8 @@ mod tests {
         GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
     };
     use crate::workflow_engine::signals::{
-        prepare_signal, send_signal, signal_match_key_digest, MatchKeyRule, SignalDedup,
-        SignalMatchKey, SignalSendAnswer, SignalSendRequest, SignalSender,
+        prepare_signal, send_signal, MatchKeyRule, SignalDedup, SignalMatchKey, SignalSendAnswer,
+        SignalSendRequest, SignalSender, WaitMatchKey,
     };
     use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
     use crate::workflow_engine::wake_up::{
@@ -589,7 +589,7 @@ mod tests {
             Some(_) => MatchKeyRule::Required,
             None => MatchKeyRule::NotTaken,
         };
-        let match_key_digest = match_key.map(signal_match_key_digest);
+        let match_key = match_key.map_or(WaitMatchKey::NotGiven, WaitMatchKey::of_text);
         harness.register_builder(workflow, 1, move |_| {
             Ok(GraphBlueprint {
                 nodes: vec![GraphNodeSpec::signal_wait(
@@ -598,7 +598,7 @@ mod tests {
                     GraphSignalWaitNodeSpec {
                         signal_name: signal_name.clone(),
                         match_key_rule,
-                        match_key_digest,
+                        match_key,
                         until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(
                             3_600,
                         )),
@@ -1242,7 +1242,7 @@ mod tests {
                         GraphSignalWaitNodeSpec {
                             signal_name: "approval".to_owned(),
                             match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                            match_key_digest: None,
+                            match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                             until: GraphTimerTarget::after_duration(
                                 std::time::Duration::from_secs(3_600),
                             ),

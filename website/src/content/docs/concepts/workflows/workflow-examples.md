@@ -30,6 +30,7 @@ from horsies import (
     Definitions,
     Err,
     Execution,
+    InvalidCall,
     NewSegmentWithOpenSteps,
     NotCompleted,
     Ok,
@@ -235,6 +236,8 @@ async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResul
             return next_segment
         case Err(NewSegmentWithOpenSteps()):
             raise AssertionError("every step of this segment ended before new_segment")
+        case Err(InvalidCall()):
+            raise AssertionError("the input is far below the size limit of a stored value")
 
 
 DEFINITIONS = Definitions(

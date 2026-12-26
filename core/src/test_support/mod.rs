@@ -19,6 +19,7 @@ mod database;
 mod database_drop_tests;
 pub(crate) mod isolation;
 pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;
