@@ -1171,7 +1171,7 @@ impl PyCoroStart {
             Some(occupant) => {
                 let occupant = occupant.bind(py);
                 mark_context(&fresh_ctx, occupant)?;
-                occupant.get().steps_of(coro)?
+                occupant.get().steps_of_body(coro)?
             }
             None => coro,
         };

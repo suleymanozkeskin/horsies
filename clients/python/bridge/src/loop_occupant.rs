@@ -142,15 +142,10 @@ impl LoopOccupant {
     pub(crate) fn is_of_run(&self, run: &Arc<RunTasks>) -> bool {
         std::ptr::eq(self.run.as_ptr(), Arc::as_ptr(run))
     }
-}
 
-#[pymethods]
-impl LoopOccupant {
-    /// `coroutine` as the loop must drive it for the occupant: each step of it
-    /// holds the loop for the occupant. A coroutine that does so already, and
-    /// every coroutine on a loop that the core does not watch, is given back
-    /// as it is.
-    pub(crate) fn steps_of<'py>(
+    /// Wrap `coroutine` in `HeldCoroutine` for the body's own task without
+    /// counting a task-factory invocation (the task factory calls `steps_of`).
+    pub(crate) fn steps_of_body<'py>(
         &self,
         coroutine: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -167,6 +162,23 @@ impl LoopOccupant {
             holder: self.holder,
         };
         Ok(Bound::new(py, held)?.into_any())
+    }
+}
+
+#[pymethods]
+impl LoopOccupant {
+    /// `coroutine` as the loop must drive it for the occupant: each step of it
+    /// holds the loop for the occupant. A coroutine that does so already, and
+    /// every coroutine on a loop that the core does not watch, is given back
+    /// as it is.
+    pub(crate) fn steps_of<'py>(
+        &self,
+        coroutine: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(run) = self.run.upgrade() {
+            run.note_task_created();
+        }
+        self.steps_of_body(coroutine)
     }
 
     /// Hold `call`, the `concurrent.futures.Future` of a call that the

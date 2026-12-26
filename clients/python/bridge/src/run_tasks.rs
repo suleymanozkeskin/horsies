@@ -59,6 +59,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use horsies_core::host::{
@@ -80,6 +81,12 @@ pub(crate) struct RunTasks {
     /// The piece of the body, once it is held ([`RunTasks::hold_body`]).
     body: OnceLock<Weak<HostWork>>,
     runtime: tokio::runtime::Handle,
+    /// Set when `HeldStepsTaskFactory` observed the body's own task creation on
+    /// this loop. When true and `child_tasks == 0`, no child task was spawned
+    /// through the loop task factory.
+    factory_active: AtomicBool,
+    /// Number of child tasks observed by `HeldStepsTaskFactory` for this run.
+    child_tasks: AtomicUsize,
     /// The piece of each task that is registered and not ended, by the
     /// identity of the task. A registered task is held by its watcher, so its
     /// identity is not reused while it is in this map.
@@ -97,8 +104,19 @@ impl RunTasks {
             handle,
             body: OnceLock::new(),
             runtime,
+            factory_active: AtomicBool::new(false),
+            child_tasks: AtomicUsize::new(0),
             registered: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Record that `HeldStepsTaskFactory` saw a task created for this run.
+    /// The first call is the body's own task created by `PyCoroStart`; every
+    /// subsequent call is a child task spawned by the body or its descendants.
+    pub(crate) fn note_task_created(&self) {
+        if self.factory_active.swap(true, Ordering::AcqRel) {
+            self.child_tasks.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     /// Enter the body of the run into its work, named `name` in the reports,
@@ -185,6 +203,11 @@ impl RunTasks {
         event_loop: &Bound<'_, PyAny>,
         under: &Weak<HostWork>,
     ) -> PyResult<()> {
+        if self.factory_active.load(Ordering::Acquire)
+            && self.child_tasks.load(Ordering::Acquire) == 0
+        {
+            return Ok(());
+        }
         let alive = py
             .import("asyncio")?
             .call_method1(pyo3::intern!(py, "all_tasks"), (event_loop,))?;

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
@@ -40,6 +41,7 @@ from horsies.core.refusals import decode_refusal
 from horsies.core.retry_wire import td_us
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_sends import _duration_out_of_range
+from horsies.core.worker.child_loop import HeldStepsTaskFactory, TaskFactory
 
 if TYPE_CHECKING:
     from horsies._codes import (
@@ -137,15 +139,27 @@ class TestRuntime:
     """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema.
     It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker."""
 
-    __slots__ = ('_core', '_app', '_clock')
+    __slots__ = ('_core', '_app', '_clock', '_installed_task_factory', '_prev_task_factory')
     _core: _core.CoreTestRuntime
     _app: AsyncHorsies
     _clock: TestClock
+    _installed_task_factory: HeldStepsTaskFactory | None
+    _prev_task_factory: Any
 
-    def __init__(self, core_runtime: _core.CoreTestRuntime, definitions: Definitions, url: str) -> None:
+    def __init__(
+        self,
+        core_runtime: _core.CoreTestRuntime,
+        definitions: Definitions,
+        url: str,
+        *,
+        installed_task_factory: HeldStepsTaskFactory | None = None,
+        prev_task_factory: Any = None,
+    ) -> None:
         self._core = core_runtime
         self._app = AsyncHorsies._from_test_runtime(core_runtime.app(), definitions, url)
         self._clock = TestClock(core_runtime)
+        self._installed_task_factory = installed_task_factory
+        self._prev_task_factory = prev_task_factory
 
     @staticmethod
     async def create(
@@ -173,7 +187,25 @@ class TestRuntime:
         if raw.get('ok'):
             # SAFETY: when `ok` is true the core puts the `CoreTestRuntime` it made under `runtime`.
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
-            return Ok(TestRuntime(core_rt, definitions, url))
+            loop = asyncio.get_running_loop()
+            prev_factory = loop.get_task_factory()
+            installed_factory: HeldStepsTaskFactory | None = None
+            if not isinstance(prev_factory, HeldStepsTaskFactory):
+                installed_factory = (
+                    HeldStepsTaskFactory()
+                    if prev_factory is None
+                    else HeldStepsTaskFactory(cast('TaskFactory', prev_factory))
+                )
+                loop.set_task_factory(installed_factory)
+            return Ok(
+                TestRuntime(
+                    core_rt,
+                    definitions,
+                    url,
+                    installed_task_factory=installed_factory,
+                    prev_task_factory=prev_factory,
+                )
+            )
         if raw.get('kind') == 'invalid_config':
             return Err(decode_invalid_config(required_field(raw, 'problems', 'test_runtime.create'), CallName.CREATE))
         # SAFETY: when `ok` is false and the kind is not `invalid_config`, the core puts the refusal bytes under `refusal_meta`.
@@ -207,7 +239,15 @@ class TestRuntime:
     async def _end(self, *, failure: BaseException | None) -> None:
         """Closes the runtime, then reports the armed faults that never happened. `failure`: what ended the test."""
         faults = self._core.faults_not_met()
-        await self._core.close_async()
+        try:
+            await self._core.close_async()
+        finally:
+            if self._installed_task_factory is not None:
+                loop = asyncio.get_running_loop()
+                if loop.get_task_factory() is self._installed_task_factory:
+                    loop.set_task_factory(self._prev_task_factory)
+                self._installed_task_factory = None
+                self._prev_task_factory = None
         if faults is None:
             return
         if failure is None:
