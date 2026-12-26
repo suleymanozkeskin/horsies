@@ -1013,6 +1013,28 @@ struct TaskInsertColumns<'a> {
     aq_states: Vec<i16>,
 }
 
+/// Distinct task names of `items` in ascending order, borrowing directly from
+/// `items` without cloning any `String`.
+fn unique_task_names(items: &[PreparedTaskSend]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| item.task_name.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Distinct queue overrides of `items` in ascending order, borrowing directly
+/// from `items` without cloning any `String`.
+fn unique_override_queues(items: &[PreparedTaskSend]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| item.queue_override.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 impl<'a> TaskInsertColumns<'a> {
     fn with_capacity(n: usize) -> Self {
         Self {
@@ -1061,9 +1083,9 @@ impl<'a> TaskInsertColumns<'a> {
         resolved: &[ResolvedItem],
         to_insert: &[PreparedInsertRow],
         lineages: Option<&[Option<SendTaskLineage>]>,
-    ) -> (Self, HashMap<usize, SendItemOutcome>) {
+        outcomes: &mut [Option<SendItemOutcome>],
+    ) -> Self {
         let mut cols = Self::with_capacity(to_insert.len());
-        let mut sent_outcomes = HashMap::with_capacity(to_insert.len());
         for row in to_insert {
             let item = &items[row.item_index];
             let meta = &resolved[row.item_index];
@@ -1072,18 +1094,15 @@ impl<'a> TaskInsertColumns<'a> {
                 .copied()
                 .flatten();
             cols.push_item(item, meta, row, lineage);
-            sent_outcomes.insert(
-                row.item_index,
-                SendItemOutcome::Sent {
-                    task_run_id: item.task_run_id,
-                    due_at: row.entry_due_at,
-                    deadline: meta.deadline,
-                    route_id: meta.route_id,
-                    limit: row.disposition,
-                },
-            );
+            outcomes[row.item_index] = Some(SendItemOutcome::Sent {
+                task_run_id: item.task_run_id,
+                due_at: row.entry_due_at,
+                deadline: meta.deadline,
+                route_id: meta.route_id,
+                limit: row.disposition,
+            });
         }
-        (cols, sent_outcomes)
+        cols
     }
 
     fn push_item(
@@ -1407,12 +1426,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     validate_route_priority_batch(items)?;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_on(
         &mut conn,
         log,
@@ -1425,12 +1439,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     .await
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let queue_by_name = if unique_override_queues.is_empty() {
         HashMap::new()
     } else {
@@ -1490,12 +1499,7 @@ pub(crate) async fn ensure_route_priorities_in_tx(
     deadline: WorkDeadline,
 ) -> Result<Vec<(i32, i16)>, SendTaskError> {
     validate_route_priority_batch(items)?;
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_in(
         tx,
         log,
@@ -1508,12 +1512,7 @@ pub(crate) async fn ensure_route_priorities_in_tx(
     .await
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let queue_by_name = if unique_override_queues.is_empty() {
         HashMap::new()
     } else {
@@ -1950,12 +1949,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 3. Read task registrations, queue overrides, and attempt claim routes.
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_in(
         tx,
         log,
@@ -1969,12 +1963,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
 
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let mut queue_by_name: HashMap<String, i16> = HashMap::new();
     if !unique_override_queues.is_empty() {
         let queue_rows = query_in(
@@ -2083,7 +2072,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
     }
 
-    let mut replayed_outcomes: HashMap<usize, SendItemOutcome> = HashMap::new();
+    let mut outcomes: Vec<Option<SendItemOutcome>> = vec![None; items.len()];
+    let mut replayed_count: usize = 0;
     if !keyed_by_digest.is_empty() {
         let mut ins_digests = Vec::with_capacity(keyed_by_digest.len());
         let mut ins_subjects = Vec::with_capacity(keyed_by_digest.len());
@@ -2187,20 +2177,22 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                         if same_call {
                             let own =
                                 own_replayed_send_outcome_in_tx(tx, log, item, deadline).await?;
-                            replayed_outcomes.insert(idx, own);
+                            if outcomes[idx].replace(own).is_none() {
+                                replayed_count += 1;
+                            }
                         } else {
                             let replayed_end = ReplayedRunEnd::decode_row(
                                 LOCK_CONFLICTING_KEYS.name(),
                                 if key_state == 2 { end_kind } else { None },
                             )?;
-                            replayed_outcomes.insert(
-                                idx,
-                                SendItemOutcome::Replayed {
-                                    task_run_id: existing_subject,
-                                    end_kind: replayed_end,
-                                    kept_until: if key_state == 2 { expires_at } else { None },
-                                },
-                            );
+                            let replayed = SendItemOutcome::Replayed {
+                                task_run_id: existing_subject,
+                                end_kind: replayed_end,
+                                kept_until: if key_state == 2 { expires_at } else { None },
+                            };
+                            if outcomes[idx].replace(replayed).is_none() {
+                                replayed_count += 1;
+                            }
                         }
                     } else {
                         let existing_end_kind = ReplayedRunEnd::decode_row(
@@ -2245,7 +2237,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 7. Pure replay shortcut: wait for synchronous replication before answering.
-    if replayed_outcomes.len() == items.len() {
+    if replayed_count == items.len() {
         let _ = query_in(
             tx,
             log,
@@ -2254,12 +2246,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         )
         .await
         .map_err(BrokerError::from)?;
-        let mut ordered = Vec::with_capacity(items.len());
-        for idx in 0..items.len() {
-            if let Some(outcome) = replayed_outcomes.remove(&idx) {
-                ordered.push(outcome);
-            }
-        }
+        let ordered: Vec<SendItemOutcome> = outcomes.into_iter().flatten().collect();
         return Ok(AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: ordered },
             all_replayed: true,
@@ -2273,7 +2260,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     //    then every non-replayed item in batch order.
     let arriving: Vec<NewRun> = resolved
         .iter()
-        .filter(|r| !replayed_outcomes.contains_key(&r.index) && !r.is_delayed)
+        .filter(|r| outcomes[r.index].is_none() && !r.is_delayed)
         .filter_map(|r| {
             let (run_limit_id, limit_key_digest) = r.run_limit_id.zip(r.limit_key_digest)?;
             let item = &items[r.index];
@@ -2294,11 +2281,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let arrivals = arrive_new_runs(tx, log, NewRunKind::TaskRuns, &arriving, deadline).await?;
 
     let mut to_insert: Vec<PreparedInsertRow> =
-        Vec::with_capacity(items.len().saturating_sub(replayed_outcomes.len()));
+        Vec::with_capacity(items.len().saturating_sub(replayed_count));
     let mut routes_with_state1: BTreeSet<i32> = BTreeSet::new();
 
     for r in &resolved {
-        if replayed_outcomes.contains_key(&r.index) {
+        if outcomes[r.index].is_some() {
             continue;
         }
         let item = &items[r.index];
@@ -2394,7 +2381,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 9. Batch-insert horsies_task_runs + packed feed event kind 1 in ONE statement.
-    let (cols, mut sent_outcomes) = TaskInsertColumns::of(items, &resolved, &to_insert, lineages);
+    let cols = TaskInsertColumns::of(items, &resolved, &to_insert, lineages, &mut outcomes);
 
     let insert_runs_res = execute_in(
         tx,
@@ -2509,16 +2496,13 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     let mut ordered = Vec::with_capacity(items.len());
-    for idx in 0..items.len() {
-        let outcome = replayed_outcomes
-            .remove(&idx)
-            .or_else(|| sent_outcomes.remove(&idx))
-            .ok_or_else(|| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: "send_task_batch",
-                    reason: format!("missing outcome for batch item {idx}"),
-                })
-            })?;
+    for (idx, outcome) in outcomes.into_iter().enumerate() {
+        let outcome = outcome.ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "send_task_batch",
+                reason: format!("missing outcome for batch item {idx}"),
+            })
+        })?;
         ordered.push(outcome);
     }
 
@@ -3841,8 +3825,9 @@ mod borrowed_insert_tests {
             });
         }
 
-        let (cols, outcomes) = TaskInsertColumns::of(&items, &resolved, &rows, None);
-        assert_eq!(outcomes.len(), 10);
+        let mut outcomes = vec![None; items.len()];
+        let cols = TaskInsertColumns::of(&items, &resolved, &rows, None, &mut outcomes);
+        assert_eq!(outcomes.iter().filter(|o| o.is_some()).count(), 10);
         assert_eq!(cols.inputs.len(), 10);
         for (i, item) in items.iter().enumerate() {
             assert_eq!(cols.inputs[i].as_ptr(), item.encoded_input.as_ptr());
@@ -3855,6 +3840,47 @@ mod borrowed_insert_tests {
             let bound_carrier = cols.trace_carriers[i].expect("bound trace carrier");
             assert_eq!(bound_carrier.as_ptr(), expected_carrier.as_ptr());
             assert_eq!(bound_carrier.len(), expected_carrier.len());
+        }
+    }
+
+    #[test]
+    fn unique_task_names_and_override_queues_borrow_directly_without_cloning() {
+        let mut raw_items = Vec::with_capacity(500);
+        for index in 0..500_usize {
+            let mut item = TaskSendItem::new(format!("task_{}", index % 5), 1, b"{}".to_vec());
+            if index % 2 == 0 {
+                item.queue_override = Some(format!("queue_{}", index % 3));
+            }
+            raw_items.push(item);
+        }
+        let batch = prepare_task_send_batch(
+            &TaskSendBatch::new(raw_items),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepared 500-item batch");
+
+        let names = unique_task_names(&batch.items);
+        assert_eq!(names, ["task_0", "task_1", "task_2", "task_3", "task_4"]);
+        for name in &names {
+            assert!(
+                batch
+                    .items
+                    .iter()
+                    .any(|item| std::ptr::eq(name.as_ptr(), item.task_name.as_ptr())),
+                "unique task name {name:?} must borrow directly from items"
+            );
+        }
+
+        let queues = unique_override_queues(&batch.items);
+        assert_eq!(queues, ["queue_0", "queue_1", "queue_2"]);
+        for queue in &queues {
+            assert!(
+                batch.items.iter().any(|item| item
+                    .queue_override
+                    .as_deref()
+                    .is_some_and(|q| std::ptr::eq(queue.as_ptr(), q.as_ptr()))),
+                "unique override queue {queue:?} must borrow directly from items"
+            );
         }
     }
 

@@ -527,14 +527,17 @@ pub(super) fn closed_range_refusal(
 }
 
 /// The registered version of an item, by name and version (or the newest).
+/// Borrows `item.workflow_name` without cloning it on lookup.
 fn version_of<'a>(
     item: &PreparedWorkflowStart,
-    by_name_version: &'a HashMap<(String, i16), RegisteredVersionMeta>,
-    latest_by_name: &'a HashMap<String, RegisteredVersionMeta>,
+    by_name_version: &HashMap<(&'a str, i16), &'a RegisteredVersionMeta>,
+    latest_by_name: &HashMap<&'a str, &'a RegisteredVersionMeta>,
 ) -> Option<&'a RegisteredVersionMeta> {
     match item.version {
-        Some(version) => by_name_version.get(&(item.workflow_name.clone(), version)),
-        None => latest_by_name.get(&item.workflow_name),
+        Some(version) => by_name_version
+            .get(&(item.workflow_name.as_str(), version))
+            .copied(),
+        None => latest_by_name.get(item.workflow_name.as_str()).copied(),
     }
 }
 
@@ -579,13 +582,14 @@ pub(super) fn resolve_items(
     rows: Vec<VersionRow>,
     timings: Vec<ResolvedTiming>,
 ) -> Result<Vec<ResolvedWorkflowItem>, StartWorkflowError> {
-    let mut by_name_version: HashMap<(String, i16), RegisteredVersionMeta> = HashMap::new();
-    let mut latest_by_name: HashMap<String, RegisteredVersionMeta> = HashMap::new();
-    for row in rows {
+    let mut by_name_version: HashMap<(&str, i16), &RegisteredVersionMeta> =
+        HashMap::with_capacity(rows.len());
+    let mut latest_by_name: HashMap<&str, &RegisteredVersionMeta> = HashMap::new();
+    for row in &rows {
         latest_by_name
-            .entry(row.workflow_name.clone())
-            .or_insert_with(|| row.meta.clone());
-        by_name_version.insert((row.workflow_name, row.meta.version), row.meta);
+            .entry(row.workflow_name.as_str())
+            .or_insert(&row.meta);
+        by_name_version.insert((row.workflow_name.as_str(), row.meta.version), &row.meta);
     }
     let mut resolved = Vec::with_capacity(items.len());
     for (index, (item, timing)) in items.iter().zip(timings).enumerate() {
@@ -784,5 +788,79 @@ mod tests {
             "{:?}",
             outside.err()
         );
+    }
+
+    /// Resolving 500 versioned workflow starts borrows workflow names directly
+    /// from the rows and items without cloning names or version metadata.
+    #[test]
+    fn resolve_items_borrows_workflow_names_and_version_meta_across_500_items() {
+        let now = Utc::now();
+        let rows: Vec<VersionRow> = (0..10_i16)
+            .map(|idx| VersionRow {
+                workflow_name: format!("wf_{idx}"),
+                meta: RegisteredVersionMeta {
+                    workflow_version_id: 100 + i32::from(idx),
+                    version: 1,
+                    form: WorkflowForm::DurableFunction,
+                    wake_up_priority: idx,
+                    run_limit: None,
+                    route_id: Some(200 + i32::from(idx)),
+                    run_deadline: WorkflowRunDeadline::NoDeadline,
+                },
+            })
+            .collect();
+
+        let mut items = Vec::with_capacity(500);
+        let mut timings = Vec::with_capacity(500);
+        for index in 0..500_usize {
+            let wf_idx = index % 10;
+            items.push(PreparedWorkflowStart {
+                workflow_run_id: Uuid::from_u128(index as u128 + 1),
+                workflow_name: format!("wf_{wf_idx}"),
+                version: Some(1),
+                retention_class_id: 1,
+                encoded_input: vec![0, b'{', b'}'],
+                declared_run_limit: None,
+                priority_override: None,
+                due: WorkflowStartDue::Immediate,
+                deadline: WorkflowStartDeadline::OfVersion,
+                once: None,
+                trace: None,
+                request_digest: Uuid::nil(),
+                started_at: now,
+            });
+            timings.push(ResolvedTiming {
+                started_at: now,
+                due_at: now,
+                is_delayed: false,
+                deadline: TimingDeadline::NoDeadline,
+            });
+        }
+
+        // Verify direct borrowed lookup pointers before passing rows to resolve_items.
+        let mut by_name_version: HashMap<(&str, i16), &RegisteredVersionMeta> =
+            HashMap::with_capacity(rows.len());
+        let mut latest_by_name: HashMap<&str, &RegisteredVersionMeta> = HashMap::new();
+        for row in &rows {
+            latest_by_name
+                .entry(row.workflow_name.as_str())
+                .or_insert(&row.meta);
+            by_name_version.insert((row.workflow_name.as_str(), row.meta.version), &row.meta);
+        }
+        for (index, item) in items.iter().enumerate() {
+            let expected = &rows[index % 10].meta;
+            let found = version_of(item, &by_name_version, &latest_by_name).expect("version");
+            assert!(
+                std::ptr::eq(found, expected),
+                "lookup must borrow RegisteredVersionMeta directly without cloning"
+            );
+        }
+
+        let resolved = resolve_items(&items, rows, timings).expect("500 items resolve");
+        assert_eq!(resolved.len(), 500);
+        for (index, item) in resolved.iter().enumerate() {
+            assert_eq!(item.workflow_version_id, 100 + (index % 10) as i32);
+            assert_eq!(item.route_id, 200 + (index % 10) as i32);
+        }
     }
 }
