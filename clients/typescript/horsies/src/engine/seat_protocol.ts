@@ -56,6 +56,8 @@ export type MainToSeat =
 export type SeatToMain =
   | { readonly kind: "ready"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly seatIndex: number }
   | { readonly kind: "bodyReturned"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly jobId: number }
+  /** One piece of the encode of the result is done: the main thread counts it for the core. No answer. */
+  | { readonly kind: "endPathStep"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly jobId: number }
   | {
       readonly kind: "result";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
@@ -149,6 +151,7 @@ export function parseSeatToMain(raw: unknown): SeatToMain {
     case "ready":
       return { kind, protocol: SEAT_PROTOCOL_VERSION, seatIndex: numberField(record, "seatIndex", subject) };
     case "bodyReturned":
+    case "endPathStep":
       return { kind, protocol: SEAT_PROTOCOL_VERSION, jobId: numberField(record, "jobId", subject) };
     case "result": {
       const answer = recordOf(record, "answer", subject);

@@ -246,29 +246,29 @@ async fn pokes_during_a_run_make_it_drain_once_more() {
     assert_eq!(owner.pump.counts().runs, 2);
 }
 
-/// The end of a write on a handle pokes its pump: the notices that the
-/// database owes go out with no other drain.
+/// A poke of the pump of a handle: the notices that the database owes go out
+/// with no other drain.
 #[tokio::test]
-async fn the_end_of_a_write_sends_the_owed_notices() {
+async fn a_poke_of_the_pump_of_a_handle_sends_the_owed_notices() {
     let pool = migrated_pool().await;
     let (_listener, mut receiver) = listening_connection(pool.url(), &[CHANNEL]).await;
     owe(&pool, 1).await;
     let handle = core_handle(pool.url());
-    let (open, write) = handle.pools_for_write().expect("the pools open");
-    drop(write);
+    let open = handle.pools().expect("the pools open");
+    NoticePump::poke(&open);
     assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
     pump_until_idle(open.notices()).await;
     let _closed = handle.close().await;
 }
 
-/// The close of a handle on which a write ended drains once more before
-/// its pools close.
+/// The close of a handle whose pump was poked drains once more before its
+/// pools close.
 #[tokio::test]
 async fn the_close_of_a_handle_drains_the_owed_notices() {
     let pool = migrated_pool().await;
     let handle = core_handle(pool.url());
-    let (open, write) = handle.pools_for_write().expect("the pools open");
-    drop(write);
+    let open = handle.pools().expect("the pools open");
+    NoticePump::poke(&open);
     pump_until_idle(open.notices()).await;
     owe(&pool, 2).await;
     assert_eq!(outbox_rows(&pool).await, 2);

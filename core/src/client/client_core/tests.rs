@@ -18,8 +18,8 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
-    HostLoopOnThread, LogFormat, MetricsEndpoint, OtlpEndpoint, TelemetrySettings, WorkerChoice,
+    CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
+    LogFormat, MetricsEndpoint, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -377,7 +377,7 @@ impl CoreOperation for WaitsForClose {
     }
 }
 
-/// A write that holds the close of the pools until it ends.
+/// A call that writes: the close of the pools waits until it ends.
 #[derive(Clone)]
 struct SlowWrite {
     ended: Arc<AtomicBool>,
@@ -395,18 +395,11 @@ impl CoreOperation for SlowWrite {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::ReadOnly
+        LostReplyRepair::CallAgain
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
+    fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
         Box::pin(async move {
-            let ConnectedScope::Client(connection) = on.scope() else {
-                panic!("a client scope");
-            };
-            let (_pools, _write) = connection
-                .core()
-                .pools_for_write()
-                .expect("the pools of a connected client open");
             tokio::time::sleep(Duration::from_millis(400)).await;
             self.ended.store(true, Ordering::Release);
             Ok(())
