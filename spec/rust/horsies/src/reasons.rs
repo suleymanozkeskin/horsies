@@ -448,6 +448,24 @@ pub trait CodeSet:
     fn catalog(self) -> Self::Catalog;
 }
 
+/// A code that a call cannot give: the core gave a code that the exact code set of the call does not list. It is a
+/// defect of the core or of the model, never an answer of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeOutsideSet {
+    /// The code that the core gave.
+    pub code: ReasonCode,
+    /// The exact code set that does not list it.
+    pub set: &'static str,
+}
+
+impl fmt::Display for CodeOutsideSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::error::Error for CodeOutsideSet {}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The three infrastructure kinds
 // ---------------------------------------------------------------------------------------------------------------------
@@ -604,7 +622,7 @@ domain_reasons! {
     /// (`change`, `remove`) Only a code change changes a code schedule.
     ScheduleOwnedByCode {} => AfterCallChange;
     /// One item of a batch failed its check, so the batch wrote nothing. `item`: its 0-based index.
-    BatchItemRefused { item: u32, cause: InvalidCall } => AfterCallChange;
+    BatchItemRefused { item: u32, cause: Box<InvalidCall> } => AfterCallChange;
     /// The key of one item names a run of another request, so the batch wrote nothing. `item`: 0-based; `existing`:
     /// that run.
     BatchItemKeyConflict { item: u32, existing: RunId } => AfterCallChange;
@@ -667,7 +685,7 @@ domain_reasons! {
     /// No feed reader has this name.
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`call_answer`) The deferred call committed, and the deployment or the call check refused its apply.
-    ApplyRefused { cause: ApplyRefusedCause } => AfterDeploymentChange;
+    ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
 }
 
 /// The Maybe reasons of a write whose first call can no longer be found: `Reason` and `Display`, and no
@@ -742,6 +760,21 @@ impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 
+/// Why the outcome of a write is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WhyUnknown {
+    /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
+    ReplyLost,
+    /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    /// still arrive and write. A repeat at `final_from` or later gives a final answer.
+    RepeatRefusedFirstMayArrive {
+        refusal: ReasonCode,
+        final_from: Timestamp,
+    },
+    /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
+    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+}
+
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
 /// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
@@ -758,7 +791,16 @@ pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
     pub detail: String,
     retry: RetryCondition,
+    why: WhyUnknown,
     repair: std::marker::PhantomData<fn() -> K>,
+}
+
+impl<K> LostReply<K> {
+    /// What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives
+    /// a final answer.
+    pub fn why(&self) -> &WhyUnknown {
+        &self.why
+    }
 }
 
 /// The marker of a lost send, batch send, start, batch start, signal or rerun with no key (`OnlyAsRepeat`). Only
@@ -986,7 +1028,7 @@ pub struct FailedOutcomeWithCause {
 end_reasons! {
     /// The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
     /// `cause` is the typed returned outcome. No other reason has this field.
-    FailedOutcomeReturned { cause: ReturnedOutcome, ended_at: Timestamp } => Never;
+    FailedOutcomeReturned { cause: Box<ReturnedOutcome>, ended_at: Timestamp } => Never;
     /// (graph run) Every node ended and the end join did not hold. `not_completed`: the node ids that it needed and
     /// that did not complete, in end order (at most 100); `total` counts all of them.
     EndJoinNotMet { not_completed: Vec<String>, total: u32, ended_at: Timestamp } => Never;

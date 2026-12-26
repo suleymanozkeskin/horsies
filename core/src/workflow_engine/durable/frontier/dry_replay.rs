@@ -47,7 +47,9 @@ use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle};
 use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::wake_up_host::{WakeUpPhaseTracker, WakeUpWorkBell};
-use crate::workflow_engine::durable::body_panic::{legacy_result, settle_ended_body, CaughtBody};
+use crate::workflow_engine::durable::body_panic::{
+    legacy_result, settle_ended_body, BodyFuture, CaughtBody,
+};
 use crate::workflow_engine::durable::context_database::ContextDatabase;
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
@@ -316,6 +318,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         version_move: super::MoveReplay::OwnVersion,
         pending_record: None,
         staged_segment_refusals: Vec::new(),
+        segment_call: super::segment_input::SegmentCall::NotAccepted,
         origin,
         root_origin,
     }
@@ -436,21 +439,15 @@ pub(crate) async fn dry_replay_run<F>(
     body: F,
 ) -> Result<DryReplayEnd, BrokerError>
 where
-    F: for<'a> FnOnce(
-        &'a mut DurableContext,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<DurableBodyResult, DurableBodyError>>
-                + Send
-                + 'a,
-        >,
-    >,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let mut loaded = match load_context(inputs).await? {
         Ok(loaded) => loaded,
         Err(not_replayable) => return Ok(not_replayable.end()),
     };
-    let result = legacy_result(CaughtBody::new(body(&mut loaded.context)).await);
+    // The body starts in the first poll, so a panic of its start is caught as one of the body.
+    let running: BodyFuture<'_> = Box::pin(async { body(&mut loaded.context).await });
+    let result = legacy_result(CaughtBody::new(running).await);
     Ok(end_of(result, &loaded.context))
 }
 
@@ -471,7 +468,7 @@ pub(crate) async fn dry_replay_hosted(
         Err(not_replayable) => return Ok(not_replayable.end()),
     };
     let handle = DurableContextHandle::with_code(loaded.context, inputs.code.clone());
-    let ended = CaughtBody::watching(body.run(handle.clone()), handle.clone())
+    let ended = CaughtBody::watching(Box::new(|context| body.run(context)), handle.clone())
         .run_and_drop()
         .await;
     let result = settle_ended_body(&handle, ended).await;

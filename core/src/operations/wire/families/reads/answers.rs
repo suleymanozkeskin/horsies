@@ -155,19 +155,21 @@ wire_union_rw!(ReplyAnswer, "kind", {
 });
 
 wire_union_rw!(OutputWaitAnswer, "kind", {
-    OutputWaitAnswer::Chunks { attempt, chunks, end_marker, has_more, attempt_ended } => "chunks" {
+    OutputWaitAnswer::Chunks { attempt, chunks, has_more, attempt_ended } => "chunks" {
         attempt: AttemptNumberWire = attempt_wire(*attempt),
         chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
-        end_marker: Option<StoredInteger> = end_marker.map(integer),
         has_more: bool = *has_more,
         attempt_ended: bool = *attempt_ended,
     } => OutputWaitAnswer::Chunks {
         attempt: attempt_of(attempt),
         chunks: chunks.0,
-        end_marker: end_marker.map(int_of),
         has_more,
         attempt_ended,
     },
+    OutputWaitAnswer::Cut { attempt, seq } => "cut" {
+        attempt: AttemptNumberWire = attempt_wire(*attempt),
+        seq: StoredInteger = integer(*seq),
+    } => OutputWaitAnswer::Cut { attempt: attempt_of(attempt), seq: int_of(seq) },
     OutputWaitAnswer::Done(end) => "done" {
         end: PublicTaskRunEnd = PublicTaskRunEnd::clone(end),
     } => OutputWaitAnswer::Done(Box::new(end)),

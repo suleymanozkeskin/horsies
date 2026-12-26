@@ -169,6 +169,8 @@ interface ActiveJob {
   readonly inv: NativeTaskInvocation;
   readonly resolve: (answer: NativeTaskAnswer) => void;
   timer: ReturnType<typeof setInterval> | undefined;
+  /** True once the seat was told that a stop request is in its cell. */
+  isStopTold: boolean;
   finished: boolean;
 }
 
@@ -276,7 +278,7 @@ class SeatPool {
 
     this.#nextJobId += 1;
 
-    return { id, inv, resolve, timer: undefined, finished: false };
+    return { id, inv, resolve, timer: undefined, isStopTold: false, finished: false };
   }
 
   #spawnSlot(setup: SeatSetup): SeatSlot {
@@ -324,6 +326,8 @@ class SeatPool {
 
   #dispatch(slot: SeatSlot, job: ActiveJob): void {
     clearSeatStopCell(slot.stopCell);
+    // A stop from before the run is in the cell when the body starts. The seat drops its message, which names no job that
+    // it knows yet, and reads the cell.
     this.#pollStop(slot, job);
     job.timer = setInterval(() => {
       this.#pollStop(slot, job);
@@ -390,6 +394,11 @@ class SeatPool {
         }
 
         reportStopRequested(slot.stopCell, cause, requestedAtUs);
+
+        if (!job.isStopTold) {
+          job.isStopTold = true;
+          this.#post(slot, { kind: "stopRequested", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
+        }
 
         return;
       }

@@ -82,6 +82,7 @@ impl EndBatchWriter for MockWriter {
                 .collect();
             Ok(EndTaskRunBatchOutcome {
                 results,
+                held: Vec::new(),
                 emitted_notices: true,
                 waited_for_replication: false,
             })
@@ -107,14 +108,17 @@ async fn expired_span_returns_span_ended_in_queue_without_sending() {
     let item = EndTaskRunItem::worker_completed(fence, 1, None);
     let out = batcher
         .submit(
-            item,
+            item.clone(),
             Instant::now() - Duration::from_secs(1),
             RowBatching::Batchable,
         )
         .await;
     assert_eq!(
         out,
-        SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue)
+        SubmitOutcome::SpanEndedInQueue {
+            item,
+            last_answer: LastAnswer::NoneYet,
+        }
     );
     assert!(sizes.lock().unwrap().is_empty());
     assert_eq!(
@@ -503,6 +507,7 @@ pub(super) fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
         .collect();
     EndTaskRunBatchOutcome {
         results,
+        held: Vec::new(),
         emitted_notices: true,
         waited_for_replication: false,
     }
@@ -1060,7 +1065,7 @@ async fn close_cancels_in_flight_flushers_and_marks_unsent_rows_closed_at_timeou
             .await
             .expect("answer arrives")
             .expect("no panic");
-        assert_eq!(out, SubmitOutcome::NotWritten(RowNotWritten::Closed));
+        assert_eq!(out, SubmitOutcome::Closed);
     }
 }
 
@@ -1169,6 +1174,7 @@ impl EndBatchWriter for BadAnswerWriter {
         };
         Ok(EndTaskRunBatchOutcome {
             results,
+            held: Vec::new(),
             emitted_notices: false,
             waited_for_replication: false,
         })
@@ -1250,6 +1256,7 @@ impl EndBatchWriter for RecordingDeadlineWriter {
             .collect();
         Ok(EndTaskRunBatchOutcome {
             results,
+            held: Vec::new(),
             emitted_notices: true,
             waited_for_replication: false,
         })

@@ -77,9 +77,11 @@ impl CheckProblemCode {
             | C::GraphSignalWaitOfEndRequest
             | C::SignalMatchKeyMissing
             | C::SignalMatchKeyNotTaken
+            | C::SignalMatchKeySizeOutOfRange
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::NodeDefinitionNotInCandidates
+            | C::NodeQueueNotInDefinitions
             | C::GraphNestsItselfWithoutWaitsFor
             | C::RunLimitKeyIsNodeReference
             | C::NodeInputTooLarge
@@ -137,6 +139,7 @@ impl CheckProblemCode {
             | C::QueueNameRepeated
             | C::SignalNameRepeated
             | C::SignalBufferLimitConflict
+            | C::SignalMatchKeyRuleConflict
             | C::PublishedValueNameRepeated
             | C::RunLimitNameRepeated
             | C::ScheduleNameRepeated
@@ -170,6 +173,7 @@ impl CheckProblemCode {
             | C::WorkersDisagreeOnSchedules
             | C::RunLimitDefinitionConflict
             | C::RunLimitLiveMaxOpenDiffersFromInitial
+            | C::SignalMatchKeyRuleChanged
             | C::TaskRunLimitConflict
             | C::ScheduleNameOwnedByData
             | C::ScheduleNameOwnedByOtherSet
@@ -256,6 +260,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyMissing => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyNotTaken => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeySizeOutOfRange => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,
@@ -287,6 +292,7 @@ impl CheckProblemCode {
             CheckProblemCode::ExecutionModeNotSupportedByClient => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInCandidates => CheckOrigin::CoreStatic,
+            CheckProblemCode::NodeQueueNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphNestsItselfWithoutWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::ChildNestingCannotEnd => CheckOrigin::Client,
             CheckProblemCode::RunLimitScopeInvalid => CheckOrigin::CoreStatic,
@@ -301,6 +307,7 @@ impl CheckProblemCode {
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::RetryPolicyHasNoCodes => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalBufferLimitConflict => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyRuleConflict => CheckOrigin::CoreStatic,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepIsolationRefused => CheckOrigin::CoreStatic,
             CheckProblemCode::ObservedRunNotInDefinitions => CheckOrigin::CoreStatic,
@@ -338,6 +345,7 @@ impl CheckProblemCode {
             CheckProblemCode::AppImportRaised => CheckOrigin::Client,
             CheckProblemCode::VersionWithOpenRunsRemoved => CheckOrigin::Live,
             CheckProblemCode::AwaitedSignalRemoved => CheckOrigin::Live,
+            CheckProblemCode::SignalMatchKeyRuleChanged => CheckOrigin::Live,
             CheckProblemCode::ReferencedTaskRemoved => CheckOrigin::Live,
             CheckProblemCode::BuilderWithPendingChildChanged => CheckOrigin::Live,
             CheckProblemCode::StoredOutcomeTypeChanged => CheckOrigin::Live,

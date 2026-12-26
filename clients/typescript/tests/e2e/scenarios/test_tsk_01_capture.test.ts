@@ -563,19 +563,19 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
         // 18 uniform draws over a band of width 1.0 lie within 0.1 of each other with a chance below 1 in 10**15.
         // guarantee: R4
         assert.ok(Math.max(...ratios) - Math.min(...ratios) > 0.1, `spread of the retry jitter: ${JSON.stringify(ratios)}`);
-        // The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
-        // maximum: each delay lies in the band around the maximum.
+        // The maximum limits the delay with its jitter. From the second retry on, the delay before the jitter is the
+        // maximum: each delay lies in the part of the band that is not above the maximum.
         const atMaximum = cappedJitterDelays.flatMap((run) => run.slice(1));
 
         // guarantee: R4
         assert.ok(
-          atMaximum.every((seconds) => seconds >= (1 - share) * maximum && seconds <= (1 + share) * maximum),
+          atMaximum.every((seconds) => seconds >= (1 - share) * maximum && seconds <= maximum),
           JSON.stringify(atMaximum),
         );
-        // A jitter applied before the maximum would leave no delay above it. All 24 draws stay below it with a chance
-        // of 1 in 16 million.
+        // The delays at the maximum still spread: 24 uniform draws over a band of 1 s lie within 0.1 s of each other with
+        // a chance below 1 in 10**20.
         // guarantee: R4
-        assert.ok(Math.max(...atMaximum) > maximum, `jitter above the maximum: ${JSON.stringify(atMaximum)}`);
+        assert.ok(Math.max(...atMaximum) - Math.min(...atMaximum) > 0.1, `spread at the maximum: ${JSON.stringify(atMaximum)}`);
         await invariants.checkNoStuckRun(app);
       });
     });

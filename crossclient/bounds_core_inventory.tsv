@@ -45,6 +45,7 @@ clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
+clients/rust/horsies/src/lib.rs	LARGE_ERROR_BYTES	usize	128	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
@@ -149,6 +150,7 @@ core/src/broker/outbox/held_workflow_calls.rs	ANSWER_TAG_WORKFLOW_STARTED	u8	6	n
 core/src/broker/outbox/held_workflow_reruns.rs	ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED	u8	13	no
 core/src/broker/outbox/held_workflow_reruns.rs	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
 core/src/broker/outbox/names_test_rows.rs	FIXTURE_RETENTION	OutboxRetention	OutboxRetention::Days(14)	no
+core/src/broker/output_chunks.rs	LAST_CHUNK_NUMBER	i32	i32::MAX - 1	no
 core/src/broker/owed_notices.rs	COMMIT_WATCH_SHORTEST_DELAY	Duration	Duration::from_millis(1)	no
 core/src/broker/owed_notices.rs	DRAINS_PER_RUN	u32	OUTBOX_ROW_BOUND.div_ceil(DRAIN_ROW_LIMIT as u32) + 1	no
 core/src/broker/owed_notices.rs	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
@@ -208,6 +210,7 @@ core/src/check/types.rs	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
 core/src/check/types.rs	CHECK_REMEDY_MAXIMUM_BYTES	usize	240	no
 core/src/check/types.rs	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
 core/src/client/config.rs	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
+core/src/client/connected/cut_outputs.rs	REMEMBERED_ATTEMPTS	usize	256	no
 core/src/client/connected/schema_watch.rs	SCHEMA_CHECK_INTERVAL	Duration	Duration::from_secs(30)	no
 core/src/client/defaults.rs	DAY_SECONDS	u64	86_400	no
 core/src/client/give_up.rs	RETRY_PAUSE_CEILING	Duration	Duration::from_millis(500)	no
@@ -343,6 +346,7 @@ core/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	1_000	no
 core/src/core/defaults.rs	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
 core/src/core/defaults.rs	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	GIVE_UP_AFTER_MAXIMUM_MICROSECONDS	u64	u64::MAX	yes
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
 core/src/core/defaults.rs	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
@@ -358,6 +362,7 @@ core/src/core/defaults.rs	LEAVES_PER_PERIOD	u16	16	no
 core/src/core/defaults.rs	LIVE_SCAN_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
 core/src/core/defaults.rs	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
+core/src/core/defaults.rs	LOCK_NS_CALL	i32	1_213_354_836	no
 core/src/core/defaults.rs	LOCK_NS_DATABASE_STEP	i32	1_213_354_835	no
 core/src/core/defaults.rs	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
 core/src/core/defaults.rs	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no
@@ -502,6 +507,9 @@ core/src/core/task/options.rs	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
 core/src/core/task/options.rs	NANOS_PER_MICRO	u32	1_000	no
 core/src/core/task/options.rs	RETRY_POLICY_ATTEMPTS_MAXIMUM	i64	MAX_RETRIES as i64 + 1	yes
 core/src/core/task/options.rs	RETRY_POLICY_ATTEMPTS_MINIMUM	i64	MIN_RETRIES as i64 + 1	yes
+core/src/core/task/output_limit.rs	DEFAULT_OUTPUT_LIMIT_BYTES	NonZeroU64	NonZeroU64::new(1_073_741_824).unwrap()	no
+core/src/core/task/output_limit.rs	OUTPUT_CHUNK_ROW_BYTES	u64	112	no
+core/src/core/task/output_limit.rs	OUTPUT_LIMIT_MAXIMUM_BYTES	u64	i64::MAX.unsigned_abs()	no
 core/src/core/task/result_blocks.rs	MIN_STORED_SIZE	u64	2 * 1024 * 1024	no
 core/src/core/task/result_blocks.rs	RESULT_BLOCK_BYTES	usize	1 << 20	no
 core/src/core/value_codec.rs	CODEC_HEADER_CUSTOM	u8	0x01	no
@@ -672,7 +680,7 @@ core/src/telemetry/fleet.rs	FLEET_COUNT_LIMIT	i64	100_000	no
 core/src/telemetry/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
-core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	no
+core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	yes
 core/src/telemetry/otlp.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no
@@ -700,6 +708,7 @@ core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(
 core/src/test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
 core/src/test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
 core/src/test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
+core/src/test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
 core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/mod.rs	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
@@ -891,6 +900,8 @@ core/src/worker/executor/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/executor/wake_up_host.rs	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	PHASE_INLINE_STEP	u8	1	no
 core/src/worker/executor/wake_up_host.rs	PHASE_REPLAY_OR_USER_CODE	u8	0	no
+core/src/worker/finalize_batch/statement.rs	HELD_LOCK_PART_OF_DEADLINE	u32	2	no
+core/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Duration::from_secs(1)	no
 core/src/worker/finalize_batch/statement.rs	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no

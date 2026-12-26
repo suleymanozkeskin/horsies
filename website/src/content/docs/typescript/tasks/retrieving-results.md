@@ -269,12 +269,16 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] queue (task copy_files): default (priority 50)
 [DEFAULT] retry (task copy_files): none (at most one attempt)
 [DEFAULT] cancel_grace (task copy_files): 5 s
+[DEFAULT] output_limit (task copy_files): 1 GiB
 [DEFAULT] queue (task divide): default (priority 50)
 [DEFAULT] retry (task divide): none (at most one attempt)
 [DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] output_limit (task divide): 1 GiB
 [DEFAULT] queue (task explode): default (priority 50)
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] cancel_grace (task explode): 5 s
+[DEFAULT] output_limit (task explode): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -289,7 +293,7 @@ explode failed: UNHANDLED_EXCEPTION
 
 ## Waiting for the End
 
-`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
+`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. A `maxWait` can be the time left until a deadline (`Duration.milliseconds(deadline - performance.now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
 
 The answer of a task run is one of these:
 
@@ -318,13 +322,20 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 - `app.published(run, declaration)` gives `PUBLISHED`, or `NOT_PUBLISHED_YET` when the run has not written one.
 - `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait` and that the run is open: wait again. `NO_MORE_VALUES` says that the run ended (`end`) and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `SEEN`.
 - A token belongs to one run. A token of another run gives `NOT_READ` with the code `TOKEN_OF_ANOTHER_RUN`.
-- A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect.
+- A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value that does not fit its schema, or that is over the size limit of a stored value (default 8 MiB), throws a `HorsiesDefect` in the body.
 
 ## Live Output
 
 `await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there.
 
 `app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
+
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMost(bytes)`, or none with `OutputLimit.UNLIMITED`.
+
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
+- The limit is for each attempt. A retry starts its own output from chunk 1.
+- `OUTPUT_CUT` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
+- With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
 
 ## Input and Attempts
 
@@ -350,7 +361,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and in a caller transaction `tx.now.rerun` / `tx.afterCommit.rerunKeyed` (in an app outbox both are in `tx.afterCommit`, and the relay locates the run by id and keeps the workflow form from the ref's type)
 
-An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run, and nothing changes. A signal does not check the form. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RUN_OF_ANOTHER_DEFINITION` and changes nothing. A command of the app through an id-only ref checks no form.
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run, and nothing changes. A signal does not check the form. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RUN_OF_ANOTHER_DEFINITION` and changes nothing.
 
 The values that a call by an id-only ref reads are left encoded. Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 

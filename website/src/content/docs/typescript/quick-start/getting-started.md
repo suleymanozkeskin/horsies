@@ -25,6 +25,8 @@ bun add horsies
 npm install horsies
 ```
 
+Then pin the minor line in `package.json`: `"horsies": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
+
 The package is an ES module. Set `"type": "module"` in the `package.json` of the project. Importing `horsies` starts no thread and opens no database connection.
 
 ## 1. Define the Task
@@ -99,6 +101,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task greet): none (at most one attempt)
 [DEFAULT] retention (task greet): 7 days
 [DEFAULT] cancel_grace (task greet): 5 s
+[DEFAULT] output_limit (task greet): 1 GiB
 ```
 
 `horsies check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set. The exit code is 0 when the check lists nothing, 7 for findings only, 8 for a problem, and 64 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).

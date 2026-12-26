@@ -464,6 +464,7 @@ mod tests {
             timeout_micros: None,
             execution,
             cancel_grace_micros,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         };
         assert_eq!(
             base(ExecutionMode::Isolated, None).isolated_on_stop_request(),

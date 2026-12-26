@@ -113,7 +113,7 @@ macro_rules! async_program {
                 ) -> Result<Chained, RunStop<NoError>> {
                     for number in 1..=STEPS_PER_RUN {
                         match ctx
-                            .run_step(Work::call(StepIn {
+                            .run_step(Work::step_call(StepIn {
                                 run: value.run.clone(),
                                 number,
                             }))
@@ -195,7 +195,7 @@ pub mod shared_thread {
             value: ChainIn,
         ) -> Result<Chained, RunStop<NoError>> {
             for number in 1..=STEPS_PER_RUN {
-                match ctx.run_step(Work::call(StepIn {
+                match ctx.run_step(Work::step_call(StepIn {
                     run: value.run.clone(),
                     number,
                 })) {

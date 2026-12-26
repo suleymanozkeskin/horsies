@@ -18,18 +18,19 @@ use horsies_core::check::{
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
-    DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
-    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
-    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
-    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
     RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
+use horsies_core::host::MatchKeyRule;
 use serde::Deserialize;
 
 use crate::call::thrown::NativeThrown;
@@ -226,6 +227,16 @@ pub struct RunLimitBindingDto {
     pub scope: String,
 }
 
+/// How much live output one attempt may store.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum OutputLimitDto {
+    #[serde(rename = "AT_MOST")]
+    AtMost { bytes: WideNumber },
+    #[serde(rename = "UNLIMITED")]
+    Unlimited,
+}
+
 /// Where a task runs. `null` / `NOT_SET` options are filled by the core check.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -238,6 +249,8 @@ pub enum TaskPlacementDto {
         cancel_grace_micros: Option<WideNumber>,
         #[serde(default)]
         on_stop_request: Option<String>,
+        #[serde(default)]
+        output_limit: Option<Box<OutputLimitDto>>,
         retention: Option<RetentionDto>,
     },
     #[serde(rename = "DATABASE_STEP")]
@@ -300,11 +313,29 @@ pub struct TaskDto {
     pub site: Option<SiteDto>,
 }
 
+/// Whether each send and each wait of a signal gives a match key.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MatchKeyRuleDto {
+    NotTaken,
+    Required,
+}
+
+impl MatchKeyRuleDto {
+    const fn rule(self) -> MatchKeyRule {
+        match self {
+            Self::NotTaken => MatchKeyRule::NotTaken,
+            Self::Required => MatchKeyRule::Required,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignalDto {
     pub name: String,
     pub buffer_limit: WideNumber,
+    pub match_key_rule: MatchKeyRuleDto,
     #[serde(default)]
     pub site: Option<SiteDto>,
 }
@@ -770,6 +801,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
             run_limit,
             cancel_grace_micros,
             on_stop_request,
+            output_limit,
             retention,
         } => DeclaredTaskPlacement::Queued {
             queue_name,
@@ -780,6 +812,13 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
                 None => DeclaredCancelGrace::NotSet,
             },
             on_stop_request: parse_on_stop_request(on_stop_request.as_deref())?,
+            output_limit: match output_limit.map(|limit| *limit) {
+                None => DeclaredOutputLimit::NotSet,
+                Some(OutputLimitDto::AtMost { bytes }) => {
+                    DeclaredOutputLimit::AtMost(bytes.declared())
+                }
+                Some(OutputLimitDto::Unlimited) => DeclaredOutputLimit::Unlimited,
+            },
             retention: retention.map(convert_retention),
         },
         TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
@@ -902,6 +941,7 @@ fn convert_workflow(
             Ok(DeclaredSignal {
                 name: signal.name,
                 buffer_limit: signal.buffer_limit.declared(),
+                match_key_rule: signal.match_key_rule.rule(),
                 site: convert_site(aligned.or(signal.site))?,
             })
         })

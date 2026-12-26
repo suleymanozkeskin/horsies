@@ -83,7 +83,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, RerunLineage, SendMode,
+    apply_rerun_item_on_tx, apply_send_items_with_lineage_on_tx, CallLock, RerunLineage, SendMode,
     SendTaskError,
 };
 use crate::broker::error::BrokerError;
@@ -858,6 +858,7 @@ async fn apply_task_command_decoded(
                 std::slice::from_ref(item.as_ref()),
                 Some(&lineages),
                 SendMode::Repeat,
+                CallLock::NotAsked,
                 deadline,
             )
             .await
@@ -897,6 +898,7 @@ async fn apply_task_command_decoded(
                 &batch.items,
                 Some(&lineages),
                 SendMode::Repeat,
+                CallLock::NotAsked,
                 deadline,
             )
             .await

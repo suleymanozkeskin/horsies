@@ -1078,6 +1078,9 @@ class CheckProblemCode(Enum):
     SIGNAL_MATCH_KEY_NOT_TAKEN = 'SIGNAL_MATCH_KEY_NOT_TAKEN'
     """The check problem `SIGNAL_MATCH_KEY_NOT_TAKEN`."""
 
+    SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = 'SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'
+    """The check problem `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE`."""
+
     ERROR_CODE_TEXT_INVALID = 'ERROR_CODE_TEXT_INVALID'
     """The check problem `ERROR_CODE_TEXT_INVALID`."""
 
@@ -1161,6 +1164,9 @@ class CheckProblemCode(Enum):
     SIGNAL_BUFFER_LIMIT_CONFLICT = 'SIGNAL_BUFFER_LIMIT_CONFLICT'
     """The check problem `SIGNAL_BUFFER_LIMIT_CONFLICT`."""
 
+    SIGNAL_MATCH_KEY_RULE_CONFLICT = 'SIGNAL_MATCH_KEY_RULE_CONFLICT'
+    """The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`."""
+
     PUBLISHED_VALUE_NAME_REPEATED = 'PUBLISHED_VALUE_NAME_REPEATED'
     """The check problem `PUBLISHED_VALUE_NAME_REPEATED`."""
 
@@ -1214,6 +1220,9 @@ class CheckProblemCode(Enum):
 
     NODE_DEFINITION_NOT_IN_CANDIDATES = 'NODE_DEFINITION_NOT_IN_CANDIDATES'
     """The check problem `NODE_DEFINITION_NOT_IN_CANDIDATES`."""
+
+    NODE_QUEUE_NOT_IN_DEFINITIONS = 'NODE_QUEUE_NOT_IN_DEFINITIONS'
+    """The check problem `NODE_QUEUE_NOT_IN_DEFINITIONS`."""
 
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR'
     """The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`."""
@@ -1340,6 +1349,9 @@ class CheckProblemCode(Enum):
 
     AWAITED_SIGNAL_REMOVED = 'AWAITED_SIGNAL_REMOVED'
     """The check problem `AWAITED_SIGNAL_REMOVED`."""
+
+    SIGNAL_MATCH_KEY_RULE_CHANGED = 'SIGNAL_MATCH_KEY_RULE_CHANGED'
+    """The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`."""
 
     REFERENCED_TASK_REMOVED = 'REFERENCED_TASK_REMOVED'
     """The check problem `REFERENCED_TASK_REMOVED`."""
@@ -1498,7 +1510,7 @@ class CheckProblemCode(Enum):
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
     ERROR_DATA_MEMBER_RESERVED = 'ERROR_DATA_MEMBER_RESERVED'
-    """The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code."""
+    """The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in the TypeScript client, `code` in the Python client) or the method `passed_up` in the Python client. The member would replace it."""
 
     ENDED_NODE_REQUIRED_BY_END_JOIN = 'ENDED_NODE_REQUIRED_BY_END_JOIN'
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs."""

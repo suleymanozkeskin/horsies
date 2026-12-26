@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use super::db_tests::{get, send_plain_task};
 use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
 use crate::broker::ops::child_exits_tests::insert_incident;
+use crate::broker::output_chunks::cut_output_for_test;
+use crate::broker::output_chunks::tests::send_and_begin;
 use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait};
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
@@ -143,6 +145,35 @@ async fn a_page_of_the_runs_of_a_limit_sends_one_statement() {
     let (statements, _) = web.count("/api/run-limits/wait_whole/runs").await;
 
     assert_eq!(statements, 1);
+}
+
+/// The detail of a task run sends the same statements for an output that was cut and for one that was
+/// not, and only the first one names its last stored chunk.
+#[tokio::test]
+async fn the_detail_of_a_task_run_costs_the_same_with_a_cut_output() {
+    let fx = TaskSendFixture::new().await;
+    let (run, fence) = send_and_begin(&fx, "web-cut").await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+    let path = format!("/api/tasks/{run}");
+
+    let (uncut, open) = web.count(&path).await;
+    let _ = cut_output_for_test(&fx.core, fence, fx.period_14d_class)
+        .await
+        .expect("the output is cut");
+    let (cut, ended) = web.count(&path).await;
+
+    assert_eq!((uncut, cut), (22, 22));
+    assert_eq!(
+        open["output"],
+        json!({"kind": "stored", "cuts": []}),
+        "{open}"
+    );
+    let cuts = json!([{"attempt": 1, "last_chunk": 0}]);
+    assert_eq!(
+        ended["output"],
+        json!({"kind": "stored", "cuts": cuts}),
+        "{ended}"
+    );
 }
 
 /// The list of task runs: one statement, with the attempt facts of each run.

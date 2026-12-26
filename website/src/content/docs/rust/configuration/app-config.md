@@ -87,7 +87,7 @@ pub fn definitions() -> Definitions {
 - A definition that another definition uses must be listed. `check` and `create` refuse it otherwise: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `.other_target`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
-- The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
+- The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A worker registers each class that its definitions declare. A call with a class that no worker registered is refused with `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
 
 ## The Worker
 
@@ -103,11 +103,13 @@ A worker has up to three groups of child processes. A task needs the group of it
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    ChildProcessStart, ChildStartFailure, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
-pub fn warm_up() {}
+pub fn warm_up() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 pub fn full_worker() -> Worker {
     let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
@@ -203,23 +205,23 @@ pub fn schedule_definitions() -> Definitions {
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318/v1/traces"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
-| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318/v1/traces"))` | Logs, the metrics endpoint of the worker, OTLP traces. Text logs, no endpoint and no traces by default. The endpoint listens on `localhost`; `.host("0.0.0.0")` on the `MetricsEndpoint` listens on every IPv4 address. |
+| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. A codec that cannot do its work (a key service that is away) returns `Err(CodecFailure { message })`: the call is refused with `VALUE_CODEC_REFUSED`, and the detail holds the message. Write no part of the value into it. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
 
 ```rust
-use horsies::{CodecContext, Decoded, ValueCodec};
+use horsies::{CodecContext, CodecFailure, Decoded, ValueCodec};
 
 pub struct PassThroughCodec;
 
 impl ValueCodec for PassThroughCodec {
-    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
-        data.to_vec()
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        Ok(data.to_vec())
     }
 
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
-        Decoded::Bytes(data.to_vec())
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(Decoded::Bytes(data.to_vec()))
     }
 }
 ```

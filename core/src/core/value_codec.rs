@@ -364,6 +364,15 @@ pub struct CodecRaised {
     pub error_type: String,
 }
 
+/// The panic payload of a host language whose codec returned a failure
+/// ([`std::panic::resume_unwind`], so no panic hook runs). The refusal of the
+/// codec then holds the message ([`ValueCodecError::CodecReturnedFailure`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecReturnedFailure {
+    /// The message that the codec gave.
+    pub message: String,
+}
+
 /// The stored value was erased: the codec returned `None` during decode because
 /// the key for its run tree was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -401,6 +410,18 @@ pub enum ValueCodecError {
         operation: CodecOperation,
         crash: CodecCrash,
     },
+    /// Custom codec returned a failure during encode or decode. The author of
+    /// the codec wrote `message` for this refusal.
+    #[error(
+        "value codec returned a failure during {operation} for role {role} in run tree {root}: \
+         {message}"
+    )]
+    CodecReturnedFailure {
+        role: CodecRole,
+        root: CodecRoot,
+        operation: CodecOperation,
+        message: String,
+    },
     /// Stored value has custom header `0x01`, but no custom codec is configured.
     #[error(
         "stored {role} value in run tree {root} requires a custom value codec (header 0x01), \
@@ -432,7 +453,9 @@ impl ValueCodecError {
     /// value: the same value can pass when the codec works again. Pure.
     pub(crate) const fn is_failure_of_the_codec(&self) -> bool {
         match self {
-            Self::CodecPanicked { .. } | Self::CodecMissingForEncodedValue { .. } => true,
+            Self::CodecPanicked { .. }
+            | Self::CodecReturnedFailure { .. }
+            | Self::CodecMissingForEncodedValue { .. } => true,
             Self::StoredSizeExceeded { .. }
             | Self::KeyTextTooLong { .. }
             | Self::RecordedValueTooLarge { .. }
@@ -445,6 +468,7 @@ impl ValueCodecError {
     pub(crate) const fn refusal_class(&self) -> ValueCodecRefusalClass {
         match self {
             Self::CodecPanicked { .. }
+            | Self::CodecReturnedFailure { .. }
             | Self::CodecMissingForEncodedValue { .. }
             | Self::MalformedHeader { .. } => {
                 ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueCodecRefused)
@@ -501,7 +525,8 @@ fn check_stored_len(
 }
 
 /// The error of a codec call that panicked with `payload`. A [`CodecRaised`]
-/// payload gives the type of the exception of a host language.
+/// payload gives the type of the exception of a host language, and a
+/// [`CodecReturnedFailure`] payload gives the message of the codec.
 ///
 /// A [`HorsiesDefect`] payload is no refusal of the codec: it is a defect of
 /// the core or of the host (for example `HostCallbackTimedOut`), so it goes on
@@ -519,7 +544,17 @@ fn codec_panic(
         Ok(raised) => CodecCrash::Raised {
             error_type: raised.error_type,
         },
-        Err(_other_payload) => CodecCrash::Panicked,
+        Err(other_payload) => match other_payload.downcast::<CodecReturnedFailure>() {
+            Ok(failed) => {
+                return ValueCodecError::CodecReturnedFailure {
+                    role,
+                    root,
+                    operation,
+                    message: failed.message,
+                }
+            }
+            Err(_other_payload) => CodecCrash::Panicked,
+        },
     };
     ValueCodecError::CodecPanicked {
         role,
@@ -959,6 +994,53 @@ mod tests {
                 format!(
                     "value codec raised KeyError during {operation} for role INPUT in run tree \
                      sc_00000000-0000-0000-0000-000000000001"
+                )
+            );
+            assert_eq!(
+                error.refusal_class(),
+                ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueCodecRefused)
+            );
+        }
+    }
+
+    /// A codec of a host language that returns a failure on every call.
+    struct FailingCodec;
+
+    impl ValueCodec for FailingCodec {
+        fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            std::panic::resume_unwind(Box::new(CodecReturnedFailure {
+                message: "the key service is away".to_owned(),
+            }))
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            std::panic::resume_unwind(Box::new(CodecReturnedFailure {
+                message: "the key service is away".to_owned(),
+            }))
+        }
+    }
+
+    #[test]
+    fn the_refusal_of_a_codec_that_returned_a_failure_holds_its_message() {
+        let root = CodecRoot::Schedule(Uuid::from_u128(1));
+        let ctx = CodecContext::new(CodecRole::Input, root);
+        let stored = [CODEC_HEADER_CUSTOM, b'x'];
+        for (refused, operation) in [
+            (
+                encode_stored_bytes(Some(&FailingCodec), b"payload", &ctx, None),
+                "encode",
+            ),
+            (
+                decode_stored_bytes(Some(&FailingCodec), &stored, &ctx),
+                "decode",
+            ),
+        ] {
+            let error = refused.expect_err("the codec fails");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "value codec returned a failure during {operation} for role INPUT in run tree \
+                     sc_00000000-0000-0000-0000-000000000001: the key service is away"
                 )
             );
             assert_eq!(

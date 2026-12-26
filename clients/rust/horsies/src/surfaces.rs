@@ -26,7 +26,8 @@ use horsies_core::operations::wire::families::feed_ops::{
 use serde_json::{Value, json};
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, PageRequest};
+use crate::client::PageRequest;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
@@ -1583,6 +1584,7 @@ mod lost_reply_reason_tests {
         };
         any_refusal_parts(
             RefusalKind::OutcomeUnknown {
+                why: horsies_core::refusal::WhyUnknown::ReplyLost,
                 lost_call: LostCallRecord::new(
                     call,
                     BoundedRunIds::new(Vec::new()).expect("empty runs"),

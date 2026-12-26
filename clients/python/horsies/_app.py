@@ -476,13 +476,31 @@ class LogFormat(Enum):
 
 
 @final
-class Telemetry:
-    """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export. Defaults: text logs, off.
+class MetricsEndpoint:
+    """Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+
+    - `port`: a TCP port, 1 to 65,535.
+    - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+      `localhost` (the default) only the same machine or container reaches it. `0.0.0.0` listens on every IPv4 address,
+      for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication.
     """
 
-    __slots__ = ('_logs', '_metrics_port', '_otlp_trace_endpoint', '_site')
+    __slots__ = ('_port', '_host')
+    _port: int
+    _host: str
+
+    def __init__(self, *, port: int, host: str = 'localhost') -> None:
+        self._port = port
+        self._host = host
+
+
+@final
+class Telemetry:
+    """Logging, the metrics endpoint of the worker, and OTLP trace export. Defaults: text logs, no endpoint, no export."""
+
+    __slots__ = ('_logs', '_metrics', '_otlp_trace_endpoint', '_site')
     _logs: LogFormat
-    _metrics_port: int | None
+    _metrics: MetricsEndpoint | None
     _otlp_trace_endpoint: str | None
     _site: SourceSite | None
 
@@ -490,11 +508,11 @@ class Telemetry:
         self,
         *,
         logs: LogFormat = LogFormat.TEXT,
-        metrics_port: int | None = None,
+        metrics: MetricsEndpoint | None = None,
         otlp_trace_endpoint: str | None = None,
     ) -> None:
         self._logs = logs
-        self._metrics_port = metrics_port
+        self._metrics = metrics
         self._otlp_trace_endpoint = otlp_trace_endpoint
         self._site = caller_site()
 
@@ -593,6 +611,7 @@ class DefaultedOption(Enum):
     RETRY = 'RETRY'
     RETENTION = 'RETENTION'
     CANCEL_GRACE = 'CANCEL_GRACE'
+    OUTPUT_LIMIT = 'OUTPUT_LIMIT'
 
 
 @final

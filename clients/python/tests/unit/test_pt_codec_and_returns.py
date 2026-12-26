@@ -49,6 +49,7 @@ def _core_attempt(end_path: str = 'ENTERED') -> SimpleNamespace:
         root_origin=None,
         retention_class_id=1,
         enter_end_path=lambda: end_path,
+        end_stop_waits=lambda: None,
     )
 
 
@@ -274,7 +275,7 @@ class _Loose:
         pytest.param(_Loose(anything=_LONE, labels={}, bare={}), id='record_field_of_type_any'),
         pytest.param(_Loose(anything=0, labels={_LONE: 1}, bare={}), id='record_dict_key_of_type_any'),
         pytest.param(_Loose(anything=0, labels={}, bare={_LONE: _LONE}), id='record_bare_dict'),
-        pytest.param({'\ud800': 1, '\udc00': 2}, id='two_different_surrogate_keys'),
+        pytest.param({chr(0xD800): 1, chr(0xDC00): 2}, id='two_different_surrogate_keys'),
         pytest.param({'ok': 1, _LONE: 2}, id='one_good_key_and_one_surrogate_key'),
         pytest.param((_LONE, 'x'), id='tuple_member'),
         pytest.param({_LONE}, id='set_member'),

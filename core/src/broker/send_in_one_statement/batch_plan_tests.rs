@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use super::SEND_ITEMS;
+use crate::core::defaults::LOCK_NS_CALL;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::test_support::queue_plans::PLANNERS;
@@ -75,6 +76,7 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         "0".to_owned(),
         "'horsies_route_'".to_owned(),
         "'send'".to_owned(),
+        LOCK_NS_CALL.to_string(),
     ]
     .join(", ")
 }
@@ -89,7 +91,7 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, planner: &str, values: 
                  timestamptz[], bigint[], timestamptz[], bigint[], smallint[], smallint[], \
                  smallint[], smallint[], bytea[], text[], bytea[], bigint[], boolean[], \
                  text[], text[], integer[], smallint[], smallint[], bigint, timestamptz, \
-                 timestamptz, bigint, text, text) AS {}",
+                 timestamptz, bigint, text, text, int) AS {}",
             SEND_ITEMS.sql()
         ))
         .await

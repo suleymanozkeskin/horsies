@@ -183,7 +183,7 @@ impl Step {
                 let spec = GraphSignalWaitNodeSpec {
                     signal_name: GO.to_owned(),
                     match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                    match_key_digest: None,
+                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(A_MINUTE),
                     publish_as: None,
                 };
@@ -600,7 +600,7 @@ async fn harness(case: Case) -> GraphTestHarness {
 /// Runs the begun wake-up `begun` of a durable function with `body`.
 async fn run_body<F>(h: &GraphTestHarness, begun: &BegunWakeUp, body: F) -> Result<(), BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let options = DurableRunOptions::for_test_url(h.db.url());
     let pool = Arc::clone(&h.pool);

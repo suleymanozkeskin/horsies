@@ -36,7 +36,7 @@ use crate::client::{
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
-    ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
+    ClientConfigData, LogFormat, MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
 };
 use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
@@ -168,6 +168,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
                 signals: vec![SignalDeclaration {
                     name: "go".to_owned(),
                     buffer_limit: 2,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["out".to_owned()],
             },
@@ -393,7 +394,7 @@ impl Fixture {
             scheduler: self.scheduler,
             telemetry: TelemetrySettings {
                 logs: LogFormat::Text,
-                metrics: MetricsPort::Off,
+                metrics: MetricsEndpoint::NoMetricsEndpoint,
                 otlp_trace: self.otlp_trace,
             },
             codec: AppCodec::PlainValues,
@@ -605,7 +606,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -631,7 +632,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -657,7 +658,35 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: Some(uuid::Uuid::from_u128(7)),
+                match_key: crate::workflow_engine::signals::WaitMatchKey::Given {
+                    digest: uuid::Uuid::from_u128(7),
+                },
+                until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
+                publish_as: None,
+            },
+            vec![],
+        );
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![wait],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
+    a_signal_wait_with_a_match_key_above_255_bytes_is_signal_match_key_size_out_of_range,
+    SignalMatchKeySizeOutOfRange,
+    |f| {
+        let wait = GraphNodeSpec::signal_wait(
+            1,
+            "w",
+            GraphSignalWaitNodeSpec {
+                signal_name: "go".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::of_text(&"k".repeat(256)),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -740,6 +769,36 @@ rule_case!(
     }
 );
 
+/// Gives the fixture a graph whose one task node names `queue`.
+fn set_node_queue(f: &mut Fixture, queue: &str) {
+    let spec = GraphTaskNodeSpec {
+        queue_override: Some(queue.to_owned()),
+        ..GraphTaskNodeSpec::new("t.a")
+    };
+    set_blueprint(
+        f,
+        bp(
+            vec![GraphNodeSpec::task(1, "n1".to_owned(), spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+#[test]
+fn a_node_queue_that_a_definition_names_has_no_problem() {
+    let mut fixture = Fixture::clean();
+    set_node_queue(&mut fixture, "low");
+    assert_eq!(fixture.problems(), Vec::new());
+}
+
+rule_case!(
+    a_node_queue_that_no_definition_names_is_node_queue_not_in_definitions,
+    NodeQueueNotInDefinitions,
+    |f| {
+        set_node_queue(&mut f, "bulk");
+    }
+);
+
 rule_case!(
     a_node_task_outside_the_step_definitions_is_node_definition_not_in_definitions,
     NodeDefinitionNotInDefinitions,
@@ -800,7 +859,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -1020,6 +1079,7 @@ rule_case!(
         f.defs.workflows[1].signals = vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }];
     }
 );
@@ -1031,6 +1091,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1311,6 +1372,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1322,6 +1384,19 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 3,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        });
+    }
+);
+
+rule_case!(
+    a_signal_declared_with_two_match_key_rules_is_signal_match_key_rule_conflict,
+    SignalMatchKeyRuleConflict,
+    |f| {
+        f.defs.workflows[0].signals.push(SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
         });
     }
 );
@@ -3268,6 +3343,7 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
             retry_for: vec!["UNHANDLED_EXCEPTION".to_owned()],
         },
         retry_codes: RetryCodeScope::Declared(Vec::new()),
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     })
     .expect("the expected options build");
     let stored = &checked.definitions().tasks[0].options;
@@ -3310,6 +3386,7 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
                 cancel_grace_micros: grace,
                 retry: DeclaredRetry::NoRetry,
                 retry_codes: RetryCodeScope::Declared(Vec::new()),
+                output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
             })
             .expect("the expected options build")
         };

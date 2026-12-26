@@ -1,0 +1,13 @@
+# Settings for every Rust crate below this folder, also for the crates that are a workspace of their own (the examples, the
+# test crates of the client, the programs of the specification): they do not read the profiles of the root Cargo.toml.
+#
+# One value for all crates, with no exception for dependencies: horsies-core is a member of the root workspace and a
+# dependency of the others, and a setting that differs between the two would build it twice in a shared target folder.
+
+[profile.dev]
+# The default for a build without incremental compilation is 16. With 256 the library of the core compiles in 118 s in place
+# of 166 s, and takes 1.0 GB less memory (16 cores, rustc 1.95.0). It changes no behaviour of the program.
+codegen-units = 256
+# File and line of each frame of a backtrace. The names of the variables, for a debugger, are left out: set
+# CARGO_PROFILE_DEV_DEBUG=2 for them.
+debug = "line-tables-only"

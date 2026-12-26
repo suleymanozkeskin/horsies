@@ -217,13 +217,18 @@ bun producer.ts
 check passed: 4 definitions, 0 builders
 [DEFAULT] queue (task flaky): default (priority 50)
 [DEFAULT] cancel_grace (task flaky): 5 s
+[DEFAULT] output_limit (task flaky): 1 GiB
 [DEFAULT] queue (task hopeless): default (priority 50)
 [DEFAULT] cancel_grace (task hopeless): 5 s
+[DEFAULT] output_limit (task hopeless): 1 GiB
 [DEFAULT] queue (task crashy): default (priority 50)
 [DEFAULT] cancel_grace (task crashy): 5 s
+[DEFAULT] output_limit (task crashy): 1 GiB
 [DEFAULT] queue (task no_retry): default (priority 50)
 [DEFAULT] retry (task no_retry): none (at most one attempt)
 [DEFAULT] cancel_grace (task no_retry): 5 s
+[DEFAULT] output_limit (task no_retry): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 flaky: job on attempt 3 | attempts: 3
 hopeless: UNAVAILABLE from attempt 3 | attempts: 3
 crashy: job on attempt 2 | attempts: 2
@@ -239,7 +244,7 @@ no_retry: ended on the first error | attempts: 1
 | `Retry.exponential({ maxAttempts, base, maxDelay, jitterPct, on })` | `min(base * 2^(n-2), maxDelay)`. |
 
 - `maxAttempts` counts every attempt, the first one too. It is from 2 to 32,767.
-- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions.
+- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `maxDelay`, with its jitter too. `delay` and `base` are at least 1 second, and no delay is below 1 second.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
 - A declared error in `on` must be in the `errors` list of the same task. The type checker refuses another error. `Horsies.create` and `horsies check` also refuse it.
 - `Retry.none()` has no `on`.
@@ -259,14 +264,14 @@ A body on a shared seat that does not stop after its timeout ends with `TASK_STU
 
 `Horsies.create` and `horsies check` also refuse these policies:
 
-- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
+- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 ## A Retried Body Must Be Safe to Run Again
 
 A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
 
-- `attempt.operationKey` is the same in every attempt of the run. Pass it to an outside system as its equality key, so that the system does one effect per run.
+- `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key: the system then does one effect for the run and all its reruns.
 - `attempt.fencingToken` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/horsies/concepts/fencing-token/).
 
 A task with process-loss codes in `on` is only correct when its outside effects use these two facts.

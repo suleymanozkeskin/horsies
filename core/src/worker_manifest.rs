@@ -505,7 +505,7 @@ pub enum WorkerEndedSpans {
 }
 
 /// The metrics endpoint of a worker process. There is no default address:
-/// the `Telemetry` metrics port of its Worker turns it on and names its
+/// the `Telemetry` metrics endpoint of its app turns it on and names its
 /// address.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,

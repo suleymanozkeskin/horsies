@@ -10,11 +10,13 @@ import {
   defineTask,
   Duration,
   err,
+  h,
   Horsies,
   ignore,
   implement,
   Once,
   ok,
+  passedUp,
   Retry,
   type Attempt,
   type AttemptFacts,
@@ -42,6 +44,8 @@ import {
 import {
   Approval,
   batch,
+  charge,
+  Declined,
   KeyedPing,
   notify,
   order,
@@ -52,6 +56,7 @@ import {
   Rejected,
   refund,
   STAGE,
+  Timeout,
   type OrderInput,
 } from "./fixtures";
 import { DEFINITIONS } from "./definitions";
@@ -318,6 +323,13 @@ export const retryNamesUnhandledMaybe = Retry.fixed({
   on: ["UNHANDLED_MAYBE_OUTCOME"],
 });
 
+export const retryNamesRunLimitFull = Retry.fixed({
+  maxAttempts: 3,
+  delay: Duration.seconds(1),
+  // @ts-expect-error NEG v10-48: a retry policy names no code that `check` refuses; no attempt of a task ends with RUN_LIMIT_FULL.
+  on: ["RUN_LIMIT_FULL", "UNHANDLED_EXCEPTION"],
+});
+
 export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
   // @ts-expect-error NEG v10-33: only a graph has signal wait nodes; a step read of a durable-function run takes no signal.
   void (await app.step(run, 1, Ping));
@@ -406,4 +418,32 @@ export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: Cal
     void tx.now;
   });
   void outbox;
+}
+
+export async function passedUpErrorIsAnErrorOfTheRun(
+  ctx: WorkflowContext,
+  input: OrderInput,
+): Promise<WorkflowResult<string, h.infer<typeof Declined> | h.infer<typeof Timeout>>> {
+  const charged = passedUp(await ctx.runStep(charge, input));
+  if (charged.kind !== "COMPLETED") return charged;
+  return ok(charged.value.chargeId);
+}
+
+export async function passedUpErrorIsNotAnErrorOfTheRun(ctx: WorkflowContext, input: OrderInput): Promise<WorkflowResult<string>> {
+  const charged = passedUp(await ctx.runStep(charge, input));
+  // @ts-expect-error NEG v10-50: the errors of the run do not include the declared errors of the step.
+  if (charged.kind !== "COMPLETED") return charged;
+  return ok(charged.value.chargeId);
+}
+
+export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Horsies): Promise<void> {
+  // @ts-expect-error NEG v10-51: the outcome of a send is no outcome of a step or a child.
+  passedUp(await app.send(notify, ORDER));
+}
+
+export async function sendAndStartTakeNoListOfCandidates(app: Horsies): Promise<void> {
+  // @ts-expect-error NEG v10-52: a send names one task, so it takes no `among`.
+  void (await app.send(notify, ORDER, { among: [notify] }));
+  // @ts-expect-error NEG v10-49: a start names one workflow, so it takes no `among`.
+  void (await app.start(order, ORDER, { among: [order] }));
 }

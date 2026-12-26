@@ -106,9 +106,9 @@ pub use crate::worker::executor::child_host::{
     ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram,
-    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState,
-    RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
-    WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
+    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RequestedStop, RunCancelSignal,
+    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest,
+    RunWorkflow, WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
@@ -191,9 +191,8 @@ pub use crate::workflow_engine::quarantine::{
     UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
-    signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,
-    MatchKeyRule, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
-    SignalOrStartRefusal, SignalRefusal, SignalSendAnswer, SignalSendRequest,
-    SignalTargetKnowledge,
+    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, MatchKeyRule, SignalDedup,
+    SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
+    SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge, WaitMatchKey,
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};

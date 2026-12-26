@@ -354,6 +354,7 @@ impl WorkflowSpecConfig {
         self.signals.push(SignalDeclaration {
             name: name.into(),
             buffer_limit,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         self
     }
@@ -1083,7 +1084,7 @@ impl GraphTestHarness {
     /// `body` as its code.
     pub(crate) async fn durable_turn_of<F>(&self, workflow: &str, body: F) -> DurableWakeUpReport
     where
-        F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+        F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
     {
         let begun = self.begin_next_wake_up_of(workflow).await;
         run_durable_wake_up(

@@ -250,8 +250,24 @@ impl IsolatedProcesses {
     }
 }
 
-/// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
-/// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
+/// Why the start function of a child process did not make the child ready. The `ChildStartHookFailed` of the child holds
+/// `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildStartFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for ChildStartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::error::Error for ChildStartFailure {}
+
+/// A function that runs once in each new child process before any work, within `max_duration`. A
+/// [`ChildStartFailure`], a timeout or a panic (a defect of the function) keeps the child from taking work:
+/// `DeployError` `ChildStartHookFailed`.
 #[derive(Debug, Clone)]
 pub struct ChildProcessStart {
     max_duration: Duration,
@@ -259,7 +275,7 @@ pub struct ChildProcessStart {
 
 impl ChildProcessStart {
     pub fn new(
-        function: impl Fn() + Send + Sync + 'static,
+        function: impl Fn() -> Result<(), ChildStartFailure> + Send + Sync + 'static,
         max_duration: Duration,
     ) -> ChildProcessStart {
         unimplemented!("API design crate")
@@ -350,6 +366,25 @@ pub enum LogFormat {
     Json,
 }
 
+/// Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`): a TCP port, 1
+/// to 65535, and the host that it listens on. The host is `localhost` when none is given: only the same machine or
+/// container reaches it. `0.0.0.0` listens on every IPv4 address, for a Prometheus or a Kubernetes probe that comes
+/// from outside. The endpoint has no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsEndpoint {
+    port: u16,
+}
+
+impl MetricsEndpoint {
+    pub fn new(port: u16) -> MetricsEndpoint {
+        unimplemented!("API design crate")
+    }
+    /// A host name or an IP address, 1 to 253 bytes; an IPv6 address without brackets.
+    pub fn host(self, host: impl Into<String>) -> MetricsEndpoint {
+        unimplemented!("API design crate")
+    }
+}
+
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
@@ -363,7 +398,8 @@ impl Telemetry {
     pub fn logs(self, format: LogFormat) -> Telemetry {
         unimplemented!("API design crate")
     }
-    pub fn metrics_port(self, port: u16) -> Telemetry {
+    /// The worker serves its metrics and its health probes at `endpoint`.
+    pub fn metrics(self, endpoint: MetricsEndpoint) -> Telemetry {
         unimplemented!("API design crate")
     }
     pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry {
@@ -423,12 +459,28 @@ pub enum Decoded {
     KeyDestroyed,
 }
 
-/// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
-/// (`ValueCodecRefused`). Every process of the app declares the same codec.
+/// Why a value codec did not encode or decode a value (a key service that is away, an authentication tag that does not
+/// match). The refusal of the call holds `message`, and a log can hold it too: write no part of the value into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for CodecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::error::Error for CodecFailure {}
+
+/// A value codec (encryption, compression). A [`CodecFailure`] refuses the call with `DeployError`
+/// (`ValueCodecRefused`), whose detail holds the message. A panic is a defect of the codec: it refuses with the same
+/// code, and the detail says only that the codec panicked. Every process of the app declares the same codec.
 // `decode` answers `Decoded::KeyDestroyed`, a named fact (not `None`).
 pub trait ValueCodec: Send + Sync + 'static {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure>;
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure>;
 }
 
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
@@ -503,6 +555,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
@@ -527,6 +580,7 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     SignalNameRepeated,
     SignalBufferLimitConflict,
+    SignalMatchKeyRuleConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -538,6 +592,7 @@ pub enum CheckProblemCode {
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
     NodeDefinitionNotInCandidates,
+    NodeQueueNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
@@ -568,6 +623,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
@@ -750,10 +806,12 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         unimplemented!("API design crate")
     }

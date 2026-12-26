@@ -1770,6 +1770,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::GraphSignalWaitOfEndRequest => {
             horsies_core::check::CheckProblemCode::GraphSignalWaitOfEndRequest
         }
+        CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange
+        }
         CheckProblemCode::ErrorCodeTextInvalid => {
             horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid
         }
@@ -1838,6 +1841,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SignalBufferLimitConflict => {
             horsies_core::check::CheckProblemCode::SignalBufferLimitConflict
         }
+        CheckProblemCode::SignalMatchKeyRuleConflict => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict
+        }
         CheckProblemCode::PublishedValueNameRepeated => {
             horsies_core::check::CheckProblemCode::PublishedValueNameRepeated
         }
@@ -1870,6 +1876,9 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::NodeDefinitionNotInCandidates => {
             horsies_core::check::CheckProblemCode::NodeDefinitionNotInCandidates
+        }
+        CheckProblemCode::NodeQueueNotInDefinitions => {
+            horsies_core::check::CheckProblemCode::NodeQueueNotInDefinitions
         }
         CheckProblemCode::GraphNestsItselfWithoutWaitsFor => {
             horsies_core::check::CheckProblemCode::GraphNestsItselfWithoutWaitsFor
@@ -1946,6 +1955,9 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::AwaitedSignalRemoved => {
             horsies_core::check::CheckProblemCode::AwaitedSignalRemoved
+        }
+        CheckProblemCode::SignalMatchKeyRuleChanged => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged
         }
         CheckProblemCode::ReferencedTaskRemoved => {
             horsies_core::check::CheckProblemCode::ReferencedTaskRemoved
@@ -2171,6 +2183,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::SignalMatchKeyMissing => None,
         horsies_core::check::CheckProblemCode::SignalMatchKeyNotTaken => None,
+        horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            Some(CheckProblemCode::SignalMatchKeySizeOutOfRange)
+        }
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }
@@ -2244,6 +2259,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::SignalBufferLimitConflict => {
             Some(CheckProblemCode::SignalBufferLimitConflict)
         }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict => {
+            Some(CheckProblemCode::SignalMatchKeyRuleConflict)
+        }
         horsies_core::check::CheckProblemCode::PublishedValueNameRepeated => {
             Some(CheckProblemCode::PublishedValueNameRepeated)
         }
@@ -2283,6 +2301,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::NodeDefinitionNotInCandidates => {
             Some(CheckProblemCode::NodeDefinitionNotInCandidates)
+        }
+        horsies_core::check::CheckProblemCode::NodeQueueNotInDefinitions => {
+            Some(CheckProblemCode::NodeQueueNotInDefinitions)
         }
         horsies_core::check::CheckProblemCode::GraphNestsItselfWithoutWaitsFor => {
             Some(CheckProblemCode::GraphNestsItselfWithoutWaitsFor)
@@ -2377,6 +2398,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::AwaitedSignalRemoved => {
             Some(CheckProblemCode::AwaitedSignalRemoved)
+        }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged => {
+            Some(CheckProblemCode::SignalMatchKeyRuleChanged)
         }
         horsies_core::check::CheckProblemCode::ReferencedTaskRemoved => {
             Some(CheckProblemCode::ReferencedTaskRemoved)

@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client_shared::ClientShared;
 use crate::link::Link;
 use crate::registry::{CallSpecs, Registry};
 
@@ -379,17 +380,33 @@ impl IsolatedProcesses {
     }
 }
 
-/// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
-/// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
+/// Why the start function of a child process did not make the child ready. The `ChildStartHookFailed` of the child holds
+/// `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildStartFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for ChildStartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChildStartFailure {}
+
+/// A function that runs once in each new child process before any work, within `max_duration`. A
+/// [`ChildStartFailure`], a timeout or a panic (a defect of the function) keeps the child from taking work:
+/// `DeployError` `ChildStartHookFailed`.
 #[derive(Clone)]
 pub struct ChildProcessStart {
-    pub(crate) function: std::sync::Arc<dyn Fn() + Send + Sync>,
+    pub(crate) function: std::sync::Arc<dyn Fn() -> Result<(), ChildStartFailure> + Send + Sync>,
     pub(crate) max_duration: Duration,
 }
 
 impl ChildProcessStart {
     pub fn new(
-        function: impl Fn() + Send + Sync + 'static,
+        function: impl Fn() -> Result<(), ChildStartFailure> + Send + Sync + 'static,
         max_duration: Duration,
     ) -> ChildProcessStart {
         ChildProcessStart {
@@ -532,11 +549,35 @@ pub enum LogFormat {
     Json,
 }
 
+/// Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`): a TCP port, 1
+/// to 65535, and the host that it listens on. The host is `localhost` when none is given: only the same machine or
+/// container reaches it. `0.0.0.0` listens on every IPv4 address, for a Prometheus or a Kubernetes probe that comes
+/// from outside. The endpoint has no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsEndpoint {
+    pub(crate) port: u16,
+    pub(crate) host: String,
+}
+
+impl MetricsEndpoint {
+    pub fn new(port: u16) -> MetricsEndpoint {
+        MetricsEndpoint {
+            port,
+            host: "localhost".to_owned(),
+        }
+    }
+    /// A host name or an IP address, 1 to 253 bytes; an IPv6 address without brackets.
+    pub fn host(mut self, host: impl Into<String>) -> MetricsEndpoint {
+        self.host = host.into();
+        self
+    }
+}
+
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
     pub(crate) logs: LogFormat,
-    pub(crate) metrics_port: Option<u16>,
+    pub(crate) metrics: Option<MetricsEndpoint>,
     pub(crate) otlp_trace_endpoint: Option<String>,
 }
 
@@ -544,7 +585,7 @@ impl Telemetry {
     pub fn new() -> Telemetry {
         Telemetry {
             logs: LogFormat::Text,
-            metrics_port: None,
+            metrics: None,
             otlp_trace_endpoint: None,
         }
     }
@@ -552,8 +593,9 @@ impl Telemetry {
         self.logs = format;
         self
     }
-    pub fn metrics_port(mut self, port: u16) -> Telemetry {
-        self.metrics_port = Some(port);
+    /// The worker serves its metrics and its health probes at `endpoint`.
+    pub fn metrics(mut self, endpoint: MetricsEndpoint) -> Telemetry {
+        self.metrics = Some(endpoint);
         self
     }
     pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry {
@@ -622,12 +664,28 @@ pub enum Decoded {
     KeyDestroyed,
 }
 
-/// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
-/// (`ValueCodecRefused`). Every process of the app declares the same codec.
-// `decode` answers `Decoded::KeyDestroyed` (v9: `None`), a named fact.
+/// Why a value codec did not encode or decode a value (a key service that is away, an authentication tag that does not
+/// match). The refusal of the call holds `message`, and a log can hold it too: write no part of the value into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for CodecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodecFailure {}
+
+/// A value codec (encryption, compression). A [`CodecFailure`] refuses the call with `DeployError`
+/// (`ValueCodecRefused`), whose detail holds the message. A panic is a defect of the codec: it refuses with the same
+/// code, and the detail says only that the codec panicked. Every process of the app declares the same codec.
+// `decode` answers `Decoded::KeyDestroyed`, a named fact (not `None`).
 pub trait ValueCodec: Send + Sync + 'static {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure>;
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure>;
 }
 
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
@@ -726,6 +784,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
@@ -750,6 +809,7 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     SignalNameRepeated,
     SignalBufferLimitConflict,
+    SignalMatchKeyRuleConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -761,6 +821,7 @@ pub enum CheckProblemCode {
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
     NodeDefinitionNotInCandidates,
+    NodeQueueNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
@@ -791,6 +852,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
@@ -974,16 +1036,19 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         match self {
             DefaultedOption::Queue => "queue",
             DefaultedOption::Retry => "retry",
             DefaultedOption::Retention => "retention",
             DefaultedOption::CancelGrace => "cancel_grace",
+            DefaultedOption::OutputLimit => "output_limit",
         }
     }
 }
@@ -2174,25 +2239,8 @@ pub struct Client {
     ops: Ops,
 }
 
-/// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
-pub struct ClientShared {
-    pub(crate) link: Link,
-    pub(crate) registry: Arc<Registry>,
-    pub(crate) specs: Arc<CallSpecs>,
-    pub(crate) host: Arc<HostState>,
-    /// The log format of the client's telemetry settings. The worker
-    /// installs the core log subscriber with this format when it serves.
-    pub(crate) logs: LogFormat,
-}
-
-impl std::fmt::Debug for ClientShared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClientShared")
-    }
-}
-
 /// The state of the host that all clients made by `with_give_up_after` share.
-pub struct HostState {
+pub(crate) struct HostState {
     pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
     notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
     pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,

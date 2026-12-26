@@ -52,6 +52,17 @@ class Cap:
         """At most `limit` (1 to 2,147,483,647) attempts claimed or running at once."""
 
 @final
+class OutputLimit:
+    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
+    not stored: the output is cut there, and the body goes on."""
+    UNLIMITED: Final[OutputLimit] = ...
+    """No limit. The output of an attempt then ends only before chunk number 2,147,483,647."""
+    @staticmethod
+    def at_most(limit: int) -> OutputLimit:
+        """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
+
+@final
 class Queue:
     """A queue where runs wait to be claimed. `priority` 1 is the highest (1 to 100)."""
     DEFAULT: Final[Queue] = ...
@@ -88,7 +99,8 @@ class Retry:
         on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is
-        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100; at least 1 s)."""
+        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay is at least
+        1 s and never above `max_delay`."""
     @staticmethod
     def fixed(
         *, max_attempts: int, delay: timedelta, on: tuple[type[Error] | BuiltInCode, ...], jitter_pct: int = 0
@@ -178,10 +190,13 @@ class Error:
     gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
 
     `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
-    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    field of the data has the name `code` or `passed_up` (`ERROR_DATA_MEMBER_RESERVED`)."""
     code: ClassVar[str]
     # The code is the class keyword `code=` (explicit, so renaming the class never changes a stored code).
     def __init_subclass__(cls, *, code: str) -> None: ...
+    def passed_up(self) -> Err[Self]:
+        """`Err(self)`, for a durable body that ends its run with this declared error of a step or a child. A type checker
+        refuses the return when the errors of the body do not include this class. See `NotCompleted.passed_up`."""
 
 # --- Signals and the end request
 
@@ -303,19 +318,21 @@ class TaskDecorator:
 @overload
 def task(
     name: str, *, execution: Literal[Execution.SHARED], timeout: timedelta, queue: Queue = ..., retry: Retry = ...,
-    retention: Retention = ..., cancel_grace: timedelta = ..., published: tuple[AnyPublishedValue, ...] = (),
-    run_limit: RunLimit | KeyedRunLimit | None = None,
+    retention: Retention = ..., cancel_grace: timedelta = ..., output_limit: OutputLimit = ...,
+    published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
     """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
     > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
-    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`)."""
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). `output_limit` (1 GiB by default) is how much live
+    output one attempt stores."""
 @overload
 def task(
     name: str, *, execution: Literal[Execution.ISOLATED], timeout: timedelta, queue: Queue = ..., retry: Retry = ...,
     retention: Retention = ..., cancel_grace: timedelta = ..., on_stop_request: OnStopRequest = ...,
-    published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
+    output_limit: OutputLimit = ..., published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
-    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task."""
+    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores."""
 
 @final
 class DatabaseStepTaskDecorator:

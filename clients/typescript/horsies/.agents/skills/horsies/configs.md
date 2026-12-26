@@ -10,7 +10,7 @@ An import names each name once per page. Later blocks of a page use the names of
 
 `Definitions` is the registry of every task, workflow and code schedule. It is pure: `horsies check` reads it with no database.
 The workers of one database share one registry in the database. The newest start wins for the options of a task and for the cluster settings.
-It lists implementations: the result of `implement(definition, body)`. A definition with no `implement` is not a registry entry.
+It lists implementations: the result of `implement(definition, body)`. A process that runs no body (an app with no `worker`, `check(definitions)`) can list a definition in place of its implementation. An app with a `worker` and a `TestRuntime` refuse it (`IMPLEMENTATION_NOT_LISTED`).
 
 ```ts
 import { Definitions, Duration, Retention, defineTask, h, implement, ok } from "horsies";
@@ -68,7 +68,7 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
 - `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
-  `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The worker process and a process that only sends do not write INFO records to stderr (see `monitoring.md`, `Telemetry`).
+  `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`; see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
 - `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
@@ -167,7 +167,8 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 
 | Option | Purpose |
 |---|---|
-| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` | Logs, a Prometheus-format metrics port, OTLP traces. The default is text logs, no port and no traces. The log levels are in `monitoring.md`, `Telemetry`. |
+| `telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` | Logs, the metrics and probe endpoint (on `localhost` unless `host` names another host), OTLP traces. The default is text logs, no endpoint and no traces. The log levels are in `monitoring.md`, `Telemetry`. |
+| `configureLogging({ levels: { default: "INFO", loggers: { "horsies.sql": "WARNING" } }, sink })` | Thresholds and sink of the log records of a process. Call it where the program loads. With no call, a worker and its children write INFO and above. |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
 | `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
 | `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
@@ -265,6 +266,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 - A dropped outcome is a lint error, not a check problem: turn on `horsies/no-dropped-result` of `@horsies/eslint-plugin`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
+- Turn on `horsies/implement-return-type` too: it asks for the return type of each `implement` body, so that a new declared error of a step is reported on its `return`.
 - `await app.ops.checkLive()` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` (with `problems`) or `NOT_CHECKED`.
 - `await app.ops.replayTest({ maxRuns: 1_000 })` replays the open durable-function runs on this build with no side effects. It gives `REPLAY_CLEAN`, `REPLAY_FOUND_PROBLEMS` (runs that would quarantine, grouped by first difference), `REPLAY_INCOMPLETE` or `NOT_TESTED`. Run it before a deploy.

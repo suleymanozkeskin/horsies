@@ -215,26 +215,33 @@ check passed: 6 definitions, 0 builders
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] retention (task echo): 7 days
 [DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
 [DEFAULT] queue (task careless): default (priority 50)
 [DEFAULT] retry (task careless): none (at most one attempt)
 [DEFAULT] retention (task careless): 7 days
 [DEFAULT] cancel_grace (task careless): 5 s
+[DEFAULT] output_limit (task careless): 1 GiB
 [DEFAULT] queue (task forwarding): default (priority 50)
 [DEFAULT] retry (task forwarding): none (at most one attempt)
 [DEFAULT] retention (task forwarding): 7 days
 [DEFAULT] cancel_grace (task forwarding): 5 s
+[DEFAULT] output_limit (task forwarding): 1 GiB
 [DEFAULT] queue (task deliberate): default (priority 50)
 [DEFAULT] retry (task deliberate): none (at most one attempt)
 [DEFAULT] retention (task deliberate): 7 days
 [DEFAULT] cancel_grace (task deliberate): 5 s
+[DEFAULT] output_limit (task deliberate): 1 GiB
 [DEFAULT] queue (task slow): default (priority 50)
 [DEFAULT] retry (task slow): none (at most one attempt)
 [DEFAULT] retention (task slow): 7 days
 [DEFAULT] cancel_grace (task slow): 5 s
+[DEFAULT] output_limit (task slow): 1 GiB
 [DEFAULT] queue (task until_stopped): default (priority 50)
 [DEFAULT] retry (task until_stopped): none (at most one attempt)
 [DEFAULT] retention (task until_stopped): 7 days
 [DEFAULT] cancel_grace (task until_stopped): 5 s
+[DEFAULT] output_limit (task until_stopped): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 careless: failed with UNHANDLED_FAILED_OUTCOME
 forwarding: failed with FAILED_OUTCOME_RETURNED
 deliberate: completed 'completed'
@@ -248,7 +255,7 @@ A declared error is a class that extends `horsies.Error` and names its code: `cl
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
-- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
+- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` or `passed_up` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
 - The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED` when the app is built.
 - A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
 - Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.
@@ -300,9 +307,9 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
 
-### Wait in Short Parts
+### Wait for a Stop Request
 
-`attempt.stop_request()` is a read. No call waits for a stop request, and a request does not interrupt an `await` or a `time.sleep`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them:
+`attempt.stop_request()` is a read, and a request does not interrupt an `await` or a `time.sleep`. An `async def` body waits for a request with `await attempt.wait_stop_request()`. The wait ends with `StopRequested` when a request reaches the attempt, and at once when one reached it before. Run the wait beside the work. A body that sleeps, for example for the time of a `Retry-After` header, then wakes at the request:
 
 <!-- check: alone -->
 ```python
@@ -311,23 +318,17 @@ from datetime import timedelta
 
 from horsies import AsyncAttempt, NoStopRequest, StopRequested
 
-PART = timedelta(seconds=1)  # the body sees a stop request at most this long after it
-
 
 async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequested | NoStopRequest:
-    left = length
-    while left > timedelta(0):
-        match attempt.stop_request():
-            case StopRequested() as stop:
-                return stop
-            case NoStopRequest():
-                part = min(left, PART)
-                await asyncio.sleep(part.total_seconds())
-                left -= part
-    return attempt.stop_request()
+    try:
+        return await asyncio.wait_for(attempt.wait_stop_request(), length.total_seconds())
+    except TimeoutError:  # the full length passed with no stop request
+        return NoStopRequest()
 ```
 
-The body returns the `StopRequested` value that it gets. Without the short parts, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+- The body returns the `StopRequested` value that it gets. Without the wait, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+- With no stop request, the wait ends with the body: horsies cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
+- A `def` body has no such wait. It sleeps in short parts, and it calls `attempt.stop_request()` between them.
 
 ## Cancel a Task Run
 

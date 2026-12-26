@@ -641,25 +641,27 @@ async fn tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_and_a_re
         highest - lowest > 0.1,
         "the jitter does not vary: {ratios:?}"
     );
-    // The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
-    // maximum: each delay lies in the band around the maximum.
+    // The maximum limits the delay with its jitter. From the second retry on, the delay before the jitter is the
+    // maximum: each delay lies in the part of the band that is not above the maximum.
     let at_maximum: Vec<f64> = capped_jitter_delays
         .iter()
         .flat_map(|run| run.iter().skip(1).copied())
         .collect();
     // guarantee: R4
     assert!(
-        at_maximum.iter().all(|seconds| {
-            ((1.0 - share) * maximum..=(1.0 + share) * maximum).contains(seconds)
-        }),
-        "a delay outside the band around the maximum: {at_maximum:?}"
+        at_maximum
+            .iter()
+            .all(|seconds| ((1.0 - share) * maximum..=maximum).contains(seconds)),
+        "a delay above the maximum or below the band: {at_maximum:?}"
     );
-    // A jitter applied before the maximum would leave no delay above it. Each of the 24 draws is above it with
-    // chance 1/2, so all 24 stay below it with a chance of 1 in 16 million.
+    // The delays at the maximum still spread: 24 uniform draws over a band of 1 s lie within 0.1 s of each other with
+    // a chance below 1 in 10**20.
+    let shortest = at_maximum.iter().copied().fold(f64::INFINITY, f64::min);
+    let longest = at_maximum.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     // guarantee: R4
     assert!(
-        at_maximum.iter().any(|seconds| *seconds > maximum),
-        "no delay above the maximum: {at_maximum:?}"
+        longest - shortest > 0.1,
+        "the jitter does not vary at the maximum: {at_maximum:?}"
     );
     invariants::check_no_stuck_run(&app).await;
 
@@ -706,9 +708,12 @@ async fn output_while_running(mode: Mode) {
         Ok(OutputWaitAnswer::OutputRead { chunks, .. }) => {
             Some(chunks.iter().map(|chunk| chunk.data.clone()).collect())
         }
-        Ok(OutputWaitAnswer::OutputDone { .. } | OutputWaitAnswer::NoOutputYet { .. }) | Err(_) => {
-            None
-        }
+        Ok(
+            OutputWaitAnswer::OutputCut { .. }
+            | OutputWaitAnswer::OutputDone { .. }
+            | OutputWaitAnswer::NoOutputYet { .. },
+        )
+        | Err(_) => None,
     };
     // guarantee: E19p
     assert_eq!(

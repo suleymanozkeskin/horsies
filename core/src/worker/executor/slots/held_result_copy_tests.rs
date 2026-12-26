@@ -158,6 +158,7 @@ impl EndBatchWriter for ScriptedSends {
                 .iter()
                 .map(|item| (item.task_run_id, outcome.clone()))
                 .collect(),
+            held: Vec::new(),
             emitted_notices: false,
             waited_for_replication: false,
         })

@@ -9,18 +9,18 @@ use chrono_tz::Tz;
 use horsies::{
     AppDatabase, AttemptFailureCode, BatchError, BatchItem, CallAnswer, CallAnswerError,
     CallApplyRefusal, CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart,
-    Client, Cluster, CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode,
-    DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
-    FireRefusalCode, Graph, IncidentSuspects, InfrastructureRefusal, InvalidConfig,
-    IsolatedProcesses, KeyedSendError, KeyedTaskRerunError, KeyedWorkflowRerunError, LimitKey,
-    LimitRole, LiveCheck, LogFormat, NodeOutcome, Once, OperatorCommandError, OutputPosition,
-    OutputRead, OutputWaitError, PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal,
-    RefusalCode, RelayWake, RepeatRefusal, ReplayCouldNotTestReason, ReplyWaitError,
-    ReplyWaitRefusal, Retention, RetryCondition, RunEndKind, RunFilter, RunningSteps,
-    ScheduleChangeError, ScheduleCreateError, ScheduleFireError, SchedulePattern,
-    SchedulePauseError, ScheduleReadError, Scheduler, SendError, ServiceRefusal,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, SignalError,
-    SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
+    ChildStartFailure, Client, Cluster, CodecContext, CodecFailure, CommandError, Config, Database,
+    DatabaseStepTask, Decoded, DeployCode, DrainError, DurableFunction, EndHooks, FeedError,
+    FeedRead, FeedReadError, FeedStart, Fire, FireRefusalCode, Graph, IncidentSuspects,
+    InfrastructureRefusal, InvalidConfig, IsolatedProcesses, KeyedSendError, KeyedTaskRerunError,
+    KeyedWorkflowRerunError, LimitKey, LimitRole, LiveCheck, LogFormat, MetricsEndpoint,
+    NodeOutcome, Once, OperatorCommandError, OutputPosition, OutputRead, OutputWaitError,
+    PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal, RefusalCode, RelayWake,
+    RepeatRefusal, ReplayCouldNotTestReason, ReplyWaitError, ReplyWaitRefusal, Retention,
+    RetryCondition, RunEndKind, RunFilter, RunningSteps, ScheduleChangeError, ScheduleCreateError,
+    ScheduleFireError, SchedulePattern, SchedulePauseError, ScheduleReadError, Scheduler,
+    SendError, ServiceRefusal, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
+    SignalError, SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
     StepsReadError, Task, TaskRerunError, TaskRunEndCause, TaskRunRef, TaskRunStateCode,
     TaskTransactionRerunError, TaskWaitError, Telemetry, TransactionBatchError,
     TransactionCallError, ValueCodec, ValueReadError, Worker, WorkerId, WorkflowPolicy,
@@ -36,16 +36,18 @@ use crate::fixtures::*;
 pub struct TestCodec;
 
 impl ValueCodec for TestCodec {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
         let _ = (context.role, &context.root);
-        data.to_vec()
+        Ok(data.to_vec())
     }
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(Decoded::Bytes(data.to_vec()))
     }
 }
 
-fn start_child_process() {}
+fn start_child_process() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 /// Every setting of the database, with every default changed once.
 pub fn cluster() -> Cluster {
@@ -108,7 +110,7 @@ pub fn config(url: &str) -> Config {
         .pooler_session_url(url);
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics_port(9_100)
+        .metrics(MetricsEndpoint::new(9_100))
         .otlp_trace_endpoint("http://otel:4317");
     let _defaults = (
         Cluster::default(),

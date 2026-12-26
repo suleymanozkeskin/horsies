@@ -473,15 +473,16 @@ Indexes:
 
 #### `horsies_signal_names`
 
-One signal name of a durable function workflow, with its buffer limit.
+One signal name of a durable function workflow, with its buffer limit and its match key rule.
 
-CHECK constraints: 2.
+CHECK constraints: 3.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `signal_name_id` | `integer` | no |  |
 | `workflow_id` | `integer` | no |  |
 | `buffer_limit` | `integer` | no | buffered signals of this name per workflow run; 1 for the reserved name of the end request |
+| `match_key_rule` | `smallint` | no | whether each send and each wait gives a match key: 1 no, 2 yes |
 | `name` | `text` | no |  |
 
 Foreign keys: `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
@@ -1788,7 +1789,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 124 functions. A function that a client calls is part of the install, not an API. 57 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
+The schema has 127 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1855,6 +1856,7 @@ The schema has 124 functions. A function that a client calls is part of the inst
 - `horsies_steps_recorded_since`
 - `horsies_task_fact_leaf_name`
 - `horsies_uuid_time`
+- `horsies_wait_for_held_lock`
 - `horsies_wake_up_claim_expiry_pass`
 - `horsies_workflow_fact_leaf_name`
 - `horsies_workflow_run_lock_key`

@@ -572,7 +572,39 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 /** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` follows the
  * key of the call: `"SAME_CALL_AGAIN"` with a key (a key, a dedup key, a schedule name, a command), `"ONLY_AS_REPEAT"`
  * with none (only `app.repeat`, which keeps the run id). */
-export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
+export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
+  /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
+  readonly why: WhyUnknown;
+}
+/** The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says. */
+export interface ReplyLost {
+  readonly kind: "REPLY_LOST";
+}
+/** The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can still
+ * arrive and write. A repeat at `finalFrom` or later gives a final answer. */
+export interface RepeatRefusedFirstMayArrive {
+  readonly kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE";
+  readonly refusal: AnyReasonCode;
+  readonly finalFrom: Instant;
+}
+/** The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again. */
+export interface RepeatRefusedFirstStillRuns {
+  readonly kind: "REPEAT_REFUSED_FIRST_STILL_RUNS";
+  readonly refusal: AnyReasonCode;
+}
+/** The code of any reason. Each reason narrows it to its own closed list. */
+export type AnyReasonCode =
+  | TransientCode
+  | DeployCode
+  | CallerTransactionCode
+  | InvalidCallCode
+  | ReasonCode
+  | BuiltInCode
+  | WorkflowFailureCause
+  | CancelCause
+  | DeadlineCause;
+/** Why the outcome of a write is unknown. */
+export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
 /** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
@@ -2342,11 +2374,16 @@ export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode
   readonly state: S;
 }
 /** (`waitOutput`) Chunks of live output of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB per
- * read). `endMarker`: the output of the attempt stopped at its storage bound at this chunk number. */
+ * read). */
 export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
-  readonly endMarker?: number | undefined;
+}
+/** (`waitOutput`) The output of the attempt of `position` reached the output limit of its task, and every stored chunk
+ * was read. Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the
+ * run. */
+export interface OutputCut extends Outcome<"OUTPUT_CUT"> {
+  readonly position: OutputPosition;
 }
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
@@ -3269,6 +3306,19 @@ export declare const Cap: {
   atMost(limit: number): Cap;
 };
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export interface OutputLimit {
+  readonly [brand]: "OutputLimit";
+}
+export declare const OutputLimit: {
+  /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
+  readonly UNLIMITED: OutputLimit;
+  /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
+  atMost(limit: number): OutputLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -3350,8 +3400,8 @@ export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
 }
-/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`, at most
- * `maxDelay`, jittered by ±`jitterPct`% (0 to 100). */
+/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`,
+ * jittered by ±`jitterPct`% (0 to 100) and never above `maxDelay`. */
 interface ExponentialRetry<On> {
   readonly maxAttempts: number;
   readonly base: Duration;
@@ -3574,6 +3624,7 @@ interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly retry?: Retry<NoInfer<X>> | undefined;
   /** Absent: the `defaultRetention` of `Definitions`. */
   readonly retention?: Retention | undefined;
+  readonly outputLimit?: OutputLimit | undefined;
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
 }
@@ -5456,7 +5507,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReason>>;
@@ -5641,7 +5692,7 @@ export type OutcomeKind =
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_CUT" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"

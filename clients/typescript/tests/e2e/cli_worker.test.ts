@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 
 import { Definitions, Horsies } from "../../horsies/src/index.ts";
 import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
-import { withTempDatabase } from "../support/pg.ts";
+import { adminDatabaseUrl, withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 
@@ -65,8 +65,11 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
       writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
 
-      const missing = "postgresql://postgres@127.0.0.1:55433/horsies_tsr_database_that_does_not_exist";
-      const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing);
+      const missing = new URL(adminDatabaseUrl());
+
+      missing.pathname = "/horsies_tsr_database_that_does_not_exist";
+
+      const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing.href);
       const end = await endedWithin(worker.ended);
 
       assert.equal(end.code, 3, worker.stderr());

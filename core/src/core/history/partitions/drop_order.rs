@@ -54,6 +54,8 @@ pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tokio_postgres::types::Type;
+
     use super::*;
     use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
     use crate::test_support::TestDatabase;
@@ -83,7 +85,9 @@ mod tests {
             .expect("the drop holds the first leaf");
         let seven = 7_i32;
         // As `query_unnamed` sends it: the text goes with each run.
-        let read = reader.query_typed(sql, &[(&seven, tokio_postgres::types::Type::INT4)]);
+        let parameters: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 1] =
+            [(&seven, Type::INT4)];
+        let read = reader.query_typed(sql, &parameters);
         let goes_on = async {
             wait_for_a_lock_wait_on(&watcher, "first_leaf").await;
             dropper
