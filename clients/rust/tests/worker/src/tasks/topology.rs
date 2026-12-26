@@ -43,7 +43,7 @@ impl Graph for DoubleGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<i64> {
-        let only = g.task("only", DoubleTask::call(input));
+        let only = g.task("only", DoubleTask::node_call(input));
         g.end(&only, AllOf::new().completed(&only))
     }
 }

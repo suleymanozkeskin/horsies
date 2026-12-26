@@ -156,6 +156,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
     'SIGNAL_MATCH_KEY_MISSING': PALETTE_PICKS_THE_SIGNAL,
     'SIGNAL_MATCH_KEY_NOT_TAKEN': PALETTE_PICKS_THE_SIGNAL,
+    'NODE_QUEUE_NOT_IN_DEFINITIONS': PYTHON_CANNOT + 'a graph node takes no queue (only the Rust client has the option)',
     'NODE_DEFINITION_NOT_IN_CANDIDATES': GRAMMAR_HAS_NONE + 'a node call with `among`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',

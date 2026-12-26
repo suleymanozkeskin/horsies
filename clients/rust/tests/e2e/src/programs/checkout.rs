@@ -135,7 +135,7 @@ impl Graph for Fulfil {
     }
 
     fn build(g: &mut GraphBuilder, value: OrderIn) -> GraphEnd<Charged> {
-        let pay = g.task("pay", FulfilNode::call(value));
+        let pay = g.task("pay", FulfilNode::node_call(value));
         g.end(&pay, AllOf::new().completed(&pay))
     }
 }
@@ -154,7 +154,7 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: OrderIn) -> Result<Charged, RunStop<NoError>> {
-        match ctx.run_step(CheckoutStep::call(input)).await {
+        match ctx.run_step(CheckoutStep::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(failure) => Err(failure.into()),
         }

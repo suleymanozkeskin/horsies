@@ -20,11 +20,13 @@ The name of a worker is a free text of 1 to 255 bytes with no control character,
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    ChildProcessStart, ChildStartFailure, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
-pub fn warm_up() {}
+pub fn warm_up() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 pub fn build_worker() -> Worker {
     let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
@@ -60,8 +62,9 @@ pub fn build_worker() -> Worker {
 ## Child Start Hook
 
 `ChildProcessStart::new(hook, max_duration)` registers one hook that runs in every child process when it starts. The
-hook does quick process-local setup only and must return before `max_duration`; a hook that fails or overruns fails
-the child start and the worker records the refusal. The child runs `main` of your binary first, so building the client
+hook does quick process-local setup only and must return before `max_duration`. It returns `Ok(())` when the child is
+ready, or `Err(ChildStartFailure { message })` when it is not. A hook that fails, panics or overruns fails the child
+start, and the worker records the refusal (`CHILD_START_HOOK_FAILED`) with the message. The child runs `main` of your binary first, so building the client
 in `main` prepares the child as every child does. See [Child-Process Hooks](/horsies/workers/child-process-hooks/).
 
 ## Run the Worker

@@ -841,6 +841,39 @@ $horsies$;
 -- Unified set-based task-run end and retry batch function
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Waits for the advisory lock (p_namespace, p_key) of this transaction, which another transaction holds, up to
+-- p_wait_ends. true: the lock is held now. false: the time is over, and the caller holds what it held before.
+-- The block below is a subtransaction: a wait that times out gives its lock request and the setting back.
+CREATE FUNCTION horsies_wait_for_held_lock(
+    p_namespace integer,
+    p_key integer,
+    p_is_shared boolean,
+    p_wait_ends timestamptz
+) RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_milliseconds integer := floor(extract(epoch FROM p_wait_ends - horsies_clock_timestamp()) * 1000);
+    v_lock_timeout_before text := current_setting('lock_timeout');
+BEGIN
+    -- 0 would be no limit for lock_timeout.
+    IF v_milliseconds < 1 THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('lock_timeout', v_milliseconds::text, true);
+    IF p_is_shared THEN
+        PERFORM pg_advisory_xact_lock_shared(p_namespace, p_key);
+    ELSE
+        PERFORM pg_advisory_xact_lock(p_namespace, p_key);
+    END IF;
+    PERFORM set_config('lock_timeout', v_lock_timeout_before, true);
+    RETURN true;
+EXCEPTION WHEN lock_not_available THEN
+    RETURN false;
+END;
+$horsies$;
+
 -- The single SQL writer to `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
 -- Executes up to 64 ends/retries of any mix of outcomes in one set-based statement:
 --   - one packed `horsies_feed_pending` group row per batch of terminal ends (and one per
@@ -854,6 +887,9 @@ $horsies$;
 -- first. A batch with no step takes no run lock and writes the start of its transaction.
 -- p_run_locked_at: the time that a caller read under lock X of the run that owns every item, when the caller writes rows
 -- of its own in the same operation (a wake-up that ends its open steps).
+-- p_held_lock_wait_ms: how long the batch waits, in all, for the locks of workflow runs and of limit keys that other
+-- transactions hold. An item whose lock is still held after it answers LOCK_HELD and nothing of it is written; the
+-- other items are written. NULL: the batch waits until each lock is free, and no item answers LOCK_HELD.
 CREATE FUNCTION horsies_end_task_run_batch(
     p_task_run_ids uuid[],
     p_retention_class_ids smallint[],
@@ -880,7 +916,8 @@ CREATE FUNCTION horsies_end_task_run_batch(
     p_direct_began_ats timestamptz[] DEFAULT NULL,
     p_direct_task_name_ids integer[] DEFAULT NULL,
     p_direct_workflow_run_ids uuid[] DEFAULT NULL,
-    p_run_locked_at timestamptz DEFAULT NULL
+    p_run_locked_at timestamptz DEFAULT NULL,
+    p_held_lock_wait_ms integer DEFAULT NULL
 ) RETURNS TABLE (
     task_run_id uuid,
     write_status text,
@@ -904,6 +941,9 @@ DECLARE
     v_needs_code_check boolean := false;
     v_has_any_direct boolean := false;
     v_is_run_locked boolean := false;
+    v_lock_wait_ends timestamptz;
+    v_held_run_keys integer[] := '{}';
+    v_held_limit_keys integer[] := '{}';
     v_direct_admitted boolean[];
     v_max_attempts_arr smallint[];
     v_run_states smallint[];
@@ -1222,6 +1262,10 @@ BEGIN
         END IF;
     END LOOP;
 
+    IF p_held_lock_wait_ms IS NOT NULL THEN
+        v_lock_wait_ends := horsies_clock_timestamp() + p_held_lock_wait_ms * interval '1 millisecond';
+    END IF;
+
     -- Acquire shared workflow run advisory locks S(R) (1213354823) in ascending order
     -- BEFORE limit key locks (1213354828) and before locking/mutating any queue row.
     FOR v_lock_key IN
@@ -1232,7 +1276,13 @@ BEGIN
           AND q.workflow_run_id IS NOT NULL
         ORDER BY 1
     LOOP
-        PERFORM pg_advisory_xact_lock_shared(1213354823, v_lock_key);
+        IF p_held_lock_wait_ms IS NULL THEN
+            PERFORM pg_advisory_xact_lock_shared(1213354823, v_lock_key);
+        ELSIF NOT pg_try_advisory_xact_lock_shared(1213354823, v_lock_key)
+              AND NOT horsies_wait_for_held_lock(1213354823, v_lock_key, true, v_lock_wait_ends) THEN
+            v_held_run_keys := array_append(v_held_run_keys, v_lock_key);
+            CONTINUE;
+        END IF;
         v_is_run_locked := true;
     END LOOP;
 
@@ -1243,10 +1293,42 @@ BEGIN
         FROM horsies_attempt_queue q
         WHERE q.task_run_id = ANY(p_task_run_ids)
           AND q.run_limit_id IS NOT NULL
+          -- An item of a held run is not written, so it needs no lock of its limit key.
+          AND NOT (
+              cardinality(v_held_run_keys) > 0
+              AND q.origin = 4
+              AND q.workflow_run_id IS NOT NULL
+              AND horsies_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
+          )
         ORDER BY 1
     LOOP
-        PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
+        IF p_held_lock_wait_ms IS NULL THEN
+            PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
+        ELSIF NOT pg_try_advisory_xact_lock(1213354828, v_lock_key)
+              AND NOT horsies_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN
+            v_held_limit_keys := array_append(v_held_limit_keys, v_lock_key);
+        END IF;
     END LOOP;
+
+    -- Two runs or limit keys with one hash share a lock, so the hash decides here as it does above.
+    IF cardinality(v_held_run_keys) > 0 OR cardinality(v_held_limit_keys) > 0 THEN
+        FOR v_i IN
+            SELECT u.ord::integer
+            FROM unnest(p_task_run_ids) WITH ORDINALITY AS u(task_run_id, ord)
+            JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+            WHERE (
+                q.origin = 4
+                AND q.workflow_run_id IS NOT NULL
+                AND horsies_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
+            )
+            OR (
+                q.run_limit_id IS NOT NULL
+                AND horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) = ANY(v_held_limit_keys)
+            )
+        LOOP
+            v_out_statuses[v_i] := 'LOCK_HELD';
+        END LOOP;
+    END IF;
 
     -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended: its item
     -- answers MISSING_LEAF with the name of the leaf, and the other items of the batch are written.
