@@ -1085,7 +1085,7 @@ fn attempt_end_of(
 
 /// The end of an inline attempt whose body returned `plain`: its result, or
 /// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
-/// limit, or the failure `RESULT_REFUSED_BY_STORAGE` for an output that the
+/// limit, or the failure `RESULT_REFUSED_BY_VALUE_CODEC` for an output that the
 /// codec refuses for another cause. Another attempt follows only the second
 /// failure, when the retry policy names its code: `attempt` is the attempt that
 /// ended.
@@ -1112,7 +1112,7 @@ fn end_of_returned_body(
             )
         }
         Err(refused) => {
-            let code = BuiltInCode::ResultRefusedByStorage;
+            let code = StorageRefusedBy::ValueCodec.code();
             let message = StorageRefusedBy::ValueCodec.message(refused);
             let after = req.config.retry.after_failure(attempt, code.as_str());
             InlineFailure::of_built_in(InlineFailureCause::BodyEnded, code, message, after)

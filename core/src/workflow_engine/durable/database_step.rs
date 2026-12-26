@@ -659,7 +659,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        params: &[&dyn crate::db::SizedValue],
     ) -> Result<(), StatementFailure> {
         Box::pin(self.query_sql(name, sql, param_types, params))
             .await
@@ -673,7 +673,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        params: &[&dyn crate::db::SizedValue],
     ) -> Result<u64, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;
         self.tx
@@ -688,7 +688,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        params: &[&dyn crate::db::SizedValue],
     ) -> Result<CountedRows, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;
         self.tx
@@ -703,7 +703,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &mut self,
         name: &'static str,
         sql: &str,
-        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        parameters: &[(ParameterType, &dyn crate::db::SizedValue)],
         most: usize,
     ) -> Result<CountedFirstRows, StatementFailure> {
         let deadline = self.start_statement(name, sql)?;

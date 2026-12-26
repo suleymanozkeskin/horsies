@@ -59,6 +59,7 @@ mod pooling_check;
 mod schema;
 mod server_writes;
 mod session_lock;
+mod sized_value;
 mod statement;
 #[cfg(test)]
 pub(crate) mod statement_sites;
@@ -125,6 +126,7 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
+pub use sized_value::SizedValue;
 pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
 pub use statement::{
     BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,

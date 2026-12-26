@@ -58,7 +58,7 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::ReturnTypeMismatch
         | QuarantineReason::ReturnNotATaskResult
         | QuarantineReason::ReturnValueNotStorable
-        | QuarantineReason::ResultRefusedByStorage
+        | QuarantineReason::ReturnTextNotJson
         | QuarantineReason::ResultDoesNotReadBack => later_sample_detail(reason),
     }
 }
@@ -69,7 +69,7 @@ fn refused_return(fault: ReturnFault) -> QuarantineDetail {
         ReturnFault::TypeMismatch => "expected int, got str",
         ReturnFault::NotAResult => "the body returned int",
         ReturnFault::ValueNotStorable => "price is not finite",
-        ReturnFault::RefusedByStorage => "the text is no JSON",
+        ReturnFault::TextNotJson => "the text is no JSON",
         ReturnFault::ReadsBackAsAnother => "size reads back as another value",
     };
     QuarantineDetail::return_refused(fault, message)
@@ -134,7 +134,7 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         QuarantineReason::ReturnTypeMismatch => refused_return(ReturnFault::TypeMismatch),
         QuarantineReason::ReturnNotATaskResult => refused_return(ReturnFault::NotAResult),
         QuarantineReason::ReturnValueNotStorable => refused_return(ReturnFault::ValueNotStorable),
-        QuarantineReason::ResultRefusedByStorage => refused_return(ReturnFault::RefusedByStorage),
+        QuarantineReason::ReturnTextNotJson => refused_return(ReturnFault::TextNotJson),
         QuarantineReason::ResultDoesNotReadBack => refused_return(ReturnFault::ReadsBackAsAnother),
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
@@ -375,10 +375,7 @@ fn reasons_20_to_23_store_the_text_of_the_return_and_their_events_hold_none() {
             QuarantineReason::ReturnValueNotStorable,
             "price is not finite",
         ),
-        (
-            QuarantineReason::ResultRefusedByStorage,
-            "the text is no JSON",
-        ),
+        (QuarantineReason::ReturnTextNotJson, "the text is no JSON"),
         (
             QuarantineReason::ResultDoesNotReadBack,
             "size reads back as another value",
