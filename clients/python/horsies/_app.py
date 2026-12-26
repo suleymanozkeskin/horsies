@@ -546,7 +546,7 @@ HELD_CALL_ROOT_PREFIX: Final[str] = 'hc_'
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodecScheduleRoot:
     """(`CodecRoot`) The root of a `STORED_SCHEDULE_INPUT`: the schedule's id, before any run exists."""
 
@@ -557,7 +557,7 @@ class CodecScheduleRoot:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodecHeldCallRoot:
     """(`CodecRoot`) The root of the `SIGNAL_PAYLOAD` and `MATCH_KEY_TEXT` of a signal or signal-or-start held in a caller transaction: the call's id, until the relay delivers it and encodes it again for the receiving run's tree (a destroyed key at that decode answers the call `ValueErased`).
     """
@@ -576,7 +576,7 @@ type CodecRoot = TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRo
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodecContext:
     """Metadata passed to `ValueCodec`: value `role` and the `root` of its tree (one key per tree: erasure of a tree is one key destroyed).
     """
@@ -596,7 +596,7 @@ class ValueCodec(Protocol):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CheckSubject:
     """What a problem or a finding is about (a task, a workflow version, a schedule, a queue, a run limit, a setting),
     as the core writes it: `task charge`, `workflow order version 2`, `schedule nightly`. 1 to 1,024 bytes; a longer
@@ -616,7 +616,7 @@ class DefaultedOption(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UsedDefault:
     """A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
     `none (at most one attempt)`, `7 days`, `forever`, `5 s`)."""
@@ -626,7 +626,7 @@ class UsedDefault:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DefinitionDefaults:
     """The defaults that one definition uses: at least one. `subject` is the task or the workflow version."""
 
@@ -645,7 +645,7 @@ class NoSourceCause(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceLocation:
     """A place in a source file of the user's program; `line` and `column` count from 1."""
 
@@ -655,7 +655,7 @@ class SourceLocation:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoSourceLocation:
     """A problem with no place in the user's source; `cause` says why."""
 
@@ -666,7 +666,7 @@ type ProblemLocation = SourceLocation | NoSourceLocation
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConfigProblem:
     """One problem or finding that `create`, `check` or `ops.check_live` found. `remedy` is derived from `code`."""
 
@@ -703,7 +703,7 @@ class InvalidConfig(_RetryAfterCallChange):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
     not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
@@ -1075,7 +1075,7 @@ class AsgiApp(Protocol):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplayQuarantineGroup:
     """Live runs of one workflow version that would quarantine at the same first difference (`runs` samples up to 100 ids; `total` counts all).
     """
@@ -1110,13 +1110,13 @@ class ReplayCouldNotTestReason(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoStepReached:
     """(`ReplayCouldNotTestGroup.step`) The replay stopped before it reached any step."""
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplayCouldNotTestGroup:
     """Live runs of one workflow version that stopped at the same 1-based `step` (or `NoStepReached`) for the same `reason` (`runs` samples up to 100 ids; `total` counts all).
     """
@@ -1130,7 +1130,7 @@ class ReplayCouldNotTestGroup:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplayReport:
     """`tested` live runs were replayed; `not_tested` exceeded `max_runs`; `could_not_test` lists runs that were within `max_runs` but could not be replayed (a run counted there is in neither `tested` nor `not_tested`). The outcome of `replay_test` says which case holds.
     """
@@ -1141,7 +1141,7 @@ class ReplayReport:
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ShortSample:
     """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
     before the oldest row. It judged the newest values only.
@@ -1161,7 +1161,7 @@ class WorkerStopCause(Enum):
 
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime

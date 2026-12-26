@@ -756,9 +756,13 @@ def _match_key_rule(match_key: MatchKey) -> MatchKeyRule:
 class AnySignal:
     """Base of every signal class (for `signals=` lists)."""
 
+    __slots__ = ()
+
 
 class Signal[R = Never](AnySignal):
     """Base of a signal payload dataclass. `R` is the reply type; `Signal` alone takes no reply."""
+
+    __slots__ = ()
 
     @classmethod
     def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
@@ -791,6 +795,8 @@ class EndRequest:
     """The built-in end request of a durable-function run (`app.request_end`). Not a signal, so a graph cannot wait
     for it.
     """
+
+    __slots__ = ()
 
     @staticmethod
     def arrival() -> SignalArrival[EndRequested]:

@@ -1,7 +1,7 @@
 """Writes horsies/_outcomes.py, horsies/_codes.py and the two modules of the caller transaction sets from the spec stubs.
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
-dataclass with the same fields, and copies the type aliases and enums unchanged. The methods that carry behaviour
+dataclass with the same fields, gives the dataclasses of the stubs slots, and copies the type aliases and enums unchanged. The methods that carry behaviour
 (`to_text`, `parse`, `passed_up`, `_answer`, `_sent_type`) and the functions come from `tools/outcome_methods.py` by name.
 
 Usage: python tools/gen_outcome_types.py <stub directory> <package directory>
@@ -297,7 +297,8 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
                 body.append(render_held_subclass(node))
             case ast.ClassDef() if node.name not in outcome_methods.WHOLE_CLASSES and is_reason_class(node):
                 body.append(render_reason_class(node))
-            case ast.ClassDef() if any(ast.unparse(d).startswith('dataclass') for d in node.decorator_list):
+            case ast.ClassDef(decorator_list=[*_, ast.Call(func=ast.Name(id='dataclass')) as dataclass_call]):
+                dataclass_call.keywords.append(ast.keyword('slots', ast.Constant(True)))
                 body.append(ast.unparse(node))
             case ast.ClassDef():
                 override = outcome_methods.WHOLE_CLASSES.get(node.name)

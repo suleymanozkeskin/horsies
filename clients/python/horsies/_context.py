@@ -70,6 +70,8 @@ class ChildAtParentEnd(Enum):
 class WaitMember[A]:
     """One member of a durable wait (`wait_first`). `A` is the answer when this member comes first."""
 
+    __slots__ = ()
+
     def _answer(self) -> A:
         raise HorsiesDefect('WaitMember._answer', 'type-check marker only')
 
@@ -92,6 +94,8 @@ class Named[K: LiteralString, A]:
 
 class WaitAllMember[A](WaitMember[A]):
     """A member that `wait_all` also takes (`Pending` or a `ChangeOf` member)."""
+
+    __slots__ = ()
 
 
 class SignalArrival[A](WaitMember[A]):
@@ -404,6 +408,8 @@ class ChildPending[A, R](Pending[A]):
 @final
 class ChangeOf:
     """Wait members that observe another run inside `wait_first` and `wait_all`."""
+
+    __slots__ = ()
 
     @overload
     @staticmethod
