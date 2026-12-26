@@ -137,7 +137,7 @@ pub use tls::{
     TlsPolicyError, TlsSettings, DEFAULT_CLIENT_CERTIFICATE_FILE, DEFAULT_CLIENT_KEY_FILE,
     DEFAULT_ROOT_CERTIFICATE_FILE, DEFAULT_ROOT_CRL_FILE,
 };
-pub(crate) use transaction::{owe_permit_returns, reset_all_but_owed_returns};
+pub(crate) use transaction::{owe_permit_returns, reset_all_but_owed_returns, return_owed_permits};
 pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,

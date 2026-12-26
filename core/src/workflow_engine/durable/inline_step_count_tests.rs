@@ -31,7 +31,9 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::claims::{read_replaced_wake_ups, ReplacedWakeUpKey};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::pools::{
+    session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
+};
 use crate::db::CorePool;
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::queue_plans::{
@@ -52,10 +54,6 @@ const DECLARED: &str = "APP_DECLARED_ERR";
 /// `BEGIN` and one `COMMIT`, which the statement log does not name.
 const TRANSACTIONS_OF_A_CALL: u64 = 2;
 
-/// The look for an accepted stop of the run, before a call that starts work. It runs
-/// outside a transaction.
-const STOP_LOOK: &str = "durable_frontier_read_stop_accepted";
-
 /// The reads of the registry facts of the task: its options, and whether the
 /// definitions of the version list it. A wake-up reads them once for a task name, at
 /// its first call of that task.
@@ -69,12 +67,13 @@ const LOCK_OF_THE_RUN: &str = "durable_inline_lock_run";
 /// The begin of the first attempt of a new step, after the lock of the run: one
 /// statement writes the task run with its feed event, the step row and the count of the
 /// open steps. The wake-up read no row of the step, so the begin reads no attempt before
-/// this one and no step row.
+/// this one and no step row. It looks for an accepted stop of the run too, so no case
+/// here has a statement for that look.
 const BEGIN_OF_A_NEW_STEP: &str = "durable_inline_begin_new_step";
 
 /// The begin of an attempt of a step that an earlier wake-up left open, after the lock
-/// of the run: it reads the attempts before this one, and sets the live facts on the
-/// row of the step.
+/// of the run: it reads the attempts before this one with the look for an accepted stop,
+/// and sets the live facts on the row of the step.
 const BEGIN_OF_AN_OPEN_STEP: [&str; 2] = [
     "durable_inline_attempts_before",
     "durable_inline_set_retry_live_facts",
@@ -101,12 +100,7 @@ const END_OF_A_FAILURE: [&str; 2] = ["durable_lookup_error_code_id", "durable_in
 
 /// The statements of a first attempt that succeeds that name a leaf of the run: a
 /// connection holds each of them prepared.
-const HELD_OF_A_SUCCESS: [&str; 4] = [
-    STOP_LOOK,
-    LOCK_OF_THE_RUN,
-    BEGIN_OF_A_NEW_STEP,
-    END_OF_A_SUCCESS,
-];
+const HELD_OF_A_SUCCESS: [&str; 3] = [LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP, END_OF_A_SUCCESS];
 
 /// The held statements of the failures of an attempt and of the next attempt of an
 /// open step, beside [`HELD_OF_A_SUCCESS`].
@@ -352,7 +346,6 @@ async fn a_first_attempt_that_succeeds_sends_its_exact_statements() {
         "the first call of a task in a wake-up",
         &calls[0],
         &names_of(&[
-            &[STOP_LOOK],
             &TASK_FACTS,
             &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
@@ -362,11 +355,56 @@ async fn a_first_attempt_that_succeeds_sends_its_exact_statements() {
         "a first attempt that succeeds",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK],
             &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
         ]),
     );
+}
+
+/// Through a transaction pooler a first attempt that succeeds sends the same statements,
+/// each in a round trip of its own, and it prepares none.
+#[tokio::test]
+async fn a_first_attempt_through_a_transaction_pooler_sends_the_same_statements() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pooled = Arc::new(transaction_mode_core_pool_for_test_url(fx.db.url(), 4));
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+    let record = CallRecord::of(&pooled, &capture);
+    let in_body = record.clone();
+
+    let outcome = logged_turn_on(&pooled, &fx, &begun, move |ctx| {
+        Box::pin(async move {
+            for _call in 0..2 {
+                let config = InlineStepConfig::default();
+                let step = counted_step(ctx, &in_body, config, BodyEnd::Succeeds).await?;
+                assert!(matches!(step, DurableStepOutcome::Succeeded(_)), "{step:?}");
+            }
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let calls = record.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[1].prepared, 0, "{:?}", calls[1]);
+    assert_call(
+        "a first attempt that succeeds, through a transaction pooler",
+        &calls[1],
+        &names_of(&[
+            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
+            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
+        ]),
+    );
+    pooled.close();
 }
 
 /// A step that succeeds, then a step whose first attempt fails with no retry.
@@ -408,7 +446,6 @@ async fn a_first_attempt_that_fails_for_good_sends_its_exact_statements() {
         "a first attempt that fails for good",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK],
             &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN],
             &END_OF_A_FAILURE,
@@ -480,7 +517,6 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         "a first attempt that fails with a retry",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK],
             &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN],
             &END_OF_A_FAILURE,
@@ -495,7 +531,6 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         "the next attempt, which succeeds",
         &calls[3],
         &names_of(&[
-            &[STOP_LOOK],
             &TASK_FACTS,
             &[LOCK_OF_THE_RUN],
             &BEGIN_OF_AN_OPEN_STEP,

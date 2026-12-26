@@ -27,6 +27,7 @@ use uuid::Uuid;
 use super::step_attempt_tests::{
     flaky_inline_failure, long_wake_up, pass_a_minute, retry_in_a_minute, turn,
 };
+use super::stop_in_the_begin_tests::ACCEPT_A_STOP;
 use super::tests::DurableFixture;
 use super::*;
 use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
@@ -99,16 +100,19 @@ fn step_with_a_retry() -> InlineStepConfig {
     }
 }
 
-/// The first attempt of an inline step fails and leaves a retry. Then the leaf
-/// of its superseded attempts is dropped. The call of the step in the next
-/// wake-up begins no attempt and answers that the run is absent: the read of
-/// the attempts before does not let the begin go on in the transaction that
-/// its failure aborted.
-#[tokio::test]
-async fn an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_absent() {
-    let fx = DurableFixture::new().await;
+/// What the run of the step accepts before the call of the next attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeforeTheNextAttempt {
+    Nothing,
+    /// A cancel in the inbox of the run, as the cascade of its parent writes it.
+    AStop,
+}
+
+/// A new run whose inline step failed its first attempt and waits for the next
+/// one, which is due. Gives the run.
+async fn run_whose_step_waits_for_its_next_attempt(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{}").await;
-    let waits = turn(&fx, &long_wake_up(&fx), |ctx| {
+    let waits = turn(fx, &long_wake_up(fx), |ctx| {
         Box::pin(async move {
             let _step = ctx
                 .inline_step(
@@ -133,17 +137,38 @@ async fn an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_abse
         ),
         "the function waits for the next attempt: {waits:?}"
     );
-    pass_a_minute(&fx).await;
+    pass_a_minute(fx).await;
+    run
+}
 
+/// The first attempt of an inline step fails and leaves a retry. In the next
+/// wake-up the run accepts `before`, the leaf of the superseded attempts of the
+/// step is dropped, and the body calls the step again. Gives the answer of that
+/// call.
+async fn next_attempt_with_no_attempts_leaf(
+    before: BeforeTheNextAttempt,
+) -> Result<(), DurableBodyError> {
+    let fx = DurableFixture::new().await;
+    let run = run_whose_step_waits_for_its_next_attempt(&fx).await;
     let dropper = Arc::new(fx.db.connect().await);
     let leaf = superseded_leaf_of(&dropper, run).await;
     let answer_of_the_call = Arc::new(Mutex::new(None));
     let answered = Arc::clone(&answer_of_the_call);
 
     // The wake-up cannot go on after the call, so its own outcome is not the
-    // subject of this test.
+    // subject of these tests.
     let _turn = turn(&fx, &long_wake_up(&fx), move |ctx| {
         Box::pin(async move {
+            match before {
+                BeforeTheNextAttempt::Nothing => {}
+                BeforeTheNextAttempt::AStop => {
+                    let accepted = dropper
+                        .execute(ACCEPT_A_STOP, &[&run])
+                        .await
+                        .expect("the run accepts a stop");
+                    assert_eq!(accepted, 1);
+                }
+            }
             dropper
                 .batch_execute(&format!("DROP TABLE horsies.{leaf} CASCADE"))
                 .await
@@ -164,8 +189,38 @@ async fn an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_abse
     .await;
 
     let answer = answer_of_the_call.lock().expect("the answer").take();
+    answer.expect("the body made its call")
+}
+
+/// The first attempt of an inline step fails and leaves a retry. Then the leaf
+/// of its superseded attempts is dropped. The call of the step in the next
+/// wake-up begins no attempt and answers that the run is absent: the read of
+/// the attempts before does not let the begin go on in the transaction that
+/// its failure aborted.
+#[tokio::test]
+async fn an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_absent() {
+    let answer = next_attempt_with_no_attempts_leaf(BeforeTheNextAttempt::Nothing).await;
+
     assert!(
-        matches!(answer, Some(Err(DurableBodyError::RunAbsent))),
+        matches!(answer, Err(DurableBodyError::RunAbsent)),
         "the call of a step whose attempts leaf is gone: {answer:?}"
+    );
+}
+
+/// The same step on a run that accepted a stop: the call answers the stop. The
+/// read of the attempts before, which also looks for the stop, fails for the
+/// leaf that is gone. The run is then looked at once more, in a read of its
+/// own, and the stop comes before the answer that the run is absent.
+#[tokio::test]
+async fn an_inline_step_whose_attempts_leaf_is_gone_answers_the_stop_that_its_run_accepted() {
+    let answer = next_attempt_with_no_attempts_leaf(BeforeTheNextAttempt::AStop).await;
+
+    assert!(
+        matches!(
+            &answer,
+            Err(DurableBodyError::Suspend(signal))
+                if signal.reason == DurableSuspendReason::StopPending
+        ),
+        "the call of a step whose attempts leaf is gone, on a run that accepted a stop: {answer:?}"
     );
 }
