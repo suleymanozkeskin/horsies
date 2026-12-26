@@ -461,6 +461,15 @@ pub fn build_app_code_parts(
     let dto: CodeManifestDto = serde_json::from_str(manifest_json)
         .map_err(|err| format!("invalid code manifest JSON: {err}"))?;
 
+    build_app_code_parts_from_dto(dto, callbacks)
+}
+
+/// Build `AppCodeParts` from an already-parsed `CodeManifestDto`, avoiding a second JSON parse.
+pub fn build_app_code_parts_from_dto(
+    dto: CodeManifestDto,
+    callbacks: &RegisteredHostCallbacks,
+) -> Result<AppCodeParts, String> {
+
     let tasks = build_task_registry(dto.tasks, &dto.blocking_tasks, callbacks.task_body.as_ref())?;
     let database_steps = build_database_steps(dto.database_steps, callbacks.db_step_body.as_ref())?;
 
