@@ -1,0 +1,7 @@
+{
+  "include": ["failover_bench", "tests"],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "strict",
+  "extraPaths": [".", "../../clients/python", "../.."],
+  "reportMissingImports": "warning"
+}
