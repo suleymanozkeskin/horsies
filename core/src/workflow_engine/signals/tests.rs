@@ -148,7 +148,7 @@ pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
 
 pub(super) async fn turn<F>(h: &GraphTestHarness, body: F) -> DurableWakeUpReport
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let begun = begin_next(h).await.expect("a wake-up is due");
     run_durable_wake_up(

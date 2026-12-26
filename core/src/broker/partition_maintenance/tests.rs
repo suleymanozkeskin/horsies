@@ -14,6 +14,7 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
+use crate::core::history::maintenance::coverage::LEAF_CREATE_LOCK_STEPS;
 use crate::core::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
 use crate::core::history::outcomes::{
     FeedLeafDropOutcome, PartitionSubStep, PartitionUnit, RangeAbsenceReason, RangeCloseOutcome,
@@ -1149,6 +1150,16 @@ const NEW_LEAF_DDL: [&str; 4] = [
     "attach_partition_range",
     "drop_leaf_range_check",
 ];
+
+/// The time of a leaf creation has a lock wait for the DDL lock of the leaf and for each of its
+/// DDL statements, so no wait of one of them takes the time of the work.
+#[test]
+fn the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements() {
+    assert_eq!(
+        LEAF_CREATE_LOCK_STEPS.get() as usize,
+        1 + NEW_LEAF_DDL.len()
+    );
+}
 
 /// One leaf DDL statement of a statement log: its name and its SQL text.
 struct LoggedLeafDdl {

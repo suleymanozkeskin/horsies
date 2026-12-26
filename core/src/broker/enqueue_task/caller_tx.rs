@@ -24,9 +24,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{
-    AppliedSendBatch, CallLockState, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode,
-    SendNotices, SendTaskBatchAnswer, SendTaskError, ADMIT_ID_RANGES, LOAD_ATTEMPT_ROUTES,
-    LOAD_QUEUES_BY_NAME, LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, RESOLVE_PERIOD_RANGES,
+    AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode, SendNotices,
+    SendTaskBatchAnswer, SendTaskError, ADMIT_ID_RANGES, LOAD_ATTEMPT_ROUTES, LOAD_QUEUES_BY_NAME,
+    LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
@@ -768,7 +768,6 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
             notice_routes,
             state7_drained: 0,
             to_arrive,
-            call_lock: CallLockState::NotAsked,
         },
         owed,
     ))

@@ -99,6 +99,31 @@ impl PermitRepeat {
     }
 }
 
+/// Whether the later claim turns of one step can find a free permit of the cluster.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ClusterPermits {
+    /// No turn of the step saw the cluster without a free permit, or it has no limit.
+    #[default]
+    MayBeFree,
+    /// A turn of the step saw it, or used the last permit. A permit that comes back after that
+    /// has a notice of its own, which starts the next step.
+    NoneFree,
+}
+
+impl ClusterPermits {
+    /// What the step knows after a turn that left `left`. Pure.
+    pub(super) const fn after(self, left: LeftInRoutes) -> Self {
+        match left {
+            LeftInRoutes::ClusterWithoutPermit(_) => Self::NoneFree,
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::NoneDue(_)
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::FreePermitHeld(_)
+            | LeftInRoutes::NotRead => self,
+        }
+    }
+}
+
 /// What the claim loop does after a claim step.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AfterStep {
@@ -180,6 +205,7 @@ impl StepRest {
             LeftInRoutes::MoreCanBeDue
             | LeftInRoutes::NoneDue(_)
             | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::ClusterWithoutPermit(_)
             | LeftInRoutes::NotRead => {
                 let _ended = self.repeats.remove(&turn);
             }
@@ -206,10 +232,17 @@ impl StepRest {
             }
             LeftInRoutes::MoreCanBeDue
             | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::ClusterWithoutPermit(_)
             | LeftInRoutes::FreePermitHeld(_)
             | LeftInRoutes::NotRead => {}
         }
         self.note(ClaimTurn::AttemptsAhead, left);
+    }
+
+    /// Notes that `turn` sent no claim, because an earlier turn of the step saw that the cluster
+    /// has no free permit. Its own claim would leave the same, so the next step runs it again.
+    pub(super) fn note_full_cluster(&mut self, turn: ClaimTurn) {
+        self.note(turn, LeftInRoutes::ClusterWithoutPermit(NextDue::NoneWaits));
     }
 
     /// Forgets what `turn` left, because it had no room to run: a later step
@@ -242,14 +275,30 @@ impl StepRest {
         self.left.values().any(|left| match left {
             LeftInRoutes::MoreCanBeDue
             | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::ClusterWithoutPermit(_)
             | LeftInRoutes::FreePermitHeld(_)
             | LeftInRoutes::NotRead => true,
             LeftInRoutes::NoneDue(_) => false,
         })
     }
 
+    /// Whether a turn left due entries that a free place alone can take. An entry that waits for
+    /// a permit of the cluster is none: a place opens while the end that gives its permit back
+    /// can still be in its write. The seat given back after that write, or the notice of the
+    /// permit, starts the step that claims it. Pure.
+    pub(super) fn needs_a_place_alone(&self) -> bool {
+        self.left.values().any(|left| match left {
+            LeftInRoutes::MoreCanBeDue
+            | LeftInRoutes::QueueWithoutPermit(_)
+            | LeftInRoutes::FreePermitHeld(_)
+            | LeftInRoutes::NotRead => true,
+            LeftInRoutes::ClusterWithoutPermit(_) | LeftInRoutes::NoneDue(_) => false,
+        })
+    }
+
     /// Whether a claim ahead of the free seats can find due entries once the buffer
-    /// has room: it had none at its last turn, or that turn saw no end of them. Pure.
+    /// has room: it had none at its last turn, or that turn saw no end of them. At a cluster
+    /// without a free permit it finds none, as at [`Self::needs_a_place_alone`]. Pure.
     pub(super) fn can_claim_ahead(&self) -> bool {
         match self.left.get(&ClaimTurn::AttemptsAhead) {
             None
@@ -259,7 +308,7 @@ impl StepRest {
                 | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => true,
-            Some(LeftInRoutes::NoneDue(_)) => false,
+            Some(LeftInRoutes::ClusterWithoutPermit(_) | LeftInRoutes::NoneDue(_)) => false,
         }
     }
 
@@ -270,6 +319,7 @@ impl StepRest {
             Some(
                 LeftInRoutes::MoreCanBeDue
                 | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::ClusterWithoutPermit(_)
                 | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => WakeUpsWait::MaybeDue,
@@ -320,6 +370,7 @@ impl StepRest {
             | Some(
                 LeftInRoutes::MoreCanBeDue
                 | LeftInRoutes::QueueWithoutPermit(_)
+                | LeftInRoutes::ClusterWithoutPermit(_)
                 | LeftInRoutes::FreePermitHeld(_)
                 | LeftInRoutes::NotRead,
             ) => true,
@@ -343,9 +394,11 @@ const fn later_due_time(left: LeftInRoutes) -> Option<Instant> {
     match left {
         LeftInRoutes::NoneDue(NextDue::At(due_at))
         | LeftInRoutes::QueueWithoutPermit(NextDue::At(due_at))
+        | LeftInRoutes::ClusterWithoutPermit(NextDue::At(due_at))
         | LeftInRoutes::FreePermitHeld(NextDue::At(due_at)) => Some(due_at),
         LeftInRoutes::NoneDue(NextDue::NoneWaits)
         | LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits)
+        | LeftInRoutes::ClusterWithoutPermit(NextDue::NoneWaits)
         | LeftInRoutes::FreePermitHeld(NextDue::NoneWaits)
         | LeftInRoutes::MoreCanBeDue
         | LeftInRoutes::NotRead => None,
@@ -475,6 +528,37 @@ mod tests {
         assert!(chosen.has(turn));
         rest.note(turn, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits));
         assert_eq!(rest.wait_end(), rest.every_turn_at);
+    }
+
+    /// The turns after a full cluster send no claim, and the next step runs them again.
+    #[test]
+    fn a_turn_that_saw_the_cluster_full_ends_the_claims_of_its_step_alone() {
+        let full = LeftInRoutes::ClusterWithoutPermit(NextDue::NoneWaits);
+        let may_be_free = ClusterPermits::default();
+        for left in [
+            NONE_WAITS,
+            LeftInRoutes::MoreCanBeDue,
+            LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits),
+            LeftInRoutes::FreePermitHeld(NextDue::NoneWaits),
+            LeftInRoutes::NotRead,
+        ] {
+            assert_eq!(may_be_free.after(left), ClusterPermits::MayBeFree);
+            assert_eq!(
+                may_be_free.after(full).after(left),
+                ClusterPermits::NoneFree
+            );
+        }
+        let now = Instant::now();
+        let mut rest = drained(now);
+        rest.note_full_cluster(ClaimTurn::AttemptsOf(ASYNC));
+        let chosen = rest.choose(&BUDGETS, &RungTurns::default(), now);
+        assert!(chosen.has(ClaimTurn::AttemptsOf(ASYNC)));
+        assert!(!chosen.has(ClaimTurn::AttemptsOf(ISOLATED)));
+        assert_eq!(
+            rest.wait_end(),
+            rest.every_turn_at,
+            "no due time ends the wait"
+        );
     }
 
     /// A queue whose permits are all taken keeps its note: a claim runs again when the
@@ -627,6 +711,35 @@ mod tests {
         assert!(!needs_a_seat(due_in(base, 1)));
         assert!(needs_a_seat(LeftInRoutes::MoreCanBeDue));
         assert!(needs_a_seat(LeftInRoutes::NotRead));
+    }
+
+    /// An entry that waits for a permit of the cluster is claimed when the seat of the run that
+    /// held the permit is given back, and not when a place opens.
+    #[test]
+    fn a_place_alone_helps_no_entry_that_waits_for_a_permit_of_the_cluster() {
+        let after = |turn: ClaimTurn, left: LeftInRoutes| {
+            let mut rest = drained(Instant::now());
+            rest.note(turn, left);
+            rest
+        };
+        let full = LeftInRoutes::ClusterWithoutPermit(NextDue::NoneWaits);
+        let own = after(ClaimTurn::AttemptsOf(ASYNC), full);
+        assert!(own.needs_a_seat());
+        assert!(!own.needs_a_place_alone());
+        assert!(!after(ClaimTurn::AttemptsAhead, full).can_claim_ahead());
+        for left in [
+            LeftInRoutes::MoreCanBeDue,
+            LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits),
+            LeftInRoutes::FreePermitHeld(NextDue::NoneWaits),
+            LeftInRoutes::NotRead,
+        ] {
+            let own = after(ClaimTurn::AttemptsOf(ASYNC), left);
+            assert!(own.needs_a_place_alone(), "{left:?}");
+            assert!(
+                after(ClaimTurn::AttemptsAhead, left).can_claim_ahead(),
+                "{left:?}"
+            );
+        }
     }
 
     #[test]
