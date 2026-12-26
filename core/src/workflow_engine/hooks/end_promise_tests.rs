@@ -68,7 +68,7 @@ async fn step_hook_end_state(h: &GraphTestHarness, owner: Uuid) -> ResolvedStepS
 /// Runs one durable wake-up of the due run with `body`.
 pub(super) async fn durable_turn(
     h: &GraphTestHarness,
-    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 ) {
     let begun = begin_durable(h).await;
     let _report = run_durable_wake_up(

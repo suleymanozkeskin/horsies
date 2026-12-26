@@ -563,42 +563,6 @@ async fn walk_recorded_call(
     report
 }
 
-/// A recorded cancel of a durable function and an operator cancel of the
-/// same run, in every order with at most two preemptions, never wait for
-/// each other in a cycle, and the cancel applies once.
-#[tokio::test]
-async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
-    }
-    let name = "recorded cancel x operator cancel";
-    walks_clean(RecordedCall::Cancel, OperatorCall::Cancel, name).await;
-}
-
-/// A recorded end request of a durable function and an operator cancel of
-/// the same run, in every order with at most two preemptions, never wait for
-/// each other in a cycle.
-#[tokio::test]
-async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
-    }
-    let name = "recorded end request x operator cancel";
-    walks_clean(RecordedCall::EndRequest, OperatorCall::Cancel, name).await;
-}
-
-/// A recorded signal of a durable function and an operator cancel of the
-/// same run, in every order with at most two preemptions, never wait for
-/// each other in a cycle.
-#[tokio::test]
-async fn a_recorded_signal_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
-    }
-    let name = "recorded signal x operator cancel";
-    walks_clean(RecordedCall::Signal, OperatorCall::Cancel, name).await;
-}
-
 /// Walks one pair and asserts that it found nothing.
 async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static str) {
     let report = walk_recorded_call(call, operator, name).await;
@@ -606,46 +570,119 @@ async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static 
     assert!(report.findings.is_empty(), "{}", report.text());
 }
 
-/// A recorded cancel and an operator pause of the same run serialize in
-/// every order with at most two preemptions.
-#[tokio::test]
-async fn a_recorded_cancel_and_an_operator_pause_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
+/// A recorded cancel or a recorded signal against an operator command.
+/// The walks of this module are the longest of the explorer, so it has a process of
+/// its own: a test run can give each of the two modules a machine.
+mod recorded_cancel_and_signal {
+    use super::{walks_clean, OperatorCall, RecordedCall};
+    use crate::test_support::own_process::OwnProcess;
+
+    const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
+        "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal",
+        "xc_",
+    );
+
+    #[test]
+    fn the_walks_run_in_a_process_of_their_own() {
+        OWN_PROCESS.run_module();
     }
-    let name = "recorded cancel x operator pause";
-    walks_clean(RecordedCall::Cancel, OperatorCall::Pause, name).await;
+
+    /// A recorded cancel of a durable function and an operator cancel of the
+    /// same run, in every order with at most two preemptions, never wait for
+    /// each other in a cycle, and the cancel applies once.
+    #[tokio::test]
+    async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded cancel x operator cancel";
+        walks_clean(RecordedCall::Cancel, OperatorCall::Cancel, name).await;
+    }
+
+    /// A recorded signal of a durable function and an operator cancel of the
+    /// same run, in every order with at most two preemptions, never wait for
+    /// each other in a cycle.
+    #[tokio::test]
+    async fn a_recorded_signal_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded signal x operator cancel";
+        walks_clean(RecordedCall::Signal, OperatorCall::Cancel, name).await;
+    }
+
+    /// A recorded cancel and an operator pause of the same run serialize in
+    /// every order with at most two preemptions.
+    #[tokio::test]
+    async fn a_recorded_cancel_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded cancel x operator pause";
+        walks_clean(RecordedCall::Cancel, OperatorCall::Pause, name).await;
+    }
+
+    /// A recorded cancel and an operator end request of the same run serialize
+    /// in every order with at most two preemptions.
+    #[tokio::test]
+    async fn a_recorded_cancel_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded cancel x operator end request";
+        walks_clean(RecordedCall::Cancel, OperatorCall::EndRequest, name).await;
+    }
 }
 
-/// A recorded cancel and an operator end request of the same run serialize
-/// in every order with at most two preemptions.
-#[tokio::test]
-async fn a_recorded_cancel_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
-    }
-    let name = "recorded cancel x operator end request";
-    walks_clean(RecordedCall::Cancel, OperatorCall::EndRequest, name).await;
-}
+/// A recorded end request against an operator command.
+/// The walks of this module are the longest of the explorer, so it has a process of
+/// its own: a test run can give each of the two modules a machine.
+mod recorded_end_request {
+    use super::{walks_clean, OperatorCall, RecordedCall};
+    use crate::test_support::own_process::OwnProcess;
 
-/// A recorded end request and an operator pause of the same run serialize
-/// in every order with at most two preemptions.
-#[tokio::test]
-async fn a_recorded_end_request_and_an_operator_pause_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
-    }
-    let name = "recorded end request x operator pause";
-    walks_clean(RecordedCall::EndRequest, OperatorCall::Pause, name).await;
-}
+    const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
+        "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request",
+        "xe_",
+    );
 
-/// A recorded end request and an operator end request of the same run
-/// serialize in every order with at most two preemptions.
-#[tokio::test]
-async fn a_recorded_end_request_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
-    if !super::OWN_PROCESS.runs_here() {
-        return;
+    #[test]
+    fn the_walks_run_in_a_process_of_their_own() {
+        OWN_PROCESS.run_module();
     }
-    let name = "recorded end request x operator end request";
-    walks_clean(RecordedCall::EndRequest, OperatorCall::EndRequest, name).await;
+
+    /// A recorded end request of a durable function and an operator cancel of
+    /// the same run, in every order with at most two preemptions, never wait for
+    /// each other in a cycle.
+    #[tokio::test]
+    async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded end request x operator cancel";
+        walks_clean(RecordedCall::EndRequest, OperatorCall::Cancel, name).await;
+    }
+
+    /// A recorded end request and an operator pause of the same run serialize
+    /// in every order with at most two preemptions.
+    #[tokio::test]
+    async fn a_recorded_end_request_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded end request x operator pause";
+        walks_clean(RecordedCall::EndRequest, OperatorCall::Pause, name).await;
+    }
+
+    /// A recorded end request and an operator end request of the same run
+    /// serialize in every order with at most two preemptions.
+    #[tokio::test]
+    async fn a_recorded_end_request_and_an_operator_end_request_of_one_run_serialize_in_every_order(
+    ) {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let name = "recorded end request x operator end request";
+        walks_clean(RecordedCall::EndRequest, OperatorCall::EndRequest, name).await;
+    }
 }

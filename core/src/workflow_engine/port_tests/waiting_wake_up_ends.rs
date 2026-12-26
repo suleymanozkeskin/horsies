@@ -65,7 +65,7 @@ async fn end_of_the_wake_up(h: &GraphTestHarness, run: Uuid) -> SeatEndCode {
 /// The ends of the first wake-ups of a graph run and of a durable run with `body`.
 async fn ends_of_both_forms<F>(h: &GraphTestHarness, body: F) -> [SeatEndCode; 2]
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let graph = h.start_graph(GRAPH, 1, b"{}").await;
     let _built = h

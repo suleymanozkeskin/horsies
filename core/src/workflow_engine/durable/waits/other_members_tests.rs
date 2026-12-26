@@ -123,7 +123,7 @@ async fn race_turn(
 
 async fn run_begun<F>(h: &GraphTestHarness, begun: &BegunWakeUp, body: F) -> DurableWakeUpReport
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let options = DurableRunOptions::for_test_url(h.db.url());
     let pool = Arc::clone(&h.pool);

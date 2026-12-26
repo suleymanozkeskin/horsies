@@ -73,8 +73,8 @@ horsies.end_path.retries
   kind: counter
   unit: 1
   recorder: worker
-  help: End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.
-  label cause (horsies.end_path.resend_cause): "send_failed" "queue_full"
+  help: End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.
+  label cause (horsies.end_path.resend_cause): "send_failed" "queue_full" "lock_held"
 horsies.end_path.held_bytes
   prometheus: horsies_end_path_held_bytes
   kind: gauge

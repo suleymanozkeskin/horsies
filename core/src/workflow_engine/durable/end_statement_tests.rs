@@ -56,7 +56,7 @@ pub(super) async fn turn<F>(
     code: F,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     turn_with(fx, DurableRunOptions::for_test_url(fx.db.url()), code).await
 }
@@ -64,7 +64,7 @@ where
 /// [`turn`] in a wake-up with the time limit [`SHORT_WAKE_UP`].
 async fn short_turn<F>(fx: &DurableFixture, code: F) -> Result<DurableWakeUpReport, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let options = DurableRunOptions {
         wake_up_time_limit: SHORT_WAKE_UP,
@@ -79,7 +79,7 @@ pub(super) async fn turn_with<F>(
     code: F,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     run_durable_wake_up(
