@@ -105,10 +105,7 @@ CLAIM_POLL_SECONDS: Final = 5.0
 """The interval at which the claim loop runs every claim turn (`CLAIM_POLL_INTERVAL` of the core)."""
 CLAIMS_OF_A_FULL_ROUND: Final = 4
 """The attempts and the wake-ups, for each of the two seat budgets of the measured worker."""
-READ_GAP: Final = (
-    'a read has a transaction of its own: the look for a stop before a call that runs code of the app first, or the look '
-    'before a wake-up lingers'
-)
+READ_GAP: Final = 'a read has a transaction of its own: the look before a wake-up lingers'
 
 CASES: Final = (
     Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once'),
@@ -127,13 +124,13 @@ CASES: Final = (
     Case('queued_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
     Case('inline_steps', Kind.ENGINE_COMMIT, 2, 'the begin commits before the body, the end after it'),
     Case('inline_steps', Kind.STOP_CHECK, 0, 'the begin of a step checks the run under its lock'),
-    Case('inline_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
+    Case('inline_steps', Kind.SINGLE_READ, 0, 'the transaction of the step reads what it needs'),
     Case('database_steps', Kind.ENGINE_COMMIT, 1, 'the work of the body and its record commit together'),
     Case('database_steps', Kind.STOP_CHECK, 0, 'the transaction of the step checks the run before the body'),
-    Case('database_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
+    Case('database_steps', Kind.SINGLE_READ, 0, 'the transaction of the step reads what it needs'),
     Case('records', Kind.ENGINE_COMMIT, 1, 'a value is recorded once'),
     Case('records', Kind.STOP_CHECK, 0, 'the record of the value checks the run under its lock'),
-    Case('records', Kind.SINGLE_READ, 0, 'the transaction of the value can read what it needs', READ_GAP),
+    Case('records', Kind.SINGLE_READ, 0, 'the transaction of the value reads what it needs'),
     Case('sends', Kind.STOP_CHECK, 0, 'the recorded send checks the run under its lock'),
     Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once'),
     Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),

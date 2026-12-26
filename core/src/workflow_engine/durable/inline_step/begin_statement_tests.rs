@@ -6,6 +6,8 @@
 //!
 //! And the wake-up span of the step row: it is the span of the wake-up that
 //! the run is in, and the statement takes it as a parameter.
+//!
+//! And a run that accepted a stop: the statement itself writes nothing for it.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,18 +20,20 @@
 
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::{begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT};
+use super::{begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT, BEGIN_NEW_STEP_TYPES};
 use crate::broker::error::BrokerError;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
-use crate::db::{RefusalCause, StatementFailure};
+use crate::db::{ParameterType, RefusalCause, StatementFailure};
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
 use crate::workflow_engine::durable::step_attempt_tests::{long_wake_up, turn};
 use crate::workflow_engine::durable::tests::DurableFixture;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::workflow_engine::durable::{DurableBodyResult, DurableStepMetadata, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
+use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The first step of a run, and its task run.
 #[derive(Debug, Clone, Copy)]
@@ -254,6 +258,91 @@ async fn the_row_of_a_new_step_has_the_span_of_its_wake_up() {
         ),
         other => panic!("the body runs once, inside a wake-up: {other:?}"),
     }
+}
+
+/// Runs the begin statement of the first step `step` of the begun wake-up `begun` alone, in
+/// autocommit: what it writes stays. Gives its answer, whether the run accepted a stop.
+async fn begin_statement_alone(client: &Client, step: FirstStep, begun: &BegunWakeUp) -> bool {
+    let class: CoveredWorkflowRange = step.covered;
+    let facts = client
+        .query_one(
+            "SELECT horsies.horsies_now(), n.task_name_id, n.options_id \
+             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
+            &[],
+        )
+        .await
+        .expect("the facts of the task");
+    let began_at: DateTime<Utc> = facts.get(0);
+    let (task_name_id, options_id): (i32, i32) = (facts.get(1), facts.get(2));
+    let sql = begin_new_step_sql("horsies_workflow_run_steps", "horsies_workflow_runs");
+    let types = BEGIN_NEW_STEP_TYPES.map(ParameterType::postgres_type);
+    let statement = client
+        .prepare_typed(&sql, &types)
+        .await
+        .expect("prepare the begin statement");
+    let row = client
+        .query_one(
+            &statement,
+            &[
+                &step.run,
+                &class.retention_class_id,
+                &began_at,
+                &task_name_id,
+                &options_id,
+                &1_i32,
+                &1_i16,
+                &step.task_run_id,
+                &b"{}".to_vec(),
+                &None::<Uuid>,
+                &None::<String>,
+                &Uuid::nil(),
+                &began_at,
+                &begun.claim_generation,
+                &1_i32,
+                &DurableStepMetadata::for_target("work.inline").encode(),
+                &None::<Vec<i32>>,
+                &begun.wake_up_span_id,
+            ],
+        )
+        .await
+        .expect("the begin statement runs");
+    row.get("stop_accepted")
+}
+
+/// The begin statement writes nothing for a run that accepted a stop, also when nobody rolls
+/// it back: no task run, no step row and no open step. Without the stop the same statement
+/// writes the three.
+#[tokio::test]
+async fn the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop() {
+    let fx = DurableFixture::new().await;
+    let step = first_step(&fx).await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(begun.workflow_run_id, step.run);
+    let client = fx.db.client();
+    let accepted = client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                 workflow_run_id, seq, kind, command, ending_task_policy \
+             ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 4, 3, 2)",
+            &[&step.run],
+        )
+        .await
+        .expect("the run accepts a cancel");
+    assert_eq!(accepted, 1);
+
+    assert!(begin_statement_alone(client, step, &begun).await);
+    assert_eq!(record_of(client, step.run).await, (0, 0, 0, 0));
+
+    let cleared = client
+        .execute(
+            "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+            &[&step.run],
+        )
+        .await
+        .expect("clear the inbox");
+    assert_eq!(cleared, 1);
+    assert!(!begin_statement_alone(client, step, &begun).await);
+    assert_eq!(record_of(client, step.run).await, (1, 1, 0, 1));
 }
 
 /// The begin statement of a new step takes the wake-up span as a parameter.
