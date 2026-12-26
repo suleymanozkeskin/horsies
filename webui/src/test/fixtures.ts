@@ -394,6 +394,18 @@ export const healthChecks: Health['checks'] = [
   { name: 'UNSERVED_ROUTES', status: 'PASSING', detail: 'live workers serve the 0 routes with due work' },
 ];
 
+/** A health read with one refused held call of each kind but `DEPLOY`. */
+export const health: Health = {
+  checks: healthChecks,
+  refused_held_calls: {
+    window_seconds: 86_400,
+    by_code: [
+      { kind: 'REASON', code: 'RUN_LIMIT_FULL', calls: 12 },
+      { kind: 'INVALID_CALL', code: 'INPUT_REFUSED', calls: 4 },
+    ],
+  },
+};
+
 export const runSummary: RunSummary = {
   kind: 'TASK_RUN',
   run_id: RUN_ID,
