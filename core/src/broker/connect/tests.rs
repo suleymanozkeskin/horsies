@@ -884,6 +884,24 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
     database.drop().await;
 }
 
+/// An app whose main database does not answer starts no listener for its session
+/// check: the next step of the connect names the fault, and nothing names it before.
+#[tokio::test]
+async fn an_app_with_no_answer_of_its_main_database_starts_no_listener() {
+    let config = small_config("postgresql://postgres@127.0.0.1:1/horsies");
+    let plan = ProcessPlan::of(ConnectingProcess::App);
+    let core = CoreHandle::open(&config, plan.profile, plan.loops).expect("the settings are valid");
+    let open = core.pools().expect("the pools open no connection yet");
+    let listener = listener_of(&config, plan);
+
+    check_app_session_on(&open, &config, &listener)
+        .await
+        .expect("the next step names the fault");
+
+    assert!(!listener.is_started(), "the listener started");
+    let _closed = core.close().await;
+}
+
 /// Every statement that an app connect runs is logged (the statement log
 /// of the config), and none of them writes: the app runs reads and the lock
 /// wait of its admission only.

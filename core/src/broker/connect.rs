@@ -552,10 +552,12 @@ async fn check_session(
 /// database, refuses the app: the LISTEN was accepted, the NOTIFY was sent, and it
 /// did not arrive. After every other end of the probe the app goes on, because its
 /// waits poll when their listener cannot connect. A main database that does not
-/// answer is refused by the next step.
+/// answer is refused by the next step: the listener does not start, so the fault is
+/// named once, by that step.
 ///
-/// Bounded: the LISTEN, the NOTIFY and the wait for it have
-/// [`SESSION_CAPABILITY_TIMEOUT`] each, and the probe ends at their sum.
+/// Bounded: the connection of the main pool, by [`SESSION_CAPABILITY_TIMEOUT`]; then
+/// the LISTEN, the NOTIFY and the wait for it have the same time each, and the probe
+/// ends at their sum.
 ///
 /// Errors: [`SessionCheckFailure::NotCapable`].
 async fn check_app_session(
@@ -569,7 +571,27 @@ async fn check_app_session(
         }
         SessionDatabase::Separate { .. } => listener_of(config, plan),
     };
-    let probe = probe_session_listen_capability(open.main(), &listener, SESSION_CAPABILITY_TIMEOUT);
+    check_app_session_on(open, config, &listener).await
+}
+
+/// [`check_app_session`] on `listener`, which it starts when the main pool has a
+/// connection.
+async fn check_app_session_on(
+    open: &OpenPools,
+    config: &PostgresConfig,
+    listener: &ProcessListener,
+) -> Result<(), SessionCheckFailure> {
+    match open
+        .main()
+        .checkout_within(CheckoutClass::Batch, SESSION_CAPABILITY_TIMEOUT)
+        .await
+    {
+        // Back to the pool: the NOTIFY of the probe takes it again.
+        Ok(connection) => drop(connection),
+        // The next step of the connect meets the same fault and names it.
+        Err(_named_by_the_next_step) => return Ok(()),
+    }
+    let probe = probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT);
     // One bound for each of the three steps. An app that meets it goes on.
     let bound = SESSION_CAPABILITY_TIMEOUT * 3;
     match tokio::time::timeout(bound, probe).await {
