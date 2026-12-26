@@ -540,4 +540,41 @@ mod tests {
             StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
         ));
     }
+
+    #[test]
+    fn f_i06_parse_step_params_allocates_no_kind_strings() {
+        Python::initialize();
+        Python::attach(|py| {
+            const PARAMS: usize = 20;
+            let list = PyList::empty(py);
+            for i in 0..PARAMS {
+                list.append(("INT64", i as i64)).expect("append param");
+            }
+            let (parsed, stats) =
+                crate::efficiency_counts::measure_allocs(|| parse_step_params(&list));
+            assert_eq!(parsed.expect("parse params").len(), PARAMS);
+            // Only 1 Vec<StepParam> allocation is needed; extracting kind: String adds 20 heap allocs.
+            assert!(
+                stats.allocs <= 2,
+                "F-I06: parse_step_params made {} Rust heap allocs for {} INT64 params (expected <= 2)",
+                stats.allocs,
+                PARAMS
+            );
+        });
+    }
+
+    #[test]
+    fn f_i06_step_rows_to_py_builds_tuples_not_lists() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rows = vec![StepRow {
+                values: vec![StepValue::Int64(1), StepValue::Bool(true)],
+            }];
+            let py_rows = step_rows_to_py(py, rows).expect("convert rows");
+            assert!(
+                py_rows.as_any().is_instance_of::<PyTuple>(),
+                "F-I06: step_rows_to_py returns PyList instead of PyTuple (forces Python copy in _unwrap_step_outcome)"
+            );
+        });
+    }
 }

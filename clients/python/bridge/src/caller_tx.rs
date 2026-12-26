@@ -659,3 +659,51 @@ fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
         Err(read_error) => format!("{msg} ({read_error})"),
     }
 }
+
+#[cfg(test)]
+mod efficiency_tests {
+    use super::*;
+
+    #[test]
+    fn f_i05_decode_rows_avoids_per_row_pyany_vec() {
+        Python::initialize();
+        Python::attach(|py| {
+            const ROWS: usize = 50;
+            let cols = [
+                CallerColumn {
+                    name: "a",
+                    value_type: CallerType::Int8,
+                },
+                CallerColumn {
+                    name: "b",
+                    value_type: CallerType::Int8,
+                },
+                CallerColumn {
+                    name: "c",
+                    value_type: CallerType::Int8,
+                },
+                CallerColumn {
+                    name: "d",
+                    value_type: CallerType::Int8,
+                },
+            ];
+            let rows_list = PyList::empty(py);
+            for i in 0..ROWS {
+                let row = PyTuple::new(py, [i as i64, 1, 2, 3]).expect("tuple");
+                rows_list.append(row).expect("append");
+            }
+            let (decoded, stats) =
+                crate::efficiency_counts::measure_allocs(|| decode_rows(rows_list.as_any(), &cols));
+            assert_eq!(decoded.expect("decode succeeds").len(), ROWS);
+            // 1 outer Vec + ROWS inner Vec<StatementValue> = 51 allocations.
+            // Intermediate Vec<Bound<PyAny>> per row doubles it to >= 101.
+            assert!(
+                stats.allocs <= ROWS + 2,
+                "F-I05: decode_rows made {} Rust heap allocs for {} rows (expected <= {}, extra per-row Vec<Bound<PyAny>>)",
+                stats.allocs,
+                ROWS,
+                ROWS + 2
+            );
+        });
+    }
+}

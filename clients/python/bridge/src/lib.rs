@@ -32,6 +32,8 @@ mod child;
 mod client;
 mod defect;
 mod durable_context;
+#[cfg(test)]
+mod efficiency_counts;
 mod encode;
 mod errors;
 mod frames;
@@ -57,6 +59,11 @@ use crate::process_core::{CoreStatus, PanicRule};
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Thread-local counting allocator for `#3062` exact count tests.
+#[cfg(all(test, not(target_env = "musl")))]
+#[global_allocator]
+static TEST_ALLOCATOR: efficiency_counts::CountingAllocator = efficiency_counts::CountingAllocator;
 
 /// Current state of the core in this process (`not_started`, `running`,
 /// `stopped`, or `inherited`). Starts nothing.

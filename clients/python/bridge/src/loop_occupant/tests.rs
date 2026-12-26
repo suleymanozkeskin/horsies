@@ -180,3 +180,96 @@ fn a_held_coroutine_does_what_the_coroutine_does_alone_and_each_step_holds_the_l
     })
     .expect("the held coroutine does what the coroutine does alone");
 }
+
+#[test]
+fn f_i01_held_coroutine_step_allocates_no_tuple_or_send_string() {
+    Python::initialize();
+    let count: usize = Python::attach(|py| -> PyResult<usize> {
+        let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
+        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(2)), watch, None);
+        let globals = PyDict::new(py);
+        globals.set_item("hold", Bound::new(py, occupant)?.getattr("steps_of")?)?;
+        py.run(
+            c"
+import tracemalloc
+import types
+
+@types.coroutine
+def yield_many(n):
+    for _ in range(n):
+        yield None
+
+async def runner(n):
+    await yield_many(n)
+
+# Warm up
+c0 = hold(runner(5))
+try:
+    while True:
+        c0.send(None)
+except StopIteration:
+    pass
+
+c = hold(runner(50))
+tracemalloc.start()
+snap1 = tracemalloc.take_snapshot()
+try:
+    while True:
+        c.send(None)
+except StopIteration:
+    pass
+snap2 = tracemalloc.take_snapshot()
+tracemalloc.stop()
+# Compare against bare coroutine for the same 50 steps.
+bare = runner(50)
+tracemalloc.start()
+b1 = tracemalloc.take_snapshot()
+try:
+    while True:
+        bare.send(None)
+except StopIteration:
+    pass
+b2 = tracemalloc.take_snapshot()
+tracemalloc.stop()
+held_allocs = sum(stat.count for stat in snap2.compare_to(snap1, 'lineno') if stat.count > 0)
+bare_allocs = sum(stat.count for stat in b2.compare_to(b1, 'lineno') if stat.count > 0)
+# Count Python heap objects created per HeldCoroutine.send step using gc or tracemalloc total.
+# Since tracemalloc only tracks live objects at snapshot time, count send calls via PyTuple/PyString
+# by wrapping the coroutine's send method or measuring peak bytes.
+c2 = hold(runner(50))
+tracemalloc.start()
+tracemalloc.reset_peak()
+try:
+    while True:
+        c2.send(None)
+except StopIteration:
+    pass
+_, held_peak = tracemalloc.get_traced_memory()
+tracemalloc.stop()
+
+bare2 = runner(50)
+tracemalloc.start()
+tracemalloc.reset_peak()
+try:
+    while True:
+        bare2.send(None)
+except StopIteration:
+    pass
+_, bare_peak = tracemalloc.get_traced_memory()
+tracemalloc.stop()
+extra_peak_bytes = max(0, held_peak - bare_peak)
+",
+            Some(&globals),
+            None,
+        )?;
+        globals
+            .get_item("extra_peak_bytes")?
+            .expect("extra_peak_bytes")
+            .extract()
+    })
+    .expect("run held coroutine step count");
+    assert_eq!(
+        count, 0,
+        "F-I01: HeldCoroutine::send allocated {count} extra Python peak bytes (PyTuple + un-interned 'send' PyString)"
+    );
+}

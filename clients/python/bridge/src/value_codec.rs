@@ -121,3 +121,54 @@ fn raised(error: &PyErr) -> ! {
     };
     std::panic::resume_unwind(Box::new(CodecRaised { error_type }))
 }
+
+#[cfg(test)]
+mod efficiency_tests {
+    use horsies_core::values::{CodecRole, CodecRoot};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn f_c08_build_context_dict_allocates_no_root_string() {
+        Python::initialize();
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::Schedule(Uuid::from_u128(1)));
+        Python::attach(|py| {
+            let (dict, stats) =
+                crate::efficiency_counts::measure_allocs(|| build_context_dict(py, &ctx));
+            assert!(dict.is_ok());
+            assert_eq!(
+                stats.allocs, 0,
+                "F-C08: build_context_dict made {} Rust heap alloc(s) ({} bytes) via ctx.root.to_string()",
+                stats.allocs, stats.bytes
+            );
+        });
+    }
+
+    #[test]
+    fn f_v04_value_codec_avoids_payload_vec_copy() {
+        Python::initialize();
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::Schedule(Uuid::from_u128(1)));
+        let codec = Python::attach(|py| {
+            let ns = PyDict::new(py);
+            py.run(
+                c"class Identity:\n    def encode(self, b, ctx): return b\n    def decode(self, b, ctx): return b\nc = Identity()",
+                Some(&ns),
+                None,
+            )
+            .expect("define Identity");
+            PyValueCodec::new(ns.get_item("c").expect("read c").expect("c").unbind())
+        });
+        let payload = vec![b'z'; 65_536];
+        let (encoded, stats) =
+            crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
+                codec.encode(&payload, &ctx)
+            });
+        assert_eq!(encoded.len(), 65_536);
+        assert_eq!(
+            stats.large_allocs, 0,
+            "F-V04: PyValueCodec::encode copied payload into Rust Vec ({} large allocs, {} bytes)",
+            stats.large_allocs, stats.large_bytes
+        );
+    }
+}

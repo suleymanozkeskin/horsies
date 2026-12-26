@@ -249,4 +249,27 @@ mod tests {
             format!("horsies.worker Info attempt ended ({counts})")
         );
     }
+
+    #[test]
+    fn f_c10_json_line_avoids_intermediate_forms_vec_and_clones() {
+        let record = record_with(vec![
+            RecordField {
+                name: "attempt",
+                value: FieldValue::Unsigned(2),
+            },
+            RecordField {
+                name: "queue",
+                value: FieldValue::Text("default".to_owned()),
+            },
+        ]);
+        let (line, stats) = crate::efficiency_counts::measure_allocs(|| json_line(&record, 1234));
+        assert!(line.contains("attempt ended"));
+        // Expected at most 2 allocs (final JSON String); currently allocates forms Vec + logger.to_owned() + message.clone() + render_json.
+        assert!(
+            stats.allocs <= 2,
+            "F-C10: json_line made {} Rust heap allocations ({} bytes) for 1 log line",
+            stats.allocs,
+            stats.bytes
+        );
+    }
 }

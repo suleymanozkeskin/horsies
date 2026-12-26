@@ -140,3 +140,28 @@ fn write_py_dict(
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(encode_user_value, module)?)
 }
+
+#[cfg(test)]
+mod efficiency_tests {
+    use super::*;
+
+    #[test]
+    fn f_v02_encode_user_value_avoids_contiguous_vec_copy() {
+        Python::initialize();
+        Python::attach(|py| {
+            let payload = "x".repeat(65_536);
+            let py_val = PyString::new(py, &payload);
+            let (result, stats) =
+                crate::efficiency_counts::measure_allocs_with_threshold(32 * 1024, || {
+                    encode_user_value(py, py_val.as_any())
+                });
+            let bytes = result.expect("encode succeeds");
+            assert!(bytes.as_bytes().len() >= 65_536);
+            assert_eq!(
+                stats.large_allocs, 0,
+                "F-V02: encode_user_value allocated {} contiguous Rust buffer(s) ({} bytes) >= 32 KiB via into_bytes()",
+                stats.large_allocs, stats.large_bytes
+            );
+        });
+    }
+}

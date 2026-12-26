@@ -299,4 +299,24 @@ mod tests {
         }
         assert!(parse_verdict("act", "allowed").is_err());
     }
+
+    #[test]
+    fn f_c09_web_response_headers_avoids_vec_clone() {
+        let resp = WebResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".to_owned(), "text/html".to_owned()),
+                ("cache-control".to_owned(), "no-store".to_owned()),
+                ("x-frame-options".to_owned(), "DENY".to_owned()),
+            ],
+            body: Bytes::from_static(b"ok"),
+        };
+        let (hdrs, stats) = crate::efficiency_counts::measure_allocs(|| resp.headers());
+        assert_eq!(hdrs.len(), 3);
+        assert_eq!(
+            stats.allocs, 0,
+            "F-C09: WebResponse::headers made {} Rust heap allocations cloning Vec<(String, String)>",
+            stats.allocs
+        );
+    }
 }

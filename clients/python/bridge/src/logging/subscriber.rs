@@ -478,4 +478,42 @@ mod tests {
         assert_eq!(record.message, "42");
         assert_eq!(record.fields, Vec::new());
     }
+
+    #[test]
+    fn f_c10_subscriber_event_allocates_at_most_one_fields_vec() {
+        let (bridge, receiver) = LogBridge::new();
+        // Warm up thread name / TLS once.
+        tracing::dispatcher::with_default(bridge.dispatch(), || {
+            tracing::warn!(target: "horsies.monitoring", a = 1_u64, b = 2_u64, c = 3_u64, d = 4_u64, "warm");
+        });
+        let _ = receiver.try_recv();
+
+        let (_, stats) = crate::efficiency_counts::measure_allocs(|| {
+            tracing::dispatcher::with_default(bridge.dispatch(), || {
+                tracing::warn!(
+                    target: "horsies.monitoring",
+                    a = 1_u64,
+                    b = 2_u64,
+                    c = 3_u64,
+                    d = 4_u64,
+                    "msg"
+                );
+            });
+        });
+        let record = receiver.try_recv().expect("event received");
+        assert_eq!(record.fields.len(), 4);
+        // Check whether read.fields.into_iter().map(field_in_api_form).collect() allocates a 2nd Vec
+        // (beyond message String + 1 fields Vec + channel node = <= 3 allocs; 2nd Vec or Vec growth pushes higher).
+        let fields_copy = record.fields.clone();
+        let (mapped, map_stats) = crate::efficiency_counts::measure_allocs(|| {
+            let v: Vec<RecordField> = fields_copy.into_iter().map(field_in_api_form).collect();
+            v
+        });
+        assert_eq!(mapped.len(), 4);
+        assert_eq!(
+            map_stats.allocs, 0,
+            "F-C10: subscriber fields.into_iter().map(field_in_api_form).collect() made {} allocs (full event: {} allocs)",
+            map_stats.allocs, stats.allocs
+        );
+    }
 }

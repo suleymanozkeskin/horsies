@@ -152,4 +152,33 @@ class ReportingFuture:
         }
         assert!(seen.iter().all(|(_, is_free)| *is_free), "{seen:?}");
     }
+
+    #[test]
+    fn f_i09_stop_waits_keep_allocates_at_most_one_vec() {
+        Python::initialize();
+        let waits = StopWaits::of_running_body();
+        Python::attach(|py| -> PyResult<()> {
+            let ns = PyDict::new(py);
+            py.run(
+                c"class F:\n    def __init__(self, d): self._d = d\n    def done(self): return self._d\n",
+                Some(&ns),
+                None,
+            )?;
+            let cls = ns.get_item("F")?.expect("F");
+            for i in 0..10 {
+                let f = cls.call1((i % 2 == 0,))?;
+                assert_eq!(waits.keep(py, &f), WaitTaken::Kept);
+            }
+            let next = cls.call1((false,))?;
+            let (taken, stats) = crate::efficiency_counts::measure_allocs(|| waits.keep(py, &next));
+            assert_eq!(taken, WaitTaken::Kept);
+            assert!(
+                stats.allocs <= 1,
+                "F-I09: StopWaits::keep made {} Rust heap allocations (known + ended + gone + alive Vecs)",
+                stats.allocs
+            );
+            Ok(())
+        })
+        .expect("stop waits keep test");
+    }
 }

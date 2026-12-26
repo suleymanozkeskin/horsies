@@ -594,4 +594,24 @@ mod tests {
         queue.channel.push(finished(3));
         assert!(loop_is_woken(&queue), "the drain cleared the wake");
     }
+
+    #[test]
+    fn f_c01_take_finished_with_reuses_vec_capacity() {
+        let queue = queue_without_loop();
+        // Warm up once
+        queue.channel.push(finished(1));
+        let _ = loop_is_woken(&queue);
+        let _ = queue.take_finished();
+        // Measure steady-state push + take_finished (excluding the Box::new in `finished()`).
+        let item = finished(2);
+        queue.channel.push(item);
+        let _ = loop_is_woken(&queue);
+        let (batch, stats) = crate::efficiency_counts::measure_allocs(|| queue.take_finished());
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            stats.allocs, 0,
+            "F-C01: take_finished allocated {} fresh Vec(s) ({} bytes) per drain wake instead of reusing a scratch buffer",
+            stats.allocs, stats.bytes
+        );
+    }
 }
