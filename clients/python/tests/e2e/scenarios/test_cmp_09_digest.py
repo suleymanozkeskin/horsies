@@ -237,6 +237,16 @@ def child_run_ref[In, T, E](
     return definition.ref(run_id)
 
 
+async def no_open_run(app: horsies.AsyncHorsies) -> bool | None:
+    """True when no run is open, else None. The workflow runs are read first: only an open one can still send a task run."""
+    for run_filter in (horsies.RunFilter.open_workflow_runs(), horsies.RunFilter.open_task_runs()):
+        found = await app.ops.list_runs(run_filter, page_size=inv.PAGE_SIZE)
+        assert isinstance(found, horsies.Found), found
+        if found.value.items:
+            return None
+    return True
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
@@ -286,4 +296,9 @@ async def test_cmp_09_a_sent_run_is_untouched_when_the_sender_returns(scenario: 
             email = await sent_ref(app, root, number, prog.send_email)
             emailed = await app.wait(email, max_wait=STEP_BOUND)
             assert emailed == horsies.Completed(Emailed(day=day, number=number)), emailed
+        # The digest did not wait for its rollup, and the rollup starts a clean-up and sends an archive that nobody waits
+        # for: each ends alone.
+        await wait_until(
+            lambda: no_open_run(app), bound=STEP_BOUND, what='the rollup, its clean-up and its archive ended'
+        )
         await inv.check_no_stuck_run(app)

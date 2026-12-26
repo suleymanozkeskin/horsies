@@ -490,15 +490,22 @@ async fn sent_run_untouched(mode: Mode) {
             "email {number} of the returned sender: {emailed:?}"
         );
     }
-    // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
+    // The digest did not wait for its rollup, and the rollup starts a clean-up and sends an archive that nobody waits for:
+    // each ends alone. The workflow runs are read first: only an open one can still send a task run.
     wait_until(
         async || {
             let open =
                 RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]);
-            list_runs(&app, open).await.is_empty().then_some(())
+            if !list_runs(&app, open).await.is_empty() {
+                return None;
+            }
+            list_runs(&app, RunFilter::open_task_runs())
+                .await
+                .is_empty()
+                .then_some(())
         },
         STEP_BOUND,
-        "the rollup and its clean-up ended",
+        "the rollup, its clean-up and its archive ended",
     )
     .await;
     invariants::check_no_stuck_run(&app).await;
