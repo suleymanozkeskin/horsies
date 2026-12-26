@@ -7076,9 +7076,7 @@ async fn run_and_write_end(
                     &leaves,
                     begun,
                     &ctx,
-                    8,
-                    None,
-                    Some(DeclaredEndError {
+                    TerminalReturn::Failed(DeclaredEndError {
                         code: &error_code,
                         message: error_message.as_deref(),
                         data_plain: error_data.as_deref(),
@@ -7096,19 +7094,6 @@ async fn run_and_write_end(
         Ok(body_val) => {
             match body_val {
                 DurableBodyResult::Completed(plain_output) => {
-                    let (intended_end, output, error) =
-                        match result_exceeds_limit(&ctx, &plain_output) {
-                            false => (7, Some(plain_output.as_slice()), None),
-                            true => (
-                                8,
-                                None,
-                                Some(DeclaredEndError {
-                                    code: BuiltInCode::ResultTooLarge.as_str(),
-                                    message: Some(RESULT_TOO_LARGE_MESSAGE),
-                                    data_plain: None,
-                                }),
-                            ),
-                        };
                     let outcome = in_own_frame(|| {
                         settle_durable_terminal_return(
                             &pool,
@@ -7116,9 +7101,7 @@ async fn run_and_write_end(
                             &leaves,
                             begun,
                             &ctx,
-                            intended_end,
-                            output,
-                            error,
+                            TerminalReturn::Completed(plain_output.as_slice()),
                             total_steps_recorded,
                             Some(&options.notice_pump),
                         )
@@ -7141,9 +7124,7 @@ async fn run_and_write_end(
                             &leaves,
                             begun,
                             &ctx,
-                            8,
-                            None,
-                            Some(DeclaredEndError {
+                            TerminalReturn::Failed(DeclaredEndError {
                                 code: &error_code,
                                 message: error_message.as_deref(),
                                 data_plain: error_data.as_deref(),
@@ -7296,9 +7277,7 @@ async fn run_and_write_end(
                             &leaves,
                             begun,
                             &ctx,
-                            WorkflowRunState::Cancelled.to_db_code(),
-                            None,
-                            None,
+                            TerminalReturn::Cancelled,
                             total_steps_recorded,
                             Some(&options.notice_pump),
                         )
@@ -7344,23 +7323,6 @@ async fn run_and_write_end(
 pub(crate) const RESULT_TOO_LARGE_MESSAGE: &str =
     "the result of the durable function is above the stored value limit";
 
-/// Whether the result `plain_output` of the run is above its stored value
-/// limit once the codec encoded it. Pure.
-fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
-    matches!(
-        encode_stored_bytes(
-            Some(ctx.codec.as_ref()),
-            plain_output,
-            &CodecContext {
-                root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-                role: CodecRole::Output,
-            },
-            Some(ctx.stored_value_limit),
-        ),
-        Err(ValueCodecError::StoredSizeExceeded { .. })
-    )
-}
-
 /// The declared error that ends a durable run as failed: its code, message and plain error data.
 #[derive(Clone, Copy)]
 struct DeclaredEndError<'a> {
@@ -7369,66 +7331,84 @@ struct DeclaredEndError<'a> {
     data_plain: Option<&'a [u8]>,
 }
 
-/// The size of the error data `plain` of the run when it is above its stored value limit
-/// once the codec encoded it. Calls the codec.
-fn error_data_over_limit(ctx: &DurableContext, plain: &[u8]) -> Option<ErrorDataOverLimit> {
-    let context = CodecContext {
-        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-        role: CodecRole::ErrorData,
-    };
-    let limit = Some(ctx.stored_value_limit);
-    match encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit) {
-        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
-            Some(ErrorDataOverLimit {
-                actual_bytes: actual,
-                limit_bytes: limit,
-            })
-        }
-        Ok(_) | Err(_) => None,
-    }
+/// What the body returned at the end of a durable turn, before the codec runs.
+#[derive(Clone, Copy)]
+enum TerminalReturn<'a> {
+    Completed(&'a [u8]),
+    Failed(DeclaredEndError<'a>),
+    Cancelled,
 }
 
-/// The stored form of the end that a body returned: its result, or its failure with the
-/// code, the message and the error data. `None`: the end has no value. The caller
-/// replaced a value above the stored value limit with the failure `RESULT_TOO_LARGE`.
-/// Calls the codec; writes nothing.
-///
-/// Errors: the cause of a codec that does not encode the value.
-fn stored_end_of_return(
+/// Encodes what the body returned at most once: an output or error data above
+/// `ctx.stored_value_limit` becomes the failure `RESULT_TOO_LARGE` without a
+/// second codec call.
+fn encode_terminal_return(
     ctx: &DurableContext,
-    intended_end: i16,
-    plain_output: Option<&[u8]>,
-    error_spec: Option<DeclaredEndError<'_>>,
-) -> Result<Option<Vec<u8>>, ValueCodecError> {
+    returned: TerminalReturn<'_>,
+) -> (i16, Result<Option<Vec<u8>>, ValueCodecError>) {
     let encode = |plain: &[u8], role: CodecRole| {
         let context = CodecContext {
             root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
             role,
         };
-        let limit = Some(ctx.stored_value_limit);
-        encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit)
+        encode_stored_bytes(
+            Some(ctx.codec.as_ref()),
+            plain,
+            &context,
+            Some(ctx.stored_value_limit),
+        )
     };
-    if intended_end == WorkflowRunState::Completed.to_db_code() {
-        return plain_output
-            .map(|plain| encode(plain, CodecRole::Output))
-            .transpose();
+    match returned {
+        TerminalReturn::Completed(plain_output) => match encode(plain_output, CodecRole::Output) {
+            Ok(encoded) => (WorkflowRunState::Completed.to_db_code(), Ok(Some(encoded))),
+            Err(ValueCodecError::StoredSizeExceeded { .. }) => (
+                WorkflowRunState::Failed.to_db_code(),
+                Ok(Some(encode_step_error_envelope(
+                    BuiltInCode::ResultTooLarge.as_str(),
+                    Some(RESULT_TOO_LARGE_MESSAGE),
+                    None,
+                ))),
+            ),
+            Err(other) => (WorkflowRunState::Completed.to_db_code(), Err(other)),
+        },
+        TerminalReturn::Failed(DeclaredEndError {
+            code,
+            message,
+            data_plain,
+        }) => match data_plain {
+            None => (
+                WorkflowRunState::Failed.to_db_code(),
+                Ok(Some(encode_step_error_envelope(code, message, None))),
+            ),
+            Some(plain) => match encode(plain, CodecRole::ErrorData) {
+                Ok(data_stored) => (
+                    WorkflowRunState::Failed.to_db_code(),
+                    Ok(Some(encode_step_error_envelope(
+                        code,
+                        message,
+                        Some(&data_stored),
+                    ))),
+                ),
+                Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+                    let message = ErrorDataOverLimit {
+                        actual_bytes: actual,
+                        limit_bytes: limit,
+                    }
+                    .message_of(code);
+                    (
+                        WorkflowRunState::Failed.to_db_code(),
+                        Ok(Some(encode_step_error_envelope(
+                            BuiltInCode::ResultTooLarge.as_str(),
+                            Some(&message),
+                            None,
+                        ))),
+                    )
+                }
+                Err(other) => (WorkflowRunState::Failed.to_db_code(), Err(other)),
+            },
+        },
+        TerminalReturn::Cancelled => (WorkflowRunState::Cancelled.to_db_code(), Ok(None)),
     }
-    let Some(DeclaredEndError {
-        code,
-        message,
-        data_plain,
-    }) = error_spec
-    else {
-        return Ok(None);
-    };
-    let data_stored = data_plain
-        .map(|plain| encode(plain, CodecRole::ErrorData))
-        .transpose()?;
-    Ok(Some(encode_step_error_envelope(
-        code,
-        message,
-        data_stored.as_deref(),
-    )))
 }
 
 /// Writes what the body returned as the end of its run. With an open step the run enters
@@ -7436,33 +7416,17 @@ fn stored_end_of_return(
 /// value is due again later: the next wake-up replays the body, which returns the value
 /// again. A run that a command moved into its ending drops the return, and needs no value
 /// of it.
-#[allow(clippy::too_many_arguments)]
 async fn settle_durable_terminal_return(
     pool: &CorePool,
     log: StatementLog,
     leaves: &LeafNames,
     begun: &BegunWakeUp,
     ctx: &DurableContext,
-    intended_end: i16,
-    plain_output: Option<&[u8]>,
-    error_spec: Option<DeclaredEndError<'_>>,
+    returned: TerminalReturn<'_>,
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    // Error data above the limit ends the run as a result above the limit does.
-    let too_large = error_spec.and_then(|error| {
-        let over = error_data_over_limit(ctx, error.data_plain?)?;
-        Some(over.message_of(error.code))
-    });
-    let error_spec = match &too_large {
-        Some(message) => Some(DeclaredEndError {
-            code: BuiltInCode::ResultTooLarge.as_str(),
-            message: Some(message.as_str()),
-            data_plain: None,
-        }),
-        None => error_spec,
-    };
-    let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
+    let (intended_end, stored_end) = encode_terminal_return(ctx, returned);
     if stored_end.is_err() {
         // The wake-up ends with no end of its run: it waits for the rounds, as a suspend does.
         let _user_phase = ctx.phase.enter(WakeUpPhase::ReplayOrUserCode);
