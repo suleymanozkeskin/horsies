@@ -215,6 +215,33 @@ fn the_cause_transaction_already_aborted_reads_back_as_written() {
     }
 }
 
+/// The argument of an invalid call that is the cause of another refusal has the
+/// text of the client's language, as the argument of a direct one has.
+#[test]
+fn the_argument_inside_a_cause_has_the_text_of_the_client_family() {
+    let (code, field) = (InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy);
+    let kinds = [
+        RefusalKind::BatchItemRefused {
+            item: BatchIndex::new(0).expect("the first item"),
+            cause: BatchItemCause::InvalidCall { code, field },
+        },
+        RefusalKind::ApplyRefused {
+            cause: ApplyRefusedCause::InvalidCall { code, field },
+        },
+    ];
+    for kind in kinds {
+        for (family, text) in [
+            (ClientFamily::Python, "start_by"),
+            (ClientFamily::Rust, "start_by"),
+            (ClientFamily::TypeScript, "startBy"),
+        ] {
+            let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
+            let record = refusal_record(&refusal, family);
+            assert_eq!(record["cause"]["field"], json!(text), "{family:?}");
+        }
+    }
+}
+
 /// A cause of the class `CallerTransaction` with a code that is not
 /// `TRANSACTION_ALREADY_ABORTED` is unreadable.
 #[test]

@@ -6,6 +6,7 @@ use chrono::TimeDelta;
 use super::*;
 use crate::broker::outbox::{encode_refused_answer, CallRefusedAtApply};
 use crate::catalog::DeployCode;
+use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::events::HeldCallReasonNotice;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -64,14 +65,15 @@ fn a_read_that_met_its_bound_names_the_shorter_window_that_it_covers() {
 /// Stores a refused call that was applied `age` ago (a PostgreSQL interval).
 async fn store_refused(fixture: &TaskSendFixture, refusal: &CallRefusedAtApply, age: &str) {
     let (code, detail) = encode_refused_answer(refusal).expect("a refusal has a stored form");
+    let command_id = mint_workflow_id().expect("a command id");
     let client = connect(fixture.pool.url()).await;
     let written = client
         .execute(
             "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, answer_detail) \
-             SELECT uuidv7(), t.at, t.at, 3, 2, $1, $2 \
-             FROM (SELECT horsies.horsies_now() - $3::text::interval AS at) t",
-            &[&code.to_db_code(), &detail, &age],
+             SELECT $1, t.at, t.at, 3, 2, $2, $3 \
+             FROM (SELECT horsies.horsies_now() - $4::text::interval AS at) t",
+            &[&command_id, &code.to_db_code(), &detail, &age],
         )
         .await
         .expect("store a refused call");
