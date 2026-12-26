@@ -8,8 +8,8 @@ from typing import Any, cast
 
 import pytest
 
-from horsies import AllOf, GraphBuilder, GraphEnd, Queue
-from tests.unit.test_graph_builder import _StepIn, _build_graph_json, _g_child, _g_step
+from horsies import AllOf, CheckPassed, Err, GraphBuilder, GraphEnd, InvalidConfig, Ok, Queue
+from tests.unit.test_graph_builder import _Q, _StepIn, _build_graph_json, _g_child, _g_step
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
 
 _OTHER = Queue('g_other', priority=9)
@@ -62,3 +62,19 @@ def test_a_priority_that_the_blueprint_cannot_carry_is_a_mistake_of_the_builder(
     [(code, _subject, detail)] = _problems_of_a_node_priority(priority)
     assert code == 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT'
     assert f'is {priority!r}, not 1 to 100' in detail
+
+
+def _check_of_a_node_on(queue: Queue) -> Ok[CheckPassed] | Err[InvalidConfig]:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data, queue=queue)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    return _check(_graph('node_queue_names', build))
+
+
+def test_a_node_queue_that_no_definition_names_is_refused_and_a_named_one_is_not() -> None:
+    [(code, _subject, detail)] = _problems(_check_of_a_node_on(_OTHER))
+    assert code == 'NODE_QUEUE_NOT_IN_DEFINITIONS'
+    assert '`g_other`' in detail
+    named = _check_of_a_node_on(_Q)
+    assert isinstance(named, Ok), named
