@@ -163,7 +163,7 @@ jobs:
         run: |
           uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests
           uvx --python 3.13 --from kein-slop==0.2.1 --with ruff==0.17.8 kein-slop doctor
-          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
+          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
 
       # Type-check the python blocks of the docs and the skill files with
       # pyright in strict mode. A block that is not meant to check carries a
@@ -192,6 +192,12 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         run: .github/scripts/crossclient-unit.sh
 
+      # A new check code or graph rule needs an invalid program that meets it, or
+      # a reason. The programs themselves need a database: tests-full.yml.
+      - name: Compare the check codes with the invalid programs
+        working-directory: clients/python
+        run: uv run --no-sync pytest tests/e2e/generated/test_invalid.py -k test_every_ -v --tb=short
+
       # Also: every entry of ci/revert-checks.toml names a file that exists and
       # a text that stands in it once. A change of that code makes it stale.
       - name: Run the tests of the CI scripts
@@ -199,6 +205,7 @@ jobs:
           uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
           .github/scripts/test_revert_checks_apply.py
           .github/scripts/test_group_verify.py
+          .github/scripts/test_lock_files_agree.py
           ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red
