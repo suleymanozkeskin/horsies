@@ -144,14 +144,14 @@ impl LeafStorageProfile {
 /// manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PartitionDdl {
-    /// `CREATE TABLE IF NOT EXISTS <class_partition> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS) PARTITION BY RANGE (<range_column>)`:
+    /// `CREATE TABLE IF NOT EXISTS <class_partition> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) PARTITION BY RANGE (<range_column>)`:
     /// the class partition of a period class, not attached yet.
     CreatePlainClassRange {
         class_partition: SqlIdentifier,
         parent: SqlIdentifier,
         range_column: SqlIdentifier,
     },
-    /// `CREATE TABLE IF NOT EXISTS <leaf> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS) WITH (<storage>)`
+    /// `CREATE TABLE IF NOT EXISTS <leaf> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) WITH (<storage>)`
     CreatePlainLeafLike {
         leaf: SqlIdentifier,
         parent: SqlIdentifier,
@@ -252,7 +252,7 @@ impl PartitionDdl {
                 range_column,
             } => format!(
                 "CREATE TABLE IF NOT EXISTS horsies.{class_partition} \
-                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
                  PARTITION BY RANGE ({range_column})"
             ),
             PartitionDdl::CreatePlainLeafLike {
@@ -261,7 +261,7 @@ impl PartitionDdl {
                 storage,
             } => format!(
                 "CREATE TABLE IF NOT EXISTS horsies.{leaf} \
-                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
                  WITH ({})",
                 storage.with_clause()
             ),
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(
             class_range.sql(),
             "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3 \
-             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
              PARTITION BY RANGE (workflow_run_id)"
         );
 
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(
             plain_leaf.sql(),
             "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3_20261207 \
-             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
              WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
         );
 
