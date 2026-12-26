@@ -35,6 +35,7 @@ use crate::workflow_engine::args_merge::{
 };
 use crate::workflow_engine::graph_runtime::DecodedGraphShape;
 use crate::workflow_engine::join_tree::{collect_unsatisfied_leaf_steps, GraphJoinTree, JoinEval};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::run_ending::EnterEndingAnswer;
 use crate::workflow_engine::value_refusal::{CodecFailure, ValueRefusal};
@@ -185,18 +186,19 @@ pub(super) async fn fail_by_end_rule_in(
 
 /// The decision of a slice whose run is active or paused and has started every node
 /// that it can. A paused run starts no node and does not end. Its open waits go on, so
-/// its next wake-up is due with the first of them.
+/// its next wake-up is due with the first of them. [`LeafAnswer::LeafGone`]: the output
+/// of the run is in the leaf of the signals, which is gone.
 ///
 /// Errors: a statement failed.
 pub(super) async fn decide_open_run_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<SliceDecision, BrokerError> {
+) -> Result<LeafAnswer<SliceDecision>, BrokerError> {
     let steps = &state.steps;
     if steps.run.state == RUN_ACTIVE {
         if !steps.ready.is_empty() {
-            return Ok(SliceDecision::GoOn);
+            return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
         }
         let every_step_ended = steps.rows.values().all(|step| step.state >= STEP_SUCCEEDED);
         if steps.run.open_steps == 0 && every_step_ended {
@@ -204,44 +206,49 @@ pub(super) async fn decide_open_run_in(
         }
     }
     let due_times = state.open_waits.values().filter_map(|(_, due_at)| *due_at);
-    Ok(match due_times.min() {
+    Ok(LeafAnswer::Answered(match due_times.min() {
         Some(due_at) => SliceDecision::GoOnAt(due_at),
         None => SliceDecision::WaitForInbox,
-    })
+    }))
 }
 
 /// The end of an active run whose steps have all ended: completed with the output
-/// of the output node when the end rule holds, else failed.
+/// of the output node when the end rule holds, else failed. [`LeafAnswer::LeafGone`]:
+/// that output is in the leaf of the signals, which is gone.
 ///
 /// Errors: a statement failed.
 async fn end_of_ended_graph_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<SliceDecision, BrokerError> {
+) -> Result<LeafAnswer<SliceDecision>, BrokerError> {
     let (end, result_or_error) = match evaluate_end_join(ctx.start.shape, &state.steps.rows) {
         JoinEval::Met => match Box::pin(output_of_run_in(tx, ctx, state)).await? {
-            Ok(output) => (WorkflowRunState::Completed, output),
-            Err(refusal) => return Ok(SliceDecision::of_refusal(refusal)),
+            LeafAnswer::Answered(Ok(output)) => (WorkflowRunState::Completed, output),
+            LeafAnswer::Answered(Err(refusal)) => {
+                return Ok(LeafAnswer::Answered(SliceDecision::of_refusal(refusal)))
+            }
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
         },
         JoinEval::Impossible | JoinEval::Pending => {
             let error = Box::pin(end_rule_failure_in(tx, ctx, state)).await?;
             (WorkflowRunState::Failed, Some(error))
         }
     };
-    Ok(SliceDecision::End(GraphRunEnd {
+    Ok(LeafAnswer::Answered(SliceDecision::End(GraphRunEnd {
         end_state: end.to_db_code(),
         result_or_error,
         ending_task_policy: None,
         ending_cause: ENDED_WITH_ITS_OWN_CAUSE,
         steps_recorded: state.steps.recorded,
         decided_for: EndDecidedFor::OpenRun,
-    }))
+    })))
 }
 
 /// The output of a completed run: the stored value of its output node, `None` when
 /// the graph names none. The payload of a signal is stored for another codec role
-/// and is encoded as an output.
+/// and is encoded as an output. [`LeafAnswer::LeafGone`]: the leaf of the signals is
+/// gone, and the output is the payload of one.
 ///
 /// Errors: a statement failed (outer); a payload that does not read, or does not
 /// encode as an output, answers its refusal (inner).
@@ -249,18 +256,18 @@ async fn output_of_run_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<Result<Option<Vec<u8>>, ValueRefusal>, BrokerError> {
+) -> Result<LeafAnswer<Result<Option<Vec<u8>>, ValueRefusal>>, BrokerError> {
     let Some(output_node) = ctx.start.shape.policy.output_step_seq else {
-        return Ok(Ok(None));
+        return Ok(LeafAnswer::Answered(Ok(None)));
     };
     let needed = BTreeSet::from([output_node]);
     state.outcomes.read_in(tx, &ctx.start, &needed).await?;
     let Some(outcome) = state.outcomes.of_step(output_node) else {
-        return Ok(Ok(None));
+        return Ok(LeafAnswer::Answered(Ok(None)));
     };
     match outcome.signal_seq {
         Some(signal_seq) => signal_output_in(tx, &ctx.start, output_node, signal_seq).await,
-        None => Ok(Ok(outcome.envelope.clone())),
+        None => Ok(LeafAnswer::Answered(Ok(outcome.envelope.clone()))),
     }
 }
 

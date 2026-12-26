@@ -22,6 +22,7 @@ use crate::workflow_engine::durable::context_database::{
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 pub(super) use pending_end::PendingStepEnd;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -5035,7 +5036,7 @@ impl DurableContext {
         call: FenceCall,
         deadline: WorkDeadline,
     ) -> Result<DurableRunRow, DurableBodyError> {
-        let Some(run) = load_durable_run_row_in(
+        let load = load_durable_run_row_in(
             tx,
             self.log,
             &self.leaves.run_leaf,
@@ -5043,10 +5044,12 @@ impl DurableContext {
             self.wake_up.retention_class_id(),
             true,
             deadline,
-        )
-        .await?
-        else {
-            return Err(DurableBodyError::RunAbsent);
+        );
+        let run = match load.await? {
+            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+                return Err(DurableBodyError::RunAbsent)
+            }
         };
         let _ = query_in(
             tx,
@@ -5855,16 +5858,25 @@ fn end_can_wait(options: &DurableRunOptions) -> EndCanWait {
     }
 }
 
-/// Writes the pending end of a turn that ends before its body runs.
+/// Writes the pending end of a turn that ends before its body runs. It answers as
+/// [`PendingStepEnd::write`] does; a turn with no pending end writes nothing.
 ///
 /// Errors: as [`PendingStepEnd::write`].
 async fn write_end_before_the_body(
     pending: Option<Arc<PendingStepEnd>>,
     pool: &CorePool,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     match pending {
         Some(pending) => pending.write(pool).await,
-        None => Ok(()),
+        None => Ok(LeafAnswer::Answered(())),
+    }
+}
+
+/// The report of a turn that found its run absent after it loaded `segment`. Pure.
+const fn report_of_absent_run(segment: SegmentLoad) -> DurableWakeUpReport {
+    DurableWakeUpReport {
+        outcome: DurableTurnOutcome::RunAbsent,
+        segment,
     }
 }
 
@@ -6093,7 +6105,10 @@ async fn run_and_write_end(
             };
             let look =
                 look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
-            early_look = Some(Box::pin(look).await?);
+            match Box::pin(look).await? {
+                LeafAnswer::Answered(look) => early_look = Some(look),
+                LeafAnswer::LeafGone => return Ok(report_of_absent_run(SegmentLoad::NotLoaded)),
+            }
             continue;
         }
         let look = early_look.take().unwrap_or_default();
@@ -6117,7 +6132,14 @@ async fn run_and_write_end(
                 }
                 let unwritten = match &p1 {
                     Phase1Result::Ready(out) => out.unwritten_end,
-                    Phase1Result::LostClaim | Phase1Result::RunAbsent => None,
+                    Phase1Result::LostClaim => None,
+                    // A leaf of the run that is gone aborted the transaction,
+                    // and phase 1 of a run that is absent leaves nothing: no
+                    // commit is sent.
+                    Phase1Result::RunAbsent => {
+                        let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                        break (claimed_at, p1, None);
+                    }
                 };
                 let Some(unwritten) = unwritten else {
                     tx.commit(deadline).await.map_err(BrokerError::from)?;
@@ -6213,7 +6235,10 @@ async fn run_and_write_end(
     } = match after {
         AfterPhase1::RunsTheBody(journal) => journal,
         AfterPhase1::Ends(end) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             let turn = TurnAfterPhase1 {
                 pool: &pool,
                 log,
@@ -6235,7 +6260,10 @@ async fn run_and_write_end(
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
         DurableRunInput::Decoded(bytes) => bytes,
         DurableRunInput::CodecFailed(cause) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
                 wake_up_generation = begun.claim_generation,
@@ -6255,7 +6283,10 @@ async fn run_and_write_end(
             });
         }
         DurableRunInput::Unreadable(err) => {
-            write_end_before_the_body(pending_end, &pool).await?;
+            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
             let detail = QuarantineDetail::record_unreadable(
                 UnreadableRecord::RunInput,
                 &format!("failed to decode durable run input: {err}"),
@@ -6379,9 +6410,15 @@ async fn run_and_write_end(
 
     // What follows writes the end of the turn, or tests the inbox: the pending end of
     // the awaited step comes before it. A database failure ends the engine without it,
-    // and the next wake-up finds the item in the inbox.
+    // and the next wake-up finds the item in the inbox. An end that finds a leaf of the
+    // run gone ends the turn: a run that is absent gets no other end.
     if !matches!(&body_res, Err(DurableBodyError::Broker(_))) {
-        ctx.database.write_pending_end().await?;
+        if let Err(not_written) = ctx.database.write_pending_end().await {
+            return Ok(DurableWakeUpReport {
+                outcome: not_written.into_turn_end()?,
+                segment: loaded_segment,
+            });
+        }
     }
 
     // Phase 3: settle the wake-up turn based on body result.
@@ -7102,18 +7139,11 @@ async fn return_meets_in(
     begun: &BegunWakeUp,
     deadline: WorkDeadline,
 ) -> Result<ReturnMeets, BrokerError> {
-    let Some(run) = load_durable_run_row_in(
-        tx,
-        log,
-        &leaves.run_leaf,
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        true,
-        deadline,
-    )
-    .await?
-    else {
-        return Ok(ReturnMeets::RunAbsent);
+    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
+    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
+    let run = match load.await? {
+        LeafAnswer::Answered(Some(run)) => run,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(ReturnMeets::RunAbsent),
     };
     if !run.is_claimed_by(begun) {
         return Ok(ReturnMeets::LostClaim);
@@ -7199,8 +7229,12 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
     let begun = ctx.wake_up.begun();
     match state {
         HeldRunNotActive::Paused => {
+            let pool = match ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await {
+                Ok(pool) => pool,
+                Err(not_begun) => return not_begun.into_turn_end(),
+            };
             let released = yield_wake_up(
-                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
+                pool,
                 ctx.log,
                 &YieldWakeUpRequest {
                     workflow_run_id: begun.workflow_run_id,
@@ -7225,8 +7259,12 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
                 ctx.body_work().all_ended().await;
             }
             let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
+            let pool = match ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await {
+                Ok(pool) => pool,
+                Err(not_begun) => return not_begun.into_turn_end(),
+            };
             drive_ending_drain(
-                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
+                pool,
                 ctx.log,
                 &ctx.leaves,
                 begun,
@@ -7494,6 +7532,11 @@ pub(super) fn started_step_without_work(
     .into()
 }
 
+/// Reads the durable run `workflow_run_id` from `run_leaf` in `tx`; `None` when
+/// the leaf has no row of it. A leaf that is gone is [`LeafAnswer::LeafGone`].
+/// With `for_update` it locks the row.
+///
+/// Errors: the statement failed, or the row does not decode.
 pub(super) async fn load_durable_run_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7502,7 +7545,7 @@ pub(super) async fn load_durable_run_row_in(
     retention_class_id: i16,
     for_update: bool,
     deadline: WorkDeadline,
-) -> Result<Option<DurableRunRow>, BrokerError> {
+) -> Result<LeafAnswer<Option<DurableRunRow>>, BrokerError> {
     let suffix = if for_update { " FOR UPDATE" } else { "" };
     let sql = format!(
         "SELECT \
@@ -7532,12 +7575,23 @@ pub(super) async fn load_durable_run_row_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
     let Some(row) = rows.first() else {
-        return Ok(None);
+        return Ok(LeafAnswer::Answered(None));
     };
+    durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+}
+
+/// The run of a row of [`LOAD_DURABLE_RUN_ROW`]. Pure.
+///
+/// Errors: a column does not decode, a code is outside its CHECK, or the row has
+/// no segment.
+fn durable_run_row_of(
+    row: &tokio_postgres::Row,
+    workflow_run_id: Uuid,
+) -> Result<DurableRunRow, BrokerError> {
     let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
     // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
@@ -7555,7 +7609,7 @@ pub(super) async fn load_durable_run_row_in(
         }
         .into());
     };
-    Ok(Some(DurableRunRow {
+    Ok(DurableRunRow {
         id: get_col(row, LOAD_DURABLE_RUN_ROW, "id")?,
         origin,
         root_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "root_workflow_run_id")?,
@@ -7586,7 +7640,7 @@ pub(super) async fn load_durable_run_row_in(
         trace_carrier: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_carrier")?,
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
-    }))
+    })
 }
 
 /// The step limit of a segment that the build declares, in the range of its
@@ -7733,6 +7787,10 @@ async fn durable_run_input(
     }
 }
 
+/// Loads the steps of the active segment after `after_seq`, in their order. A
+/// leaf that is gone is [`LeafAnswer::LeafGone`], never an empty list.
+///
+/// Errors: the statement failed, or a step row does not decode.
 async fn load_active_segment_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7741,7 +7799,7 @@ async fn load_active_segment_steps_in(
     retention_class_id: i16,
     after_seq: i32,
     deadline: WorkDeadline,
-) -> Result<Vec<RecordedStepRow>, BrokerError> {
+) -> Result<LeafAnswer<Vec<RecordedStepRow>>, BrokerError> {
     let sql = format!(
         "SELECT \
              step_seq, kind, state, segment, \
@@ -7772,7 +7830,8 @@ async fn load_active_segment_steps_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(Vec::new()),
+        // The leaf of the steps is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
 
@@ -7869,7 +7928,7 @@ async fn load_active_segment_steps_in(
             metadata,
         });
     }
-    Ok(out)
+    Ok(LeafAnswer::Answered(out))
 }
 
 /// The signal of one loaded outcome row, with the values of its signal row
@@ -7896,7 +7955,10 @@ fn outcome_signal_of(
 }
 
 /// Loads the outcomes of the active segment, each with the signal that it
-/// names, in one statement.
+/// names, in one statement. When the leaf of the outcomes or of the signals is
+/// gone, the answer is [`LeafAnswer::LeafGone`], never an empty list.
+///
+/// Errors: the statement failed, or an outcome row does not decode.
 async fn load_active_segment_outcomes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -7905,7 +7967,7 @@ async fn load_active_segment_outcomes_in(
     retention_class_id: i16,
     after_seq: i32,
     deadline: WorkDeadline,
-) -> Result<Vec<RecordedStepOutcomeRow>, BrokerError> {
+) -> Result<LeafAnswer<Vec<RecordedStepOutcomeRow>>, BrokerError> {
     let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
     let sql = format!(
         "SELECT \
@@ -7939,7 +8001,8 @@ async fn load_active_segment_outcomes_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(Vec::new()),
+        // The leaf of the outcomes or of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
     let mut out = Vec::with_capacity(rows.len());
@@ -7953,7 +8016,7 @@ async fn load_active_segment_outcomes_in(
             signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
         });
     }
-    Ok(out)
+    Ok(LeafAnswer::Answered(out))
 }
 
 /// The key of a run that the durable run `creating_run` starts as a step under
