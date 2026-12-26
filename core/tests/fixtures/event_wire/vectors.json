@@ -1,5 +1,5 @@
 {
-  "contract_version": 28,
+  "contract_version": 29,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -2691,6 +2691,24 @@
             [
               "BuiltIn",
               "NEIGHBOUR_STUCK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_DOES_NOT_READ_BACK"
             ]
           ]
         ]
@@ -7455,6 +7473,22 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESULT_DOES_NOT_READ_BACK",
             1700000000123456789
           ]
         ]
