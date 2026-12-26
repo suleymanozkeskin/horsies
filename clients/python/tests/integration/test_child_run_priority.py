@@ -29,7 +29,7 @@ async def parent(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowR
     horsies.ignore(await ctx.run_child(child, x, priority=1))
     horsies.ignore(await ctx.run_child(child, x))
     started = await ctx.start_child(child, x, when_parent_ends=horsies.ChildAtParentEnd.CANCEL, priority=100)
-    _ = await ctx.wait_first(started, until=HOUR)
+    _ = await ctx.wait(started, until=HOUR)
     return horsies.Ok(x)
 
 

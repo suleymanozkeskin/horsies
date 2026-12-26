@@ -25,9 +25,10 @@
 //!    1 ms the attempt does not begin (PostgreSQL reads a `statement_timeout`
 //!    of 0 as no timeout).
 //! 2. **Open**: `BEGIN`, the backend pid, the lock of the open database step of
-//!    the run, the claim and the state of the run, the attempt number and the
-//!    due time of a retried step from its superseded attempt rows, the hooks; a
-//!    retry that is not due yet ends the attempt unbegun.
+//!    the run, the claim, an accepted stop and the state of the run, the attempt
+//!    number and the due time of a retried step from its superseded attempt rows,
+//!    the hooks; a run that accepted a stop, and a retry that is not due yet, end
+//!    the attempt unbegun.
 //! 3. **Body**: `statement_timeout` and `lock_timeout` to the budget and
 //!    `idle_in_transaction_session_timeout` above it, up to the end of the
 //!    transaction, the planner settings of the server in place of those of the core,
@@ -41,8 +42,9 @@
 //!    checks the deferred constraints of a body that returned, so a constraint
 //!    that the body broke is a failure of the body, not of the commit.
 //! 4. **End** (by how the body ended), a unit of database work with its own
-//!    deadline, as the open, in the role and with the bounds of the engine
-//!    (a `SET LOCAL ROLE` of the body holds for its own statements only). It
+//!    deadline, as the open, in the role and with the bounds and the session settings of
+//!    the engine: what the body set, for its transaction or for the session, holds for its
+//!    own statements only. It
 //!    first locks the run row and takes the run lock and the limit keys of the
 //!    hook targets, and checks the claim. Another worker that took the run
 //!    meanwhile has another claim: nothing commits. Then:
@@ -126,7 +128,10 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_statement_settings, owe_permit_returns, server_statement_settings};
+use crate::db::{
+    core_statement_settings, owe_permit_returns, reset_all_but_owed_returns, return_owed_permits,
+    server_statement_settings, SessionSetup,
+};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -142,6 +147,9 @@ use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::codec_failure::end_of_codec_refusal;
 use crate::workflow_engine::durable::context_database::NoPendingEnd;
+use crate::workflow_engine::durable::frontier::{
+    held_run_state, stop_accepted_expression, stop_pending_signal, HeldRunState, StopLook,
+};
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::{ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::step_hooks::{
@@ -231,12 +239,21 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 
-/// The last script before the body: the planner settings and the search path of the server,
-/// because the SQL of the body is the user's, and then the savepoint. The settings stand
-/// before the savepoint, so a rollback to it keeps them.
+/// The last script before the body: the permit returns that the transaction owes, then the
+/// planner settings and the search path of the server, because the SQL of the body is the
+/// user's, and then the savepoint. The settings stand before the savepoint, so a rollback to
+/// it keeps them.
+///
+/// The returns are made first, so that the transaction owes nothing while the SQL of the body
+/// runs: a `RESET ALL` of the body clears the list of the owed returns, and a return in it
+/// would be lost. No statement before the body returns a permit, so the call finds an empty
+/// list and locks nothing; it guards a later change that adds such a statement. A return that
+/// it makes is before the savepoint, so a rollback to the savepoint keeps it.
 static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_open_body_scope",
     concat!(
+        return_owed_permits!(),
+        "; ",
         server_statement_settings!(),
         "; SAVEPOINT horsies_db_step_body"
     ),
@@ -255,19 +272,48 @@ static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
     "SET CONSTRAINTS ALL IMMEDIATE",
 );
 
-/// The role, the bounds and the planner settings of the engine's own statements,
-/// after the body: a `SET LOCAL` of the body would hold until the commit. A
-/// `RESET ALL` of the body also ends the setting that makes the permit returns
-/// of the transaction owed, so the script sets it again.
-static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
-    "durable_db_step_restore_engine_session",
-    concat!(
-        "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'; ",
-        core_statement_settings!("SET LOCAL"),
-        "; ",
+/// The name of [`engine_session_sql`].
+const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
+
+/// The script after the body: the role, the bounds and the planner settings of the
+/// engine's own statements. A `SET LOCAL` of the body would hold until the commit, and a
+/// `SET`, a `RESET ALL` or a `set_config` of the body would hold for each later unit of
+/// work on the connection.
+///
+/// A connection that keeps its session gets the script again that it ran when it opened.
+/// These are settings of the session, set in the transaction of the step: its commit keeps
+/// them in place of those of the body, and a rollback takes back both. So the settings of
+/// the body end with the step, and the step sends no message more for it.
+///
+/// An advisory lock that the body took for the session ends here too, before the commit: the
+/// release is not part of the transaction. A lock of the transaction stays up to the commit.
+///
+/// The transaction owes its permit returns up to the commit, and both the mode and the list
+/// are settings. The reset keeps the list, so a return that a statement before it owed is not
+/// lost, and the last statement sets the mode again, also after a `RESET ALL` of the body.
+///
+/// Behind PgBouncer in transaction mode the server session is shared. There the settings
+/// hold for the transaction only, and a session setting of the body stays on the server
+/// session, as for every client of such a pooler. Pure.
+pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
+    let settings = match setup {
+        SessionSetup::Ran(script) => {
+            format!(
+                "RESET SESSION AUTHORIZATION; RESET ROLE; {}; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}",
+                reset_all_but_owed_returns!()
+            )
+        }
+        SessionSetup::SharedSession => {
+            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+        }
+    };
+    format!(
+        "{settings}; SET LOCAL statement_timeout = '30000ms'; \
+         SET LOCAL lock_timeout = '10000ms'; {}",
         owe_permit_returns!()
-    ),
-);
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Public configuration, target, handle, and outcome types
@@ -1114,8 +1160,12 @@ where
 }
 
 /// Opens one attempt: the backend pid, the lock of the open database step of the
-/// run, the claim and the state of the run, the attempt number and the due time
-/// of a retried step, and the hooks. It takes no lock of the run.
+/// run, the claim, an accepted stop and the state of the run, the attempt number
+/// and the due time of a retried step, and the hooks. It takes no lock of the run:
+/// a stop that commits after the read of the run is one that comes during the body.
+///
+/// Errors: [`DurableBodyError::Suspend`] when the run accepted a stop, and
+/// [`DurableBodyError::RunNotActive`]; a failed statement.
 async fn open_attempt_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1137,13 +1187,11 @@ async fn open_attempt_in(
         deadline,
     )
     .await?;
-    let run = run_of_claim_in(tx, call, step, &READ_THE_RUN, deadline).await?;
-    let state = match run {
-        RunOfClaim::Held(facts) => facts.state,
+    match run_of_claim_in(tx, call, step, RunRead::OfTheOpen, deadline).await? {
+        RunOfClaim::Held(run) => refuse_stopped_run(req, &run)?,
         RunOfClaim::Lost => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(LOST_CLAIM))),
         RunOfClaim::Absent => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(RUN_ABSENT))),
-    };
-    refuse_stopped_run(req, state)?;
+    }
     let before = attempts_before_in(tx, call, step, deadline).await?;
     if let Some(retry_due_at) = before.retry_due_at.filter(|due| *due > before.db_now) {
         return Ok(AttemptOpening::Closed(AttemptEnd::NotDue { retry_due_at }));
@@ -1161,38 +1209,52 @@ async fn open_attempt_in(
 const LOST_CLAIM: DatabaseStepOutcome = DatabaseStepOutcome::LostClaim;
 const RUN_ABSENT: DatabaseStepOutcome = DatabaseStepOutcome::RunAbsent;
 
-/// A read of the run row: its name in logs, and its row lock.
-struct RunRead {
-    statement: &'static str,
-    row_lock: &'static str,
+/// A read of the run row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunRead {
+    /// The read of the open: it takes no lock, and it looks for an accepted stop.
+    /// It runs after the wait for the lock of the open database step, so its
+    /// snapshot has each stop that committed during that wait.
+    OfTheOpen,
+    /// The read of the end: it locks the row.
+    OfTheEnd,
 }
 
-/// The read of the open: it takes no lock.
-const READ_THE_RUN: RunRead = RunRead {
-    statement: "durable_db_step_read_run",
-    row_lock: "",
-};
+impl RunRead {
+    /// The name of the statement in logs and errors.
+    const fn statement(self) -> &'static str {
+        match self {
+            Self::OfTheOpen => "durable_db_step_read_run",
+            Self::OfTheEnd => "durable_db_step_lock_run",
+        }
+    }
 
-/// The read of the end: it locks the row.
-const LOCK_THE_RUN: RunRead = RunRead {
-    statement: "durable_db_step_lock_run",
-    row_lock: " FOR UPDATE",
-};
+    /// The text of the statement over `run_leaf`. Parameters: the run and its
+    /// class. Pure.
+    fn sql(self, run_leaf: &str) -> String {
+        match self {
+            Self::OfTheOpen => format!(
+                "SELECT state, wake_up_state, wake_up_worker_id, wake_up_generation, \
+                        {} AS stop_accepted \
+                 FROM horsies.{run_leaf} WHERE id = $1 AND retention_class_id = $2",
+                stop_accepted_expression(run_leaf),
+            ),
+            Self::OfTheEnd => format!(
+                "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
+                 FROM horsies.{run_leaf} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
+            ),
+        }
+    }
+}
 
 /// What a read of the run row says of the claim of this wake-up.
 enum RunOfClaim {
-    /// This wake-up holds the run.
-    Held(HeldRunFacts),
+    /// This wake-up holds the run: the row that the read gave.
+    Held(crate::db::Row),
     /// Another generation holds the run, or none does.
     Lost,
     /// The run row or its leaf is gone.
     Absent,
-}
-
-struct HeldRunFacts {
-    state: i16,
-    /// The ended rank of the next step that ends.
-    next_rank: i32,
 }
 
 /// Reads the run row by `read`, and whether this wake-up holds the run.
@@ -1200,21 +1262,16 @@ async fn run_of_claim_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
-    read: &RunRead,
+    read: RunRead,
     deadline: WorkDeadline,
 ) -> Result<RunOfClaim, DurableBodyError> {
     let req = call.req;
-    let statement = read.statement;
-    let sql = format!(
-        "SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2{}",
-        step.run_leaf, read.row_lock
-    );
+    let statement = read.statement();
     let rows = match query_unnamed_in(
         tx,
         call.log,
         statement,
-        &sql,
+        &read.sql(&step.run_leaf),
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&req.workflow_run_id, &req.retention_class_id],
         deadline,
@@ -1225,21 +1282,18 @@ async fn run_of_claim_in(
         Err(failure) if is_undefined_table(&failure) => return Ok(RunOfClaim::Absent),
         Err(failure) => return Err(BrokerError::from(failure).into()),
     };
-    let Some(row) = rows.first() else {
+    let Some(row) = rows.into_iter().next() else {
         return Ok(RunOfClaim::Absent);
     };
-    let wake_up_state: i16 = get_col(row, statement, "wake_up_state")?;
-    let worker: Option<i32> = get_col(row, statement, "wake_up_worker_id")?;
-    let generation: Option<i64> = get_col(row, statement, "wake_up_generation")?;
+    let wake_up_state: i16 = get_col(&row, statement, "wake_up_state")?;
+    let worker: Option<i32> = get_col(&row, statement, "wake_up_worker_id")?;
+    let generation: Option<i64> = get_col(&row, statement, "wake_up_generation")?;
     let holds_it = wake_up_state == 2
         && worker == Some(req.worker_id)
         && generation == Some(req.claim_generation);
     match holds_it {
         false => Ok(RunOfClaim::Lost),
-        true => Ok(RunOfClaim::Held(HeldRunFacts {
-            state: get_col(row, statement, "state")?,
-            next_rank: get_col(row, statement, "next_ended_rank")?,
-        })),
+        true => Ok(RunOfClaim::Held(row)),
     }
 }
 
@@ -1261,13 +1315,26 @@ async fn lock_of_run_in(
     Ok(())
 }
 
-/// Refuses to start a body for a held run in the stored state `state` that is
-/// not active.
+/// Refuses to start a body for the held run of `run`, the row that
+/// [`RunRead::OfTheOpen`] gave, when the run accepted a stop or is not active. The
+/// stop comes first: the next wake-up applies it. Pure.
 ///
-/// Errors: [`DurableBodyError::RunNotActive`].
-fn refuse_stopped_run(req: &DatabaseStepRequest, state: i16) -> Result<(), DurableBodyError> {
-    use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
+/// Errors: [`DurableBodyError::Suspend`] for the stop,
+/// [`DurableBodyError::RunNotActive`], and a column that does not decode.
+fn refuse_stopped_run(
+    req: &DatabaseStepRequest,
+    run: &crate::db::Row,
+) -> Result<(), DurableBodyError> {
     use crate::workflow_engine::durable::HeldRunNotActive;
+    let statement = RunRead::OfTheOpen.statement();
+    match StopLook::of_row(run, statement)? {
+        StopLook::StopAccepted => {
+            let signal = stop_pending_signal(req.step_seq, Some(req.claim_generation));
+            return Err(DurableBodyError::Suspend(signal));
+        }
+        StopLook::NoStop => {}
+    }
+    let state: i16 = get_col(run, statement, "state")?;
     match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
         HeldRunState::Active => Ok(()),
         HeldRunState::Paused => Err(DurableBodyError::RunNotActive {
@@ -1292,8 +1359,9 @@ async fn lock_run_for_the_end_in(
     open: &OpenAttempt,
     deadline: WorkDeadline,
 ) -> Result<i32, DurableBodyError> {
-    let next_rank = match run_of_claim_in(tx, call, step, &LOCK_THE_RUN, deadline).await? {
-        RunOfClaim::Held(facts) => facts.next_rank,
+    let read = RunRead::OfTheEnd;
+    let next_rank: i32 = match run_of_claim_in(tx, call, step, read, deadline).await? {
+        RunOfClaim::Held(run) => get_col(&run, read.statement(), "next_ended_rank")?,
         RunOfClaim::Lost => return Err(DurableBodyError::LostClaim),
         RunOfClaim::Absent => return Err(DurableBodyError::RunAbsent),
     };
@@ -2324,10 +2392,14 @@ async fn finish_attempt_tx<T>(
 
 /// Ends the attempt's transaction with a rollback: nothing of it stays. A
 /// rollback that fails, or a transaction that an earlier failure broke,
-/// leaves a discarded connection, which the server rolls back at its close.
+/// leaves a discarded connection, which the server rolls back at its close. An
+/// advisory lock that the body took for the session ends with it.
 async fn roll_back_attempt(tx: Transaction<'_>, named: RollbackLog, deadline: WorkDeadline) {
     let late_cancel = tx.late_cancel();
-    match (tx.rollback(deadline).await, late_cancel) {
+    match (
+        tx.rollback_after_sql_of_the_user(deadline).await,
+        late_cancel,
+    ) {
         (
             RollbackOutcome::RolledBack
             | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure),
@@ -2771,14 +2843,15 @@ async fn apply_body_limits(
 }
 
 /// Puts the role, the bounds and the planner settings of the engine's own
-/// statements back, and makes the permit returns of the transaction owed again.
+/// statements back ([`engine_session_sql`]).
 async fn restore_engine_session(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    log.log_script(&RESTORE_ENGINE_SESSION_SCRIPT);
-    tx.run_script(&RESTORE_ENGINE_SESSION_SCRIPT, deadline)
+    let sql = engine_session_sql(tx.session_setup());
+    log.log_text(RESTORE_ENGINE_SESSION, &sql);
+    tx.run_script_text(RESTORE_ENGINE_SESSION, &sql, deadline)
         .await
         .map_err(BrokerError::from)
 }
@@ -2817,6 +2890,43 @@ where
             cause,
         })
     })
+}
+
+/// The scripts with a fixed text that a database step sends around the SQL of its body: for
+/// a test of what a transaction owes across that SQL. [`run_script_after_a_body`] sends the
+/// script after the body, whose text follows the session of the connection.
+#[cfg(test)]
+pub(crate) struct ScriptsAroundABody {
+    /// Before the SQL of the body: the owed returns, the settings of the server, the savepoint.
+    pub(crate) before: &'static SqlScript,
+    /// Back to the savepoint: after a body that failed, and after a late cancel that ended a
+    /// statement of the failed end.
+    pub(crate) back_to_the_savepoint: &'static SqlScript,
+}
+
+/// The scripts of a database step around the SQL of its body.
+#[cfg(test)]
+pub(crate) fn scripts_around_a_body() -> ScriptsAroundABody {
+    ScriptsAroundABody {
+        before: &OPEN_BODY_SCOPE_SCRIPT,
+        back_to_the_savepoint: &ROLLBACK_SAVEPOINT_SCRIPT,
+    }
+}
+
+/// Sends in `tx` the script that a database step sends after the SQL of its body, and after
+/// each way back to the savepoint: the session of the engine ([`engine_session_sql`]) for the
+/// session setup of the connection of `tx`. For a test of what a transaction owes across the
+/// SQL of a body.
+///
+/// Errors: those of [`Transaction::run_script_text`].
+#[cfg(test)]
+pub(crate) async fn run_script_after_a_body(
+    tx: &mut Transaction<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let sql = engine_session_sql(tx.session_setup());
+    tx.run_script_text(RESTORE_ENGINE_SESSION, &sql, deadline)
+        .await
 }
 
 #[cfg(test)]
