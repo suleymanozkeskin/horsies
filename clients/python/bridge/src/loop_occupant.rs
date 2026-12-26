@@ -208,15 +208,13 @@ struct HeldCoroutine {
 impl HeldCoroutine {
     /// One step of the inner coroutine, held for the occupant. After the step,
     /// also when it raises, the loop is held by the step around it, if any.
-    fn step<'py>(
-        &self,
-        py: Python<'py>,
-        method: &str,
-        arguments: Bound<'py, PyTuple>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    fn hold_step<'py, F>(&self, run: F) -> PyResult<Bound<'py, PyAny>>
+    where
+        F: FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    {
         let around = HOLDER_OF_THE_STEP.replace(Some(self.holder));
         self.holder.hold(&self.host_loop);
-        let stepped = self.coroutine.bind(py).call_method1(method, arguments);
+        let stepped = run();
         HOLDER_OF_THE_STEP.set(around);
         match around {
             Some(holder) => holder.hold(&self.host_loop),
@@ -229,7 +227,11 @@ impl HeldCoroutine {
 #[pymethods]
 impl HeldCoroutine {
     fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "send", PyTuple::new(py, [value])?)
+        self.hold_step(|| {
+            self.coroutine
+                .bind(py)
+                .call_method1(pyo3::intern!(py, "send"), (value,))
+        })
     }
 
     #[pyo3(signature = (*arguments))]
@@ -238,11 +240,19 @@ impl HeldCoroutine {
         py: Python<'py>,
         arguments: Bound<'py, PyTuple>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "throw", arguments)
+        self.hold_step(|| {
+            self.coroutine
+                .bind(py)
+                .call_method1(pyo3::intern!(py, "throw"), arguments)
+        })
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "close", PyTuple::empty(py))
+        self.hold_step(|| {
+            self.coroutine
+                .bind(py)
+                .call_method0(pyo3::intern!(py, "close"))
+        })
     }
 
     fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -256,7 +266,11 @@ impl HeldCoroutine {
     /// `send(None)`: `await` and the loop take the next step with it when they
     /// send no value.
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "send", PyTuple::new(py, [py.None()])?)
+        self.hold_step(|| {
+            self.coroutine
+                .bind(py)
+                .call_method1(pyo3::intern!(py, "send"), (py.None(),))
+        })
     }
 
     /// The class of the coroutine, for `inspect.iscoroutine`.
