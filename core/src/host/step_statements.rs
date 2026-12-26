@@ -163,86 +163,163 @@ pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
         .find(|words| starts_with_words(sql, words))
 }
 
-/// The declared types and the values of `params`, in order. Pure.
-fn bound_params(
-    params: &[StepParam],
-) -> (
-    Vec<ParameterType>,
-    Vec<Box<dyn crate::db::SizedValue + Send>>,
-) {
-    let mut types = Vec::with_capacity(params.len());
-    let mut values: Vec<Box<dyn crate::db::SizedValue + Send>> = Vec::with_capacity(params.len());
-    for param in params {
-        match param {
-            StepParam::Null => {
-                types.push(ParameterType::Text);
-                values.push(Box::new(Option::<String>::None));
-            }
-            StepParam::Text(text) => {
-                types.push(ParameterType::Text);
-                values.push(Box::new(text.clone()));
-            }
-            StepParam::Bytes(bytes) => {
-                types.push(ParameterType::Bytea);
-                values.push(Box::new(bytes.clone()));
-            }
-            StepParam::Int64(number) => {
-                types.push(ParameterType::Int8);
-                values.push(Box::new(*number));
-            }
-            StepParam::Float64(number) => {
-                types.push(ParameterType::Float8);
-                values.push(Box::new(*number));
-            }
-            StepParam::Bool(flag) => {
-                types.push(ParameterType::Bool);
-                values.push(Box::new(*flag));
-            }
-            StepParam::Json(text) => {
-                types.push(ParameterType::Jsonb);
-                values.push(Box::new(JsonText(text.clone())));
-            }
-            StepParam::Timestamp(instant) => {
-                types.push(ParameterType::Timestamptz);
-                values.push(Box::new(*instant));
-            }
-            StepParam::Uuid(id) => {
-                types.push(ParameterType::Uuid);
-                values.push(Box::new(*id));
-            }
+/// Borrowed wrapper around a [`StepParam`] that implements [`ToSql`] and
+/// [`crate::db::SizedValue`] directly without boxing or cloning the payload.
+#[derive(Debug, Clone, Copy)]
+struct BorrowedStepParam<'a>(&'a StepParam);
+
+static NULL_STEP_PARAM: StepParam = StepParam::Null;
+static NULL_BORROWED_PARAM: BorrowedStepParam<'static> = BorrowedStepParam(&NULL_STEP_PARAM);
+
+/// Stack slot count for step statement parameter binding before spilling to a
+/// `Vec`. Matches [`crate::db::statement`]'s inline bound-parameter capacity.
+const INLINE_STEP_PARAMS: usize = 12;
+
+impl BorrowedStepParam<'_> {
+    const fn parameter_type(self) -> ParameterType {
+        match self.0 {
+            StepParam::Null | StepParam::Text(_) => ParameterType::Text,
+            StepParam::Bytes(_) => ParameterType::Bytea,
+            StepParam::Int64(_) => ParameterType::Int8,
+            StepParam::Float64(_) => ParameterType::Float8,
+            StepParam::Bool(_) => ParameterType::Bool,
+            StepParam::Json(_) => ParameterType::Jsonb,
+            StepParam::Timestamp(_) => ParameterType::Timestamptz,
+            StepParam::Uuid(_) => ParameterType::Uuid,
         }
     }
-    (types, values)
 }
 
-/// JSON text as a `jsonb` parameter: the text goes to the server as written,
-/// and the server refuses text that is not JSON.
-#[derive(Debug)]
-struct JsonText(String);
-
-impl ToSql for JsonText {
+impl ToSql for BorrowedStepParam<'_> {
     fn to_sql(
         &self,
-        _ty: &Type,
+        ty: &Type,
         out: &mut tokio_postgres::types::private::BytesMut,
     ) -> Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        // The binary form of jsonb is its version byte 1 and the text.
-        out.extend_from_slice(&[1]);
-        out.extend_from_slice(self.0.as_bytes());
-        Ok(tokio_postgres::types::IsNull::No)
+        match self.0 {
+            StepParam::Null => Ok(tokio_postgres::types::IsNull::Yes),
+            StepParam::Text(text) => text.as_str().to_sql_checked(ty, out),
+            StepParam::Bytes(bytes) => bytes.as_slice().to_sql_checked(ty, out),
+            StepParam::Int64(number) => number.to_sql_checked(ty, out),
+            StepParam::Float64(number) => number.to_sql_checked(ty, out),
+            StepParam::Bool(flag) => flag.to_sql_checked(ty, out),
+            StepParam::Json(text) => {
+                if *ty != Type::JSONB {
+                    return Err(format!("expected jsonb parameter, got {}", ty.name()).into());
+                }
+                // The binary form of jsonb is its version byte 1 and the text.
+                out.extend_from_slice(&[1]);
+                out.extend_from_slice(text.as_bytes());
+                Ok(tokio_postgres::types::IsNull::No)
+            }
+            StepParam::Timestamp(instant) => instant.to_sql_checked(ty, out),
+            StepParam::Uuid(id) => id.to_sql_checked(ty, out),
+        }
     }
 
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::JSONB
+        <&str as ToSql>::accepts(ty)
+            || <&[u8] as ToSql>::accepts(ty)
+            || <i64 as ToSql>::accepts(ty)
+            || <f64 as ToSql>::accepts(ty)
+            || <bool as ToSql>::accepts(ty)
+            || *ty == Type::JSONB
+            || <DateTime<Utc> as ToSql>::accepts(ty)
+            || <Uuid as ToSql>::accepts(ty)
     }
 
     tokio_postgres::types::to_sql_checked!();
 }
 
-impl crate::db::SizedValue for JsonText {
-    /// The version byte and the text.
+impl crate::db::SizedValue for BorrowedStepParam<'_> {
     fn encoded_bytes(&self) -> usize {
-        1 + self.0.len()
+        match self.0 {
+            StepParam::Null => 0,
+            StepParam::Text(text) => text.as_str().encoded_bytes(),
+            StepParam::Bytes(bytes) => bytes.as_slice().encoded_bytes(),
+            StepParam::Int64(number) => number.encoded_bytes(),
+            StepParam::Float64(number) => number.encoded_bytes(),
+            StepParam::Bool(flag) => flag.encoded_bytes(),
+            // The version byte and the text.
+            StepParam::Json(text) => 1 + text.len(),
+            StepParam::Timestamp(instant) => instant.encoded_bytes(),
+            StepParam::Uuid(id) => id.encoded_bytes(),
+        }
+    }
+}
+
+/// Borrowed parameter storage for [`answer_step_statement`]: inline on the
+/// stack up to [`INLINE_STEP_PARAMS`], spilling to a `Vec` beyond that, with
+/// zero boxing and zero payload cloning in both cases.
+enum BorrowedParamStorage<'a> {
+    Inline {
+        len: usize,
+        items: [BorrowedStepParam<'a>; INLINE_STEP_PARAMS],
+    },
+    Heap(Vec<BorrowedStepParam<'a>>),
+}
+
+impl<'a> BorrowedParamStorage<'a> {
+    fn of(params: &'a [StepParam]) -> Self {
+        if params.len() <= INLINE_STEP_PARAMS {
+            let mut items = [NULL_BORROWED_PARAM; INLINE_STEP_PARAMS];
+            for (slot, param) in items.iter_mut().zip(params) {
+                *slot = BorrowedStepParam(param);
+            }
+            Self::Inline {
+                len: params.len(),
+                items,
+            }
+        } else {
+            Self::Heap(params.iter().map(BorrowedStepParam).collect())
+        }
+    }
+
+    fn as_slice(&self) -> &[BorrowedStepParam<'a>] {
+        match self {
+            Self::Inline { len, items } => &items[..*len],
+            Self::Heap(items) => items.as_slice(),
+        }
+    }
+}
+
+/// Parameter references built over a [`BorrowedParamStorage`]: inline on the
+/// stack up to [`INLINE_STEP_PARAMS`], spilling to a `Vec` beyond that.
+enum BoundParamRefs<'a> {
+    Inline {
+        len: usize,
+        refs: [(ParameterType, &'a dyn crate::db::SizedValue); INLINE_STEP_PARAMS],
+    },
+    Heap(Vec<(ParameterType, &'a dyn crate::db::SizedValue)>),
+}
+
+impl<'a> BoundParamRefs<'a> {
+    fn of(values: &'a [BorrowedStepParam<'a>]) -> Self {
+        if values.len() <= INLINE_STEP_PARAMS {
+            let mut refs: [(ParameterType, &'a dyn crate::db::SizedValue); INLINE_STEP_PARAMS] =
+                [(ParameterType::Text, &NULL_BORROWED_PARAM); INLINE_STEP_PARAMS];
+            for (slot, value) in refs.iter_mut().zip(values) {
+                *slot = (value.parameter_type(), value as &dyn crate::db::SizedValue);
+            }
+            Self::Inline {
+                len: values.len(),
+                refs,
+            }
+        } else {
+            Self::Heap(
+                values
+                    .iter()
+                    .map(|value| (value.parameter_type(), value as &dyn crate::db::SizedValue))
+                    .collect(),
+            )
+        }
+    }
+
+    fn as_slice(&self) -> &[(ParameterType, &'a dyn crate::db::SizedValue)] {
+        match self {
+            Self::Inline { len, refs } => &refs[..*len],
+            Self::Heap(refs) => refs.as_slice(),
+        }
     }
 }
 
@@ -387,19 +464,13 @@ pub async fn answer_step_statement(
             StepStatementRefusal::TransactionControl { word },
         ));
     }
-    let (types, values) = bound_params(&statement.params);
-    let parameters: Vec<(ParameterType, &dyn crate::db::SizedValue)> = types
-        .into_iter()
-        .zip(&values)
-        .map(|(parameter_type, value)| {
-            (parameter_type, value.as_ref() as &dyn crate::db::SizedValue)
-        })
-        .collect();
+    let storage = BorrowedParamStorage::of(&statement.params);
+    let parameters = BoundParamRefs::of(storage.as_slice());
     let answer = tx
         .query_first_rows_sql(
             HOST_STATEMENT_LOG_NAME,
             &statement.sql,
-            &parameters,
+            parameters.as_slice(),
             STEP_STATEMENT_ROWS_MAXIMUM,
         )
         .await;
@@ -534,5 +605,62 @@ mod tests {
         );
 
         database.drop().await;
+    }
+
+    /// WK-03 exact-count test: binding `StepParam` values (including 64 KiB
+    /// `Text`, `Bytes`, and `Json` payloads) borrows directly without boxing
+    /// or cloning payload bytes (0 heap allocs up to `INLINE_STEP_PARAMS`, and
+    /// 0 payload-sized allocations when spilling past `INLINE_STEP_PARAMS`).
+    #[test]
+    fn wk03_step_params_bind_by_borrow_with_zero_payload_clones_and_zero_boxes() {
+        use crate::test_support::allocator::{alloc_count_of_this_thread, measure_allocations};
+
+        let large_text = "t".repeat(64 * 1024);
+        let large_bytes = vec![0xAB_u8; 64 * 1024];
+        let large_json = format!("{{\"k\":\"{}\"}}", "j".repeat(64 * 1024));
+        let params = vec![
+            StepParam::Null,
+            StepParam::Text(large_text),
+            StepParam::Bytes(large_bytes),
+            StepParam::Int64(42),
+            StepParam::Float64(3.25),
+            StepParam::Bool(true),
+            StepParam::Json(large_json),
+            StepParam::Timestamp(DateTime::UNIX_EPOCH),
+            StepParam::Uuid(Uuid::from_u128(9)),
+        ];
+
+        let before = alloc_count_of_this_thread();
+        let storage = BorrowedParamStorage::of(&params);
+        let refs = BoundParamRefs::of(storage.as_slice());
+        let slice = refs.as_slice();
+        assert_eq!(slice.len(), 9);
+        assert_eq!(slice[0].0, ParameterType::Text);
+        assert_eq!(slice[1].0, ParameterType::Text);
+        assert_eq!(slice[1].1.encoded_bytes(), 64 * 1024);
+        assert_eq!(slice[2].0, ParameterType::Bytea);
+        assert_eq!(slice[2].1.encoded_bytes(), 64 * 1024);
+        assert_eq!(slice[6].0, ParameterType::Jsonb);
+        assert_eq!(slice[6].1.encoded_bytes(), 1 + 64 * 1024 + 8);
+        let inline_allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            inline_allocs, 0,
+            "binding 9 StepParams (including 192 KiB of payloads) must make 0 heap allocations, got {inline_allocs}"
+        );
+
+        let mut wide = params;
+        for i in 0..6 {
+            wide.push(StepParam::Int64(i));
+        }
+        let (_, stats) = measure_allocations(|| {
+            let wide_storage = BorrowedParamStorage::of(&wide);
+            let wide_refs = BoundParamRefs::of(wide_storage.as_slice());
+            assert_eq!(wide_refs.as_slice().len(), 15);
+        });
+        assert!(
+            stats.total_bytes < 4096,
+            "spilling 15 StepParams with 192 KiB payloads must never copy payloads, got {} bytes",
+            stats.total_bytes
+        );
     }
 }
