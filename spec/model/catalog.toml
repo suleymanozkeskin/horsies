@@ -323,7 +323,7 @@ members = [
   "WORKERS_DISAGREE_ON_SCHEDULES",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
-  "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
+  "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
   "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
@@ -1564,6 +1564,7 @@ SCHEDULE_NAME_OWNED_BY_OTHER_SET = "Rename the schedule, or deploy its old sched
 CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
+VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the horsies schema the lz4 setting: a restored schema can lack it."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
 SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
 VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."

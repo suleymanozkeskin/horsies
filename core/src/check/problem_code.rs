@@ -618,6 +618,11 @@ pub enum CheckProblemCode {
         remedy = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
     )]
     ServerDefaultIsolationNotReadCommitted,
+    /// The check problem `VALUE_COMPRESSION_WITHOUT_LZ4`.
+    #[code_catalog(
+        remedy = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the horsies schema the lz4 setting: a restored schema can lack it."
+    )]
+    ValueCompressionWithoutLz4,
     /// The check problem `IDLE_TRANSACTION_TIMEOUT_OFF`.
     #[code_catalog(
         remedy = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
