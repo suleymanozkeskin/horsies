@@ -657,7 +657,7 @@ pub async fn run_composition_example(database_url: &str) -> Result<(), Box<dyn s
         rt.run_until_idle(500).await?;
         let children = app.ops().list_runs(RunFilter::children_of(&wrapped), PageRequest::first(10)).await?;
         let child = match children.items.first() {
-            Some(RunSummary::Workflow(child)) => OrderFlow::ref_of(child.run.clone()),
+            Some(RunSummary::Workflow(child)) => OrderFlow::ref_of(child.run_id.clone()),
             _ => return Err("the graph has no child run".into()),
         };
         match app.signal(&child, APPROVAL.with(Approval { by: "ann".to_owned() })).await {

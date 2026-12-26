@@ -701,7 +701,7 @@ pub async fn check_lineage(app: &Client, batch: &Batch) {
             .check_origin(
                 app,
                 &Origin::SentByRun {
-                    run: RunId::Workflow(batch.root.id().clone()),
+                    run_id: RunId::Workflow(batch.root.id().clone()),
                     step: Some(found.number()),
                 },
             )

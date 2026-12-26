@@ -57,7 +57,7 @@ async def holders(
     found = await app.limits.list_runs(name, role=role, key=key, page_size=inv.PAGE_SIZE)
     # guarantee: R08p
     assert isinstance(found, horsies.Found), found
-    return [item.run for item in found.value.items]
+    return [item.run_id for item in found.value.items]
 
 
 async def wait_places(
@@ -321,7 +321,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         ):
             parent_step = await app.step(parent_ref, parent_step_number, prog.dock_session)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the parent runs are a durable and a graph run and the parent step is an int or str; each overload returns the step state for that pair, and both carry facts and an outcome
             assert isinstance(parent_step, horsies.Found) and isinstance(parent_step.value.facts, horsies.StepEnded), parent_step
-            await inv.check_origin(app, child_run, horsies.SentByRun(run=parent_ref.id, step=parent_step.value.facts.number))
+            await inv.check_origin(app, child_run, horsies.SentByRun(run_id=parent_ref.id, step=parent_step.value.facts.number))
 
         # history_matches_effects: the task run of every unload, session, door and cool body has one completed attempt,
         # its origin, and its effect; the late unload and sessions have no attempt.
@@ -343,7 +343,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (label, attempts)
             task_runs[('door', label)] = task_run
-            task_origins[('door', label)] = horsies.SentByRun(run=run.id, step=step.value.facts.number)
+            task_origins[('door', label)] = horsies.SentByRun(run_id=run.id, step=step.value.facts.number)
             task_reads.append((task_run, door_ends[label]))
         for ref, key, outcome in ((pd_ref, 'pd', pd_end), (pg_ref, 'pg', pg_end)):
             step = await app.step(ref, 1, prog.log_session)
@@ -353,7 +353,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
             assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), (key, attempts)
             assert await app.wait(task_run, max_wait=timedelta(0)) == horsies.Completed(Logged(ref=key))
             task_runs[('session', key)] = task_run
-            task_origins[('session', key)] = horsies.SentByRun(run=ref.id, step=step.value.facts.number)
+            task_origins[('session', key)] = horsies.SentByRun(run_id=ref.id, step=step.value.facts.number)
             task_reads.append((task_run, horsies.Completed(Logged(ref=key))))
         for run, check, outcome in ((first_cool.run, 'c1', first_cool_end), (second_cool.run, 'c2', second_cool_end)):
             attempts = await inv.attempts(app, run)

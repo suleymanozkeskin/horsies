@@ -139,7 +139,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     let listed_ids: BTreeSet<String> = listed
         .items
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect();
     let wanted_ids: BTreeSet<String> = batch_runs
         .iter()

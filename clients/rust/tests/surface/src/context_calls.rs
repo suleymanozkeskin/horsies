@@ -43,7 +43,7 @@ pub async fn attempt_calls(attempt: &Attempt) -> Result<String, AttemptStop<NoEr
         AttemptWorker::Worker(id) => id.to_string(),
         AttemptWorker::RanOnTestRuntime => "test runtime".to_owned(),
     };
-    let known = (attempt.run(), attempt.number(), attempt.fencing_token());
+    let known = (attempt.run_id(), attempt.number(), attempt.fencing_token());
     let origins = (
         origin_text(attempt.origin()),
         origin_text(attempt.root_origin()),
@@ -145,7 +145,7 @@ pub async fn no_wait_other_calls(
 ) {
     let app = attempt.app();
     match app.signal(&run, NUDGE.with(nudge())).await {
-        SignalOutcome::Signaled(signaled) => read(signaled.run),
+        SignalOutcome::Signaled(signaled) => read(signaled.run_id),
         SignalOutcome::NotSignaled(reason) => {
             reasons!(reason, NoWaitSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError})
         }
@@ -298,7 +298,7 @@ pub async fn recorded_writes(
         KeyedStarted::KeyConflict(conflict) => read(conflict.run),
     }
     match ctx.signal(&run, NUDGE.with(nudge())).await {
-        Ok(signaled) => read(signaled.run),
+        Ok(signaled) => read(signaled.run_id),
         Err(reason) => {
             reasons!(reason, RecordedSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall})
         }

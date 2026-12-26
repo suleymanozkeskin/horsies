@@ -252,7 +252,7 @@ def program() -> Program:
 
     @horsies.task('sr_own_command', execution=execution, timeout=BODY_TIMEOUT)
     async def sr_own_command(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[OwnReport]:
-        own: horsies.TaskRunRef[Label, OwnReport, Never] = horsies.TaskRunRef(attempt.run, 'sr_own_command', None)
+        own: horsies.TaskRunRef[Label, OwnReport, Never] = horsies.TaskRunRef(attempt.run_id, 'sr_own_command', None)
         outcome = await attempt.app.cancel(own, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='own run')
         match outcome:
             case horsies.NotApplied(reason) as refused:

@@ -78,8 +78,8 @@ async def _child_ref[In, T](
     step = await node_of(runtime, run, 'child', definition)
     assert isinstance(step.facts, horsies.StepOpen | horsies.StepEnded), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-    assert isinstance(step.facts.run.run, horsies.WorkflowRunId), step.facts
-    found = await runtime.app.workflow_run(step.facts.run.run)
+    assert isinstance(step.facts.run.run_id, horsies.WorkflowRunId), step.facts
+    found = await runtime.app.workflow_run(step.facts.run.run_id)
     assert isinstance(found, horsies.Found) and isinstance(found.value, horsies.GraphRunRef), found
     return found.value
 
@@ -122,7 +122,7 @@ async def test_a_root_node_that_waits_in_its_queue_is_started_with_its_task_run_
     first_open, second_open = steps.value.items
     assert [first_open.node, second_open.node] == ['first', 'second']
     assert isinstance(first_open, horsies.StepOpen) and first_open.state is horsies.StepStateCode.STARTED
-    assert isinstance(first_open.run, horsies.StepHasRun) and isinstance(first_open.run.run, horsies.TaskRunId)
+    assert isinstance(first_open.run, horsies.StepHasRun) and isinstance(first_open.run.run_id, horsies.TaskRunId)
     assert isinstance(second_open, horsies.StepOpen) and second_open.state is horsies.StepStateCode.PENDING
     assert isinstance(second_open.run, horsies.StepRunNotMadeYet)
     assert isinstance(first.outcome, horsies.SubjectNotEnded), first.outcome
@@ -141,7 +141,7 @@ async def test_the_step_of_a_child_node_names_a_workflow_run_and_the_step_of_a_s
         steps_of_the_child = await runtime.app.steps(child_ref, page_size=10)
     assert isinstance(child_step.facts, horsies.StepOpen) and child_step.facts.kind is horsies.StepKind.CHILD
     assert isinstance(child_step.facts.run, horsies.StepHasRun)
-    assert isinstance(child_step.facts.run.run, horsies.WorkflowRunId)
+    assert isinstance(child_step.facts.run.run_id, horsies.WorkflowRunId)
     assert isinstance(steps_of_the_child, horsies.Found), steps_of_the_child
     pause = steps_of_the_child.value.items[0]
     assert isinstance(pause, horsies.StepOpen) and (pause.node, pause.kind) == ('pause', horsies.StepKind.SLEEP), pause
@@ -384,7 +384,7 @@ async def test_a_cancel_of_a_graph_leaves_no_open_step_ends_the_started_task_run
         await run_idle(runtime)
         steps = await runtime.app.steps(run, page_size=10)
         assert isinstance(first_before.facts, horsies.StepOpen) and isinstance(first_before.facts.run, horsies.StepHasRun)
-        first_run = first_before.facts.run.run
+        first_run = first_before.facts.run.run_id
         assert isinstance(first_run, horsies.TaskRunId)
         task_state = await runtime.app.state(horsies.TaskRunRef.of_id(first_run))
         rows = await _step_rows(db_url, run)

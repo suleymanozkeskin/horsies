@@ -496,7 +496,7 @@ async fn scenario(mode: Mode) {
             .into_iter()
             .filter_map(|event| match event {
                 FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
-                    run,
+                    run_id: run,
                     step,
                     code,
                     ..
@@ -546,7 +546,7 @@ async fn scenario(mode: Mode) {
                 "notify_graph_end",
             )),
             &Origin::EndHookOf {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 step: None,
             },
         )
@@ -555,7 +555,7 @@ async fn scenario(mode: Mode) {
             &app,
             &program::notify_label_ref(task_hook_id(&label_hooks[order_id][0], "notify_label")),
             &Origin::EndHookOf {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 step: Some(label_step[order_id]),
             },
         )
@@ -566,7 +566,7 @@ async fn scenario(mode: Mode) {
             &app,
             &program::notify_charge_ref(task_hook_id(&charge_hooks[order_id][0], "notify_charge")),
             &Origin::EndHookOf {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 step: Some(1),
             },
         )
@@ -575,7 +575,7 @@ async fn scenario(mode: Mode) {
             &app,
             &program::audit_trail_ref(workflow_hook_id(&order_hooks[order_id][0], "audit_trail")),
             &Origin::EndHookOf {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 step: None,
             },
         )
@@ -585,7 +585,7 @@ async fn scenario(mode: Mode) {
         &app,
         &slow,
         &Origin::EndHookOf {
-            run: o1.id().clone(),
+            run_id: o1.id().clone(),
             step: None,
         },
     )
@@ -641,7 +641,7 @@ async fn scenario(mode: Mode) {
         &app,
         &o3_audit,
         &Origin::EndHookOf {
-            run: o3.id().clone(),
+            run_id: o3.id().clone(),
             step: None,
         },
     )

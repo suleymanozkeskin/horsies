@@ -26,9 +26,9 @@ def raising_handler(event: horsies.FeedEvent) -> None:
 
 
 def recording_handler(event: horsies.FeedEvent) -> None:
-    run = getattr(event, 'run', None)
+    run_id = getattr(event, 'run_id', None)
     with open(environment.required_variable(NOTICES_VARIABLE), 'a', encoding='utf-8') as notices:
-        notices.write(f'{type(event).__name__} {run.to_text() if run is not None else "-"}\n')
+        notices.write(f'{type(event).__name__} {run_id.to_text() if run_id is not None else "-"}\n')
 
 
 def _app() -> horsies.AsyncHorsies:

@@ -237,7 +237,7 @@ function endedTaskStep(
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
-  return { run: task.ref(facts.run.run as never), number: facts.number };
+  return { run: task.ref(facts.run.runId as never), number: facts.number };
 }
 
 describe("CMP-03 audit graph reads every end of child graphs and child durables", () => {
@@ -417,7 +417,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
 
             taskRuns.set(name, made.run);
             taskEnds.set(name, end);
-            taskOrigins.set(name, { kind: "SENT_BY_RUN", run: graph.id, step: made.number });
+            taskOrigins.set(name, { kind: "SENT_BY_RUN", runId: graph.id, step: made.number });
           };
 
           await recordEndedTask("g_ok", childOf(children, "g_ok"), "work", prog.okWork, "COMPLETED");
@@ -518,7 +518,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
             const node = foundStep(await readStep(app, root, name, definitionOf(prog, name)), `${name} node`);
 
             assert.equal(node.facts.number, index + 1, `${name}: step number ${String(node.facts.number)}, declared ${String(index + 1)}th`);
-            await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", run: root.id, step: index + 1 });
+            await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", runId: root.id, step: index + 1 });
           }
 
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });

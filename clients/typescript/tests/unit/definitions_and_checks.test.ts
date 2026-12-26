@@ -1035,7 +1035,7 @@ describe("check(definitions) static verification", () => {
               },
             }),
             implement(afterStep, {
-              checkInputs: [{ run: runId(), step: 1, ...ended }],
+              checkInputs: [{ runId: runId(), step: 1, ...ended }],
               build(g, hook) {
                 const node = g.task("charge", charge, hook.input);
 

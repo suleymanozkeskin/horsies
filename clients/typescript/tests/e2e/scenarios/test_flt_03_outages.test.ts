@@ -77,7 +77,7 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId | H.Workfl
     throw new Error(`${subject}: step has no run: ${JSON.stringify(step)}`);
   }
 
-  return step.run.run;
+  return step.run.runId;
 }
 
 async function regionRuns(

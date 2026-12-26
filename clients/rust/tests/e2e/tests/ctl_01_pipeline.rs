@@ -207,7 +207,7 @@ async fn check_lineage(app: &Client, tree: &Tree) {
         app,
         &tree.transform,
         &Origin::SentByRun {
-            run: RunId::Workflow(tree.root.id().clone()),
+            run_id: RunId::Workflow(tree.root.id().clone()),
             step: Some(state.facts.number()),
         },
     )
@@ -220,7 +220,7 @@ async fn check_lineage(app: &Client, tree: &Tree) {
         app,
         &tree.load,
         &Origin::SentByRun {
-            run: RunId::Workflow(tree.root.id().clone()),
+            run_id: RunId::Workflow(tree.root.id().clone()),
             step: Some(state.facts.number()),
         },
     )
@@ -237,7 +237,7 @@ async fn check_lineage(app: &Client, tree: &Tree) {
         app,
         &tree.normalize,
         &Origin::SentByRun {
-            run: RunId::Workflow(tree.transform.id().clone()),
+            run_id: RunId::Workflow(tree.transform.id().clone()),
             step: Some(state.facts.number()),
         },
     )

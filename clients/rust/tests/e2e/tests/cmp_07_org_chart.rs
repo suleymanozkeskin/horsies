@@ -180,7 +180,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         }
         if level > 0 {
             let expected = Origin::SentByRun {
-                run: RunId::Workflow(walk_runs[level - 1].id().clone()),
+                run_id: RunId::Workflow(walk_runs[level - 1].id().clone()),
                 step: Some(2),
             };
             invariants::check_origin(&app, run, &expected).await;
@@ -267,7 +267,10 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
             .into_iter()
             .filter_map(|row| match row.event {
                 WorkflowRunEvent::EndHookNotStarted {
-                    run, step, code, ..
+                    run_id: run,
+                    step,
+                    code,
+                    ..
                 } => Some((run, step, code)),
                 _ => None,
             })
@@ -307,7 +310,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         }
         if level > 0 {
             let expected_origin = Origin::EndHookOf {
-                run: chain_runs[level - 1].id().clone(),
+                run_id: chain_runs[level - 1].id().clone(),
                 step: None,
             };
             invariants::check_origin(&app, run, &expected_origin).await;

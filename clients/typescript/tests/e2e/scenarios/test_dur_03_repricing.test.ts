@@ -502,7 +502,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             const number = taskNumbers[index];
 
             assert.ok(number !== undefined, `no task run ${String(index)}`);
-            await invariants.checkOrigin(app, ref, { kind: "SENT_BY_RUN", run: run.id, step: number });
+            await invariants.checkOrigin(app, ref, { kind: "SENT_BY_RUN", runId: run.id, step: number });
           }
 
           await invariants.checkNoStuckRun(app);

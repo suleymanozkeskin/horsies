@@ -299,7 +299,7 @@ export function program(): Program {
   });
 
   const ownCommandBody = implement(ownCommand, async (attempt: Attempt, _value) => {
-    const outcome = await attempt.app.cancel(ownCommand.ref(attempt.run), {
+    const outcome = await attempt.app.cancel(ownCommand.ref(attempt.runId), {
       scope: "STOP_IF_RUNNING",
       reason: "own run",
     });

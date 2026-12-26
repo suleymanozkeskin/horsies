@@ -428,7 +428,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     let end_requests: Vec<String> = fed
         .iter()
         .filter_map(|event| match event {
-            FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested { run, .. }) => {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested { run_id: run, .. }) => {
                 Some(run.to_string())
             }
             _ => None,
@@ -463,7 +463,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
         .expect("the hold task step");
     let hold_id = match &hold_step {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => task_id(made.run.clone(), "hold"),
+            StepRun::StepHasRun(made) => task_id(made.run_id.clone(), "hold"),
             StepRun::StepHasNoRun => panic!("hold step has no run"),
         },
         other => panic!("hold step facts: {other}"),
@@ -499,7 +499,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
             .expect("the checkpoint task step");
         let checkpoint_id = match checkpoint_step {
             StepFacts::Ended(ended) => match &ended.run {
-                StepRun::StepHasRun(made) => task_id(made.run.clone(), "checkpoint"),
+                StepRun::StepHasRun(made) => task_id(made.run_id.clone(), "checkpoint"),
                 StepRun::StepHasNoRun => panic!("checkpoint step has no run"),
             },
             other => panic!("checkpoint step facts: {other}"),
@@ -520,7 +520,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
             &app,
             member,
             &Origin::SentByRun {
-                run: RunId::Workflow(root.id().clone()),
+                run_id: RunId::Workflow(root.id().clone()),
                 step: Some(number),
             },
         )

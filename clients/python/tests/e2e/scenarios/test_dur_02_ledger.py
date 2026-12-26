@@ -433,12 +433,12 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         inv.check_body_starts(scenario.url, DB_PART_BODY_STARTS)
         reconcile_runs = await inv.every_workflow_run(app, prog.reconcile)
         assert len(reconcile_runs) == 1, reconcile_runs
-        reconcile_run = reconcile_runs[0].run
+        reconcile_run = reconcile_runs[0].run_id
         assert isinstance(reconcile_run, horsies.WorkflowRunId), reconcile_runs
         reconcile = prog.reconcile.ref(reconcile_run)
         reconciled = horsies.Completed(lp.Reconciled(entry_id=ENTRY))
         await inv.check_workflow_end(app, reconcile, horsies.RunEndKind.COMPLETED, reconciled)
-        await inv.check_origin(app, reconcile, horsies.SentByRun(run=run.id, step=db_numbers[0]))
+        await inv.check_origin(app, reconcile, horsies.SentByRun(run_id=run.id, step=db_numbers[0]))
         await inv.check_origin(app, run, horsies.SentByCaller())
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (reconcile, reconciled)])
         lost_wake_ups = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)

@@ -102,9 +102,9 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         assert isinstance(p_state, horsies.Found) and (p_state.value.workflow_version, p_state.value.pending_version_move) == (2, None), p_state
         moves = [e for e in await feed_since(app, 'ver03', feed_start) if isinstance(e, horsies.VersionMovedEvent)]
         # guarantee: E11p
-        assert moves == [horsies.VersionMovedEvent(run=p_run.id, version=2)], moves
+        assert moves == [horsies.VersionMovedEvent(run_id=p_run.id, version=2)], moves
         p_events = await inv.history(app, p_run)
-        assert inv.events_of(p_events, horsies.VersionMovedEvent) == [horsies.VersionMovedEvent(run=p_run.id, version=2)], p_events
+        assert inv.events_of(p_events, horsies.VersionMovedEvent) == [horsies.VersionMovedEvent(run_id=p_run.id, version=2)], p_events
         after_move = p_events[[type(e) for _, e in p_events].index(horsies.VersionMovedEvent):]
         assert {e.worker for e in inv.events_of(after_move, horsies.WakeUpEndedEvent)} == {b_id}, after_move
         # The family runs its child on the newest registered version once every worker registers version 2: worker A
@@ -152,7 +152,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         assert q_end == horsies.Completed(Priced(label='Q', code_version=1)), q_end
         q_events = await inv.history(app, q_run)
         refused = inv.events_of(q_events, horsies.VersionMoveRefusedEvent)
-        assert [(e.run, e.version) for e in refused] == [(q_run.id, 3)], q_events
+        assert [(e.run_id, e.version) for e in refused] == [(q_run.id, 3)], q_events
         assert inv.events_of(q_events, horsies.VersionMovedEvent) == []
         q_state = await app.state(q_run)
         assert isinstance(q_state, horsies.Found) and (q_state.value.workflow_version, q_state.value.pending_version_move) == (1, None), q_state
@@ -182,7 +182,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
             assert isinstance(refusal.reason, horsies.DeployError), refusal
             assert refusal.reason.code is horsies.DeployCode.SENDS_AND_STARTS_TURNED_OFF, refusal
         open_runs = await app.ops.list_runs(horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE})), page_size=inv.PAGE_SIZE)
-        assert isinstance(open_runs, horsies.Found) and [row.run for row in open_runs.value.items] == [r_run.id], open_runs
+        assert isinstance(open_runs, horsies.Found) and [row.run_id for row in open_runs.value.items] == [r_run.id], open_runs
         sent = await app.signal(r_run, Go(by='ops'), match_key='R')
         assert isinstance(sent, horsies.Signaled), sent
         r_end = await app.wait(r_run, max_wait=END_BOUND)
@@ -203,7 +203,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
             await inv.check_signals_once(app, run, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         for run in (p_run, v2_run, q_run, r_run, f_run):
             await inv.check_origin(app, run, horsies.SentByCaller())
-        await inv.check_origin(app, child_ref, horsies.SentByRun(run=f_run.id, step=child_number))
+        await inv.check_origin(app, child_ref, horsies.SentByRun(run_id=f_run.id, step=child_number))
 
         # effects_once and bodies_bounded: the steps of each run ran once, whatever the version moves did.
         everyone = {'P', 'V2', 'Q', 'F-child', 'R'}

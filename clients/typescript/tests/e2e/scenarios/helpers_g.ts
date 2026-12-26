@@ -158,7 +158,7 @@ export async function checkCatchUp(
   const firstFire = firesAfter[0];
 
   assert.ok(firstFire !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
-  const first = await app.state(target.ref(firstFire.run as H.WorkflowRunId));
+  const first = await app.state(target.ref(firstFire.runId as H.WorkflowRunId));
 
   if (first.kind !== "FOUND") {
     throw new Error(`${subject}: the first run was not found: ${JSON.stringify(first)}`);

@@ -269,7 +269,10 @@ async fn scenario() {
     let moved: Vec<(WorkflowRunId, u16)> = p_rows
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::VersionMoved { run, version } => Some((run.clone(), *version)),
+            WorkflowRunEvent::VersionMoved {
+                run_id: run,
+                version,
+            } => Some((run.clone(), *version)),
             _ => None,
         })
         .collect();
@@ -278,9 +281,10 @@ async fn scenario() {
         .await
         .into_iter()
         .filter_map(|event| match event {
-            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved { run, version }) => {
-                Some((run, version))
-            }
+            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved {
+                run_id: run,
+                version,
+            }) => Some((run, version)),
             _ => None,
         })
         .collect();
@@ -466,7 +470,7 @@ async fn scenario() {
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::VersionMoveRefused {
-                run,
+                run_id: run,
                 version,
                 detail,
             } => Some((run.clone(), *version, detail.clone())),
@@ -573,7 +577,7 @@ async fn scenario() {
         .items
         .iter()
         .map(|row| match row {
-            RunSummary::Workflow(row) => row.run.clone(),
+            RunSummary::Workflow(row) => row.run_id.clone(),
             RunSummary::Task(row) => panic!("a task row in a workflow list: {}", row.name),
         })
         .collect();
@@ -655,7 +659,7 @@ async fn scenario() {
         &app,
         &child_ref,
         &Origin::SentByRun {
-            run: RunId::Workflow(f_run.id().clone()),
+            run_id: RunId::Workflow(f_run.id().clone()),
             step: Some(child_number),
         },
     )

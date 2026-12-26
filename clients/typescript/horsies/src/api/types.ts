@@ -794,7 +794,7 @@ export interface RerunRefusedSourceNotEnded
 
 /** (`signalOrStart`) The run of the key is ending; the key names it until it ends. */
 export interface KeyRunEnding extends FlatReason<"KEY_RUN_ENDING", "AFTER_TARGET_STATE_CHANGE"> {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
 }
 /** (`signalOrStart`) The key names an ended run; a new run can start after `windowEndsAt`. */
 export interface KeyRunEndedInsideWindow extends FlatReason<"KEY_RUN_ENDED_INSIDE_WINDOW", "AFTER_TARGET_STATE_CHANGE"> {
@@ -818,7 +818,7 @@ export interface NewSegmentWithOpenSteps extends FlatReason<"NEW_SEGMENT_WITH_OP
 }
 /** (`schedules.fire`) Another run holds this fire time. */
 export interface FireTimeTakenByAnotherRun extends FlatReason<"FIRE_TIME_TAKEN_BY_ANOTHER_RUN", "AFTER_CALL_CHANGE"> {
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
 }
 /** (`schedules.change`, `remove`) The schedule is owned by code; change it in code. */
 export interface ScheduleOwnedByCode extends FlatReason<"SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"> {}
@@ -1127,22 +1127,22 @@ export interface ScheduledFire {
   readonly schedule: string;
   readonly fireTime: Instant;
 }
-/** A run made it: a step, a child, or a recorded send or start of a workflow run `run` (`step`: 1-based step number;
- * absent for a no-wait send), or a task run `run` whose attempt sent or started it through `attempt.app` (`step`
+/** A run made it: a step, a child, or a recorded send or start of a workflow run `runId` (`step`: 1-based step number;
+ * absent for a no-wait send), or a task run `runId` whose attempt sent or started it through `attempt.app` (`step`
  * absent). */
 export interface SentByRun {
   readonly kind: "SENT_BY_RUN";
-  readonly run: WorkflowRunId | TaskRunId;
+  readonly runId: WorkflowRunId | TaskRunId;
   readonly step?: number | undefined;
 }
 export interface RerunOf {
   readonly kind: "RERUN_OF";
   readonly source: TaskRunId | WorkflowRunId;
 }
-/** An end hook started it when `run` (or its 1-based step `step`) ended. */
+/** An end hook started it when the run `runId` (or its 1-based step `step`) ended. */
 export interface EndHookOf {
   readonly kind: "END_HOOK_OF";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step?: number | undefined;
 }
 /** Where a run came from. */
@@ -1427,10 +1427,10 @@ export interface StepOpen {
   /** The text form: `OPEN` and the state (`OPEN STARTED`). */
   readonly text: string;
 }
-/** The step made a run: `run` is its task run or child workflow run. */
+/** The step made a run: `runId` is the id of its task run or child workflow run. */
 export interface StepHasRun {
   readonly kind: "RUN";
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
 }
 /** The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused). */
 export interface StepHasNoRun {
@@ -1509,7 +1509,7 @@ export type RunForm = "TASK" | "DURABLE_FUNCTION" | "GRAPH";
 /** One task-run row of a run list. `form` names the kind of the run, so a tool makes the ref with `TaskRunRef.ofId`. */
 export interface TaskRunSummary {
   readonly kind: "TASK";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly form: "TASK";
   readonly name: string;
   readonly state: TaskRunState;
@@ -1520,7 +1520,7 @@ export interface TaskRunSummary {
  * pause reason. */
 export interface WorkflowRunSummary {
   readonly kind: "WORKFLOW";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly form: "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly workflowVersion: number;
@@ -1587,7 +1587,7 @@ export interface ScheduleState {
 export interface FiredRun {
   readonly kind: "FIRED_RUN";
   readonly fireTime: Instant;
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
 /** Why a fire time made no run: one of eight causes. */
@@ -1779,26 +1779,26 @@ export type WorkerExitCode =
 
 export interface TaskRunSentEvent {
   readonly kind: "TASK_RUN_SENT_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly taskName: string;
   readonly origin: Origin;
 }
 /** Emitted once when a task run reaches a terminal outcome. */
 export interface TaskRunEndedEvent {
   readonly kind: "TASK_RUN_ENDED_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly ended: TaskEndFacts;
 }
 /** Emitted when a task attempt fails with a retryable code and is superseded by a retry attempt (`attempt` is 1-based). */
 export interface AttemptSupersededEvent {
   readonly kind: "ATTEMPT_SUPERSEDED_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly attempt: number;
   readonly code: BuiltInCode | DeclaredErrorCode;
 }
 export interface WorkflowRunStartedEvent {
   readonly kind: "WORKFLOW_RUN_STARTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly workflowName: string;
   readonly workflowVersion: number;
   readonly origin: Origin;
@@ -1806,24 +1806,24 @@ export interface WorkflowRunStartedEvent {
 /** Emitted once when a workflow run reaches a terminal outcome. */
 export interface WorkflowRunEndedEvent {
   readonly kind: "WORKFLOW_RUN_ENDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly ended: WorkflowEndFacts;
 }
 export interface SignalAcceptedEvent {
   readonly kind: "SIGNAL_ACCEPTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
   readonly delivery: SignalDelivery;
 }
 export interface SignalConsumedEvent {
   readonly kind: "SIGNAL_CONSUMED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
   readonly step: number;
 }
 export interface SignalNotConsumedAtEndEvent {
   readonly kind: "SIGNAL_NOT_CONSUMED_AT_END_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
 }
 /** How a workflow wake-up ended. */
@@ -1883,7 +1883,7 @@ export type WakeUpEndCode =
   | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly beganAt: Instant;
   readonly endedAt: Instant;
   readonly stepsRecorded: number;
@@ -1924,7 +1924,7 @@ export type StateChangeCause =
   | "QUARANTINE_LIFTED_BY_RUN_CANCEL";
 export interface WorkflowRunStateChangedEvent {
   readonly kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly state: WorkflowRunStateCode;
   readonly cause: StateChangeCause;
 }
@@ -1932,17 +1932,17 @@ export interface WorkflowRunStateChangedEvent {
  * `Quarantine` for it. */
 export interface WorkflowRunQuarantinedEvent {
   readonly kind: "WORKFLOW_RUN_QUARANTINED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly quarantineId: QuarantineId;
   readonly reason: QuarantineReason;
   readonly since: Instant;
 }
-/** A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
+/** A command that changed no state was applied to workflow run `runId` (a `cancel` that only widened the policy of an
  * ending run, or a `moveToVersion`). A command that changes state is a `WorkflowRunStateChangedEvent` or a
  * `TaskRunEndedEvent`. `issuedBy`: the run whose code issued it (absent: an operator). */
 export interface CommandAppliedEvent {
   readonly kind: "COMMAND_APPLIED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly command: WorkflowCommand;
   /** The reason of the command (absent: the command gave none). */
   readonly reason?: string | undefined;
@@ -1956,7 +1956,7 @@ export interface EndRequestReasonErased {
  * `EndRequestReasonErased`. */
 export interface EndRequestedEvent {
   readonly kind: "END_REQUESTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly windowEndsAt: Instant;
   readonly reason: string | EndRequestReasonErased;
 }
@@ -1965,14 +1965,14 @@ export interface EndRequestedEvent {
  * 1-based position in `endHooks`. */
 export interface EndHookNotStartedEvent {
   readonly kind: "END_HOOK_NOT_STARTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step?: number | undefined;
   readonly hook: number;
   readonly code: "DEPTH_LIMIT_REACHED" | "RUN_LIMIT_FULL" | "TARGET_IS_NOT_A_QUEUED_TASK";
 }
 export interface StepRecordedEvent {
   readonly kind: "STEP_RECORDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly stepKind: StepKind;
   /** The state the step was recorded in (a step has several records: for example `STARTED` then `SUCCEEDED`). */
@@ -1981,7 +1981,7 @@ export interface StepRecordedEvent {
 /** A parent workflow run ended and left a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
 export interface ChildStepKeptRunningEvent {
   readonly kind: "CHILD_STEP_KEPT_RUNNING_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly child: WorkflowRunId;
 }
@@ -1989,7 +1989,7 @@ export interface ChildStepKeptRunningEvent {
  * dropped when applied to the run. */
 export interface DuplicateInboxItemDroppedEvent {
   readonly kind: "DUPLICATE_INBOX_ITEM_DROPPED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly itemKind: "STEP_ENDED" | "SIGNAL_ARRIVED" | "CHILD_ENDED" | "COMMAND" | "OTHER_RUN_CHANGED" | "REPLY_ARRIVED";
 }
 /** Suspects from a child process crash incident, grouped by task name or workflow name and version. */
@@ -2077,12 +2077,12 @@ export interface HeldCallRefusedEvent {
 }
 export interface VersionMovedEvent {
   readonly kind: "VERSION_MOVED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly version: number;
 }
 export interface VersionMoveRefusedEvent {
   readonly kind: "VERSION_MOVE_REFUSED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly version: number;
   readonly detail: string;
 }
@@ -2195,10 +2195,10 @@ export interface BatchStarted<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STAR
 /** `DELIVERED`: a waiting step took it. `BUFFERED`: the run keeps it until a wait takes it. `DUPLICATE`: the run holds
  * a signal with this dedup key and payload from an earlier request; this call wrote nothing. */
 export type SignalDelivery = "DELIVERED" | "BUFFERED" | "DUPLICATE";
-/** A signal committed: `run` took it as `delivery` says. The answer of a signal with no reply type. `buffered`: when
+/** A signal committed: the run `runId` took it as `delivery` says. The answer of a signal with no reply type. `buffered`: when
  * `delivery` is `"BUFFERED"`, the number of signals of this name in the buffer of the run. */
 export interface SignalSent {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly delivery: SignalDelivery;
   readonly buffered?: number | undefined;
 }
@@ -4573,7 +4573,7 @@ export interface Attempt {
   /** A number that grows with every attempt (and over a rerun chain). Give it only to a store that compares tokens. */
   readonly fencingToken: number;
   readonly app: NoWaitApp;
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   /** 1-based attempt number (1 to 32,767). */
   readonly number: number;
   /** The worker that claimed this attempt, or `RanOnTestRuntime` when the test runtime ran it. */
@@ -4985,7 +4985,7 @@ export interface RunEndHookInput<I, O, E> {
 /** The input of a step end hook: the workflow run, the 1-based step number, the input of the step, and how it ended.
  * `N`: the run-end reasons of the step (a child step adds `ChildStepKeptRunning`: the parent ended and left it). */
 export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReason> {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly input: I;
   readonly end: Completed<O> | E | NotCompleted<N>;

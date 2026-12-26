@@ -183,8 +183,8 @@ pub async fn stop_tree_by_root_id(
             .map_err(|reason| to_ops_error(&reason))?;
         for summary in page.items {
             let id_text = match &summary {
-                RunSummary::Task(row) => row.run.to_string(),
-                RunSummary::Workflow(row) => row.run.to_string(),
+                RunSummary::Task(row) => row.run_id.to_string(),
+                RunSummary::Workflow(row) => row.run_id.to_string(),
             };
             match end_of_summary(&summary) {
                 Some(RunEndKind::Completed) => kept_completed_children.push(id_text),
@@ -284,11 +284,11 @@ pub async fn inspect_cohort_tree(
                             WorkflowRunOpenCode::Ending => {}
                         },
                         WorkflowRunState::Quarantined(quarantined) => quarantined_children.push(
-                            quarantined_child_info(row.run.to_string(), quarantined.quarantine),
+                            quarantined_child_info(row.run_id.to_string(), quarantined.quarantine),
                         ),
                         WorkflowRunState::QuarantinedWhilePaused(quarantined) => {
                             quarantined_children.push(quarantined_child_info(
-                                row.run.to_string(),
+                                row.run_id.to_string(),
                                 quarantined.quarantine,
                             ))
                         }

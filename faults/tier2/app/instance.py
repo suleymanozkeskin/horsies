@@ -278,7 +278,7 @@ def _attach_attempt_completed_notice(target: horsies.AsyncHorsies) -> horsies.As
         events_dir = shared / tier1_instance.EVENTS_DIR_NAME
         events_dir.mkdir(parents=True, exist_ok=True)
         path = events_dir / tier1_instance.ATTEMPT_COMPLETED_EVENTS_FILE
-        line = json.dumps({'task_id': db_uuid_of(event.run), 'end': event.end.value}, sort_keys=True) + '\n'
+        line = json.dumps({'task_id': db_uuid_of(event.run_id), 'end': event.end.value}, sort_keys=True) + '\n'
         with path.open('a', encoding='utf-8') as fh:
             fh.write(line)
             fh.flush()

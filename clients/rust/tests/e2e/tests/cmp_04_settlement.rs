@@ -663,7 +663,7 @@ async fn scenario(mode: Mode) {
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (name, child) in &children {
         let expected_origin = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(child_step(name)),
         };
         child.check_origin(&app, &expected_origin).await;

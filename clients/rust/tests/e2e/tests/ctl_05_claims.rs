@@ -618,7 +618,7 @@ async fn scenario(mode: Mode, cooperative: bool) {
             &app,
             &child_ref,
             &horsies::Origin::SentByRun {
-                run: RunId::Workflow(run.id().clone()),
+                run_id: RunId::Workflow(run.id().clone()),
                 step: Some(2),
             },
         )

@@ -250,7 +250,7 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
             reasons!(reason, SignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
         }
         SignalOutcome::MaybeSignaled(maybe) => match app.repeat(maybe).await {
-            SignalOutcome::Signaled(signaled) => read(signaled.run),
+            SignalOutcome::Signaled(signaled) => read(signaled.run_id),
             SignalOutcome::NotSignaled(reason) => {
                 reasons!(reason, RepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
             }
@@ -266,8 +266,8 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
         .signal_or_start(Fulfill::call(order), once("s"), nudge)
         .await
     {
-        SignalOrStartOutcome::SignaledOpenRun(signaled) => read((signaled.run, signaled.sent.run)),
-        SignalOrStartOutcome::StartedWithSignal(started) => read((started.run, started.sent.run)),
+        SignalOrStartOutcome::SignaledOpenRun(signaled) => read((signaled.run, signaled.sent.run_id)),
+        SignalOrStartOutcome::StartedWithSignal(started) => read((started.run, started.sent.run_id)),
         SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
         SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
             reasons!(reason, SignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
@@ -277,7 +277,7 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
 }
 
 async fn reply(app: &Client, signaled: &Signaled<Ack>) {
-    let _known = (&signaled.run, signaled.buffered);
+    let _known = (&signaled.run_id, signaled.buffered);
     match signaled.delivery {
         SignalDelivery::Delivered | SignalDelivery::Buffered | SignalDelivery::Duplicate => {}
     }
@@ -540,7 +540,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
         AnyHeldCall::StartBatchKeyed(call) => read(resolved(app, call).await),
         AnyHeldCall::Signal(call) => match resolved(app, call).await {
             None => {}
-            Some(SignalOutcome::Signaled(signaled)) => read(signaled.run),
+            Some(SignalOutcome::Signaled(signaled)) => read(signaled.run_id),
             Some(SignalOutcome::NotSignaled(reason)) => {
                 reasons!(reason, HeldSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused})
             }
@@ -833,9 +833,9 @@ pub fn origin_text(origin: &Origin) -> String {
             schedule,
             fire_time,
         } => format!("{schedule} {fire_time}"),
-        Origin::SentByRun { run, step } => format!("{run:?} {step:?}"),
+        Origin::SentByRun { run_id: run, step } => format!("{run:?} {step:?}"),
         Origin::RerunOf { source } => format!("{source:?}"),
-        Origin::EndHookOf { run, step } => format!("{run} {step:?}"),
+        Origin::EndHookOf { run_id: run, step } => format!("{run} {step:?}"),
     }
 }
 
@@ -982,12 +982,12 @@ fn step_text(step: &StepFacts) -> String {
     let times = (step.recorded_at(), step.ended_at());
     let run = match step {
         StepFacts::Open(open) => match &open.run {
-            OpenStepRun::StepHasRun(made) => format!("{:?}", made.run),
+            OpenStepRun::StepHasRun(made) => format!("{:?}", made.run_id),
             OpenStepRun::StepHasNoRun => "no run".to_owned(),
             OpenStepRun::StepRunNotMadeYet => "not made yet".to_owned(),
         },
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => format!("{:?} {:?}", made.run, ended.end),
+            StepRun::StepHasRun(made) => format!("{:?} {:?}", made.run_id, ended.end),
             StepRun::StepHasNoRun => "no run".to_owned(),
         },
         StepFacts::Skipped(_) => "skipped".to_owned(),
@@ -1015,7 +1015,7 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
     use WorkflowRunEvent as E;
     match event {
         E::Started {
-            run,
+            run_id: run,
             workflow_name,
             workflow_version,
             origin,
@@ -1023,16 +1023,16 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             "{run} {workflow_name} {workflow_version} {}",
             origin_text(origin)
         ),
-        E::Ended { run, end, cause } => format!("{run} {end:?} {}", workflow_end_cause(cause)),
+        E::Ended { run_id: run, end, cause } => format!("{run} {end:?} {}", workflow_end_cause(cause)),
         E::SignalAccepted {
-            run,
+            run_id: run,
             signal,
             delivery,
         } => format!("{run} {signal} {delivery:?}"),
-        E::SignalConsumed { run, signal, step } => format!("{run} {signal} {step}"),
-        E::SignalNotConsumedAtEnd { run, signal } => format!("{run} {signal}"),
+        E::SignalConsumed { run_id: run, signal, step } => format!("{run} {signal} {step}"),
+        E::SignalNotConsumedAtEnd { run_id: run, signal } => format!("{run} {signal}"),
         E::WakeUpEnded {
-            run,
+            run_id: run,
             began_at,
             ended_at,
             steps_recorded,
@@ -1045,21 +1045,21 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             let exit = (ended_how, exit_kind, exit_value);
             format!("{run} {began_at} {ended_at} {steps_recorded} {exit:?} {generation} {worker}")
         }
-        E::StateChanged { run, state, cause } => format!("{run} {state:?} {cause:?}"),
+        E::StateChanged { run_id: run, state, cause } => format!("{run} {state:?} {cause:?}"),
         E::Quarantined {
-            run,
+            run_id: run,
             quarantine_id,
             reason,
             since,
         } => format!("{run} {quarantine_id} {} {since}", reason.text()),
         E::CommandApplied {
-            run,
+            run_id: run,
             command,
             reason,
             issued_by,
         } => format!("{run} {command:?} {reason:?} {issued_by:?}"),
         E::EndRequested {
-            run,
+            run_id: run,
             window_ends_at,
             reason,
         } => match reason {
@@ -1067,22 +1067,22 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             EndRequestReason::Erased(_) => format!("{run} {window_ends_at}"),
         },
         E::EndHookNotStarted {
-            run,
+            run_id: run,
             step,
             hook,
             code,
         } => format!("{run} {step:?} {hook} {code:?}"),
-        E::ChildStepKeptRunning { run, step, child } => format!("{run} {step} {child}"),
+        E::ChildStepKeptRunning { run_id: run, step, child } => format!("{run} {step} {child}"),
         E::StepRecorded {
-            run,
+            run_id: run,
             step,
             kind,
             state,
         } => format!("{run} {step} {kind:?} {state:?}"),
-        E::DuplicateInboxItemDropped { run, item_kind } => format!("{run} {item_kind:?}"),
-        E::VersionMoved { run, version } => format!("{run} {version}"),
+        E::DuplicateInboxItemDropped { run_id: run, item_kind } => format!("{run} {item_kind:?}"),
+        E::VersionMoved { run_id: run, version } => format!("{run} {version}"),
         E::VersionMoveRefused {
-            run,
+            run_id: run,
             version,
             detail,
         } => format!("{run} {version} {detail}"),
@@ -1243,7 +1243,7 @@ fn fire_text(fire: &Fire) -> String {
     match fire {
         Fire::Fired {
             fire_time,
-            run,
+            run_id: run,
             skipped_before,
         } => format!("{fire_time} {run:?} {skipped_before}"),
         Fire::Refused(refused) => refused_fire_text(refused),
@@ -1408,11 +1408,11 @@ fn feed_event(event: &FeedEvent) -> String {
 fn task_event(event: &TaskRunEvent) -> String {
     match event {
         TaskRunEvent::Sent {
-            run,
+            run_id: run,
             task_name,
             origin,
         } => format!("{run} {task_name} {}", origin_text(origin)),
-        TaskRunEvent::Ended { run, end, cause } => {
+        TaskRunEvent::Ended { run_id: run, end, cause } => {
             let cause = match cause {
                 None => "completed",
                 Some(TaskRunEndCause::BuiltIn(code)) => code.text(),
@@ -1423,7 +1423,7 @@ fn task_event(event: &TaskRunEvent) -> String {
             };
             format!("{run} {end:?} {cause}")
         }
-        TaskRunEvent::AttemptSuperseded { run, attempt, code } => {
+        TaskRunEvent::AttemptSuperseded { run_id: run, attempt, code } => {
             let code = match code {
                 AttemptFailureCode::BuiltIn(code) => code.text(),
                 AttemptFailureCode::DeclaredError(declared) => declared.code.as_str(),
@@ -1485,7 +1485,7 @@ fn summary_text(row: &RunSummary) -> String {
             format!("{:?} {:?} {}", row.state, row.form, row.workflow_version)
         }
     };
-    format!("{:?} {} {} {state}", row.run(), row.name(), row.sent_at())
+    format!("{:?} {} {} {state}", row.run_id(), row.name(), row.sent_at())
 }
 
 /// The operations of a client: health, workers, registered workflows, the live check, the outbox and the replay test.

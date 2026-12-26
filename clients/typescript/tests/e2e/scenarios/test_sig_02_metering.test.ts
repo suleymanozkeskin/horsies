@@ -122,7 +122,7 @@ async function checkSignalEvents(
 }
 
 function runIds(items: readonly H.RunSummary[]): { toText(): string }[] {
-  return items.map((item) => item.run);
+  return items.map((item) => item.runId);
 }
 
 describe("SIG-02 signal_or_start keeps one run per customer on both forms", () => {

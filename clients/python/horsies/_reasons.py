@@ -1223,20 +1223,20 @@ class RerunRefusedSourceNotEnded(_RetryAfterTargetStateChange):
 
 @final
 class KeyRunEnding(_RetryAfterTargetStateChange):
-    """`signal_or_start`: the run of the key (`run`) is ending."""
+    """`signal_or_start`: the run of the key (`run_id`) is ending."""
 
-    __slots__ = ('_run',)
-    def __init__(self, *, run: WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_run_id',)
+    def __init__(self, *, run_id: WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.KEY_RUN_ENDING, subject=subject, detail=detail)
-        self._run = run
+        self._run_id = run_id
 
     @property
     def code(self) -> Literal[ReasonCode.KEY_RUN_ENDING]:
         return ReasonCode.KEY_RUN_ENDING
 
     @property
-    def run(self) -> WorkflowRunId:
-        return self._run
+    def run_id(self) -> WorkflowRunId:
+        return self._run_id
 
 @final
 class KeyRunEndedInsideWindow(_RetryAfterTargetStateChange):
@@ -1321,20 +1321,20 @@ class NewSegmentWithOpenSteps(_RetryAfterCallChange):
 
 @final
 class FireTimeTakenByAnotherRun(_RetryAfterCallChange):
-    """`schedules.fire`: another run (`run`) holds this fire time."""
+    """`schedules.fire`: another run (`run_id`) holds this fire time."""
 
-    __slots__ = ('_run',)
-    def __init__(self, *, run: TaskRunId | WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_run_id',)
+    def __init__(self, *, run_id: TaskRunId | WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN, subject=subject, detail=detail)
-        self._run = run
+        self._run_id = run_id
 
     @property
     def code(self) -> Literal[ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]:
         return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
 
     @property
-    def run(self) -> TaskRunId | WorkflowRunId:
-        return self._run
+    def run_id(self) -> TaskRunId | WorkflowRunId:
+        return self._run_id
 
 @final
 class ScheduleOwnedByCode(_RetryAfterCallChange):

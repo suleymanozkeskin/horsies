@@ -64,8 +64,8 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
         task_steps = [step for step in steps if step.kind is horsies.StepKind.TASK]
         assert len(task_steps) == 1, steps
         task_step = task_steps[0]
-        assert isinstance(task_step.run, horsies.StepHasRun) and isinstance(task_step.run.run, horsies.TaskRunId), task_step
-        task_text = task_step.run.run.to_text()
+        assert isinstance(task_step.run, horsies.StepHasRun) and isinstance(task_step.run.run_id, horsies.TaskRunId), task_step
+        task_text = task_step.run.run_id.to_text()
         worker_text = worker_id.to_text()
 
         drained = await app.ops.drain_worker(worker_id, reason='e13p log fields')
@@ -80,7 +80,7 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
         task_lines = lines_with(lines, 'task_run_id', task_text)
         worker_lines = lines_with(lines, 'worker_id', worker_text)
         # guarantee: E13p
-        assert task_text.startswith('tr_') and task_text != str(uuid_of(task_step.run.run)), task_text
+        assert task_text.startswith('tr_') and task_text != str(uuid_of(task_step.run.run_id)), task_text
         # guarantee: E13p
         assert worker_text.startswith('wk_'), worker_text
         # guarantee: E13p

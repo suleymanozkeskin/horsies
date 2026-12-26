@@ -246,7 +246,7 @@ async fn listed(app: &Client, filter: impl Into<RunFilter>, page_size: u32) -> V
 fn workflow_row_ids(rows: &[RunSummary]) -> Vec<WorkflowRunId> {
     rows.iter()
         .map(|row| match row {
-            RunSummary::Workflow(row) => row.run.clone(),
+            RunSummary::Workflow(row) => row.run_id.clone(),
             RunSummary::Task(row) => panic!("expected a workflow row, got task {}", row.name),
         })
         .collect()
@@ -255,7 +255,7 @@ fn workflow_row_ids(rows: &[RunSummary]) -> Vec<WorkflowRunId> {
 fn task_row_ids(rows: &[RunSummary]) -> Vec<horsies::TaskRunId> {
     rows.iter()
         .map(|row| match row {
-            RunSummary::Task(row) => row.run.clone(),
+            RunSummary::Task(row) => row.run_id.clone(),
             RunSummary::Workflow(row) => panic!("expected a task row, got workflow {}", row.name),
         })
         .collect()
@@ -290,7 +290,7 @@ async fn step_ends<W: WorkflowRef>(
         .iter()
         .filter_map(|item| match &item.event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
-                run: of,
+                run_id: of,
                 step,
                 state,
                 ..
@@ -305,7 +305,7 @@ async fn step_ends<W: WorkflowRef>(
             StepFacts::Open(_) => {}
             StepFacts::Ended(ended) if ended.kind == StepKind::Task => match &ended.run {
                 StepRun::StepHasRun(made) => {
-                    task_runs.push(invariants::task_id(made.run.clone(), "a task step"));
+                    task_runs.push(invariants::task_id(made.run_id.clone(), "a task step"));
                 }
                 StepRun::StepHasNoRun => {
                     let _ = other_steps.insert(step.number());
@@ -572,9 +572,11 @@ async fn scenario(_mode: Mode) {
     let superseded: Vec<(TaskRunId, u32)> = whole
         .iter()
         .filter_map(|item| match &item.event {
-            FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded { run, attempt, .. }) => {
-                Some((run.clone(), *attempt))
-            }
+            FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+                run_id: run,
+                attempt,
+                ..
+            }) => Some((run.clone(), *attempt)),
             _ => None,
         })
         .collect();
@@ -586,15 +588,15 @@ async fn scenario(_mode: Mode) {
         .map(|run| (run.id().to_string(), 1))
         .collect();
     let accepted = runs_of_events(&whole, |event| match event {
-        WorkflowRunEvent::SignalAccepted { run, .. } => Some(run),
+        WorkflowRunEvent::SignalAccepted { run_id: run, .. } => Some(run),
         _ => None,
     });
     let consumed = runs_of_events(&whole, |event| match event {
-        WorkflowRunEvent::SignalConsumed { run, .. } => Some(run),
+        WorkflowRunEvent::SignalConsumed { run_id: run, .. } => Some(run),
         _ => None,
     });
     let not_consumed = runs_of_events(&whole, |event| match event {
-        WorkflowRunEvent::SignalNotConsumedAtEnd { run, .. } => Some(run),
+        WorkflowRunEvent::SignalNotConsumedAtEnd { run_id: run, .. } => Some(run),
         _ => None,
     });
     // The test sends one approval to o1 and one to o2, and none to o3.
@@ -618,7 +620,7 @@ async fn scenario(_mode: Mode) {
         .collect();
     wake_up_rows.sort_unstable();
     let mut wake_up_events: Vec<usize> = runs_of_events(&whole, |event| match event {
-        WorkflowRunEvent::WakeUpEnded { run, .. } => Some(run),
+        WorkflowRunEvent::WakeUpEnded { run_id: run, .. } => Some(run),
         _ => None,
     })
     .into_values()
@@ -761,7 +763,7 @@ async fn scenario(_mode: Mode) {
     let ended_task_runs: Vec<TaskRunId> = whole
         .iter()
         .filter_map(|item| match &item.event {
-            FeedEvent::TaskRun(TaskRunEvent::Ended { run, .. }) => Some(run.clone()),
+            FeedEvent::TaskRun(TaskRunEvent::Ended { run_id: run, .. }) => Some(run.clone()),
             _ => None,
         })
         .collect();
@@ -1157,7 +1159,7 @@ fn sent_runs(events: &[EventAtPosition<FeedEvent>]) -> Vec<TaskRunId> {
     events
         .iter()
         .filter_map(|item| match &item.event {
-            FeedEvent::TaskRun(TaskRunEvent::Sent { run, .. }) => Some(run.clone()),
+            FeedEvent::TaskRun(TaskRunEvent::Sent { run_id: run, .. }) => Some(run.clone()),
             _ => None,
         })
         .collect()
@@ -1190,7 +1192,7 @@ async fn read_to_sent_event(
                     let position = item.position.clone();
                     let found = matches!(
                         &item.event,
-                        FeedEvent::TaskRun(TaskRunEvent::Sent { run: of, .. }) if of == run
+                        FeedEvent::TaskRun(TaskRunEvent::Sent { run_id: of, .. }) if of == run
                     );
                     seen.push(item);
                     if found {
@@ -1376,7 +1378,7 @@ async fn obs_01_the_feed_holds_the_end_of_a_skipped_task_node() {
         .into_iter()
         .filter_map(|event| match event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
-                run: of,
+                run_id: of,
                 step,
                 state,
                 ..
@@ -1464,7 +1466,7 @@ async fn obs_01_the_feed_holds_a_refused_version_move() {
     let applied: Vec<WorkflowRunId> = fed
         .iter()
         .filter_map(|event| match event {
-            FeedEvent::WorkflowRun(WorkflowRunEvent::CommandApplied { run, .. }) => {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::CommandApplied { run_id: run, .. }) => {
                 Some(run.clone())
             }
             _ => None,
@@ -1477,7 +1479,9 @@ async fn obs_01_the_feed_holds_a_refused_version_move() {
         .into_iter()
         .filter_map(|event| match event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
-                run, version, ..
+                run_id: run,
+                version,
+                ..
             }) => Some((run, version)),
             _ => None,
         })

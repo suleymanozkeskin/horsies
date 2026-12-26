@@ -475,7 +475,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
             return undefined;
           }
 
-          return prog.hold.ref(first.run as H.WorkflowRunId);
+          return prog.hold.ref(first.runId as H.WorkflowRunId);
         },
         { bound: harness.STEP_BOUND, what: "the held child run" },
       );

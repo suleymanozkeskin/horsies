@@ -373,9 +373,9 @@ class ScheduledFire:
 @final
 @dataclass(frozen=True, slots=True)
 class SentByRun:
-    """A run created this run: a workflow run (as a step, child, or recorded send/start; `step` is 1-based when from a step), or a task run whose attempt sent or started it through `attempt.app` (`run` is a `TaskRunId`, `step` is `None`)."""
+    """A run created this run: a workflow run (as a step, child, or recorded send/start; `step` is 1-based when from a step), or a task run whose attempt sent or started it through `attempt.app` (`run_id` is a `TaskRunId`, `step` is `None`)."""
 
-    run: WorkflowRunId | TaskRunId
+    run_id: WorkflowRunId | TaskRunId
     step: int | None
 
 
@@ -390,9 +390,9 @@ class RerunOf:
 @final
 @dataclass(frozen=True, slots=True)
 class EndHookOf:
-    """An end hook started this run when `run` (or its 1-based `step`) ended."""
+    """An end hook started this run when the run `run_id` (or its 1-based `step`) ended."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int | None
 
 
@@ -647,8 +647,8 @@ class SignalDelivery(Enum):
 class SignalSent:
     """A signal committed. `buffered` is the buffered count for this signal name when `delivery == BUFFERED`, else `None`."""
 
-    __slots__ = ('_run', '_delivery', '_buffered', '_signal_seq', '_retention_class_id', '_dedup_digest', '_retention')
-    _run: WorkflowRunId
+    __slots__ = ('_run_id', '_delivery', '_buffered', '_signal_seq', '_retention_class_id', '_dedup_digest', '_retention')
+    _run_id: WorkflowRunId
     _delivery: SignalDelivery
     _buffered: int | None
     _signal_seq: int | None
@@ -658,7 +658,7 @@ class SignalSent:
 
     def __init__(
         self,
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         delivery: SignalDelivery,
         buffered: int | None,
         signal_seq: int | None = None,
@@ -666,7 +666,7 @@ class SignalSent:
         dedup_digest: uuid.UUID | None = None,
         retention: Retention | None = None,
     ) -> None:
-        self._run = run
+        self._run_id = run_id
         self._delivery = delivery
         self._buffered = buffered
         self._signal_seq = signal_seq
@@ -675,8 +675,8 @@ class SignalSent:
         self._retention = retention
 
     @property
-    def run(self) -> WorkflowRunId:
-        return self._run
+    def run_id(self) -> WorkflowRunId:
+        return self._run_id
 
     @property
     def delivery(self) -> SignalDelivery:
@@ -687,7 +687,7 @@ class SignalSent:
         return self._buffered
 
     def __repr__(self) -> str:
-        return f'{type(self).__name__}(run={self._run!r}, delivery={self._delivery!r}, buffered={self._buffered!r})'
+        return f'{type(self).__name__}(run_id={self._run_id!r}, delivery={self._delivery!r}, buffered={self._buffered!r})'
 
 
 @final
@@ -699,7 +699,7 @@ class SignalAwaitingReply[R](SignalSent):
 
     def __init__(
         self,
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         delivery: SignalDelivery,
         buffered: int | None,
         signal_seq: int | None = None,
@@ -709,7 +709,7 @@ class SignalAwaitingReply[R](SignalSent):
         dedup_digest: uuid.UUID | None = None,
         retention: Retention | None = None,
     ) -> None:
-        super().__init__(run, delivery, buffered, signal_seq, retention_class_id, dedup_digest, retention)
+        super().__init__(run_id, delivery, buffered, signal_seq, retention_class_id, dedup_digest, retention)
         self._reply_type_hint = reply_type_hint
 
     def _reply_type(self, reply: R) -> R:
@@ -1193,9 +1193,9 @@ class StepOpen:
 @final
 @dataclass(frozen=True, slots=True)
 class StepHasRun:
-    """The step made a run: `run` is its task run or child workflow run."""
+    """The step made a run: `run_id` is the id of its task run or child workflow run."""
 
-    run: TaskRunId | WorkflowRunId
+    run_id: TaskRunId | WorkflowRunId
 
 
 @final
@@ -1372,7 +1372,7 @@ class RunPage:
 class TaskRunSummary:
     """One task run of a run list (`sent_at`: when it was sent). `TaskRunRef.of_id(run)` makes its ref."""
 
-    run: TaskRunId
+    run_id: TaskRunId
     form: Literal[RunForm.TASK]
     name: str
     state: TaskRunState
@@ -1385,7 +1385,7 @@ class WorkflowRunSummary:
     """One workflow run of a run list (`sent_at`: when it was started). `form` names the kind of the run, so a tool
     makes the ref of that form with `of_id`."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     name: str
     workflow_version: int
@@ -1500,7 +1500,7 @@ class FiredRun:
     """
 
     fire_time: datetime
-    run: TaskRunId | WorkflowRunId
+    run_id: TaskRunId | WorkflowRunId
     skipped_before: int
 
 
@@ -1791,7 +1791,7 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
 @final
 @dataclass(frozen=True, slots=True)
 class TaskRunSentEvent:
-    run: TaskRunId
+    run_id: TaskRunId
     task_name: str
     origin: Origin
 
@@ -1816,7 +1816,7 @@ class StoppedAtStopRequest:
 class TaskRunEndedEvent:
     """A task run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`)."""
 
-    run: TaskRunId
+    run_id: TaskRunId
     end: RunEndKind
     cause: BuiltInCode | CancelCause | DeadlineCause | DeclaredErrorCode | StoppedAtStopRequest | None
 
@@ -1826,7 +1826,7 @@ class TaskRunEndedEvent:
 class AttemptSupersededEvent:
     """Attempt `attempt` (1-based) failed and was superseded by a retry."""
 
-    run: TaskRunId
+    run_id: TaskRunId
     attempt: int
     code: BuiltInCode | DeclaredErrorCode
 
@@ -1834,7 +1834,7 @@ class AttemptSupersededEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class WorkflowRunStartedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     workflow_name: str
     workflow_version: int
     origin: Origin
@@ -1847,7 +1847,7 @@ class WorkflowRunEndedEvent:
     a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `BuiltInFailure.code` reports for that run.
     """
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     end: RunEndKind
     cause: BuiltInCode | WorkflowFailureCause | CancelCause | DeadlineCause | DeclaredErrorCode | None
 
@@ -1855,7 +1855,7 @@ class WorkflowRunEndedEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class SignalAcceptedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
     delivery: SignalDelivery
 
@@ -1863,7 +1863,7 @@ class SignalAcceptedEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class SignalConsumedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
     step: int
 
@@ -1871,7 +1871,7 @@ class SignalConsumedEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class SignalNotConsumedAtEndEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
 
 
@@ -1880,7 +1880,7 @@ class SignalNotConsumedAtEndEvent:
 class WakeUpEndedEvent:
     """One workflow wake-up finished on `worker`."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     worker: WorkerId
     generation: int
     began_at: datetime
@@ -1929,7 +1929,7 @@ class StateChangeCause(Enum):
 @final
 @dataclass(frozen=True, slots=True)
 class WorkflowRunStateChangedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     state: WorkflowRunStateCode
     cause: StateChangeCause
 
@@ -1940,7 +1940,7 @@ class WorkflowRunQuarantinedEvent:
     """A workflow run was quarantined. The event has no `detail` (it can hold user exception text); read the run's `Quarantine` for it.
     """
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     quarantine_id: QuarantineId
     reason: QuarantineReason
     since: datetime
@@ -1949,10 +1949,10 @@ class WorkflowRunQuarantinedEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class CommandAppliedEvent:
-    """A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none.
+    """A command that changed no state was applied to workflow run `run_id` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none.
     """
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     command: WorkflowCommand
     reason: str | None
     issued_by: WorkflowRunId | TaskRunId | None
@@ -1969,7 +1969,7 @@ class EndRequestReasonErased:
 class EndRequestedEvent:
     """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     window_ends_at: datetime
     reason: str | EndRequestReasonErased
 
@@ -1980,7 +1980,7 @@ class EndHookNotStartedEvent:
     """An end hook started no run (`code`: depth limit > 32, a full `REFUSE` run limit, or a target task that a later deploy made a database step task). `step` is 1-based for a step hook (`None` for a run hook); `hook` is 1-based.
     """
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int | None
     hook: int
     code: Literal['DEPTH_LIMIT_REACHED', 'RUN_LIMIT_FULL', 'TARGET_IS_NOT_A_QUEUED_TASK']
@@ -1991,7 +1991,7 @@ class EndHookNotStartedEvent:
 class StepRecordedEvent:
     """A step was recorded in `state` (a step has several records: for example `STARTED` then `SUCCEEDED`)."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int
     kind: StepKind
     state: StepStateCode
@@ -2002,7 +2002,7 @@ class StepRecordedEvent:
 class ChildStepKeptRunningEvent:
     """A parent workflow run ended and left child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int
     child: WorkflowRunId
 
@@ -2010,9 +2010,9 @@ class ChildStepKeptRunningEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class DuplicateInboxItemDroppedEvent:
-    """A duplicate workflow inbox item of kind `item_kind` was dropped when applied to `run`."""
+    """A duplicate workflow inbox item of kind `item_kind` was dropped when applied to the run `run_id`."""
 
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     item_kind: Literal['STEP_ENDED', 'SIGNAL_ARRIVED', 'CHILD_ENDED', 'COMMAND', 'OTHER_RUN_CHANGED', 'REPLY_ARRIVED']
 
 
@@ -2163,14 +2163,14 @@ class HeldCallRefusedEvent:
 @final
 @dataclass(frozen=True, slots=True)
 class VersionMovedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     version: int
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class VersionMoveRefusedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     version: int
     detail: str
 

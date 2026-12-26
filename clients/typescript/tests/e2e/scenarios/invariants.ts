@@ -292,7 +292,7 @@ export async function stepRunId(
   const facts = found.value.facts;
 
   if ("run" in facts) {
-    return facts.run.kind === "RUN" ? facts.run.run : undefined;
+    return facts.run.kind === "RUN" ? facts.run.runId : undefined;
   }
 
   return undefined;
@@ -613,7 +613,7 @@ export async function everyWorkflowRun(app: H.Horsies, workflow: AnyWorkflowDefi
     assert.equal(found.value.nextPage, undefined, "the runs of one workflow fit one page");
 
     for (const row of found.value.items) {
-      rows.set(row.run.toText(), row);
+      rows.set(row.runId.toText(), row);
     }
   }
 
@@ -879,7 +879,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
           .map((item) => item.event)
           .filter(
             (event): event is H.WorkflowRunEndedEvent =>
-              event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(event.run, run.id),
+              event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(event.runId, run.id),
           );
 
         if (ends.length > 1 || (ends.length > 0 && found !== undefined)) {
@@ -946,7 +946,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
   const events = await history(app, run);
 
   const ends = events.filter(
-    (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(entry.event.run, run.id),
+    (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(entry.event.runId, run.id),
   );
 
   assert.equal(ends.length, 1, `${idText(run.id)}: ${String(ends.length)} end events`);
@@ -961,7 +961,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
 
   const stepEvents = events.filter(
     (entry): entry is HistoryEntry & { readonly event: H.StepRecordedEvent } =>
-      entry.event.kind === "STEP_RECORDED_EVENT" && isSameId(entry.event.run, run.id),
+      entry.event.kind === "STEP_RECORDED_EVENT" && isSameId(entry.event.runId, run.id),
   );
 
   for (const step of await steps(app, run)) {
@@ -993,7 +993,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
     } else if (step.state === "ENDED") {
       if (step.kind === "TASK") {
         if (step.run.kind === "RUN") {
-          const facts = await attempts(app, H.TaskRunRef.ofId(step.run.run as H.TaskRunId));
+          const facts = await attempts(app, H.TaskRunRef.ofId(step.run.runId as H.TaskRunId));
 
           for (const attempt of facts) {
             const began = (attempt as { readonly beganAt?: H.Instant | undefined }).beganAt;
@@ -1549,7 +1549,7 @@ export function stepHasRun(facts: H.StepFacts): H.StepHasRun {
 
 /** The task run id of a step that made a task run. */
 export function taskRunIdOfStep(facts: H.StepFacts): H.TaskRunId {
-  const run = stepHasRun(facts).run;
+  const run = stepHasRun(facts).runId;
 
   assert.equal(run.kind, "TASK_RUN_ID", `step run ${JSON.stringify(run)} is not a task run`);
 
@@ -1558,7 +1558,7 @@ export function taskRunIdOfStep(facts: H.StepFacts): H.TaskRunId {
 
 /** The workflow run id of a step that made a child workflow run. */
 export function workflowRunIdOfStep(facts: H.StepFacts): H.WorkflowRunId {
-  const run = stepHasRun(facts).run;
+  const run = stepHasRun(facts).runId;
 
   assert.equal(run.kind, "WORKFLOW_RUN_ID", `step run ${JSON.stringify(run)} is not a workflow run`);
 
@@ -1843,7 +1843,7 @@ export async function checkWorkflowNotCompleted(
 
 export async function stateCauses(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.StateChangeCause[]> {
   return eventsOf(await history(app, run), "WORKFLOW_RUN_STATE_CHANGED_EVENT")
-    .filter((event) => isSameId(event.run, run.id))
+    .filter((event) => isSameId(event.runId, run.id))
     .map((event) => event.cause);
 }
 

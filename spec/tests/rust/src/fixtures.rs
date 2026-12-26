@@ -402,7 +402,7 @@ pub mod controls {
     pub fn run_of_an_ended_step(step: &StepFacts) -> Option<(&RunId, StepStateCode)> {
         match step {
             StepFacts::Ended(ended) => match &ended.run {
-                StepRun::StepHasRun(made) => Some((&made.run, step.state())),
+                StepRun::StepHasRun(made) => Some((&made.run_id, step.state())),
                 StepRun::StepHasNoRun => None,
             },
             StepFacts::Open(_) | StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => None,
@@ -420,7 +420,7 @@ pub mod controls {
     /// Control of t38: the run of an open step is read after a match.
     pub fn run_of_an_open_step(run: &OpenStepRun) -> Option<&RunId> {
         match run {
-            OpenStepRun::StepHasRun(made) => Some(&made.run),
+            OpenStepRun::StepHasRun(made) => Some(&made.run_id),
             OpenStepRun::StepHasNoRun | OpenStepRun::StepRunNotMadeYet => None,
         }
     }

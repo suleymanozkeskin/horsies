@@ -188,11 +188,11 @@ def decode_origin_dict(raw: BridgeDict) -> Origin:
                 fire_time=_EPOCH + timedelta(microseconds=fire_us),
             )
         case 'SENT_BY_RUN':
-            return SentByRun(run=_origin_run_kind(raw, 'run_kind', 'origin.decode'), step=_origin_step(raw))
+            return SentByRun(run_id=_origin_run_kind(raw, 'run_kind', 'origin.decode'), step=_origin_step(raw))
         case 'RERUN_OF':
             return RerunOf(source=_origin_run_kind(raw, 'source_kind', 'origin.decode'))
         case 'END_HOOK_OF':
-            return EndHookOf(run=WorkflowRunId._from_uuid(_origin_uuid(raw, 'run_id')), step=_origin_step(raw))
+            return EndHookOf(run_id=WorkflowRunId._from_uuid(_origin_uuid(raw, 'run_id')), step=_origin_step(raw))
         case _:
             raise HorsiesDefect('origin.decode', f'unknown origin kind {kind!r}')
 
@@ -317,19 +317,19 @@ def _convert_task_notice(notice: ev.TaskRunNotice) -> TaskRunSentEvent | TaskRun
     match notice:
         case ev.TaskRunNoticeSent():
             return TaskRunSentEvent(
-                run=TaskRunId._from_uuid(notice.run),
+                run_id=TaskRunId._from_uuid(notice.run),
                 task_name=notice.task_name,
                 origin=_convert_origin_notice(notice.origin, is_task=True),
             )
         case ev.TaskRunNoticeEnded():
             return TaskRunEndedEvent(
-                run=TaskRunId._from_uuid(notice.run),
+                run_id=TaskRunId._from_uuid(notice.run),
                 end=notice.end,
                 cause=_convert_task_end_cause(notice.cause),
             )
         case ev.TaskRunNoticeAttemptSuperseded():
             return AttemptSupersededEvent(
-                run=TaskRunId._from_uuid(notice.run),
+                run_id=TaskRunId._from_uuid(notice.run),
                 attempt=notice.attempt,
                 code=_convert_failure_notice(notice.code),
             )
@@ -342,26 +342,26 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
     match notice:
         case ev.WorkflowRunNoticeStarted():
             return WorkflowRunStartedEvent(
-                run=run_id,
+                run_id=run_id,
                 workflow_name=notice.workflow_name,
                 workflow_version=notice.workflow_version,
                 origin=_convert_origin_notice(notice.origin, is_task=False),
             )
         case ev.WorkflowRunNoticeSignalAccepted():
             return SignalAcceptedEvent(
-                run=run_id,
+                run_id=run_id,
                 signal=notice.signal,
                 delivery=SignalDelivery(notice.delivery),
             )
         case ev.WorkflowRunNoticeEndRequested():
             return EndRequestedEvent(
-                run=run_id,
+                run_id=run_id,
                 window_ends_at=notice.window_ends_at,
                 reason=_end_request_reason(notice.reason),
             )
         case ev.WorkflowRunNoticeSignalConsumed():
             return SignalConsumedEvent(
-                run=run_id,
+                run_id=run_id,
                 signal=notice.signal,
                 step=notice.step,
             )
@@ -369,7 +369,7 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
             exit_kind = notice.exit_kind.value if isinstance(notice.exit_kind, ev.OptionalExitKindPresent) else None
             exit_val = notice.exit_value.value if isinstance(notice.exit_value, ev.OptionalCountPresent) else None
             return WakeUpEndedEvent(
-                run=run_id,
+                run_id=run_id,
                 worker=WorkerId._from_int(notice.worker_id),
                 generation=notice.generation,
                 began_at=notice.began_at,
@@ -381,19 +381,19 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
             )
         case ev.WorkflowRunNoticeEnded():
             return WorkflowRunEndedEvent(
-                run=run_id,
+                run_id=run_id,
                 end=notice.end,
                 cause=_convert_workflow_end_cause(notice.cause),
             )
         case ev.WorkflowRunNoticeStateChanged():
             return WorkflowRunStateChangedEvent(
-                run=run_id,
+                run_id=run_id,
                 state=notice.state,
                 cause=convert_state_change_cause(notice.cause),
             )
         case ev.WorkflowRunNoticeQuarantined():
             return WorkflowRunQuarantinedEvent(
-                run=run_id,
+                run_id=run_id,
                 quarantine_id=QuarantineId._from_parts(notice.quarantine_seq, notice.run),
                 reason=QuarantineReason(notice.reason.value),
                 since=notice.since,
@@ -401,39 +401,39 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
         case ev.WorkflowRunNoticeCommandApplied():
             reason = notice.reason.value if isinstance(notice.reason, ev.OptionalReasonPresent) else None
             return CommandAppliedEvent(
-                run=run_id,
+                run_id=run_id,
                 command=notice.action,
                 reason=reason,
                 issued_by=_convert_command_issuer(notice.command),
             )
         case ev.WorkflowRunNoticeEndHookNotStarted():
             return EndHookNotStartedEvent(
-                run=run_id,
+                run_id=run_id,
                 step=_unwrap_opt_step(notice.step),
                 hook=notice.hook,
                 code=notice.cause,
             )
         case ev.WorkflowRunNoticeStepRecorded():
             return StepRecordedEvent(
-                run=run_id,
+                run_id=run_id,
                 step=notice.step,
                 kind=_convert_step_kind_notice(notice.kind),
                 state=StepStateCode(notice.state),
             )
         case ev.WorkflowRunNoticeChildStepKeptRunning():
             return ChildStepKeptRunningEvent(
-                run=run_id,
+                run_id=run_id,
                 step=notice.step,
                 child=WorkflowRunId._from_uuid(notice.child),
             )
         case ev.WorkflowRunNoticeSignalNotConsumedAtEnd():
-            return SignalNotConsumedAtEndEvent(run=run_id, signal=notice.signal)
+            return SignalNotConsumedAtEndEvent(run_id=run_id, signal=notice.signal)
         case ev.WorkflowRunNoticeDuplicateInboxItemDropped():
-            return DuplicateInboxItemDroppedEvent(run=run_id, item_kind=notice.item_kind)
+            return DuplicateInboxItemDroppedEvent(run_id=run_id, item_kind=notice.item_kind)
         case ev.WorkflowRunNoticeVersionMoved():
-            return VersionMovedEvent(run=run_id, version=notice.version)
+            return VersionMovedEvent(run_id=run_id, version=notice.version)
         case ev.WorkflowRunNoticeVersionMoveRefused():
-            return VersionMoveRefusedEvent(run=run_id, version=notice.version, detail=notice.detail)
+            return VersionMoveRefusedEvent(run_id=run_id, version=notice.version, detail=notice.detail)
         case _:
             assert_never(notice)
 
@@ -500,11 +500,11 @@ def _convert_origin_notice(origin: ev.OriginNotice, *, is_task: bool) -> Origin:
         case ev.OriginNoticeScheduledFire():
             return ScheduledFire(schedule=origin.schedule, fire_time=origin.fire_time)
         case ev.OriginNoticeSentByRun():
-            return SentByRun(run=_convert_run_ref_notice(origin.run), step=_unwrap_opt_step(origin.step))
+            return SentByRun(run_id=_convert_run_ref_notice(origin.run), step=_unwrap_opt_step(origin.step))
         case ev.OriginNoticeRerunOf():
             return RerunOf(source=_convert_run_ref_notice(origin.source))
         case ev.OriginNoticeEndHookOf():
-            return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=_unwrap_opt_step(origin.step))
+            return EndHookOf(run_id=WorkflowRunId._from_uuid(origin.run), step=_unwrap_opt_step(origin.step))
         case _:
             assert_never(origin)
 

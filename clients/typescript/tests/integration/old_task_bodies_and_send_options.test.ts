@@ -115,7 +115,7 @@ const BODIES = [
   implement(DeclaredFailure, async (_attempt, input) => err(Again({ n: input }))),
   implement(UndeclaredFailure, async () => err({ kind: "NOT_DECLARED" }) as never),
   implement(Attempts, async (attempt) => {
-    SEEN_ATTEMPTS.push(`${attempt.number}|${attempt.fencingToken}|${String(attempt.run)}`);
+    SEEN_ATTEMPTS.push(`${attempt.number}|${attempt.fencingToken}|${String(attempt.runId)}`);
 
     return attempt.number < 3 ? err(Again({ n: attempt.number })) : ok(9);
   }),

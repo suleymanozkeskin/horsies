@@ -305,7 +305,7 @@ async fn scenario(mode: Mode) {
     check_node_skipped(&app, &retry_run, "after", program::ok_definition()).await;
     let flaky_run = match &flaky_state.facts {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => made.run.clone(),
+            StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("flaky run: {other:?}"),
         },
         other => panic!("flaky facts: {other}"),
@@ -476,7 +476,7 @@ async fn line_of_turns(app: &Client) -> Vec<RunId> {
             .list_runs(siblings::TURNS_LIMIT_NAME, LimitKey::All, Some(role), page)
             .await
             .unwrap_or_else(|reason| panic!("the {role:?} runs of the limit: {reason}"));
-        line.extend(found.items.iter().map(horsies::RunSummary::run));
+        line.extend(found.items.iter().map(horsies::RunSummary::run_id));
     }
     line
 }

@@ -32,7 +32,7 @@ async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]
   // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
-  return found.kind === "FOUND" ? found.value.items.map((item) => item.run.toText()) : [];
+  return found.kind === "FOUND" ? found.value.items.map((item) => item.runId.toText()) : [];
 }
 
 async function bodyBegun(url: string, ref: string): Promise<boolean> {

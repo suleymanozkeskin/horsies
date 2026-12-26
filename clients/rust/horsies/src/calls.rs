@@ -1082,12 +1082,12 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, 
         Err(split) => match split {
             Split::Reason(reason) => SignalOutcome::NotSignaled(reason),
             Split::Lost { reply, .. } => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 reason: reply.retyped_checked("signal"),
                 reply: std::marker::PhantomData,
             }),
             Split::LostSameCall(reply) => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: run.id().clone(),
+                run_id: run.id().clone(),
                 reason: reply.retyped_checked("signal"),
                 reply: std::marker::PhantomData,
             }),
@@ -1396,7 +1396,7 @@ pub(crate) async fn repeat_signaled<R: Send + 'static, N: FromAnyRefusal>(
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {
             Ok(reason) => SignalOutcome::NotSignaled(reason),
             Err(reason) => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: maybe.run,
+                run_id: maybe.run_id,
                 reason,
                 reply: std::marker::PhantomData,
             }),
