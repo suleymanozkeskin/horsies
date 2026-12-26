@@ -34,6 +34,8 @@ mod batch_statement;
 #[cfg(test)]
 mod batch_statement_tests;
 #[cfg(test)]
+mod large_value_tests;
+#[cfg(test)]
 mod step_end_read_tests;
 
 use self::batch_statement::{
