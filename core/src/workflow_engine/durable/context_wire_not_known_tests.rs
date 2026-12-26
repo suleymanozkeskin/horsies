@@ -371,7 +371,7 @@ async fn call_all_seven(
             meta: serde_json::to_vec(&json!({
                 "call": "signal",
                 "target": {"workflow_run_id": wf_id, "retention": {"kind": "not_known"}},
-                "expected_workflow_name": "dur.child",
+                "expected": {"definition": {"kind": "named", "name": "dur.child"}, "form": "DURABLE_FUNCTION"},
                 "signal_name": "approval",
                 "payload": payload,
                 "match_key": {"declared": "NOT_TAKEN", "key": null},

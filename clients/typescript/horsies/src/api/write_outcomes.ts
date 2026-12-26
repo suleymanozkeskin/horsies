@@ -171,27 +171,6 @@ function notWrittenReason(wire: WireRefusal, subject: string): Reason {
   }
 }
 
-/** The `toText` of the lost write `maybe`, or no member for the one kind whose text no call reads. */
-function textMemberOf(maybe: MaybeWrittenKind, reason: LostReply): { readonly toText?: () => string } {
-  switch (maybe) {
-    case "MAYBE_SENT":
-    case "MAYBE_BATCH_SENT":
-    case "MAYBE_STARTED":
-    case "MAYBE_BATCH_STARTED":
-    case "MAYBE_SIGNALED":
-    case "MAYBE_RERUN":
-    case "MAYBE_KEYED_SENT":
-    case "MAYBE_KEYED_BATCH_SENT":
-    case "MAYBE_KEYED_STARTED":
-    case "MAYBE_KEYED_BATCH_STARTED":
-    case "MAYBE_KEYED_SIGNALED":
-    case "MAYBE_KEYED_RERUN":
-      return { toText: () => lostCallText(reason) };
-    case "MAYBE_SIGNALED_OR_STARTED":
-      return {};
-  }
-}
-
 /**
  * The failed outcome of a write: `KEY_CONFLICT` of a keyed verb, `MAYBE_...` for a lost reply, else `NOT_...` with
  * the reason. Registers the outcome in the ledger of the body (when the call ran in a body) and keeps its repeat plan.
@@ -221,7 +200,7 @@ export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
 
     const outcome = makeOutcome(
       spec.kinds.maybe,
-      { ...spec.maybeFields(facts.runs), reason, ...textMemberOf(spec.kinds.maybe, reason) },
+      { ...spec.maybeFields(facts.runs), reason, toText: () => lostCallText(reason) },
       spec.ledger,
       spec.subject,
     );

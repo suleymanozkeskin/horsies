@@ -920,19 +920,21 @@ type RepeatableSubtag =
   | "WORKFLOW_START"
   | "WORKFLOW_START_BATCH"
   | "SIGNAL"
+  | "SIGNAL_OR_START"
   | "TASK_RERUN"
   | "WORKFLOW_RERUN";
 
 /** The `LostCall` kinds of each operation that `app.repeat` takes, of a call with no key and of a call with one, and the
  * run field of both. */
 const LOST_CALL_OUTCOMES: Readonly<
-  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly keyedKind: LostCall["kind"]; readonly runField: "run" | "runs" | "none" }>
+  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly keyedKind: LostCall["kind"] | undefined; readonly runField: "run" | "runs" | "none" }>
 > = {
   TASK_SEND: { kind: "MAYBE_SENT", keyedKind: "MAYBE_KEYED_SENT", runField: "run" },
   TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", keyedKind: "MAYBE_KEYED_BATCH_SENT", runField: "runs" },
   WORKFLOW_START: { kind: "MAYBE_STARTED", keyedKind: "MAYBE_KEYED_STARTED", runField: "run" },
   WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", keyedKind: "MAYBE_KEYED_BATCH_STARTED", runField: "runs" },
   SIGNAL: { kind: "MAYBE_SIGNALED", keyedKind: "MAYBE_KEYED_SIGNALED", runField: "none" },
+  SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", keyedKind: undefined, runField: "run" },
   TASK_RERUN: { kind: "MAYBE_RERUN", keyedKind: "MAYBE_KEYED_RERUN", runField: "run" },
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", keyedKind: "MAYBE_KEYED_RERUN", runField: "run" },
 };
@@ -1022,24 +1024,25 @@ export function parseLostWrite(
 
   const { subtag, keyed, reason, named } = parsed.value;
 
-  // The core reads this text too. `LostCall` does not hold it, because `app.repeat` does not take it.
-  if (subtag === "SIGNAL_OR_START") {
-    return err(
-      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
-      makeInvalidCall(
-        "TEXT_OF_ANOTHER_KIND",
-        "PARSE",
-        "the text is of a lost signal-or-start, which app.repeat does not take",
-        "text",
-      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
-    );
-  }
-
   if (!isRepeatableSubtag(subtag)) {
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
   }
 
   const lostCall = LOST_CALL_OUTCOMES[subtag];
+  const targetKind = keyed ? lostCall.keyedKind : lostCall.kind;
+
+  if (targetKind === undefined) {
+    return err(
+      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+      makeInvalidCall(
+        "TEXT_OF_ANOTHER_KIND",
+        "PARSE",
+        `the text is of a ${subtag} call with a key, which app.repeat does not take`,
+        "text",
+      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
+    );
+  }
+
   const refs = lostRefsOf(named, definition);
 
   if (!Array.isArray(refs)) {
@@ -1047,7 +1050,7 @@ export function parseLostWrite(
     return refs as Err<InvalidCall<ParseLostInvalid>>;
   }
 
-  const outcome = makeOutcome(keyed ? lostCall.keyedKind : lostCall.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
+  const outcome = makeOutcome(targetKind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
 
   switch (lostCall.runField) {
     case "run":

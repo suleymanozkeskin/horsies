@@ -239,8 +239,8 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
   List it in `signals=(...)` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval(by='ann'), dedup_key=None)`. A buffered signal waits until a wait takes it.
   `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
-- `app.signal_or_start(workflow, input, payload, key=Once(...), dedup_key=text)` signals the open run of the key, or starts it with the signal.
-  `dedup_key` is required: after a lost reply (`MaybeSignaledOrStarted`) make the same call again. In `app.transaction` and in a durable body it is optional.
+- `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
+  After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `dedup_key=text`, make the same call again instead.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
 - A match key routes a signal to the wait with the same key. Declare it: `@horsies.signal('paid', buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)`. Each send and each wait then gives the key: `app.signal(run, Paid(...), match_key='order-1')`, `Paid.arrival(match_key='order-1')`. A signal with `MatchKey.NOT_TAKEN` (the default) takes none. A send of the other form gives `InvalidCall` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`). A wait of the other form quarantines the run; in a graph, `horsies check` reports it.
 

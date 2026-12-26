@@ -105,6 +105,16 @@ if TYPE_CHECKING:
     )
 
 
+def form_of_ref(run: AnyWorkflowRunRef) -> Literal['GRAPH', 'DURABLE_FUNCTION']:
+    """The form that a workflow run ref names. The core refuses a read, a wait or a signal of a run of the
+    other form (`RunOfAnotherDefinition`), also for a ref made from an id alone."""
+    match run:
+        case GraphRunRef():
+            return 'GRAPH'
+        case DurableRunRef():
+            return 'DURABLE_FUNCTION'
+
+
 def _encode_ret[D, F](retention: Retention, days_cls: Callable[..., D], forever_cls: type[F]) -> D | F:
     if retention._days is None:
         return forever_cls()
@@ -357,8 +367,10 @@ def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
 
 type _SignalDeliveryAnswer = (
     wo.SignalOrStartWorkflowAnsStartedWithSignalDelivery
+    | wo.SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery
     | wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignalDelivery
     | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalDelivery
+    | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery
     | wo.SignalWorkflowAnsAcceptedDelivery
     | wo.SignalWorkflowAnsAlreadyAppliedDelivery
     | wo.SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDelivery
@@ -779,6 +791,7 @@ def build_signal_call(
     req = wo.SignalWorkflowReq(
         run=run.id._uuid,
         workflow=run._workflow_name or None,
+        form=form_of_ref(run),
         signal=wo.SignalWorkflowReqSignal(
             name=sig_name,
             payload=raw_payload,
@@ -858,7 +871,7 @@ def build_signal_or_start_call(
     *,
     key: Once,
     match_key: str | None,
-    dedup_key: str,
+    dedup_key: str | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = signal_name_of(type(payload))
     if sig_name is None:
@@ -922,7 +935,7 @@ def decode_signal_or_start_reply(
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
-            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_sos(raw, workflow, reply_tp)),
+            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_sos(raw, workflow.ref, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
@@ -930,20 +943,23 @@ def decode_signal_or_start_reply(
         ))
 
     ans = wo.decode_signal_or_start_workflow_answer(meta, values)
-    return _sos_from_wire_ans(ans, workflow, reply_tp)
+    return _sos_from_wire_ans(ans, workflow.ref, reply_tp)
 
 
 # SAFETY: `reply_tp` is the typing form of the reply type of a signal (any form); `_build_signal_obj` only asks `is_never_type` about it.
 def _sos_from_wire_ans(
     ans: wo.SignalOrStartWorkflowAns | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswer,
-    workflow: WorkflowDefinition,
+    ref_of: Callable[[WorkflowRunId], AnyWorkflowRunRef],
     reply_tp: object,
 ) -> SignaledOpenRun[Any, Any] | StartedWithSignal[Any, Any]:
+    """`ref_of` makes the ref of a run of the workflow. A run that an earlier copy of the call started is a start of the call."""
     wf_id = WorkflowRunId._from_uuid(ans.run)
     match ans:
         case (
             wo.SignalOrStartWorkflowAnsStartedWithSignal()
+            | wo.SignalOrStartWorkflowAnsStartedByEarlierCopy()
             | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal()
+            | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy()
         ):
             sig_obj = _build_signal_obj(
                 wf_id,
@@ -954,12 +970,12 @@ def _sos_from_wire_ans(
                 ans.sent.receiver.retention_class_id,
                 ans.sent.dedup_digest,
             )
-            return StartedWithSignal(workflow.ref(wf_id), sig_obj)
+            return StartedWithSignal(ref_of(wf_id), sig_obj)
         case (
             wo.SignalOrStartWorkflowAnsSignaledOpenRun()
             | wo.RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun()
         ):
-            return SignaledOpenRun(workflow.ref(wf_id), _signal_from_wire_ans(ans.signal, wf_id, reply_tp))
+            return SignaledOpenRun(ref_of(wf_id), _signal_from_wire_ans(ans.signal, wf_id, reply_tp))
         case _:
             assert_never(ans)
 
@@ -1382,6 +1398,7 @@ def build_signal_in_caller_call(
         call=wo.SignalWorkflowInCallerReqCall(
             run=run.id._uuid,
             workflow=run._workflow_name or None,
+            form=form_of_ref(run),
             signal=wo.SignalWorkflowInCallerReqCallSignal(
                 name=sig_name,
                 payload=raw_payload,
@@ -1599,11 +1616,11 @@ def decode_repeat_signal(raw: object, run_id: WorkflowRunId, reply_tp: object) -
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost signal_or_start. `reply_tp` is the typing form of the reply type of the signal (any form).
 def decode_repeat_sos(
-    raw: object, wf: WorkflowDefinition, reply_tp: object
+    raw: object, ref_of: Callable[[WorkflowRunId], AnyWorkflowRunRef], reply_tp: object
 ) -> SignaledOpenRun[Any, Any] | StartedWithSignal[Any, Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSignalOrStartWorkflow):
         raise repaired_of_other_call('signal_or_start', raw)
-    return _sos_from_wire_ans(raw.answer, wf, reply_tp)
+    return _sos_from_wire_ans(raw.answer, ref_of, reply_tp)
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a task run.
@@ -1637,6 +1654,7 @@ type LostWrite = (
     | MaybeKeyedBatchStarted[AnyWorkflowRunRef, MaybeReason]
     | MaybeSignaled[SignalSent, MaybeReason]
     | MaybeKeyedSignaled[SignalSent, MaybeReason]
+    | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, MaybeReason]
     | MaybeRerun[AnyRunRef, MaybeReason]
     | MaybeKeyedRerun[AnyRunRef, MaybeReason]
 )
@@ -1646,6 +1664,8 @@ type RepeatReply = (
     | NotSent
     | NotStarted
     | NotSignaled
+    | NotSignaledOrStarted
+    | KeyConflict[AnyWorkflowRunRef]
     | NotRerun
     | MaybeSent
     | MaybeKeyedSent
@@ -1657,6 +1677,7 @@ type RepeatReply = (
     | MaybeKeyedBatchStarted
     | MaybeSignaled
     | MaybeKeyedSignaled
+    | MaybeSignaledOrStarted
     | MaybeRerun
     | MaybeKeyedRerun
 )
@@ -1666,7 +1687,13 @@ def _runs_of_lost_write(maybe: LostWrite) -> tuple[AnyRunRef, ...]:
     """The typed refs of the runs that the lost write would have made (none for a signal)."""
     match maybe:
         case (
-            MaybeSent() | MaybeStarted() | MaybeRerun() | MaybeKeyedSent() | MaybeKeyedStarted() | MaybeKeyedRerun()
+            MaybeSent()
+            | MaybeStarted()
+            | MaybeSignaledOrStarted()
+            | MaybeRerun()
+            | MaybeKeyedSent()
+            | MaybeKeyedStarted()
+            | MaybeKeyedRerun()
         ):
             return (maybe.run,)
         case MaybeBatchSent() | MaybeBatchStarted() | MaybeKeyedBatchSent() | MaybeKeyedBatchStarted():

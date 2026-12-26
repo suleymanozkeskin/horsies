@@ -43,6 +43,7 @@ from horsies._outcomes import (
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
+    MaybeSignaledOrStarted,
     MaybeStarted,
     NotApplied,
     ScheduleNotCreated,
@@ -338,6 +339,8 @@ def _repeat_verb(maybe: object) -> WriteVerb:
             return WriteVerb.SIGNAL
         case MaybeKeyedSignaled():
             return WriteVerb.KEYED_SIGNAL
+        case MaybeSignaledOrStarted():
+            return WriteVerb.SIGNAL_OR_START
         case MaybeRerun():
             return WriteVerb.RERUN
         case MaybeKeyedRerun():
@@ -648,7 +651,7 @@ async def signal_or_start(
     *,
     key: Once,
     match_key: str | None = None,
-    dedup_key: str,
+    dedup_key: str | None = None,
 ) -> Any:
     return await _run(
         self._core,

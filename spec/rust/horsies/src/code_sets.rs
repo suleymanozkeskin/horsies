@@ -4926,6 +4926,40 @@ code_set!(RepeatSignalInvalid => InvalidCallCode {
     SignalNotDeclared,
 });
 
+/// The `DeployError` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatSignalOrStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    SignalNotDeclared,
+}
+
+code_set!(RepeatSignalOrStartInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum, SignalNotDeclared,
+});
+
 /// The `DeployError` codes of the calls of profile `repeat_start`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RepeatStartDeploy {
@@ -9940,7 +9974,7 @@ reason_set!(RepeatSendReason {
     DeployError
 });
 
-/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
+/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.signal_or_start:MaybeSignaledOrStarted`, `no_wait_app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal_or_start:MaybeSignaledOrStarted`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone)]
 pub enum MaybeReason {
     LostReply(LostReply),
@@ -10274,6 +10308,32 @@ reason_set!(RepeatSignalReason {
     DeployError
 });
 
+/// The reasons of `app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone)]
+pub enum RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError
+});
+
 /// The reasons of `no_wait_app.repeat.signal:NotSignaled`, `no_wait_app.repeat.keyed_signal:NotSignaled`.
 #[derive(Debug, Clone)]
 pub enum NoWaitRepeatSignalReason {
@@ -10299,6 +10359,34 @@ reason_set!(NoWaitRepeatSignalReason {
     RunOfAnotherDefinition,
     RunAlreadyEnded,
     SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+/// The reasons of `no_wait_app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
     SignalBufferFull,
     SignalDedupKeyConflict,
     AttemptLostClaim,
@@ -12573,9 +12661,9 @@ pub mod in_root {
         NoWaitRepeatBatchSendReason, NoWaitRepeatBatchStartReason,
         NoWaitRepeatKeyedBatchSendReason, NoWaitRepeatKeyedBatchStartReason,
         NoWaitRepeatKeyedSendReason, NoWaitRepeatKeyedStartReason, NoWaitRepeatSendReason,
-        NoWaitRepeatSignalReason, NoWaitRepeatStartReason, NoWaitRequestEndReason,
-        NoWaitSendReason, NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason,
-        NoWaitTaskCancelReason, NoWaitUnblockReason, NoWaitVersionMoveReason,
+        NoWaitRepeatSignalOrStartReason, NoWaitRepeatSignalReason, NoWaitRepeatStartReason,
+        NoWaitRequestEndReason, NoWaitSendReason, NoWaitSignalOrStartReason, NoWaitSignalReason,
+        NoWaitStartReason, NoWaitTaskCancelReason, NoWaitUnblockReason, NoWaitVersionMoveReason,
         NoWaitWorkflowCommandReason, NodeEndCancel, NodeEndDeadline, NodeEndFailure, NodeEndReason,
         OpsReadDeploy, OpsReadReason, OpsReadTransient, OpsRegisteredWorkflowDeploy,
         OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy,
@@ -12603,6 +12691,7 @@ pub mod in_root {
         RepeatKeyedStartReason, RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason,
         RepeatKeyedWorkflowRerunDeploy, RepeatKeyedWorkflowRerunReason, RepeatSendDeploy,
         RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid,
+        RepeatSignalOrStartDeploy, RepeatSignalOrStartInvalid, RepeatSignalOrStartReason,
         RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
         RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
         RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason,

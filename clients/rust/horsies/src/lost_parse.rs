@@ -12,7 +12,7 @@ use crate::definitions::{HorsiesError, Value};
 use crate::outcomes::{
     EncodedTaskRunRef, LostCall, MaybeBatchSent, MaybeBatchStarted, MaybeKeyedBatchSent,
     MaybeKeyedBatchStarted, MaybeKeyedRerun, MaybeKeyedSent, MaybeKeyedSignaled, MaybeKeyedStarted,
-    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted,
+    MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
 };
 use crate::reasons::RunId;
 use crate::reasons::{
@@ -366,20 +366,23 @@ pub(crate) fn parse_lost_keyed_graph_start<In: Value, T: Value>(
 pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
     let (repeat, key) = read::<ParseInvalid>(text)?;
     let call = lost_call_of(&repeat, text)?;
-    Ok(match key {
-        LostCallKey::Unkeyed => call,
+    match key {
+        LostCallKey::Unkeyed => Ok(call),
         LostCallKey::Keyed => with_key(
             call,
             lost_reply(CallName::Parse, PARSED_LOST_CALL.to_owned(), text),
         ),
-    })
+    }
 }
 
 const PARSED_LOST_CALL: &str = "parsed lost call";
 
 /// The variant of `call` for a call with a key, with the lost reply `reason`.
-fn with_key(call: LostCall, reason: LostReply<RepairBySameCall>) -> LostCall {
-    match call {
+fn with_key(
+    call: LostCall,
+    reason: LostReply<RepairBySameCall>,
+) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+    Ok(match call {
         LostCall::Send(MaybeSent { run, .. }) => {
             LostCall::KeyedSend(MaybeKeyedSent { run, reason })
         }
@@ -401,6 +404,17 @@ fn with_key(call: LostCall, reason: LostReply<RepairBySameCall>) -> LostCall {
         LostCall::Signal(MaybeSignaled { run, reply, .. }) => {
             LostCall::KeyedSignal(MaybeKeyedSignaled { run, reason, reply })
         }
+        LostCall::SignalOrStartDurable(_) | LostCall::SignalOrStartGraph(_) => {
+            return Err(InvalidCall {
+                code: ParseInvalid::TextOfAnotherKind,
+                field: "text".to_owned(),
+                subject: ReasonSubject {
+                    call: CallName::Parse,
+                    target: None,
+                },
+                detail: "the text is of a signal_or_start with a dedup key: the same call again repairs it".to_owned(),
+            });
+        }
         LostCall::RerunTask(MaybeRerun { run, .. }) => {
             LostCall::KeyedRerunTask(MaybeKeyedRerun { run, reason })
         }
@@ -420,7 +434,7 @@ fn with_key(call: LostCall, reason: LostReply<RepairBySameCall>) -> LostCall {
         | LostCall::KeyedRerunTask(_)
         | LostCall::KeyedRerunDurable(_)
         | LostCall::KeyedRerunGraph(_)) => keyed,
-    }
+    })
 }
 
 /// The lost call `repeat` of `text` as a call with no key.
@@ -543,7 +557,34 @@ fn lost_call_of(repeat: &Repeat, text: &str) -> Result<LostCall, InvalidCall<Par
                 }),
             })
         }
-        // The same call again repairs a lost `signal_or_start`, so it is no variant of `LostCall`.
+        (
+            RepeatedCall::SignalOrStart(_),
+            LostCallRuns::Workflow {
+                runs,
+                definition:
+                    RunDefinition::Workflow {
+                        workflow_name,
+                        version,
+                        form,
+                    },
+            },
+        ) => {
+            let run = workflow_ref(first_workflow_of(runs), workflow_name, version, form)?;
+            Ok(match run {
+                WorkflowRef::Durable(run) => {
+                    LostCall::SignalOrStartDurable(MaybeSignaledOrStarted {
+                        run,
+                        reason: reason(),
+                        reply: std::marker::PhantomData,
+                    })
+                }
+                WorkflowRef::Graph(run) => LostCall::SignalOrStartGraph(MaybeSignaledOrStarted {
+                    run,
+                    reason: reason(),
+                    reply: std::marker::PhantomData,
+                }),
+            })
+        }
         (
             other @ (RepeatedCall::TaskSend(_)
             | RepeatedCall::TaskSendBatch(_)

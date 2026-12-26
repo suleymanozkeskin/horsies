@@ -33,12 +33,14 @@ from horsies import (
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
+    MaybeSignaledOrStarted,
     MaybeStarted,
     NotApplied,
     NotRead,
     NotRerun,
     NotSent,
     NotSignaled,
+    NotSignaledOrStarted,
     NotStarted,
     Ok,
     Once,
@@ -47,7 +49,9 @@ from horsies import (
     Rerun,
     Sent,
     Signaled,
+    SignaledOpenRun,
     Started,
+    StartedWithSignal,
     TaskResult,
     TaskRunId,
     TestRuntime,
@@ -146,6 +150,8 @@ async def repeat_saved_lost_write(
             return CommandRepairedOk()
         case AlreadySent() | KeyedBatchSent() | AlreadyStarted() | KeyedBatchStarted() | AlreadyRerun():
             return CommandRepairedOk()
+        case SignaledOpenRun() | StartedWithSignal():
+            return CommandRepairedOk()
         case KeyConflict(run):
             return CommandRepeatRefused(code="KEY_CONFLICT", detail=f"the key names run {run.id.to_text()} of another request")
         case NotSent(RepeatRefusedFirstCallNotCommitted()):
@@ -154,11 +160,15 @@ async def repeat_saved_lost_write(
             return _start_fresh()
         case NotSignaled(RepeatRefusedFirstCallNotCommitted()) | NotRerun(RepeatRefusedFirstCallNotCommitted()):
             return _start_fresh()
+        case NotSignaledOrStarted(RepeatRefusedFirstCallNotCommitted()):
+            return _start_fresh()
         case MaybeSent(OutcomeUnknowable(run_ids=ids)) | MaybeBatchSent(OutcomeUnknowable(run_ids=ids)):
             return _reconcile_ids(ids)
         case MaybeStarted(OutcomeUnknowable(run_ids=ids)) | MaybeBatchStarted(OutcomeUnknowable(run_ids=ids)):
             return _reconcile_ids(ids)
         case MaybeSignaled(OutcomeUnknowable(run_ids=ids)) | MaybeRerun(OutcomeUnknowable(run_ids=ids)):
+            return _reconcile_ids(ids)
+        case MaybeSignaledOrStarted(OutcomeUnknowable(run_ids=ids)):
             return _reconcile_ids(ids)
         case (
             MaybeKeyedSent(OutcomeUnknowable(run_ids=ids))
@@ -172,11 +182,15 @@ async def repeat_saved_lost_write(
         case (
             MaybeSent() | MaybeBatchSent() | MaybeStarted() | MaybeBatchStarted() | MaybeSignaled() | MaybeRerun()
             | MaybeKeyedSent() | MaybeKeyedBatchSent() | MaybeKeyedStarted() | MaybeKeyedBatchStarted()
-            | MaybeKeyedSignaled() | MaybeKeyedRerun()
+            | MaybeKeyedSignaled() | MaybeKeyedRerun() | MaybeSignaledOrStarted()
         ) as still_lost:
             return CommandStillUnknown(lost_token=still_lost.to_text())
         case NotSent(refused) | NotStarted(refused) | NotSignaled(refused) | NotRerun(refused):
             return CommandRepeatRefused(code=refused.code, detail=refused.detail)
+        case NotSignaledOrStarted(refused):
+            return CommandRepeatRefused(code=refused.code, detail=refused.detail)
+        case KeyConflict(existing):
+            return CommandRepeatRefused(code="KEY_CONFLICT", detail=f"the run {existing.id.to_text()} holds the key")
 
 
 def _start_fresh() -> CommandNotCommittedStartFresh:

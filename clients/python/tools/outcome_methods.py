@@ -13,6 +13,7 @@ TYPE_PARAMETER_OF_A_LOST_WRITE: dict[str, str] = {
     'MaybeStarted': 'R',
     'MaybeBatchStarted': 'R',
     'MaybeSignaled': 'S',
+    'MaybeSignaledOrStarted': 'R, S',
     'MaybeRerun': 'R',
     'MaybeKeyedSent': 'R',
     'MaybeKeyedBatchSent': 'R',
@@ -21,7 +22,7 @@ TYPE_PARAMETER_OF_A_LOST_WRITE: dict[str, str] = {
     'MaybeKeyedSignaled': 'S',
     'MaybeKeyedRerun': 'R',
 }
-"""The first type parameter of each class of a write whose reply was lost, as the stub names it."""
+"""The type parameters before the reason of each class of a write whose reply was lost, as the stub names them."""
 
 
 def to_text_of(name: str) -> str:
