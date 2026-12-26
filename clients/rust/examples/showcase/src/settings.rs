@@ -1,41 +1,58 @@
-//! Database URL resolution for the Acme demo.
+//! The database URL of the Acme demo.
+//!
+//! `ACME_DATABASE_URL` in the environment names the database. It has no
+//! default: a missing or a blank value stops the program at its start.
 
-use std::collections::BTreeMap;
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 use url::Url;
 
 pub const ACME_URL_VARIABLE: &str = "ACME_DATABASE_URL";
-pub const SHARED_URL_VARIABLE: &str = "DATABASE_URL";
 pub const ACME_DATABASE_NAME: &str = "acme_demo";
 pub const MAINTENANCE_DATABASE_NAME: &str = "postgres";
-/// Python's SQLAlchemy/psycopg URL form. Accepted for `.env` compatibility.
+/// The URL form of SQLAlchemy with psycopg. The showcase accepts it, so that
+/// one URL can serve a Python program too.
 pub const SQLALCHEMY_SCHEME: &str = "postgresql+psycopg";
 /// Native libpq and SQLx URL forms accepted by the Rust showcase.
 pub const POSTGRESQL_SCHEME: &str = "postgresql";
 pub const POSTGRES_SCHEME: &str = "postgres";
 /// Canonical scheme used for SQLx connections after normalization.
 pub const PSYCOPG_SCHEME: &str = "postgresql";
-pub const DEFAULT_DATABASE_URL: &str = "postgresql://postgres:postgres@localhost:5432/acme_demo";
 
+/// Why `ACME_DATABASE_URL` names no database. No message holds the URL: it can
+/// have a password.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
-#[error("{0}")]
-pub struct SettingsError(pub String);
+pub enum SettingsError {
+    #[error(
+        "{ACME_URL_VARIABLE} is not set: set it to the URL of the showcase database, \
+         postgresql://USER:PASSWORD@HOST:5432/{ACME_DATABASE_NAME}"
+    )]
+    NotSet,
+    #[error("{ACME_URL_VARIABLE} is blank")]
+    Blank,
+    #[error("{ACME_URL_VARIABLE} is not valid UTF-8")]
+    NotUtf8,
+    #[error("{ACME_URL_VARIABLE} is not a valid URL: {0}")]
+    NotAUrl(url::ParseError),
+    #[error(
+        "{ACME_URL_VARIABLE} has the scheme {scheme:?}; it must be {POSTGRESQL_SCHEME}, \
+         {POSTGRES_SCHEME} or {SQLALCHEMY_SCHEME}"
+    )]
+    SchemeNotAccepted { scheme: String },
+    #[error("{ACME_URL_VARIABLE} has no database name; append /{ACME_DATABASE_NAME}")]
+    NoDatabaseName,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseSettings {
-    /// The URL selected by the five resolution rules.
+    /// The URL as the variable gives it.
     pub url: String,
     /// The same target in a libpq/SQLx-compatible form.
     pub psycopg_dsn: String,
     /// The server's maintenance database on the same host and credentials.
     pub maintenance_dsn: String,
     pub database_name: String,
-    /// The matching rule. This is printed by `acme seed`.
-    pub source: String,
 }
 
 impl DatabaseSettings {
@@ -44,142 +61,45 @@ impl DatabaseSettings {
     }
 }
 
-fn repository_root(start: &Path) -> Option<PathBuf> {
-    start
-        .ancestors()
-        .find(|candidate| candidate.join(".git").exists())
-        .map(Path::to_path_buf)
-}
-
-fn read_env_file(path: &Path) -> Result<BTreeMap<String, String>, SettingsError> {
-    let content = fs::read_to_string(path)
-        .map_err(|error| SettingsError(format!("cannot read {}: {error}", path.display())))?;
-    let mut values = BTreeMap::new();
-    for raw in content.lines() {
-        let line = raw.trim().strip_prefix("export ").unwrap_or(raw.trim());
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim().trim_matches(['"', '\'']);
-        values.insert(key.trim().to_owned(), value.to_owned());
+/// The settings of the database that `ACME_DATABASE_URL` names.
+pub fn resolve_database_settings() -> Result<DatabaseSettings, SettingsError> {
+    match env::var(ACME_URL_VARIABLE) {
+        Ok(url) => database_settings_of(&url),
+        Err(env::VarError::NotPresent) => Err(SettingsError::NotSet),
+        Err(env::VarError::NotUnicode(_)) => Err(SettingsError::NotUtf8),
     }
-    Ok(values)
 }
 
-fn env_file_values() -> Result<BTreeMap<String, String>, SettingsError> {
-    let start = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let Some(root) = repository_root(start) else {
-        return Ok(BTreeMap::new());
-    };
-    let path = root.join(".env");
-    if !path.is_file() {
-        return Ok(BTreeMap::new());
+/// The settings of the database at `url`. Pure.
+pub fn database_settings_of(url: &str) -> Result<DatabaseSettings, SettingsError> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(SettingsError::Blank);
     }
-    read_env_file(&path)
-}
-
-fn replace_database_name(input: &str, database_name: &str) -> Result<String, SettingsError> {
-    let mut parsed = Url::parse(input)
-        .map_err(|error| SettingsError(format!("invalid database URL {input:?}: {error}")))?;
-    parsed.set_path(&format!("/{database_name}"));
-    Ok(parsed.to_string())
-}
-
-fn replace_scheme(input: &str, scheme: &str) -> Result<String, SettingsError> {
-    let mut parsed = Url::parse(input)
-        .map_err(|error| SettingsError(format!("invalid database URL {input:?}: {error}")))?;
-    parsed
-        .set_scheme(scheme)
-        .map_err(|()| SettingsError(format!("cannot replace URL scheme in {input:?}")))?;
-    Ok(parsed.to_string())
-}
-
-fn validate_url(url: &str, source: &str) -> Result<String, SettingsError> {
-    let parsed = Url::parse(url)
-        .map_err(|error| SettingsError(format!("{source} is not a valid URL: {error}")))?;
+    let parsed = Url::parse(url).map_err(SettingsError::NotAUrl)?;
+    let scheme = parsed.scheme();
     if !matches!(
-        parsed.scheme(),
+        scheme,
         SQLALCHEMY_SCHEME | POSTGRESQL_SCHEME | POSTGRES_SCHEME
     ) {
-        return Err(SettingsError(format!(
-            "{source} must use one of {POSTGRESQL_SCHEME}://, {POSTGRES_SCHEME}://, or {SQLALCHEMY_SCHEME}:// — got {url:?}"
-        )));
+        return Err(SettingsError::SchemeNotAccepted {
+            scheme: scheme.to_owned(),
+        });
     }
-    let database_name = parsed.path().trim_start_matches('/');
+    let database_name = parsed.path().trim_start_matches('/').to_owned();
     if database_name.is_empty() {
-        return Err(SettingsError(format!(
-            "{source} has no database name; append /{ACME_DATABASE_NAME}"
-        )));
+        return Err(SettingsError::NoDatabaseName);
     }
-    Ok(database_name.to_owned())
-}
-
-fn select_url(
-    env_values: &BTreeMap<String, String>,
-    file_values: &BTreeMap<String, String>,
-) -> Result<(String, String), SettingsError> {
-    if let Some(value) = env_values
-        .get(ACME_URL_VARIABLE)
-        .filter(|value| !value.trim().is_empty())
-    {
-        return Ok((
-            value.trim().to_owned(),
-            format!("environment {ACME_URL_VARIABLE}"),
-        ));
-    }
-    if let Some(value) = file_values
-        .get(ACME_URL_VARIABLE)
-        .filter(|value| !value.trim().is_empty())
-    {
-        return Ok((value.trim().to_owned(), format!(".env {ACME_URL_VARIABLE}")));
-    }
-    if let Some(value) = env_values
-        .get(SHARED_URL_VARIABLE)
-        .filter(|value| !value.trim().is_empty())
-    {
-        return Ok((
-            replace_database_name(value.trim(), ACME_DATABASE_NAME)?,
-            format!("environment {SHARED_URL_VARIABLE} (database -> {ACME_DATABASE_NAME})"),
-        ));
-    }
-    if let Some(value) = file_values
-        .get(SHARED_URL_VARIABLE)
-        .filter(|value| !value.trim().is_empty())
-    {
-        return Ok((
-            replace_database_name(value.trim(), ACME_DATABASE_NAME)?,
-            format!(".env {SHARED_URL_VARIABLE} (database -> {ACME_DATABASE_NAME})"),
-        ));
-    }
-    Ok((
-        DEFAULT_DATABASE_URL.to_owned(),
-        "built-in default".to_owned(),
-    ))
-}
-
-pub fn resolve_database_settings() -> Result<DatabaseSettings, SettingsError> {
-    let environment = env::vars().collect::<BTreeMap<_, _>>();
-    let file = env_file_values()?;
-    resolve_database_settings_from(&environment, &file)
-}
-
-pub fn resolve_database_settings_from(
-    environment: &BTreeMap<String, String>,
-    file: &BTreeMap<String, String>,
-) -> Result<DatabaseSettings, SettingsError> {
-    let (url, source) = select_url(environment, file)?;
-    let database_name = validate_url(&url, &source)?;
-    let psycopg_dsn = replace_scheme(&url, PSYCOPG_SCHEME)?;
-    let maintenance_dsn = replace_database_name(&psycopg_dsn, MAINTENANCE_DATABASE_NAME)?;
+    let rest = &url[scheme.len()..];
+    let mut native =
+        Url::parse(&format!("{PSYCOPG_SCHEME}{rest}")).map_err(SettingsError::NotAUrl)?;
+    let psycopg_dsn = native.to_string();
+    native.set_path(&format!("/{MAINTENANCE_DATABASE_NAME}"));
     Ok(DatabaseSettings {
-        url,
+        url: url.to_owned(),
         psycopg_dsn,
-        maintenance_dsn,
+        maintenance_dsn: native.to_string(),
         database_name,
-        source,
     })
 }
 
@@ -187,139 +107,47 @@ pub fn resolve_database_settings_from(
 mod tests {
     use super::*;
 
-    fn maps(values: &[(&str, &str)]) -> BTreeMap<String, String> {
-        values
-            .iter()
-            .map(|(key, value)| ((*key).into(), (*value).into()))
-            .collect()
-    }
-
     #[test]
-    fn resolution_rules_have_the_pinned_precedence() {
-        let direct = maps(&[(ACME_URL_VARIABLE, "postgresql://a:b@h:9/direct")]);
-        let file_direct = maps(&[(ACME_URL_VARIABLE, "postgresql://a:b@h:9/file")]);
-        let shared = maps(&[(
-            SHARED_URL_VARIABLE,
-            "postgresql://a:b@h:9/horsies?sslmode=require",
-        )]);
-        let file_shared = maps(&[(SHARED_URL_VARIABLE, "postgresql://a:b@h:9/other")]);
-        assert_eq!(
-            resolve_database_settings_from(&direct, &file_direct)
-                .expect("the direct environment URL resolves")
-                .database_name,
-            "direct"
-        );
-        assert_eq!(
-            resolve_database_settings_from(&BTreeMap::new(), &file_direct)
-                .expect("the direct .env URL resolves")
-                .database_name,
-            "file"
-        );
-        let settings = resolve_database_settings_from(&shared, &file_shared)
-            .expect("the shared environment URL resolves");
-        assert_eq!(settings.database_name, ACME_DATABASE_NAME);
-        assert!(settings.url.contains("sslmode=require"));
-        assert_eq!(
-            settings.source,
-            "environment DATABASE_URL (database -> acme_demo)"
-        );
-        let settings = resolve_database_settings_from(&BTreeMap::new(), &file_shared)
-            .expect("the shared .env URL resolves");
-        assert_eq!(settings.database_name, ACME_DATABASE_NAME);
-        assert_eq!(settings.source, ".env DATABASE_URL (database -> acme_demo)");
-        let settings = resolve_database_settings_from(&BTreeMap::new(), &BTreeMap::new())
-            .expect("the built-in default URL resolves");
-        assert_eq!(settings.database_name, ACME_DATABASE_NAME);
-    }
-
-    #[test]
-    fn every_resolution_rule_accepts_native_and_python_url_forms() {
-        let accepted = [POSTGRESQL_SCHEME, POSTGRES_SCHEME, SQLALCHEMY_SCHEME];
-        for scheme in accepted {
-            let direct_env = maps(&[(ACME_URL_VARIABLE, &format!("{scheme}://a:b@h:9/direct"))]);
+    fn each_accepted_scheme_gives_the_native_url_and_the_maintenance_database() {
+        for scheme in [POSTGRESQL_SCHEME, POSTGRES_SCHEME, SQLALCHEMY_SCHEME] {
+            let url = format!("{scheme}://user:p%40ss@example:5432/shop?sslmode=require");
+            let settings = database_settings_of(&url).expect("an accepted URL");
+            assert_eq!(settings.url, url);
+            assert_eq!(settings.database_name, "shop");
             assert_eq!(
-                resolve_database_settings_from(&direct_env, &BTreeMap::new())
-                    .expect("a direct environment URL of each accepted scheme resolves")
-                    .database_name,
-                "direct"
+                settings.psycopg_dsn,
+                "postgresql://user:p%40ss@example:5432/shop?sslmode=require"
             );
-
-            let direct_file = maps(&[(ACME_URL_VARIABLE, &format!("{scheme}://a:b@h:9/file"))]);
             assert_eq!(
-                resolve_database_settings_from(&BTreeMap::new(), &direct_file)
-                    .expect("a direct .env URL of each accepted scheme resolves")
-                    .database_name,
-                "file"
-            );
-
-            let shared_env = maps(&[(
-                SHARED_URL_VARIABLE,
-                &format!("{scheme}://a:b@h:9/shared?sslmode=require"),
-            )]);
-            let shared = resolve_database_settings_from(&shared_env, &BTreeMap::new())
-                .expect("a shared environment URL of each accepted scheme resolves");
-            assert_eq!(shared.database_name, ACME_DATABASE_NAME);
-            assert_eq!(
-                shared.psycopg_dsn,
-                "postgresql://a:b@h:9/acme_demo?sslmode=require"
-            );
-
-            let shared_file = maps(&[(
-                SHARED_URL_VARIABLE,
-                &format!("{scheme}://a:b@h:9/file-shared"),
-            )]);
-            assert_eq!(
-                resolve_database_settings_from(&BTreeMap::new(), &shared_file)
-                    .expect("a shared .env URL of each accepted scheme resolves")
-                    .database_name,
-                ACME_DATABASE_NAME
+                settings.maintenance_dsn,
+                "postgresql://user:p%40ss@example:5432/postgres?sslmode=require"
             );
         }
-
-        let default = resolve_database_settings_from(&BTreeMap::new(), &BTreeMap::new())
-            .expect("the built-in default URL resolves");
-        assert_eq!(default.url, DEFAULT_DATABASE_URL);
-        assert_eq!(default.psycopg_dsn, DEFAULT_DATABASE_URL);
     }
 
     #[test]
-    fn every_external_resolution_rule_rejects_an_invalid_scheme() {
-        let invalid = "mysql://a:b@h:9/acme_demo";
-        let direct_env = maps(&[(ACME_URL_VARIABLE, invalid)]);
-        let direct_file = maps(&[(ACME_URL_VARIABLE, invalid)]);
-        let shared_env = maps(&[(SHARED_URL_VARIABLE, invalid)]);
-        let shared_file = maps(&[(SHARED_URL_VARIABLE, invalid)]);
-
-        assert!(resolve_database_settings_from(&direct_env, &BTreeMap::new()).is_err());
-        assert!(resolve_database_settings_from(&BTreeMap::new(), &direct_file).is_err());
-        assert!(resolve_database_settings_from(&shared_env, &BTreeMap::new()).is_err());
-        assert!(resolve_database_settings_from(&BTreeMap::new(), &shared_file).is_err());
-        assert!(validate_url(invalid, "built-in default").is_err());
-    }
-
-    #[test]
-    fn shared_rewrite_preserves_authority_query_and_only_changes_name() {
-        let source = maps(&[(
-            SHARED_URL_VARIABLE,
-            "postgresql+psycopg://user:p%40ss@example:5432/horsies?sslmode=require",
-        )]);
-        let settings = resolve_database_settings_from(&source, &BTreeMap::new())
-            .expect("a shared URL with a driver suffix resolves");
+    fn a_url_that_names_no_usable_database_is_refused_with_its_cause() {
+        assert_eq!(database_settings_of("  "), Err(SettingsError::Blank));
+        assert!(matches!(
+            database_settings_of("acme_demo"),
+            Err(SettingsError::NotAUrl(_))
+        ));
         assert_eq!(
-            settings.url,
-            "postgresql+psycopg://user:p%40ss@example:5432/acme_demo?sslmode=require"
+            database_settings_of("mysql://localhost/acme_demo"),
+            Err(SettingsError::SchemeNotAccepted {
+                scheme: "mysql".to_owned()
+            })
         );
         assert_eq!(
-            settings.maintenance_dsn,
-            "postgresql://user:p%40ss@example:5432/postgres?sslmode=require"
+            database_settings_of("postgresql://localhost"),
+            Err(SettingsError::NoDatabaseName)
         );
     }
 
     #[test]
-    fn invalid_scheme_and_missing_name_fail_closed() {
-        let bad = maps(&[(ACME_URL_VARIABLE, "mysql://localhost/acme_demo")]);
-        assert!(resolve_database_settings_from(&bad, &BTreeMap::new()).is_err());
-        let missing = maps(&[(ACME_URL_VARIABLE, "postgresql://localhost")]);
-        assert!(resolve_database_settings_from(&missing, &BTreeMap::new()).is_err());
+    fn the_message_of_a_missing_variable_names_it() {
+        assert!(SettingsError::NotSet
+            .to_string()
+            .contains(ACME_URL_VARIABLE));
     }
 }

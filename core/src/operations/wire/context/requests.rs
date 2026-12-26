@@ -89,7 +89,7 @@ context_record! {
         /// an input field, as a send carries it; `null` for another limit.
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
         /// The names of the definitions that the call can start, as it declares
         /// them; `null` for a call that declares none.
         among: Option<Candidates>,
@@ -100,7 +100,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
     fn from(call: TaskStepCall) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.0,
+            plain_input: call.plain_input.into_bytes(),
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
             limit_key_json: call.limit_key.map(|key| key.0),
@@ -119,14 +119,14 @@ context_record! {
         priority_override: Option<StepPriority> => Priority,
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
     }
 }
 
 impl From<StepItemWire> for DurableTaskBatchItem {
     fn from(item: StepItemWire) -> Self {
         Self {
-            plain_input: item.plain_input.0,
+            plain_input: item.plain_input.into_bytes(),
             priority_override: item.priority_override.map(|priority| priority.0),
             limit_key_json: item.limit_key.map(|key| key.0),
             end_hooks: hook_specs(item.end_hooks),
@@ -194,7 +194,7 @@ impl From<InlineStepCallWire> for InlineStepCall {
     fn from(call: InlineStepCallWire) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.0,
+            plain_input: call.plain_input.into_bytes(),
             config: InlineStepConfig {
                 retry: call.config.retry.into(),
                 attempt_timeout: call.config.attempt_timeout.map(|timeout| timeout.0),
@@ -233,7 +233,7 @@ impl From<DatabaseStepCallWire> for DatabaseStepCall {
     fn from(call: DatabaseStepCallWire) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.0,
+            plain_input: call.plain_input.into_bytes(),
             config: DatabaseStepConfig {
                 retry: call.config.retry.into(),
                 step_timeout: call.config.step_timeout.map(|timeout| timeout.0),
@@ -306,7 +306,7 @@ impl From<ChildCall> for DurableChildRequest {
         Self {
             workflow_name: call.workflow_name.0,
             version: call.version.map(|version| version.0),
-            plain_input: call.plain_input.0,
+            plain_input: call.plain_input.into_bytes(),
             priority_override: call.priority_override.map(|priority| priority.0),
             when_parent_ends: call.when_parent_ends.into(),
             limit_key_json: call.limit_key.map(|key| key.0),
@@ -380,7 +380,7 @@ context_record! {
         retention: Option<RetentionWire> => Retention,
         plain_input: UserJson => Input,
         due: DueWire => Delay,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
         once: Option<OnceWire> => Key,
         /// The run limit that the definition of the target declares, in the
         /// form of a send: the core makes its key, with the recording run as
@@ -407,7 +407,7 @@ impl SendCall {
             max_attempts: self.max_attempts.0,
             retention_class_id,
             retention_source: OptionSource::of(self.retention.is_some()),
-            plain_input: self.plain_input.0,
+            plain_input: self.plain_input.into_bytes(),
             due: self.due.into(),
             deadline: self.deadline.map(Into::into),
             once: self.once.map(Into::into),
@@ -453,7 +453,7 @@ impl StartCall {
             priority_override: self.priority_override.map(|priority| priority.0),
             retention_class_id,
             retention_source: OptionSource::of(self.retention.is_some()),
-            plain_input: self.plain_input.0,
+            plain_input: self.plain_input.into_bytes(),
             due: self.due.into(),
             deadline: self.deadline.into(),
             once: self.once.map(Into::into),
@@ -490,7 +490,7 @@ impl SignalCall {
             target,
             expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
             signal_name: self.signal_name.0,
-            payload: self.payload.0,
+            payload: self.payload.into_bytes(),
             match_key: self.match_key.into(),
             dedup: self.dedup.into(),
             request_id: self.request_id,
@@ -504,7 +504,7 @@ impl SignalCall {
             target,
             expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
             signal_name: self.signal_name.0,
-            payload: self.payload.0,
+            payload: self.payload.into_bytes(),
             match_key: self.match_key.into(),
             dedup: self.dedup.into(),
             request_id: self.request_id,
@@ -538,7 +538,7 @@ impl SignalOrStartCall {
                 .start
                 .into_item(start_retention_class_id, recording_run),
             signal_name: self.signal_name.0,
-            payload: self.payload.0,
+            payload: self.payload.into_bytes(),
             match_key: self.match_key.into(),
             dedup: self.dedup.into(),
         }

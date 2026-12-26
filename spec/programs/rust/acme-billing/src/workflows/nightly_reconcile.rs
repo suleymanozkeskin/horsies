@@ -9,7 +9,7 @@ use horsies::{
 
 use crate::shared::{
     FinalizeReconcileInput, LedgerRowInput, PER_TENANT_RECONCILE, ReconcileInput, ReconcileSummary,
-    WORKFLOWS, tenant_of,
+    WORKFLOWS,
 };
 use crate::tasks::reconcile::{FinalizeReconciliation, VerifyLedgerRow};
 
@@ -36,7 +36,7 @@ impl Graph for NightlyReconcile {
         GraphSpec::new(Execution::Shared, Duration::from_hours(4), check_input)
             .queue(WORKFLOWS)
             .retention(Retention::days(30))
-            .run_limit(PER_TENANT_RECONCILE.per_key("tenant_id", tenant_of))
+            .run_limit(PER_TENANT_RECONCILE.per_key("tenant_id"))
     }
 
     fn build(g: &mut GraphBuilder, input: ReconcileInput) -> GraphEnd<ReconcileSummary> {

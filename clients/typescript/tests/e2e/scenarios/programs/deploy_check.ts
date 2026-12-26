@@ -245,7 +245,7 @@ export function program(build: number): Program {
       throw new Error(`permit ${value.permitId}: lookup ended ${JSON.stringify(looked)}`);
     }
 
-    const verdict = await ctx.waitFirst([Verdict.arrival({ matchKey: value.permitId })], {
+    const verdict = await ctx.wait(Verdict.arrival({ matchKey: value.permitId }), {
       until: VERDICT_WINDOW,
     });
 
@@ -253,11 +253,11 @@ export function program(build: number): Program {
       throw new Error(`permit ${value.permitId}: no verdict within the window`);
     }
 
-    if (verdict.kind !== "FIRST") {
+    if (verdict.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`permit ${value.permitId}: unexpected verdict wait ${JSON.stringify(verdict)}`);
     }
 
-    const officer = verdict.value.payload.officer;
+    const officer = verdict.payload.officer;
     const filed = await ctx.runStep(obs02FilePermit, { permitId: value.permitId, officer });
 
     if (filed.kind === "COMPLETED") {
@@ -307,13 +307,13 @@ export function otherServiceDefinitions(): DefinitionsType {
   });
 
   const body = implement(permitReview, async (ctx, value) => {
-    const verdict = await ctx.waitFirst([VerdictWithNoKey.arrival()], { until: VERDICT_WINDOW });
+    const verdict = await ctx.wait(VerdictWithNoKey.arrival(), { until: VERDICT_WINDOW });
 
-    if (verdict.kind !== "FIRST") {
+    if (verdict.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`permit ${value.permitId}: ${JSON.stringify(verdict)}`);
     }
 
-    return ok(verdict.value.payload.officer);
+    return ok(verdict.payload.officer);
   });
 
   return scenarioDefinitions({ tasks: [], workflows: [body] });

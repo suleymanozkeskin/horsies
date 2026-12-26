@@ -40,7 +40,8 @@ The core is the reference: its tests check that it writes each vector text.
   - These marks are notes for a reader; no test reads them. The golden tests of
     each client list their own exceptions with a reason.
 - `refused_values`: values that every encoder refuses.
-- `refused_texts`: texts that every reader refuses. `core_refusal` names the
+- `refused_texts`: texts that every reader refuses. A text with two faults has
+  the refusal of the first one in the order of the text. `core_refusal` names the
   core's `StrictJsonError` variant. `refusal_text`, for a refusal that
   Python's reader words itself (a non-standard constant, a number outside
   finite binary64, a lone surrogate), is Python's text of the refusal; the
@@ -127,7 +128,7 @@ Encoders:
   (`clients/rust/macros/src/codegen.rs`, `input_struct`), encoded by
   `encode_send_input` (`clients/rust/horsies/src/task/body.rs`): `{}` for a task
   with no parameters (the input `()`), else `encode_read_back` through the
-  core's `to_json_bytes_strict` (`core/src/core/codec/strict.rs`);
+  core's `JsonText::of` (`core/src/core/codec/json_text.rs`);
   the send path is `clients/rust/horsies/src/send/function.rs` (`encoded_input`). A
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/horsies/src/config/scheduler_manifest.rs`).

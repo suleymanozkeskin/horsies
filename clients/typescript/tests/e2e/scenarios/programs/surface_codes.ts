@@ -12,7 +12,7 @@
 import {
   AllOf,
   ChangeOf,
-  Deadline,
+  FirstAttempt,
   Duration,
   EndHook,
   Queue,
@@ -389,7 +389,7 @@ export function program(): Program {
   const refusedSendBody = implement(refusedSend, async (ctx, value) => {
     const refused = await ctx.send(echo, value, {
       delay: Duration.seconds(5),
-      deadline: Deadline.firstAttempt({ startBy: Duration.seconds(0) }),
+      startBy: FirstAttempt(Duration.seconds(0)),
     });
 
     if (refused.kind !== "NOT_SENT") {
@@ -489,7 +489,7 @@ export function program(): Program {
   const endHookFlow = defineDurableFunction({
     name: "surface_codes_end_hook_flow",
     ...durable,
-    endHooks: [EndHook.task(hookTask, { deadline: Duration.milliseconds(HOOK_DEADLINE_MS) })],
+    endHooks: [EndHook.task(hookTask, { startWithin: Duration.milliseconds(HOOK_DEADLINE_MS) })],
   });
 
   const endHookFlowBody = implement(endHookFlow, async (_ctx, value) => ok({ label: value.label }));
@@ -605,9 +605,9 @@ export function program(): Program {
       throw new Error(`cancel_task_by_run ${value.label}: send refused: ${JSON.stringify(sent)}`);
     }
 
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: Duration.seconds(30) });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: Duration.seconds(30) });
 
-    if (arrived.kind !== "FIRST") {
+    if (arrived.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`cancel_task_by_run ${value.label}: signal did not arrive`);
     }
 

@@ -26,17 +26,18 @@ import typing
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
-from horsies._other_members import OtherMembers
+from horsies._unfinished import Unfinished
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
+from horsies.core.codec_failures import AboveStoredMaximum
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
@@ -48,6 +49,7 @@ from horsies.core.durable import (
     encode_reply_value,
     encode_wait_all_early,
     encode_wait_all_member,
+    checked_named_members,
     encode_wait_first_member,
     encoded_or_defect,
     forget_refused_start,
@@ -143,14 +145,14 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
     return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
-def _encode_others(others: OtherMembers) -> Literal['LET_RUN', 'STOP']:
-    match others:
-        case OtherMembers.LET_RUN:
+def _encode_unfinished(unfinished: Unfinished) -> Literal['LET_RUN', 'STOP']:
+    match unfinished:
+        case Unfinished.LET_RUN:
             return 'LET_RUN'
-        case OtherMembers.STOP:
+        case Unfinished.STOP:
             return 'STOP'
         case _:
-            assert_never(others)
+            assert_never(unfinished)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -274,7 +276,7 @@ def _dedup_digest_of_received(received: SignalReceived[Any]) -> uuid.UUID:
     return digest'''
 
 RUNTIME_NAMES: frozenset[str] = frozenset(
-    {'NoStopRequest', 'StopRequested', 'CancelScope', 'RunningSteps', 'StopCause', 'TaskRunId', 'TaskRunRef', 'WorkerId', 'RanOnTestRuntime', 'OtherMembers'}
+    {'NoStopRequest', 'StopRequested', 'CancelScope', 'RunningSteps', 'StopCause', 'TaskRunId', 'TaskRunRef', 'WorkerId', 'RanOnTestRuntime', 'Unfinished'}
 )
 """The names of the stubs that the prelude imports at run time."""
 
@@ -411,7 +413,7 @@ return await self._eng._call_async(
 
 
 BODIES[(_CTX, 'run_step')] = _step(
-    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks, among',
+    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, start_by, priority, end_hooks, among',
     named_as='ctx.run_step',
 )
 BODIES[(_CTX, 'run_inline_step')] = _step(
@@ -425,7 +427,7 @@ BODIES[(_CTX, 'run_database_step')] = _step(
 BODIES[(_CTX, 'start_step')] = '''\
 from horsies._context import Pending
 
-meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks, among)
+meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
 def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
     ans = wc.decode_ctx_start_step_answer(m, v)
@@ -524,7 +526,7 @@ def _send(keyed: bool) -> str:
     alias = 'RecordedKeyedSendOutcome' if keyed else 'RecordedSendOutcome'
     keyed_literal = 'True' if keyed else 'False'
     return f"""\
-encoded = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
+encoded = self._eng.encode_send(task, input, {key}, start_by, delay, priority, retention, queue)
 if isinstance(encoded, InvalidCall):
     # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
     return cast('{alias}[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
@@ -667,19 +669,19 @@ meta, values = wc.encode_ctx_wait_first(
     wc.CtxWaitFirstReq(
         members=[encode_wait_first_member(member)],
         until=_encode_until_first(until),
-        others=_encode_others(OtherMembers.LET_RUN),
+        others=_encode_unfinished(unfinished),
     )
 )
-# SAFETY: the answer decoded with the types of `member`.
-return cast(
-    'A | TimeReached',
-    await self._eng._call_async(
-        meta,
-        values,
-        lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
-        call=CallName.WAIT,
-    ),
+answer = await self._eng._call_async(
+    meta,
+    values,
+    lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+    call=CallName.WAIT,
 )
+if unfinished is Unfinished.STOP:
+    forget_refused_starts((member,))
+# SAFETY: the answer decoded with the types of `member`.
+return cast('A | TimeReached', answer)
 '''
 
 
@@ -687,27 +689,45 @@ def _wait_first_overload_impl() -> str:
     return '''\
 async def wait_first(
     self,
-    *members: WaitMember[Any],
+    *members: Named[Any, Any],
     until: timedelta | datetime,
-    others: OtherMembers = OtherMembers.LET_RUN,
+    unfinished: Unfinished = Unfinished.LET_RUN,
 ) -> Any:
-    wire_members = [encode_wait_first_member(m) for m in members]
+    checked = checked_named_members(members)
+    wire_members = [encode_wait_first_member(m._member) for m in checked]
     meta, values = wc.encode_ctx_wait_first(
-        wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+        wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
     )
     answer = await self._eng._call_async(
         meta,
         values,
-        lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
+        lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
         call=CallName.WAIT,
     )
-    if others is OtherMembers.STOP:
-        forget_refused_starts(members)
+    if unfinished is Unfinished.STOP:
+        forget_refused_starts([m._member for m in checked])
     return answer
 '''
 
 
 BODIES[(_CTX, 'wait_first')] = _wait_first_overload_impl()
+BODIES[(_CTX, 'wait_first_list')] = '''\
+listed = tuple(members)
+wire_members = [encode_wait_first_member(member) for member in listed]
+meta, values = wc.encode_ctx_wait_first(
+    wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+)
+answer = await self._eng._call_async(
+    meta,
+    values,
+    lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
+    call=CallName.WAIT,
+)
+if unfinished is Unfinished.STOP:
+    forget_refused_starts(listed)
+# SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
+return cast('FirstOfList[A] | TimeReached', answer)
+'''
 BODIES[(_CTX, 'wait_all')] = '''\
 async def wait_all(
     self,
@@ -779,7 +799,7 @@ except (Exception, KeyboardInterrupt, SystemExit) as exc:
     )
     raise
 encoded = encode_as_declared(val, ret_tp)
-if isinstance(encoded, Err):
+if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
     f_meta, f_values = wc.encode_ctx_record_finish(
         wc.CtxRecordFinishReq(
             slot=slot,
@@ -790,9 +810,13 @@ if isinstance(encoded, Err):
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
     raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-raw = encoded.value
 f_meta, f_values = wc.encode_ctx_record_finish(
-    wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
+    wc.CtxRecordFinishReq(
+        slot=slot,
+        computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+        if isinstance(encoded, Err)
+        else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
+    )
 )
 fin = cast(
     'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',

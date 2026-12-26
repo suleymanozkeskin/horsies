@@ -89,7 +89,7 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
             assert wake_up.exit_value == SIGKILL_NUMBER, wake_up
         incidents = [e for e in await feed_since(app, 'flt06', feed_start) if isinstance(e, horsies.ChildProcessIncidentEvent)]
         suspected = [
-            (e.worker, e.execution_mode, e.exit_value, sorted(run.to_text() for group in e.suspects for run in group.runs))
+            (e.worker, e.execution, e.exit_value, sorted(run.to_text() for group in e.suspects for run in group.runs))
             for e in incidents
             if not isinstance(e.suspects, horsies.DroppedByRetention)
         ]

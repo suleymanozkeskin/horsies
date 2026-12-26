@@ -1,5 +1,5 @@
-//! Scenario DUR-03, the other members of a first wait: `wait_first_and_stop_others` answers when the slow step has ended,
-//! after the signal, after the time bound, and through the kill of two workers; with `wait_first` the body goes on beside
+//! Scenario DUR-03, the other members of a first wait: `Unfinished::Stop` answers when the slow step has ended,
+//! after the signal, after the time bound, and through the kill of two workers; with `Unfinished::LetRun` the body goes on beside
 //! the slow step.
 
 use std::collections::{BTreeMap, HashSet};

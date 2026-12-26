@@ -131,6 +131,10 @@ serde = { version = "1", features = ["derive"] }
 # (`tests/fixtures/stored_forms/README.md`).
 serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order"] }
 memchr = "2"
+# The texts of integers and floats of the one-pass writer of a value
+# (`core::codec::strict`). serde_json depends on both already.
+itoa = "1"
+zmij = "1"
 serde_path_to_error = "0.1"
 serde_plain = "1"
 chrono = { version = "0.4", features = ["serde"] }

@@ -42,14 +42,14 @@ pub fn install_notice_handler(app: &Client) {
 use horsies::Reason;
 use std::time::Duration;
 
-use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, RegisterOutcome, TaskRunEvent};
+use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
 
 pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
     let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
     let start = match registered {
-        RegisterOutcome::ReaderRegistered { position } | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
-        RegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
-        RegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
+        FeedRegisterOutcome::ReaderRegistered { position } | FeedRegisterOutcome::ReaderAlreadyRegistered { position } => position,
+        FeedRegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
+        FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
     match app.feed().read("audit", &current, Duration::from_secs(1)).await {

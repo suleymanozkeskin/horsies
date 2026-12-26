@@ -19,7 +19,7 @@ mod walk_decode;
 mod walk_encode;
 
 use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -32,7 +32,9 @@ pub use self::walk_encode::EncodeStepper;
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
 /// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
-/// nesting above `MAX_VALUE_JSON_DEPTH`, and sizes above `STORED_VALUE_MAXIMUM`.
+/// nesting above `MAX_VALUE_JSON_DEPTH`, and sizes above `STORED_VALUE_MAXIMUM`:
+/// a size gives an `OverflowError`, every other refusal a `ValueError` or a
+/// `TypeError`.
 #[pyfunction]
 fn encode_user_value<'py>(
     py: Python<'py>,
@@ -52,9 +54,9 @@ fn encode_user_value<'py>(
             FailureKind::NumberNotFinite { .. } => Err(PyValueError::new_err(
                 "non-finite float (NaN or Infinity) is not allowed",
             )),
-            FailureKind::OverBound { .. } => Err(PyValueError::new_err(
-                "encoded value exceeds STORED_VALUE_MAXIMUM",
-            )),
+            FailureKind::OverBound { .. } => Err(PyOverflowError::new_err(format!(
+                "the JSON of the value is above {STORED_VALUE_MAXIMUM} bytes"
+            ))),
             FailureKind::NestingTooDeep { limit } => Err(PyValueError::new_err(format!(
                 "value nesting depth exceeds {limit}"
             ))),

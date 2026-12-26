@@ -127,16 +127,6 @@ class Program:
     probe: horsies.Task[ProbeIn, Probe, Any]
 
 
-def _answer_index(answer: object) -> int:  # SAFETY: `answer` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
-    """The position of the member that a `wait_first` answer names (First is 0, Second is 1, ...)."""
-    for index, kind in enumerate(
-        (horsies.First, horsies.Second, horsies.Third, horsies.Fourth, horsies.Fifth, horsies.Sixth)
-    ):
-        if isinstance(answer, kind):
-            return index
-    raise AssertionError(f'a wait_first answer that names no member: {answer}')
-
-
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
@@ -178,13 +168,12 @@ def program(mode: Mode) -> Program:
             ]
             completed = 0
             while completed < PROBES_NEEDED:
-                answer = ctx.wait_first(*open_probes, until=WAIT_WINDOW)
+                answer = ctx.wait_first_list(open_probes, until=WAIT_WINDOW)
                 if isinstance(answer, horsies.TimeReached):
                     raise AssertionError('no probe ended within the wait window')
-                index = _answer_index(answer)
-                if isinstance(answer.value, horsies.Completed):
+                if isinstance(answer.answer, horsies.Completed):
                     completed += 1
-                open_probes.pop(index)
+                open_probes.pop(answer.index)
             ctx.stop_steps(*open_probes)
             return horsies.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
 
@@ -204,13 +193,12 @@ def program(mode: Mode) -> Program:
             ]
             completed = 0
             while completed < PROBES_NEEDED:
-                answer = await ctx.wait_first(*open_probes, until=WAIT_WINDOW)
+                answer = await ctx.wait_first_list(open_probes, until=WAIT_WINDOW)
                 if isinstance(answer, horsies.TimeReached):
                     raise AssertionError('no probe ended within the wait window')
-                index = _answer_index(answer)
-                if isinstance(answer.value, horsies.Completed):
+                if isinstance(answer.answer, horsies.Completed):
                     completed += 1
-                open_probes.pop(index)
+                open_probes.pop(answer.index)
             await ctx.stop_steps(*open_probes)
             return horsies.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
 

@@ -51,7 +51,7 @@ use crate::workflow_engine::signals::{PreparedSignalOrStart, SignalOrStartReques
 #[derive(Debug, Clone)]
 enum Storage {
     /// Held in `horsies_caller_commands`; `app_database` names the app in the
-    /// deferred call that `call_answer` reads.
+    /// held call that `call_answer` reads.
     Horsies { app_database: AppDatabaseName },
     /// The outbox row written at the call with names and encoded values.
     OutboxRow {

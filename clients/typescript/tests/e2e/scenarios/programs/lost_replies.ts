@@ -99,13 +99,13 @@ export function program(): Program {
 
   const collectorBody = implement(collector, async (ctx, value) => {
     for (let index = 0; index < 2; index += 1) {
-      const waited = await ctx.waitFirst([Nudge.arrival()], { until: NUDGE_WINDOW });
+      const waited = await ctx.wait(Nudge.arrival(), { until: NUDGE_WINDOW });
 
       if (waited.kind === "TIME_REACHED") {
         return ok({ label: `${value.label} expired` });
       }
 
-      if (waited.kind !== "FIRST") {
+      if (waited.kind !== "SIGNAL_RECEIVED") {
         throw new Error(`collector: unexpected wait ${JSON.stringify(waited)}`);
       }
     }

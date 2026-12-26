@@ -13,8 +13,8 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
-    BlockingTask, BlockingTaskSpec, BuiltInCode, Definitions, DurableRunRef, Execution, FirstOf1,
-    Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
+    BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, Definitions, DurableRunRef,
+    Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
     MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, Retry, RunStop, Signal,
     Task, TaskRunRef, TaskSpec, Worker,
 };
@@ -371,12 +371,9 @@ impl BlockingDurableFunction for Fulfil {
             Ok(_packed) => {}
             Err(failure) => return Err(failure.into()),
         }
-        let approver = match ctx.wait_first(
-            (APPROVED.arrival_matching(&value.order_id),),
-            APPROVAL_WINDOW,
-        ) {
-            FirstOf1::First(received) => received.payload.approver,
-            FirstOf1::TimeReached(_) => {
+        let approver = match ctx.wait(APPROVED.arrival_matching(&value.order_id), APPROVAL_WINDOW) {
+            BoundedWaitAnswer::Member(received) => received.payload.approver,
+            BoundedWaitAnswer::TimeReached(_) => {
                 return Err(ApprovalExpired::ApprovalExpired {
                     order_id: value.order_id,
                 }

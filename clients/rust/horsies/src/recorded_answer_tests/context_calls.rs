@@ -1,6 +1,7 @@
 //! Each public call of a durable body that reads an answer of the core, by the operation and by the name of the record.
 //! The table of Python (`clients/python/tests/context_answer_calls.py`) made the record.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -35,6 +36,30 @@ impl AnswerText {
         RecordedAnswer::Context(
             answer_of(self.operation, &self.answer, &self.values).expect("an answer with a value"),
         )
+    }
+}
+
+/// The answer of a wait for the first of two named members. Its `Debug` text has the name of the member that came, as an
+/// arm of `wait_first!` gives it.
+struct NamedFirst<A, B> {
+    names: [&'static str; 2],
+    answer: FirstOf2<A, B>,
+}
+
+impl<A: fmt::Debug, B: fmt::Debug> fmt::Debug for NamedFirst<A, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second] = self.names;
+        let (member, answer): (&str, &dyn fmt::Debug) = match &self.answer {
+            FirstOf2::First(answer) => (first, answer),
+            FirstOf2::Second(answer) => (second, answer),
+            FirstOf2::TimeReached(reached) => {
+                return f.debug_tuple("TimeReached").field(reached).finish();
+            }
+        };
+        f.debug_struct("First")
+            .field("member", &member)
+            .field("answer", answer)
+            .finish()
     }
 }
 
@@ -73,7 +98,9 @@ macro_rules! waits_for {
         $(body_calls! { $calls;
             "wait_first": concat!("ctx.wait_first (", $name, ")"), $before => |$ctx| {
                 let member = $member;
-                $ctx.wait_first((SIGNAL.arrival(), member), WAIT).await
+                let members = (SIGNAL.arrival(), member);
+                let answer = $ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+                NamedFirst { names: ["signal", "waited"], answer }
             },
             "wait_all": concat!("ctx.wait_all (", $name, ")"), $before => |$ctx| {
                 let member = $member;
@@ -285,13 +312,23 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (signal)", NOTHING => |ctx| {
-            ctx.wait_first((SIGNAL.arrival(),), WAIT).await
+            let members = (SIGNAL.arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
         },
         "wait_first": "ctx.wait_first (question)", NOTHING => |ctx| {
-            ctx.wait_first((QUESTION.arrival(),), WAIT).await
+            let members = (QUESTION.arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
         },
         "wait_first": "ctx.wait_first (end request)", NOTHING => |ctx| {
-            ctx.wait_first((EndRequest::arrival(),), WAIT).await
+            let members = (EndRequest::arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
+        },
+        "wait_first": "ctx.wait_first_list (task step)", before.task_step => |ctx| {
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
+            ctx.wait_first_list(vec![started], WAIT).await
         },
         "wait_all": "ctx.wait_all_list (task step)", before.task_step => |ctx| {
             let started = ctx.start_step(SampleTask::step_call(1)).await;

@@ -8,7 +8,7 @@
 
 use super::json_text::JsonText;
 use super::object_members::object_members;
-use super::strict_read::{text_shape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
+use super::strict_read::{text_shape, TextShape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
 
 /// Key prefixes that only the engine writes (Python `_RESERVED_KEY_PREFIXES`, `core/codec/typed.py:152`).
 pub const ENGINE_KEY_PREFIXES: [&str; 2] = ["__h_", "__horsies_"];
@@ -130,18 +130,22 @@ pub fn check_user_value(
 /// `depth_limit`; of two engine keys, the first in text order. A [`JsonText`] passed the strict read rule, so it
 /// is never deeper than [`MAX_JSON_DEPTH`] levels and holds no integer of more than [`MAX_INT_DIGITS`] digits.
 ///
-/// Pure. The text is read once and no value is built, so an integer outside the `i64` and `u64` range is
-/// checked as it is stored.
+/// Pure. Reads no byte of the text: a [`JsonText`] knows its shape.
 pub fn check_user_value_text(value: &JsonText, depth_limit: usize) -> Result<(), UserValueRefused> {
-    check_checked_text(value.get(), depth_limit)
+    check_shape(value.shape(), depth_limit)
 }
 
 /// [`check_user_value_text`] on a text that passed the strict read rule, or on a member or an element of one:
 /// such a text is read in place, with no copy. Pure.
 pub(crate) fn check_checked_text(text: &str, depth_limit: usize) -> Result<(), UserValueRefused> {
     let shape = text_shape(text).expect("a text that passed the strict read rule reads again");
-    match (shape.engine_key, shape.deepest > depth_limit) {
-        (Some(key), _) => Err(UserValueRefused::EngineKey { key }),
+    check_shape(&shape, depth_limit)
+}
+
+/// The rules of a user value for a text of the shape `shape`. Pure.
+fn check_shape(shape: &TextShape, depth_limit: usize) -> Result<(), UserValueRefused> {
+    match (&shape.engine_key, shape.deepest > depth_limit) {
+        (Some(key), _) => Err(UserValueRefused::EngineKey { key: key.clone() }),
         (None, true) => Err(UserValueRefused::DeeperThanValueBound { limit: depth_limit }),
         (None, false) => Ok(()),
     }

@@ -93,8 +93,8 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     tasks = {effect: _step_task(f'ver03_{effect}', effect, execution) for effect in ('quote', 'finalize', 'audit', 'screen')}
     quote, finalize, audit, screen = tasks['quote'], tasks['finalize'], tasks['audit'], tasks['screen']
     async def await_go(ctx: horsies.AsyncWorkflowContext, value: Label) -> None:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=GO_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Go.arrival(match_key=value.label), until=GO_WINDOW):
+            case horsies.SignalReceived():
                 return
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
@@ -168,8 +168,8 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
         'ver03_price_family', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Begin,)
     )
     async def price_family(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
-        match await ctx.wait_first(Begin.arrival(match_key=value.label), until=GO_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Begin.arrival(match_key=value.label), until=GO_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Begin within the window')

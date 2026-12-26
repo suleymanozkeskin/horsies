@@ -611,7 +611,7 @@ impl Stepper<'_> {
         let settlement = self
             .worker
             .writer
-            .release_unreached(&unbegun.claimed, unbegun.due)
+            .release_unreached(&unbegun.claimed, unbegun.due, unbegun.reason)
             .await;
         unbegun.hold.settled_as(settlement);
     }

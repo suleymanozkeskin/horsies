@@ -35,7 +35,7 @@ use horsies_core::operations::wire::context::scalars::TextSlot;
 use horsies_core::operations::wire::scalars::instant_of_micros;
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::BoundedText;
-use horsies_core::values::ValueCodec as CoreValueCodec;
+use horsies_core::values::{JsonText, ValueCodec as CoreValueCodec};
 use uuid::Uuid;
 
 use crate::code_sets::*;
@@ -48,7 +48,7 @@ use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, StepCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
-use crate::json_values::{json_bytes_of, value_of_json};
+use crate::json_values::{EncodedInput, json_bytes_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::panics::UnreadableRecordDefect;
 use crate::reasons::*;
@@ -610,25 +610,15 @@ fn end_hooks_of<I>(
 }
 
 /// The canonical key text of a run limit that keys by an input field; `None` for another limit.
-fn limit_key_json_of(
+fn limit_key_text_of(
     call: CallName,
     limit: Option<&RunLimitData>,
-    input: &dyn std::any::Any,
+    input: &[u8],
 ) -> Result<Option<horsies_core::host::CanonicalKeyText>, InvalidCall> {
     match limit.map(|limit| &limit.scope) {
         None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
-        Some(ScopeData::InputField { key, .. }) => {
-            let raw = crate::wire::limit_key_json_of(call, key, input)?;
-            horsies_core::host::canonical_key_text(&raw)
-                .map(Some)
-                .map_err(|refused| {
-                    crate::wire::invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        refused.to_string(),
-                    )
-                })
+        Some(ScopeData::InputField { field }) => {
+            crate::wire::limit_key_text_of(call, field, input).map(Some)
         }
     }
 }
@@ -662,6 +652,11 @@ fn candidates_of_list<In, T, E>(
     candidates_of(declared.find(|names| !names.contains(&task_name)).or(first))
 }
 
+/// The bytes of the encoded input of a call, for its request. The call keeps its own text.
+fn plain_input_of(encoded: &EncodedInput) -> Result<Vec<u8>, String> {
+    encoded.clone().map(JsonText::into_bytes)
+}
+
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
     call: &StepCall<In, T, E>,
@@ -669,14 +664,14 @@ fn build_task_step_request<In: Value, T, E>(
 ) -> Result<DurableTaskRequest, InvalidCall> {
     let name = CallName::Send;
     let options = call.options();
-    let plain_input = call.encoded_input().clone().map_err(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let spec = inner.specs.task(call.task_name());
-    let limit_key_json = limit_key_json_of(
+    let limit_key_json = limit_key_text_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
-        call.input(),
+        &plain_input,
     )?;
     Ok(DurableTaskRequest {
         task_name: call.task_name().to_owned(),
@@ -686,9 +681,9 @@ fn build_task_step_request<In: Value, T, E>(
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: options
-            .deadline
+            .start_by
             .as_ref()
-            .map(|deadline| crate::wire::task_send_deadline_of(name, deadline))
+            .map(|start_by| crate::wire::task_send_deadline_of(name, start_by))
             .transpose()?,
         candidates: candidates_of(options.candidates.as_deref()),
     })
@@ -805,7 +800,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
         defect_on_invalid(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -838,7 +833,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
         defect_on_invalid(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -873,7 +868,7 @@ fn build_child_request<S: crate::definitions::ChildCall>(
 ) -> Result<DurableChildRequest, InvalidCall> {
     let name = CallName::Start;
     let parts = call.child_parts();
-    let plain_input = parts.encoded_input.clone().map_err(|cause| {
+    let plain_input = plain_input_of(parts.encoded_input).map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let version = i16::try_from(parts.version).map_err(|_| {
@@ -886,7 +881,7 @@ fn build_child_request<S: crate::definitions::ChildCall>(
     })?;
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
-    let limit_key_json = limit_key_json_of(name, limit, parts.input)?;
+    let limit_key_json = limit_key_text_of(name, limit, &plain_input)?;
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),

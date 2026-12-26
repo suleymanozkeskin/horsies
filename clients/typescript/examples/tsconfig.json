@@ -8,7 +8,8 @@
     "isolatedDeclarations": false,
     "declaration": false,
     "paths": {
-      "horsies": ["../horsies/src/index.ts"]
+      "horsies": ["../horsies/src/index.ts"],
+      "horsies/sets": ["../horsies/src/sets.ts"]
     }
   },
   "include": ["*.ts"]

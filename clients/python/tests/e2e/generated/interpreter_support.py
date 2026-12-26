@@ -28,18 +28,6 @@ class FunctionBehindAnObject[**P, R]:
 class BodyRaised(Exception):
     """The scripted raise of a body that ends with `BodyRaises`: the run blocks."""
 
-WAIT_ANSWERS = (
-    horsies.First,
-    horsies.Second,
-    horsies.Third,
-    horsies.Fourth,
-    horsies.Fifth,
-    horsies.Sixth,
-    horsies.Seventh,
-    horsies.Eighth,
-)
-"""The answer classes of `wait_first`, in member order. `MAX_WAIT_MEMBERS` of the generator is below their count."""
-
 
 @dataclass(frozen=True, slots=True)
 class ReadRecord:
@@ -177,16 +165,6 @@ def payload_text(payload: object) -> str:  # SAFETY: the value is the payload or
             return question
         case _:
             raise AssertionError(f'unknown signal payload {payload!r}')
-
-
-def wait_answer(answer: object) -> tuple[int, object] | None:  # SAFETY: the value is the payload or the answer of an app call, of any type; the function checks its type before it reads it
-    """The member index and the value of a `wait_first` answer, or `None` for `TimeReached`."""
-    if isinstance(answer, horsies.TimeReached):
-        return None
-    for index, answer_class in enumerate(WAIT_ANSWERS):
-        if isinstance(answer, answer_class):
-            return index, answer.value
-    raise AssertionError(f'unknown wait answer {answer!r}')
 
 
 def trail_of(state: RunState) -> tuple[str, ...]:

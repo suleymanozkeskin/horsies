@@ -146,20 +146,14 @@ fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
 }
 
 /// The result of a body that returned `output`.
-fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
-    let bytes = match json_bytes_of(output) {
-        Ok(bytes) => bytes,
-        Err(cause) => {
-            return RawTaskResult::Err(TaskError::from_built_in_code(
-                CoreBuiltInCode::ReturnTypeMismatch,
-                format!("the output does not encode as JSON: {cause}"),
-            ));
-        }
-    };
-    let mut blocks = ResultBlocks::new();
-    match blocks.append(&bytes) {
-        Ok(()) => RawTaskResult::Ok(blocks),
-        Err(over_bound) => RawTaskResult::OverBound(over_bound),
+pub(crate) fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
+    match json_text_of(output) {
+        // The child host refuses a text above the bound of a result, before it reads a byte.
+        Ok(text) => RawTaskResult::Ok(ResultBlocks::of_text(text)),
+        Err(cause) => RawTaskResult::Err(TaskError::from_built_in_code(
+            CoreBuiltInCode::ReturnTypeMismatch,
+            format!("the output does not encode as JSON: {cause}"),
+        )),
     }
 }
 

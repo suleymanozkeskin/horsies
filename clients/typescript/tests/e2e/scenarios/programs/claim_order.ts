@@ -15,7 +15,7 @@
 // `ordered`, `orderedRetry` and `namedLikeOptions` record their starts under the body name `ordered`.
 
 import {
-  Deadline,
+  FirstAttempt,
   Duration,
   Retry,
   defineDurableFunction,
@@ -67,7 +67,7 @@ export interface OrderIn {
 export interface NamedLikeOptions {
   readonly key: string;
   readonly priority: number;
-  readonly deadline: string;
+  readonly startBy: string;
   readonly endHooks: string;
 }
 
@@ -93,7 +93,7 @@ export function program(): Program {
   const named = h.object({
     key: h.string(),
     priority: h.int(),
-    deadline: h.string(),
+    startBy: h.string(),
     endHooks: h.string(),
   });
 
@@ -204,7 +204,7 @@ export function program(): Program {
   const callWithOptionsBody = implement(callWithOptions, async (ctx, value) => {
     const outcome = await ctx.runStep(namedLikeOptions, value, {
       priority: OPTION_PRIORITY,
-      deadline: Deadline.firstAttempt({ startBy: OPTION_START_BY }),
+      startBy: FirstAttempt(OPTION_START_BY),
       endHooks: [],
     });
 

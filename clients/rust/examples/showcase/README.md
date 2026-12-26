@@ -26,7 +26,7 @@ cargo run --manifest-path clients/rust/examples/showcase/Cargo.toml --bin acme -
    ```
 
 2. `acme seed` creates the database, the Acme tables, and the catalog. It
-   prints the rule that gave the database URL.
+   prints the name of the database.
 3. `acme worker` runs the worker and the schedules in its own terminal.
    `SIGTERM` or `SIGINT` stops it after its running work ends.
 4. `acme steady --orders 10 --cover-errors` places ten orders and one case of
@@ -37,15 +37,10 @@ database.
 
 ## The database URL
 
-The URL has the scheme `postgresql://`, `postgres://`, or
-`postgresql+psycopg://`. The first match wins:
-
-1. `ACME_DATABASE_URL` in the environment.
-2. `ACME_DATABASE_URL` in the `.env` file at the root of the repository.
-3. `DATABASE_URL` in the environment, with the database name set to
-   `acme_demo`.
-4. `DATABASE_URL` in the `.env` file, with the same change.
-5. `postgresql://postgres:postgres@localhost:5432/acme_demo`.
+`ACME_DATABASE_URL` in the environment names the database. It has no default:
+a command that needs the database stops at its start when the variable is not
+set or is blank. The URL has the scheme `postgresql://`, `postgres://`, or
+`postgresql+psycopg://`, and a database name.
 
 ## The web UI
 

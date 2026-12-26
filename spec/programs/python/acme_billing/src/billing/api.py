@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 
 from horsies import (
     Completed,
-    Deadline,
+    EveryAttempt,
     DurableRunRef,
     EarlierEndRequestKept,
     EndRequestRecorded,
@@ -191,8 +191,8 @@ async def resend_invoice_email(email: InvoiceEmailInput) -> Reply:
 async def charge_one_off(charge: ChargeInput) -> Reply:
     """A keyed charge, then a bounded wait for its result."""
     key = Once(f"charge-{charge.invoice_id}", keep=timedelta(days=1))
-    deadline = Deadline.every_attempt(start_by=timedelta(hours=1))
-    match await app.send_keyed(charge_card, charge, key=key, deadline=deadline):
+    start_by = EveryAttempt(timedelta(hours=1))
+    match await app.send_keyed(charge_card, charge, key=key, start_by=start_by):
         case Sent(run):
             return await charge_result(run)
         case KeyConflict(other):

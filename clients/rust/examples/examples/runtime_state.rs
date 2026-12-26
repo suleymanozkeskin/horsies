@@ -95,7 +95,7 @@ fn build_app() -> Result<Client, String> {
         },
         Duration::from_secs(10),
     ));
-    Client::create(definitions(), config_with(worker)).map_err(|error| error.to_string())
+    Client::create(definitions(), config_with(worker)?).map_err(|error| error.to_string())
 }
 
 fn demo(app: &Client) -> DemoFuture<'_> {

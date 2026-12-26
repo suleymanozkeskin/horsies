@@ -107,7 +107,7 @@ pub struct SendTaskInCaller {
 
 impl SendTaskInCaller {
     /// The send `send` in the caller's transaction on the horsies database.
-    /// `app_database` is the name that a record of the deferred call holds.
+    /// `app_database` is the name that a record of the held call holds.
     pub(crate) fn new(send: SendTask, app_database: AppDatabaseName) -> Self {
         Self {
             source: SendSource::Prepared(Box::new(send)),

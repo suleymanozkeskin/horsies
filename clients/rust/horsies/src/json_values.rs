@@ -19,9 +19,13 @@ pub(crate) fn json_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText,
     JsonText::of(&value).map_err(|refused| refused.to_string())
 }
 
+/// The encoded input of a call: its text, which passed the strict rule of a stored text, or why it does not encode. No
+/// later step reads the text again to check it.
+pub(crate) type EncodedInput = Result<JsonText, String>;
+
 /// The bytes of [`json_text_of`]. Pure.
 pub(crate) fn json_bytes_of<V: Serialize + ?Sized>(value: &V) -> Result<Vec<u8>, String> {
-    json_text_of(value).map(|text| text.get().as_bytes().to_vec())
+    json_text_of(value).map(JsonText::into_bytes)
 }
 
 /// The value of the stored JSON text `bytes`.

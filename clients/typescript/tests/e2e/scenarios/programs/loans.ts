@@ -131,7 +131,7 @@ export function program(mode: Mode, build: number): Program {
   });
 
   const approvalThenDisburse = async (ctx: WorkflowContext, value: Loan) => {
-    const approval = await ctx.waitFirst([Approval.arrival({ matchKey: value.loanId })], {
+    const approval = await ctx.wait(Approval.arrival({ matchKey: value.loanId }), {
       until: APPROVAL_WINDOW,
     });
 
@@ -139,11 +139,11 @@ export function program(mode: Mode, build: number): Program {
       throw new Error(`loan ${value.loanId}: no approval within the window`);
     }
 
-    if (approval.kind !== "FIRST") {
+    if (approval.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`loan ${value.loanId}: unexpected approval wait ${JSON.stringify(approval)}`);
     }
 
-    const approver = approval.value.payload.approver;
+    const approver = approval.payload.approver;
     const done = await ctx.runStep(disburse, value);
 
     if (done.kind === "COMPLETED") {

@@ -173,12 +173,22 @@ fn result_value_bound() -> usize {
     usize::try_from(MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
 }
 
+/// Whether the bytes of result blocks are known to be JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonProof {
+    /// The blocks hold a [`JsonText`].
+    Checked,
+    /// Nobody has read the bytes yet.
+    NotChecked,
+}
+
 /// The bytes of one JSON value, in blocks. Appended to, never changed.
 #[derive(Debug)]
 pub struct ResultBlocks {
     blocks: Vec<Vec<u8>>,
     len: usize,
     bound: usize,
+    proof: JsonProof,
 }
 
 impl ResultBlocks {
@@ -199,6 +209,7 @@ impl ResultBlocks {
             blocks: Vec::new(),
             len: 0,
             bound,
+            proof: JsonProof::NotChecked,
         }
     }
 
@@ -211,6 +222,17 @@ impl ResultBlocks {
             blocks: vec![bytes],
             len,
             bound: result_value_bound(),
+            proof: JsonProof::NotChecked,
+        }
+    }
+
+    /// The block of the checked text `text`, which owns its bytes. No byte is
+    /// copied, and [`Self::check_json`] reads none. The child host checks the
+    /// length, as for [`Self::from_vec`].
+    pub fn of_text(text: JsonText) -> Self {
+        Self {
+            proof: JsonProof::Checked,
+            ..Self::from_vec(text.into_bytes())
         }
     }
 
@@ -246,6 +268,7 @@ impl ResultBlocks {
                 })
             }
         }
+        self.proof = JsonProof::NotChecked;
         while !bytes.is_empty() {
             let room = match self.blocks.last() {
                 Some(block) if block.len() < RESULT_BLOCK_BYTES => RESULT_BLOCK_BYTES - block.len(),
@@ -307,8 +330,12 @@ impl ResultBlocks {
     }
 
     /// Check that the bytes are one JSON value with nothing after it but
-    /// white space. Reads the blocks once and copies none.
+    /// white space. Reads the blocks once and copies none; the blocks of a
+    /// checked text are not read.
     pub(crate) fn check_json(&self) -> Result<(), serde_json::Error> {
+        if self.proof == JsonProof::Checked {
+            return Ok(());
+        }
         match self.blocks.as_slice() {
             [only] => serde_json::from_slice::<IgnoredAny>(only).map(|_ignored| ()),
             blocks => {

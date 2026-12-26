@@ -38,7 +38,7 @@ meaning = "The reply of a write was lost after every repeat inside give_up_after
 code = "OUTCOME_UNKNOWABLE"
 retry = "RECONCILE_BY_IDS"
 fields = { run_ids = "list of TaskRunId or WorkflowRunId" }
-meaning = "Only from app.repeat and app.call_answer: retention removed the record of the first call, so no call can tell whether it committed."
+meaning = "Only from app.repeat and app.held_answer: retention removed the record of the first call, so no call can tell whether it committed."
 
 [reason.CallerTransactionFailed]
 code = "CALLER_TRANSACTION_FAILED"

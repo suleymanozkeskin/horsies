@@ -20,7 +20,7 @@ from horsies import (
     AsyncWorkflowContext,
     CheckPassed,
     CheckProblemCode,
-    Deadline,
+    FirstAttempt,
     Definitions,
     EndHook,
     Execution,
@@ -170,7 +170,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
             'first',
             _g_step,
             data,
-            deadline=Deadline.first_attempt(timedelta(seconds=30)),
+            start_by=FirstAttempt(timedelta(seconds=30)),
             publish_as=_PROG,
             end_hooks=(EndHook.task(_g_step_hook),),
         )
@@ -255,11 +255,8 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
     assert by_id['o2']['body']['TASK']['input_bindings'] == []
 
 
-def test_graph_whole_value_node_with_a_keyed_limit_does_not_call_its_key_function_on_the_stand_in() -> None:
-    """A whole-value node's limit key comes from the real upstream value, so the build stores no key and calls no key function."""
-
-    def refuse_key(_input: object) -> str:  # SAFETY: the graph builder passes the input of the check to the key function; this function ignores it
-        raise RuntimeError('the key function must not run on the whole-value stand-in')
+def test_graph_whole_value_node_with_a_keyed_limit_stores_no_key() -> None:
+    """A whole-value node's limit key comes from the real upstream value, so the build stores no key."""
 
     @horsies.task(
         'g_whole_keyed',
@@ -267,7 +264,7 @@ def test_graph_whole_value_node_with_a_keyed_limit_does_not_call_its_key_functio
         timeout=timedelta(seconds=10),
         retry=Retry.none(),
         retention=_RET,
-        run_limit=horsies.RunLimit('whole_keyed', initial_max_open=5, when_full=horsies.WhenFull.WAIT).per_key(refuse_key, field='tenant'),
+        run_limit=horsies.RunLimit('whole_keyed', initial_max_open=5, when_full=horsies.WhenFull.WAIT).per_key(field='tenant'),
     )
     async def _g_whole_keyed(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
         _ = attempt

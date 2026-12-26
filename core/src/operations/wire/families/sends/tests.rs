@@ -319,7 +319,7 @@ async fn a_wire_send_batch_with_a_refused_item_names_the_item_and_its_check_and_
     let client = client_on(fixture.pool.url());
     let input = b"{}";
     let deadline = json!({ "kind": "at", "at": DUE_MICROS, "scope": "first_attempt" });
-    for (members, code, field) in refused_item_members(&deadline) {
+    for (members, code, field) in refused_item_members(&deadline, "start_by") {
         let good = task_item(whole(input));
         let bad = with_members(good.clone(), &members);
         let args = json!({ "task": task("plain_task"), "items": [good, bad] });
@@ -537,7 +537,7 @@ async fn a_wire_call_answer_of_a_separate_app_database_reads_again_after_a_lost_
     use super::test_support::client_with_faults;
     let held = SendHeldInOrders::new().await;
     let hooks = Arc::new(LostReplyHooks::default());
-    hooks.arm(CallName::CallAnswer);
+    hooks.arm(CallName::HeldAnswer);
     let client = client_with_faults(
         held.fixture.pool.url(),
         orders_declared_at(held.app.url()),
@@ -687,7 +687,7 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         },
         trace: None,
         item: TaskItem {
-            input: UserJson(b"{}".to_vec()),
+            input: UserJson(b"{}".to_vec().into()),
             priority: Some(Int(50)),
             queue: None,
             retention: Some(RetentionWire::Days(SmallInt(14))),

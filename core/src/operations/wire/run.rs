@@ -431,8 +431,9 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
 }
 
 /// The request `request` after the reader of the wire: it is written to its
-/// wire form and read back, so every bound and every user value check of a
-/// wire call applies to a typed call too.
+/// wire form and read back, so every bound of a wire call applies to a typed
+/// call too. A user value was checked when it was made ([`super::scalars::UserJson`]):
+/// the request shares its bytes, and they are not read again.
 ///
 /// Errors: `InvalidCall` with the argument of the first value outside its
 /// bound. A shape failure is a defect of the writer of the request.
@@ -442,17 +443,24 @@ pub(crate) fn read_back<R: ReadWire + WriteWire>(
     allowed: &[crate::refusal::RefusalCode],
     request: &R,
 ) -> Result<R, Refusal> {
-    let mut out = WireOut::new();
+    let mut out = WireOut::read_back();
     let args = request.write(&mut out);
-    let values = out.into_values();
-    read_request(call, target, &args, ValueArea::new(&values), allowed)
+    let (values, kept) = out.into_kept();
+    read_request(
+        call,
+        target,
+        &args,
+        ValueArea::of_kept(&values, &kept),
+        allowed,
+    )
 }
 
 impl ClientCore {
     /// Runs the operation `O` of a typed request as a call of the app: the
     /// typed form of [`ClientCore::run_wire`], with the same steps and the same
     /// answers. The request is written to its wire form and read back, so
-    /// every bound and every user value check of a wire call applies.
+    /// every bound of a wire call applies; a user value keeps the check of
+    /// its construction.
     ///
     /// Errors: the refusal of the call: `InvalidCall` for a value outside its
     /// bound, or the refusal of the connect, of the build (for example
@@ -465,11 +473,12 @@ impl ClientCore {
         give_up: CallGiveUp,
     ) -> Result<O::Answer, Refusal> {
         let target = O::target_of(&request);
-        let mut out = WireOut::new();
+        let mut out = WireOut::read_back();
         let args = request.write(&mut out);
         drop(request);
-        let values = out.into_values();
-        let source = RequestOfCall::<O>::read(target, &args, ValueArea::new(&values))?;
+        let (values, kept) = out.into_kept();
+        let area = ValueArea::of_kept(&values, &kept);
+        let source = RequestOfCall::<O>::read(target, &args, area)?;
         let terms = source.terms(form, give_up);
         self.run_call(source, terms).await
     }

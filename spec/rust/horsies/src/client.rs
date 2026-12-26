@@ -15,17 +15,7 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, CallAnswer,
-    CommandOutcome, DeferredRerunKeyed, DeferredSendBatchKeyed, DeferredSendKeyed,
-    DeferredStartBatchKeyed, DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
-    EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
-    KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
-    PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
-    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld,
-    SendOutcome, SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld,
-    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
-    StartedOnCommit, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError,
-    WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -554,6 +544,7 @@ pub enum CheckProblemCode {
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
     RunLimitKeyOfAnotherInput,
+    RunLimitKeyFieldNotTextOrInteger,
     RunLimitWaitCycle,
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
@@ -688,7 +679,7 @@ pub enum CheckProblemCode {
     /// A window of the cluster settings is not a whole number of days.
     DurationNotWholeDays,
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
-    /// none), or `priority` or `deadline_after` on a workflow target.
+    /// none), or `priority` or `start_within` on a workflow target.
     ScheduleOptionNotForTarget,
     /// The configuration lists one app database name twice.
     AppDatabaseNameRepeated,
@@ -718,6 +709,8 @@ pub enum CheckProblemCode {
     /// A task leaves a stop request to its body (`OnStopRequest::LeaveToBody`), and the check finds no `stop_request`
     /// call in the body: a finding, because such a body runs to its end after a cancel.
     StopRequestNotRead,
+    /// Held calls were refused at their apply in the last 24 hours: a finding of the live check with the count of each code.
+    HeldCallsRefused,
 }
 
 impl CheckProblemCode {
@@ -993,27 +986,27 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TxSendReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
         unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(
         &mut self,
         call: S,
-    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+    ) -> Result<StartedOnCommit<S::Run>, TxStartReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed starts.
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
+    ) -> Result<BatchStartedOnCommit<S::Run>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn rerun<R: RunRef>(
@@ -1026,7 +1019,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
 }
 
 /// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
-/// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
+/// The apply can refuse the call when the transaction has already committed: `held_answer` reads its answer. A rollback
 /// leaves no call.
 pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
@@ -1038,8 +1031,8 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedSendReason,
+        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
+        TxKeyedSendReason,
     > {
         unimplemented!("API design crate")
     }
@@ -1048,8 +1041,8 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedBatchSendReason,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
+        TxKeyedBatchSendReason,
     > {
         unimplemented!("API design crate")
     }
@@ -1057,14 +1050,13 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, TxKeyedStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -1073,17 +1065,17 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+    ) -> Result<SignalHeld<R>, TxSignalReason> {
         unimplemented!("API design crate")
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TxSignalOrStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn rerun_keyed<R: RunRef>(
@@ -1091,7 +1083,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, TxKeyedRerunReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1115,7 +1107,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
 }
 
 /// `tx.after_commit()` of a transaction on an app database: every call writes one outbox row and is held (`…Held`). horsies
-/// applies it on the horsies database after the commit. The apply can refuse the call: `call_answer` reads its answer.
+/// applies it on the horsies database after the commit. The apply can refuse the call: `held_answer` reads its answer.
 pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
     connection: &'t mut C,
 }
@@ -1131,10 +1123,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         unimplemented!("API design crate")
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -1147,7 +1137,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         unimplemented!("API design crate")
@@ -1162,7 +1152,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
@@ -1174,7 +1164,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
@@ -1185,7 +1175,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         unimplemented!("API design crate")
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -1206,7 +1196,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1494,7 +1484,12 @@ impl Schedules {
         unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+    pub async fn fire(
+        &self,
+        name: &str,
+        fire_time: Timestamp,
+        reason: &str,
+    ) -> ScheduleFireOutcome {
         unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -1537,7 +1532,7 @@ pub enum LimitKey<'a> {
     All,
     /// A text key of a limit keyed by an input field (`RunLimit::per_key`).
     Text(&'a str),
-    /// An integer key of a limit keyed by an input field (`RunLimit::per_key_int`).
+    /// An integer key of a limit keyed by an input field (`RunLimit::per_key`).
     Int(i64),
     /// The runs made by one run (`RunLimit::per_creating_run`).
     CreatingRun(RunId),
@@ -1552,7 +1547,12 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+    pub async fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -1585,10 +1585,10 @@ impl Feed {
         name: &str,
         start: FeedStart,
         max_lag: Duration,
-    ) -> RegisterOutcome {
+    ) -> FeedRegisterOutcome {
         unimplemented!("API design crate")
     }
-    pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
+    pub async fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         unimplemented!("API design crate")
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
@@ -1682,7 +1682,7 @@ impl Ops {
         &self,
         worker: &WorkerId,
         reason: &str,
-    ) -> CommandOutcome<DrainReason> {
+    ) -> CommandOutcome<WorkerDrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -1902,10 +1902,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Reads the answer of the apply of a held call (`held.call`).
-    pub async fn call_answer<D: HeldCall>(
+    pub async fn held_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
+    ) -> Result<HeldAnswer<D::ApplyOutcome>, HeldAnswerReadReason> {
         unimplemented!("API design crate")
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
@@ -1922,7 +1922,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -1931,7 +1931,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
@@ -1950,7 +1950,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, TokenPublishedWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
@@ -1975,7 +1975,7 @@ impl Client {
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
-    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, InputReadReason> {
         unimplemented!("API design crate")
     }
     /// Reads the latest value that the run published under this name.
@@ -1983,7 +1983,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// The attempts of a task run, in attempt order.
@@ -2011,7 +2011,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
-    pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+    pub async fn end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+    ) -> Result<EndHooksReadAnswer, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
@@ -2019,7 +2022,7 @@ impl Client {
         &self,
         run: &W,
         step: impl Into<W::Step>,
-    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+    ) -> Result<EndHooksReadAnswer, W::StepEndHooksReadReason> {
         unimplemented!("API design crate")
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
@@ -2079,7 +2082,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<RequestEndReason> {
+    ) -> RequestEndOutcome<RequestEndReason> {
         unimplemented!("API design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.

@@ -16,10 +16,6 @@ pub(crate) use exact_number::ExactNumber;
 pub use json_text::{JsonText, JsonTextRefused};
 pub(crate) use object_members::array_items;
 pub use object_members::object_members;
-pub use strict::{
-    to_json_bytes_strict, to_json_value_strict, to_json_writer_strict, to_json_writer_user_value,
-    UserValueEncodeError, ValueRuleRefused,
-};
 pub use strict_read::{
     check_json_bytes, check_json_bytes_with, check_json_reader_with, check_json_text,
     check_json_text_with, JsonConstant, ReaderCheckError, StrictJsonError, SyntaxReason, TextRule,
@@ -41,10 +37,11 @@ pub enum JsonReadError {
     Decode(#[from] serde_json::Error),
 }
 
-/// Serialize a value to a JSON byte vector. Strict: a non-finite float at
-/// any depth is an error, never `null` (Python `dumps_json`).
+/// Serialize a value to a JSON byte vector: the text of [`JsonText::of`].
+/// Strict: a non-finite float at any depth is an error, never `null` (Python
+/// `dumps_json`).
 pub fn to_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
-    to_json_bytes_strict(value)
+    to_json_string(value).map(String::into_bytes)
 }
 
 /// Read a stored JSON payload: the strict read rule with [`MAX_JSON_DEPTH`]
@@ -66,13 +63,13 @@ pub fn from_json_bytes_with<T: DeserializeOwned>(
 
 /// Serialize a value to a JSON string. Strict, as [`to_json_bytes`].
 pub fn to_json_string<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    let bytes = to_json_bytes_strict(value)?;
-    // serde_json writes UTF-8 only; a failure here would be a serde_json defect.
-    String::from_utf8(bytes).map_err(|error| {
-        <serde_json::Error as serde::ser::Error>::custom(format!(
-            "serialized JSON is not UTF-8: {error}"
-        ))
-    })
+    match strict::strict_text_of(value) {
+        Ok((text, _shape)) => Ok(text),
+        Err(JsonTextRefused::NotJsonNative(refused)) => Err(refused),
+        Err(JsonTextRefused::NotStrictJson(refused)) => {
+            Err(<serde_json::Error as serde::ser::Error>::custom(refused))
+        }
+    }
 }
 
 /// Read a stored JSON text: the strict read rule with [`MAX_JSON_DEPTH`]
@@ -103,7 +100,7 @@ where
 pub fn encode_task_result<T: Serialize>(
     result: &TaskResult<T>,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    to_json_bytes_strict(result)
+    to_json_bytes(result)
 }
 
 /// Read a `TaskResult<T>` from stored JSON bytes.

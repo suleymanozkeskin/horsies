@@ -51,7 +51,6 @@ import type {
   ConfigProblem,
   Database,
   DatabaseStepTaskDefinition,
-  Deadline,
   DeadlinePassed,
   DeclaredError,
   Definitions,
@@ -545,13 +544,6 @@ export interface RetryNamespace {
   none(): Retry<never>;
 }
 
-export interface DeadlineNamespace {
-  /** Only the first attempt must begin by then. */
-  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-  /** Every attempt, retries too, must begin by then. */
-  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
-}
-
 export interface OnceNamespace {
   (key: string, options: { readonly keep: Duration }): Once;
   /** Keeps the idempotency key indefinitely after the run ends (no expiration). */
@@ -569,9 +561,10 @@ type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
 type AnyWorkflowDefinition = WorkflowDefinition<unknown, unknown, unknown>;
 
 export interface EndHookNamespace {
-  /** Starts a task run when the subject ends. `deadline`: positive duration (no maximum), or `null` / absent for no
-   * hook deadline. */
-  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadline?: Duration | null | undefined }): EndHook<H>;
+  /** Starts a task run when the subject ends. `startWithin`: a length above 0 (no maximum) from that end in which every
+   * attempt, retries too, must begin, or
+   * `null` / absent for no bound. */
+  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly startWithin?: Duration | null | undefined }): EndHook<H>;
   /** Starts a workflow run of the version that `workflow` names. Bounded by the workflow's own deadline (takes no hook
    * deadline). */
   workflow<H>(workflow: WorkflowDefinition<H, unknown, unknown>): EndHook<H>;
@@ -780,21 +773,6 @@ export interface LiveCheckProblems {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
 }
 
-
-/** One item of a batch, with its own options. `delay`: a duration or a timestamp before the run may start. `queue`
- * (absent: the task's queue) exists on a `sendBatch` item only (`D` is `Deadline`). */
-export interface BatchItem<I, D = Deadline> {
-  readonly input: I;
-  readonly key?: Once | undefined;
-  readonly deadline?: D | undefined;
-  readonly delay?: Duration | Date | Instant | undefined;
-  readonly priority?: number | undefined;
-  readonly retention?: Retention | undefined;
-  readonly queue?: (D extends Deadline ? Queue : never) | undefined;
-}
-
-/** One item of a keyed batch: the item carries its `key`. */
-export type KeyedBatchItem<I, D = Deadline> = BatchItem<I, D> & { readonly key: Once };
 
 export interface HorsiesNamespace {
   /** Checks the configuration and the definitions, with no database. `worker` absent: a sender-only process. `scheduler`

@@ -145,7 +145,7 @@ DeferredWorkflowByIdFacts = TypedDict(
 )
 
 
-def deferred_call_id(text: str) -> uuid.UUID: ...
+def held_call_id(text: str) -> uuid.UUID: ...
 def parse_deferred_call(
     text: str,
 ) -> (

@@ -1,7 +1,6 @@
 //! What `Definitions` holds: the declarations of the app as plain data, with the typed adapters (bodies, key
 //! functions, type checks) behind erased handles. `compile` turns it into the core's definitions and code.
 
-use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +17,8 @@ use crate::definitions::{
     ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Queue, Retention, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
-use crate::input_shape::InputShape;
+use crate::input_shape::{InputShape, MemberKind};
+use crate::json_values::EncodedInput;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -28,18 +28,14 @@ pub enum Bound {
     At(DateTime<Utc>),
 }
 
-/// The key of a keyed run limit, computed from the typed input of a call.
-#[derive(Clone)]
-pub(crate) enum KeyFn {
-    Text(Arc<dyn Fn(&dyn Any) -> Option<String> + Send + Sync>),
-    Int(Arc<dyn Fn(&dyn Any) -> Option<i64> + Send + Sync>),
-}
-
 /// What a run limit counts.
 #[derive(Clone)]
 pub(crate) enum ScopeData {
     WholeLimit,
-    InputField { field: &'static str, key: KeyFn },
+    /// The runs of one value of this top-level field of the input.
+    InputField {
+        field: &'static str,
+    },
     CreatingRun,
 }
 
@@ -251,7 +247,7 @@ pub(crate) struct GraphSpecData {
     pub(crate) scanned_targets: crate::definitions::ScannedTargets,
     /// How far the scan of the builder read it.
     pub(crate) body_read: crate::definitions::BodyRead,
-    pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
+    pub(crate) check_inputs: Vec<EncodedInput>,
 }
 
 /// A queued task of the app.
@@ -266,6 +262,8 @@ pub(crate) struct TaskEntry {
     /// What the scan of the body saw of the stop request, written by `#[horsies::task]`.
     pub(crate) stop_request: crate::definitions::StopRequestUse,
     pub(crate) input_shape: InputShape,
+    /// The kind of the member of the input that a name gives.
+    pub(crate) input_member_kind: fn(&str) -> MemberKind,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }
@@ -317,6 +315,8 @@ pub(crate) struct WorkflowEntry {
     pub(crate) version: u16,
     pub(crate) kind: WorkflowKindEntry,
     pub(crate) input_shape: InputShape,
+    /// The kind of the member of the input that a name gives.
+    pub(crate) input_member_kind: fn(&str) -> MemberKind,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) site: DefinitionSite,
@@ -434,7 +434,7 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) timezone: Tz,
     pub(crate) catch_up: u32,
     pub(crate) retention: Option<Retention>,
-    pub(crate) deadline_after: Option<Duration>,
+    pub(crate) start_within: Option<Duration>,
     pub(crate) priority: Option<u8>,
     pub(crate) site: DefinitionSite,
 }
@@ -574,7 +574,7 @@ impl CallSpecs {
 /// The options that a step call sets.
 #[derive(Debug, Default)]
 pub(crate) struct StepCallOptions {
-    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) start_by: Option<crate::definitions::StartBy<Bound>>,
     pub(crate) priority: Option<u8>,
     /// The names that `among` gave.
     pub(crate) candidates: Option<Vec<&'static str>>,
@@ -583,7 +583,7 @@ pub(crate) struct StepCallOptions {
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {
-    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) start_by: Option<crate::definitions::StartBy<Bound>>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) queue: Option<Queue>,
@@ -752,7 +752,7 @@ pub struct ScheduleTargetData {
     pub(crate) name: &'static str,
     pub(crate) workflow_version: Option<u16>,
     /// The input as the JSON the core stores, or the reason it does not encode.
-    pub(crate) input: Result<Vec<u8>, String>,
+    pub(crate) input: EncodedInput,
     pub(crate) forbidden_options: Vec<&'static str>,
 }
 

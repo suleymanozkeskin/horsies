@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput,
-    GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, Once, PublishedAnswer,
+    GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, Once, PublishedReadAnswer,
     PublishedValue, Retention, Retry, RunEndHookInput, RunStop, SendOutcome, SendReason, Signal,
     StartOutcome, StepEnd, StepEndHookInput, Task, TaskSpec, TestRuntime, TestRuntimeReason,
     TestSettings, WaitAnswer, WorkflowContext,
@@ -263,7 +263,7 @@ async fn a_step_end_hook_runs_after_a_step_that_has_no_output_value() {
             };
             rt.run_until_idle(500).await.expect("the runtime is idle");
             let hooks = match rt.app().step_end_hooks(&run, 1_u32).await {
-                Ok(horsies::EndHooksAnswer::Found(hooks)) => hooks,
+                Ok(horsies::EndHooksReadAnswer::Found(hooks)) => hooks,
                 other => panic!("the end hooks of the step: {other:?}"),
             };
             let Some(horsies::RunId::Task(hook)) = hooks.first().cloned() else {
@@ -274,7 +274,7 @@ async fn a_step_end_hook_runs_after_a_step_that_has_no_output_value() {
             assert_eq!(completed(rt, &hook).await, "Ended(Ok(()))", "{state:?}");
             assert!(matches!(
                 rt.app().published(&hook, HOOK_SAW).await,
-                Ok(PublishedAnswer::Published(_))
+                Ok(PublishedReadAnswer::Published(_))
             ));
             Ok(())
         },

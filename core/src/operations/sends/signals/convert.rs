@@ -305,7 +305,7 @@ pub(crate) async fn signal_refusal_kind_of_stored(
 /// The site of a read that answers a stored refusal: it writes nothing.
 pub fn stored_answer_site() -> CallSite {
     CallSite {
-        call: crate::operations::CallName::CallAnswer,
+        call: crate::operations::CallName::HeldAnswer,
         access: crate::operations::StatementAccess::ReadOnly,
         lost_reply: LostReplyRepair::ReadOnly,
     }

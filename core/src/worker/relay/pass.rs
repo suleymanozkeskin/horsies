@@ -70,9 +70,10 @@ use super::run_ranges::{apply_in_open_ranges, CommandToApply, RunsWithoutRange};
 use super::start_of_run::StartQueues;
 use super::walk::{PassCursor, PassPosition, QueueKey, RelayWalk, TriedCommand, WalkPassEnd};
 use super::{
-    delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult, OutboxApplyOutcome, RelayError,
-    RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT, COMPLETE_CALLER_COMMAND,
-    LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND, READ_EXISTING_COMMAND_STATE,
+    delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult, OutboxApplyOutcome, RefusedCall,
+    RelayError, RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
+    COMPLETE_CALLER_COMMAND, LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND,
+    READ_EXISTING_COMMAND_STATE,
 };
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, query_on,
@@ -96,6 +97,7 @@ use crate::db::{
     BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::feed::held_call_refused::{notice_of, verb_of};
 
 /// The longest wait for one lock (`lock_timeout`) in the transaction that
 /// applies a relayed command: the lock of a workflow run whose database step is
@@ -306,8 +308,12 @@ pub(crate) struct PassLimits<'a> {
 
 /// What one command of a pass came to.
 enum CommandEnd {
-    /// The command row committed in state 2 with this answer.
-    Answered(CallerCommandAnswerCode),
+    /// The command row committed in state 2: the call is applied.
+    Applied,
+    /// The command row committed in state 2: the key of the call has a run.
+    KeyReplayed,
+    /// The command row committed in state 2 with a refusal.
+    Refused(RefusedCall),
     /// An outbox row whose command row was already in state 2: the outbox
     /// row was deleted; nothing was applied again.
     AlreadyApplied,
@@ -359,16 +365,16 @@ impl RelayPassReport {
     /// for every caller command kind.
     fn record(&mut self, end: CommandEnd) -> PassStep {
         let tried = match end {
-            CommandEnd::Answered(CallerCommandAnswerCode::Applied) => {
+            CommandEnd::Applied => {
                 self.applied += 1;
                 TriedCommand::Applied
             }
-            CommandEnd::Answered(CallerCommandAnswerCode::KeyReplayed) => {
+            CommandEnd::KeyReplayed => {
                 self.replayed += 1;
                 TriedCommand::Applied
             }
-            CommandEnd::Answered(CallerCommandAnswerCode::Refused) => {
-                self.refused += 1;
+            CommandEnd::Refused(refused) => {
+                self.refused.push(refused);
                 TriedCommand::Applied
             }
             CommandEnd::AlreadyApplied => {
@@ -593,7 +599,9 @@ async fn lock_next_held_command(
 /// makes the partitions of its class. Pure.
 fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> CommandEnd {
     match finished {
-        Ok(Finish::Answered(code)) => CommandEnd::Answered(code),
+        Ok(Finish::Applied) => CommandEnd::Applied,
+        Ok(Finish::KeyReplayed) => CommandEnd::KeyReplayed,
+        Ok(Finish::Refused(refused)) => CommandEnd::Refused(refused),
         Ok(Finish::Deferred) => CommandEnd::Deferred,
         Ok(Finish::WaitsForStart { workflow_run_id }) => CommandEnd::WaitsForStart(WaitingSignal {
             command_id,
@@ -626,8 +634,12 @@ fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> C
 
 /// How the transaction of one command ended without a failure.
 enum Finish {
-    /// The command row committed in state 2 with this answer.
-    Answered(CallerCommandAnswerCode),
+    /// The command row committed in state 2: the call is applied.
+    Applied,
+    /// The command row committed in state 2: the key of the call has a run.
+    KeyReplayed,
+    /// The command row committed in state 2 with a refusal.
+    Refused(RefusedCall),
     /// Nothing committed: the command stays queued (a key moved in every try).
     Deferred,
     /// Nothing committed: the command is a signal to a run that a queued
@@ -637,6 +649,17 @@ enum Finish {
     OfNewerVersion { payload_version: u8 },
     /// Nothing committed: no id range holds the id of a run of the command.
     NoRange(RunsWithoutRange),
+}
+
+/// The finish of a command that its apply did not refuse. Pure.
+fn applied_finish(answer_code: CallerCommandAnswerCode) -> Finish {
+    match answer_code {
+        CallerCommandAnswerCode::Applied => Finish::Applied,
+        CallerCommandAnswerCode::KeyReplayed => Finish::KeyReplayed,
+        CallerCommandAnswerCode::Refused => {
+            panic!("an apply that gave no refusal has the answer code of a refused command")
+        }
+    }
 }
 
 /// Commits the answer of the apply with the command row in state 2, or ends
@@ -669,7 +692,7 @@ async fn finish_command(
                 (true, Some(open_pools)) => NoticePump::poke(open_pools),
                 (true, None) | (false, Some(_) | None) => {}
             }
-            Ok(Finish::Answered(answer_code))
+            Ok(applied_finish(answer_code))
         }
         // A range that did not open again: its refusal is the answer.
         Ok(
@@ -678,7 +701,7 @@ async fn finish_command(
         ) => answer
             .commit_refused(tx, &refusal)
             .await
-            .map(Finish::Answered),
+            .map(Finish::Refused),
         Ok(InnerTxApplyResult::NoRange(missing)) => {
             end_without_commit(tx, deadline).await;
             Ok(Finish::NoRange(missing))
@@ -743,7 +766,7 @@ impl AnsweredCommand<'_> {
         &self,
         mut tx: Transaction<'_>,
         refusal: &CallRefusedAtApply,
-    ) -> Result<CallerCommandAnswerCode, RelayError> {
+    ) -> Result<RefusedCall, RelayError> {
         let encoded = encode_refused_answer(refusal).and_then(|encoded| {
             CallerCommandKind::from_db_code(self.command.kind)
                 .map(|kind| (kind, encoded))
@@ -782,7 +805,10 @@ impl AnsweredCommand<'_> {
         )
         .await;
         self.commit_after(tx, refused).await?;
-        Ok(answer_code)
+        Ok(RefusedCall {
+            verb: verb_of(kind),
+            refusal: notice_of(refusal),
+        })
     }
 
     /// Commits `tx` after its last statement, whose end is `written`.
@@ -1111,11 +1137,9 @@ async fn relay_outbox_row(
     )
     .await;
     let end = match applied {
-        Ok(OutboxApplyOutcome::Applied) => CommandEnd::Answered(CallerCommandAnswerCode::Applied),
-        Ok(OutboxApplyOutcome::KeyReplayed) => {
-            CommandEnd::Answered(CallerCommandAnswerCode::KeyReplayed)
-        }
-        Ok(OutboxApplyOutcome::Refused) => CommandEnd::Answered(CallerCommandAnswerCode::Refused),
+        Ok(OutboxApplyOutcome::Applied) => CommandEnd::Applied,
+        Ok(OutboxApplyOutcome::KeyReplayed) => CommandEnd::KeyReplayed,
+        Ok(OutboxApplyOutcome::Refused(refused)) => CommandEnd::Refused(refused),
         Ok(OutboxApplyOutcome::AlreadyApplied) => CommandEnd::AlreadyApplied,
         Ok(OutboxApplyOutcome::TransientDeferred) => return CommandEnd::Deferred,
         Ok(OutboxApplyOutcome::WaitsForStart { workflow_run_id }) => {
@@ -1337,9 +1361,9 @@ async fn try_outbox_row(
 /// What the finish of an outbox row's transaction is for the row. Pure.
 fn outbox_row_try(finished: Finish) -> OutboxRowTry {
     OutboxRowTry::Ended(match finished {
-        Finish::Answered(CallerCommandAnswerCode::Applied) => OutboxApplyOutcome::Applied,
-        Finish::Answered(CallerCommandAnswerCode::KeyReplayed) => OutboxApplyOutcome::KeyReplayed,
-        Finish::Answered(CallerCommandAnswerCode::Refused) => OutboxApplyOutcome::Refused,
+        Finish::Applied => OutboxApplyOutcome::Applied,
+        Finish::KeyReplayed => OutboxApplyOutcome::KeyReplayed,
+        Finish::Refused(refused) => OutboxApplyOutcome::Refused(refused),
         Finish::Deferred => OutboxApplyOutcome::TransientDeferred,
         Finish::WaitsForStart { workflow_run_id } => {
             OutboxApplyOutcome::WaitsForStart { workflow_run_id }
@@ -1421,6 +1445,7 @@ fn existing_command_of(state: i16) -> Result<ExistingCommand, BrokerError> {
 mod pure_tests {
     use super::*;
     use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use crate::events::{HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallVerbNotice};
 
     /// The failure of the command 7 at `step`.
     fn failure_at(step: RelayFailedStep, cause: RelayError) -> CommandEnd {
@@ -1580,7 +1605,7 @@ mod pure_tests {
             PassStep::GoOnBehind(TriedCommand::StaysQueued)
         );
         assert_eq!(report.waiting_for_newer_worker, vec![call]);
-        assert_eq!((report.refused, report.transient_deferred), (0, 0));
+        assert_eq!((report.refused.len(), report.transient_deferred), (0, 0));
     }
 
     #[test]
@@ -1601,9 +1626,14 @@ mod pure_tests {
     fn each_answer_is_counted_under_its_own_name_and_the_pass_goes_on() {
         let mut report = RelayPassReport::default();
         for end in [
-            CommandEnd::Answered(CallerCommandAnswerCode::Applied),
-            CommandEnd::Answered(CallerCommandAnswerCode::KeyReplayed),
-            CommandEnd::Answered(CallerCommandAnswerCode::Refused),
+            CommandEnd::Applied,
+            CommandEnd::KeyReplayed,
+            CommandEnd::Refused(RefusedCall {
+                verb: HeldCallVerbNotice::Send,
+                refusal: HeldCallRefusalNotice::Reason {
+                    code: HeldCallReasonNotice::RunLimitFull,
+                },
+            }),
             CommandEnd::AlreadyApplied,
         ] {
             assert_eq!(
@@ -1614,7 +1644,7 @@ mod pure_tests {
         let counts = (
             report.applied,
             report.replayed,
-            report.refused,
+            report.refused.len(),
             report.already_applied_cleaned,
         );
         assert_eq!(counts, (1, 1, 1, 1));

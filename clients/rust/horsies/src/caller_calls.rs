@@ -112,7 +112,7 @@ impl<C: CallerConnection> Route<'_, C> {
     }
 }
 
-fn deferred_text(record: &DeferredCallRecord) -> String {
+fn held_text(record: &DeferredCallRecord) -> String {
     crate::link::text_of(record.to_text())
 }
 
@@ -205,7 +205,7 @@ pub(crate) async fn send_held<
         | Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Written { call: record, .. }))
         | Ok(CallerSendAnswer::Queued { call: record }) => Ok((
             task_ref_of_id(call.task_name(), one_run("tx.after_commit().send", &record)),
-            deferred_text(&record),
+            held_text(&record),
         )),
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -278,7 +278,7 @@ pub(crate) async fn send_batch_held<
                 .into_iter()
                 .map(|id| task_ref_of_id(name, id))
                 .collect();
-            Ok((runs, deferred_text(&record)))
+            Ok((runs, held_text(&record)))
         }
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -333,7 +333,7 @@ pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefu
         CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call: record, .. })
         | CallerStartAnswer::Held(HeldCallAnswer::AppOutbox { call: record }) => {
             let run = call.run_of(workflow_run_of(one_run("tx.after_commit().start", &record)));
-            Ok((run, deferred_text(&record)))
+            Ok((run, held_text(&record)))
         }
         CallerStartAnswer::Written { start, .. } => crate::link::defect(
             "tx.after_commit().start".to_owned(),
@@ -405,7 +405,7 @@ pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromA
                 .into_iter()
                 .map(|id| first.run_of(workflow_run_of(id)))
                 .collect();
-            Ok((runs, deferred_text(&record)))
+            Ok((runs, held_text(&record)))
         }
         (_, CallerStartBatchAnswer::Written { starts, .. }) => crate::link::defect(
             "tx.after_commit().start_batch".to_owned(),
@@ -437,8 +437,8 @@ pub(crate) async fn signal_held<
         })
         .await
     {
-        Ok(SignalInCallerAnswer::Held(held)) => Ok(deferred_text(&held.call)),
-        Ok(SignalInCallerAnswer::Outboxed { call }) => Ok(deferred_text(&call)),
+        Ok(SignalInCallerAnswer::Held(held)) => Ok(held_text(&held.call)),
+        Ok(SignalInCallerAnswer::Outboxed { call }) => Ok(held_text(&call)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -475,7 +475,7 @@ pub(crate) async fn signal_or_start_held<
                 "tx.after_commit().signal_or_start",
                 &record,
             )));
-            Ok((run, deferred_text(&record)))
+            Ok((run, held_text(&record)))
         }
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -571,7 +571,7 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
                         "tx.after_commit().rerun",
                         &call,
                     ))));
-                    Ok((run, deferred_text(&call)))
+                    Ok((run, held_text(&call)))
                 }
                 Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Refused(refused))) => {
                     crate::link::defect(
@@ -607,7 +607,7 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
                         "tx.after_commit().rerun",
                         &call,
                     ))));
-                    Ok((run, deferred_text(&call)))
+                    Ok((run, held_text(&call)))
                 }
                 Err(refusal) => Err(refusal_of(refusal)),
             }
@@ -616,22 +616,22 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// call_answer
+// held_answer
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Reads the apply of the held call `call`: the flat outcome of its own verb. The core gives the applied outcome of
-/// the verb, or the refusal that the apply stored; `call_answer` itself answers the state of the call while it is not
+/// the verb, or the refusal that the apply stored; `held_answer` itself answers the state of the call while it is not
 /// applied.
-pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
+pub(crate) async fn held_answer<D: crate::outcomes::HeldCall>(
     link: &crate::link::Link,
     call: &D,
-) -> Result<crate::outcomes::CallAnswer<D::ApplyOutcome>, crate::code_sets::CallAnswerReadReason> {
+) -> Result<crate::outcomes::HeldAnswer<D::ApplyOutcome>, crate::code_sets::HeldAnswerReadReason> {
     use crate::held_apply::AppliedOrRefused;
-    use crate::outcomes::CallAnswer;
+    use crate::outcomes::HeldAnswer;
     use horsies_core::operations::sends::keyed::{CallAnswer as CoreCallAnswer, CallAnswerState};
     use horsies_core::operations::wire::families::sends::requests::CallAnswerRequest;
     let text = call.to_string();
-    let call_text = match wire::text(CallName::CallAnswer, "call", &text) {
+    let call_text = match wire::text(CallName::HeldAnswer, "call", &text) {
         Ok(text) => text,
         Err(invalid) => return Err(reason_of_invalid(invalid)),
     };
@@ -640,20 +640,20 @@ pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
         .run::<CoreCallAnswer>(CallAnswerRequest { call: call_text })
         .await
     {
-        Ok(CallAnswerState::Applied(outcome)) => Ok(CallAnswer::Resolved(
+        Ok(CallAnswerState::Applied(outcome)) => Ok(HeldAnswer::Resolved(
             call.decode_apply(&runner, AppliedOrRefused::Applied(outcome))
                 .await,
         )),
-        Ok(CallAnswerState::NotYetApplied) => Ok(CallAnswer::CallNotYetApplied),
-        Ok(CallAnswerState::NotCommittedYet) => Ok(CallAnswer::CallNotCommittedYet),
-        Ok(CallAnswerState::NotCommitted) => Ok(CallAnswer::CallNotCommitted),
-        // A refusal of the call itself (transient, deployment, an invalid text) is the reason of `call_answer`; every
+        Ok(CallAnswerState::NotYetApplied) => Ok(HeldAnswer::CallNotYetApplied),
+        Ok(CallAnswerState::NotCommittedYet) => Ok(HeldAnswer::CallNotCommittedYet),
+        Ok(CallAnswerState::NotCommitted) => Ok(HeldAnswer::CallNotCommitted),
+        // A refusal of the call itself (transient, deployment, an invalid text) is the reason of `held_answer`; every
         // other refusal is the refusal that the apply stored, and the outcome of the verb reads it.
-        Err(refusal) => match crate::code_sets::CallAnswerReadReason::from_any(
+        Err(refusal) => match crate::code_sets::HeldAnswerReadReason::from_any(
             crate::refusal_map::any_refusal(refusal),
         ) {
             Ok(reason) => Err(reason),
-            Err(stored) => Ok(CallAnswer::Resolved(
+            Err(stored) => Ok(HeldAnswer::Resolved(
                 call.decode_apply(&runner, AppliedOrRefused::Refused(stored))
                     .await,
             )),

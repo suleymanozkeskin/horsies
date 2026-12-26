@@ -394,15 +394,21 @@ export function buildBillingDefinitions(
         const fallbackWake = addHours(now, 24 * 7);
         const waitUntil = pickEarlierDate(state.nextChargeAt, state.nextTaxCheckAt, fallbackWake);
         const event = await ctx.waitFirst(
-          [signupSignal.arrival(), planChangedSignal.arrival(), cancelSubscriptionSignal.arrival()],
+          {
+            signup: signupSignal.arrival(),
+            planChanged: planChangedSignal.arrival(),
+            cancelSubscription: cancelSubscriptionSignal.arrival(),
+          },
           { until: waitUntil },
         );
 
-        switch (event.kind) {
-          case "TIME_REACHED":
-            break;
-          case "FIRST": {
-            const signup = event.value;
+        if (event.kind === "TIME_REACHED") {
+          continue;
+        }
+
+        switch (event.member) {
+          case "signup": {
+            const signup = event.answer;
             const p = signup.payload;
             state = {
               ...state,
@@ -414,8 +420,8 @@ export function buildBillingDefinitions(
             };
             break;
           }
-          case "SECOND": {
-            const changed = event.value;
+          case "planChanged": {
+            const changed = event.answer;
             const p = changed.payload;
             state = {
               ...state,
@@ -426,10 +432,10 @@ export function buildBillingDefinitions(
             };
             break;
           }
-          case "THIRD":
+          case "cancelSubscription":
             return ok({
               customerId: state.customerId,
-              endReason: `CANCELLED_BY_CUSTOMER: ${event.value.payload.reason}`,
+              endReason: `CANCELLED_BY_CUSTOMER: ${event.answer.payload.reason}`,
               lastChargedMonth: state.lastChargedMonth,
             });
           default:

@@ -216,15 +216,15 @@ export function program(mode: Mode): Program {
     const texts: string[] = [];
 
     for (let number = 1; number <= REPLIES_PER_TICKET; number += 1) {
-      const first = await ctx.waitFirst([CustomerReply.arrival({ matchKey: value.ticketId })], {
+      const first = await ctx.wait(CustomerReply.arrival({ matchKey: value.ticketId }), {
         until: REPLY_WINDOW,
       });
 
-      if (first.kind !== "FIRST") {
+      if (first.kind !== "SIGNAL_RECEIVED") {
         return err(NoReply({ ticketId: value.ticketId }));
       }
 
-      const text = first.value.payload.text;
+      const text = first.payload.text;
       const logged = await ctx.runStep(logReply, { ticketId: value.ticketId, number, text });
 
       if (logged.kind === "COMPLETED") {
@@ -248,13 +248,13 @@ export function program(mode: Mode): Program {
 
     for (const { matchKey } of value.waits) {
       const arrival = matchKey === undefined ? CustomerNote.arrival() : KeyedCustomerNote.arrival({ matchKey });
-      const first = await ctx.waitFirst([arrival], { until: BUFFERED_NOTE_WINDOW });
+      const first = await ctx.wait(arrival, { until: BUFFERED_NOTE_WINDOW });
 
-      if (first.kind !== "FIRST") {
+      if (first.kind !== "SIGNAL_RECEIVED") {
         return err(NoReply({ ticketId: value.ticketId }));
       }
 
-      texts.push(first.value.payload.text);
+      texts.push(first.payload.text);
     }
 
     return ok({ texts });

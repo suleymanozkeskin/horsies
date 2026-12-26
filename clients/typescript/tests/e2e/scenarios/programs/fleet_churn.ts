@@ -148,15 +148,15 @@ export function program(): Program {
     let signalTotal = 0;
 
     for (let received = 0; received < SIGNALS_PER_RUN; received += 1) {
-      const answer = await ctx.waitFirst([FleetSignal.arrival({ matchKey: value.label })], {
+      const answer = await ctx.wait(FleetSignal.arrival({ matchKey: value.label }), {
         until: WAIT_WINDOW,
       });
 
-      if (answer.kind !== "FIRST") {
+      if (answer.kind !== "SIGNAL_RECEIVED") {
         throw new Error(`${value.label}: no fleet signal within the wait window`);
       }
 
-      signalTotal += answer.value.payload.amount;
+      signalTotal += answer.payload.amount;
     }
 
     let stepTotal = 0;

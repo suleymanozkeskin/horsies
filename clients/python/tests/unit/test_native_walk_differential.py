@@ -40,6 +40,7 @@ from horsies import (
 from horsies.core import codec as _codec
 from horsies.core.codec import decode_bytes, decode_parsed, encode_value, parse_json_bytes
 from horsies.core.codec_failures import (
+    AboveStoredMaximum,
     BytesNotJson,
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
@@ -641,7 +642,8 @@ def test_size_limit_stops_walk_immediately() -> None:
     assert not ok
     phase, failure = cast('tuple[str, EncodeFailure]', payload)
     assert phase == 'over_bound'
-    assert isinstance(failure, CoreRefusedValue)
+    assert isinstance(failure, AboveStoredMaximum)
+    assert failure.limit_bytes == 1_024
     assert elapsed_ms < 50.0, f'size-limit walk took {elapsed_ms:.1f} ms; should stop immediately'
 
 

@@ -34,7 +34,7 @@ use crate::context::{SignalArrival, SignalKind, SignalReceived};
 use crate::definitions::{ChildCall, EndHook, Graph, HorsiesError, NodeCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
-use crate::json_values::value_of_json;
+use crate::json_values::{EncodedInput, value_of_json};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{
@@ -275,10 +275,10 @@ impl GraphBuilderInner {
     /// part keeps the text that the input was written with.
     fn extract_inputs(
         &mut self,
-        encoded: &Result<Vec<u8>, String>,
+        encoded: &EncodedInput,
     ) -> (Option<Vec<u8>>, Vec<NodeInputBinding>) {
         let bytes = match encoded {
-            Ok(bytes) => bytes,
+            Ok(text) => text.get().as_bytes(),
             Err(cause) => {
                 self.record_error(format!("node input does not encode as JSON: {cause}"));
                 return (None, Vec::new());
@@ -481,21 +481,19 @@ impl GraphBuilderInner {
     }
 
     /// The key field of the node's run limit when the limit is keyed by an input field, and the plain canonical JSON
-    /// of the key value that its key function gives for the node's input. A key field that a node binds has no key at
+    /// of that field of the node's input. A key field that a node binds has no key at
     /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A whole-value node has no key
-    /// at the build: the core keys it from the real upstream value. A key function that does not read the input is a
-    /// build mistake.
+    /// at the build: the core keys it from the real upstream value. An input that gives no key is a build mistake.
     fn limit_fields_of(
         &mut self,
         limit: Option<&RunLimitData>,
-        input: &dyn Any,
         static_input: Option<&[u8]>,
         bindings: &[NodeInputBinding],
     ) -> (Option<String>, Option<Vec<u8>>) {
         let Some(limit) = limit else {
             return (None, None);
         };
-        let ScopeData::InputField { field, key } = &limit.scope else {
+        let ScopeData::InputField { field } = &limit.scope else {
             return (None, None);
         };
         let field_name = (*field).to_owned();
@@ -504,8 +502,9 @@ impl GraphBuilderInner {
         {
             return (Some(field_name), None);
         }
-        match crate::wire::limit_key_json_of(CallName::Check, key, input) {
-            Ok(key_json) => (Some(field_name), Some(key_json)),
+        match crate::wire::limit_key_text_of(CallName::Check, field, static_input.unwrap_or(b"{}"))
+        {
+            Ok(key) => (Some(field_name), Some(key.into_bytes())),
             Err(refused) => {
                 self.record_error(format!(
                     "the run limit key of a graph node: {}",
@@ -532,19 +531,15 @@ impl GraphBuilderInner {
 
         let task_spec = self.specs.task(call.task_name());
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
-            run_limit.as_ref(),
-            call.input(),
-            static_input.as_deref(),
-            &input_bindings,
-        );
+        let (run_limit_key_field, limit_key_json) =
+            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
-        let deadline: Option<TaskSendDeadline> = match call.node_deadline() {
+        let deadline: Option<TaskSendDeadline> = match call.node_start_by() {
             None => None,
-            Some(deadline) => match crate::wire::task_send_deadline_of(CallName::Check, deadline) {
+            Some(start_by) => match crate::wire::task_send_deadline_of(CallName::Check, start_by) {
                 Ok(wire) => Some(wire),
                 Err(refused) => {
-                    self.record_error(format!("graph task node deadline: {}", refused.detail));
+                    self.record_error(format!("graph task node start_by: {}", refused.detail));
                     None
                 }
             },
@@ -602,12 +597,8 @@ impl GraphBuilderInner {
         };
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
-            run_limit.as_ref(),
-            parts.input,
-            static_input.as_deref(),
-            &input_bindings,
-        );
+        let (run_limit_key_field, limit_key_json) =
+            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
         let deadline = match crate::wire::child_run_deadline_of(CallName::Check, parts.deadline) {
             Ok(deadline) => deadline,
@@ -1144,62 +1135,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_whole_value_node_with_a_keyed_limit_stores_no_key_and_calls_no_key_function() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        use crate::definitions::WhenFull;
-        use crate::registry::{KeyFn, RunLimitData, ScopeData};
-
-        let mut g = builder();
-        let called = Arc::new(AtomicBool::new(false));
-        let called_flag = Arc::clone(&called);
-        let limit = RunLimitData {
-            name: "whole_value",
+    /// A limit keyed by the input field `tenant`.
+    fn limit_by_tenant() -> crate::registry::RunLimitData {
+        crate::registry::RunLimitData {
+            name: "by_tenant",
             initial_max_open: 5,
-            when_full: WhenFull::Wait,
+            when_full: crate::definitions::WhenFull::Wait,
             place_reuse_delay: None,
-            scope: ScopeData::InputField {
-                field: "tenant",
-                key: KeyFn::Text(Arc::new(move |_| {
-                    called_flag.store(true, Ordering::SeqCst);
-                    Some("constant".to_owned())
-                })),
-            },
-        };
+            scope: crate::registry::ScopeData::InputField { field: "tenant" },
+        }
+    }
+
+    #[test]
+    fn a_whole_value_node_with_a_keyed_limit_stores_no_key() {
+        let mut g = builder();
         let bindings = [NodeInputBinding::NodeValue {
             field: String::new(),
             source_step_seq: 1,
         }];
-        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), None, &bindings);
+        let (field, key) = g
+            .inner
+            .limit_fields_of(Some(&limit_by_tenant()), None, &bindings);
         assert_eq!(field.as_deref(), Some("tenant"));
         assert!(key.is_none());
-        assert!(!called.load(Ordering::SeqCst));
     }
 
     #[test]
     fn a_mixed_binding_list_with_an_empty_field_is_not_whole_value() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        use crate::definitions::WhenFull;
-        use crate::registry::{KeyFn, RunLimitData, ScopeData};
-
         let mut g = builder();
-        let called = Arc::new(AtomicBool::new(false));
-        let called_flag = Arc::clone(&called);
-        let limit = RunLimitData {
-            name: "mixed_whole_value",
-            initial_max_open: 5,
-            when_full: WhenFull::Wait,
-            place_reuse_delay: None,
-            scope: ScopeData::InputField {
-                field: "tenant",
-                key: KeyFn::Text(Arc::new(move |_| {
-                    called_flag.store(true, Ordering::SeqCst);
-                    Some("acme".to_owned())
-                })),
-            },
-        };
         let bindings = [
             NodeInputBinding::NodeValue {
                 field: String::new(),
@@ -1210,10 +1173,13 @@ mod tests {
                 source_step_seq: 2,
             },
         ];
-        let (field, key) = g.inner.limit_fields_of(Some(&limit), &(), None, &bindings);
+        let (field, key) = g.inner.limit_fields_of(
+            Some(&limit_by_tenant()),
+            Some(br#"{"tenant":"acme"}"#),
+            &bindings,
+        );
         assert_eq!(field.as_deref(), Some("tenant"));
         assert_eq!(key.as_deref(), Some(&br#""acme""#[..]));
-        assert!(called.load(Ordering::SeqCst));
     }
 
     #[test]

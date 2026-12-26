@@ -207,9 +207,11 @@ impl From<StepValue> for StepDatumWire {
 
 context_union! {
     /// What the host's compute function of a recorded value did: its plain
-    /// value, or the error that it raised (texts cut to their bound).
+    /// value, a value that the host did not encode because it is above the
+    /// stored maximum, or the error that it raised (texts cut to their bound).
     pub enum ComputedWire, tag "kind" {
         Value = "value" { value: UserJson },
+        AboveStoredMaximum = "above_stored_maximum" {},
         Raised = "raised" { error_type: HostText, message: HostText },
     }
 }
@@ -217,7 +219,8 @@ context_union! {
 impl From<ComputedWire> for RecordComputed {
     fn from(wire: ComputedWire) -> Self {
         match wire {
-            ComputedWire::Value { value } => Self::Value(value.0),
+            ComputedWire::Value { value } => Self::Value(value.into_bytes()),
+            ComputedWire::AboveStoredMaximum {} => Self::AboveStoredMaximum,
             ComputedWire::Raised {
                 error_type,
                 message,

@@ -186,8 +186,8 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                 case horsies.Err() as refused:
                     raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
-                match ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.First(horsies.SignalReceived() as received):
+                match ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
+                    case horsies.SignalReceived() as received:
                         match ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
@@ -233,8 +233,8 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                     raise AssertionError(f'new_segment refused: {refused_roll}')
                         case horsies.NotCompleted() as checkpoint_failed:
                             return checkpoint_failed
-                match ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.First(horsies.SignalReceived() as received):
+                match ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
+                    case horsies.SignalReceived() as received:
                         match ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
@@ -279,8 +279,8 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                 case horsies.Err() as refused:
                     raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
-                match await ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.First(horsies.SignalReceived() as received):
+                match await ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
+                    case horsies.SignalReceived() as received:
                         match await ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
@@ -326,8 +326,8 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                     raise AssertionError(f'new_segment refused: {refused_roll}')
                         case horsies.NotCompleted() as checkpoint_failed:
                             return checkpoint_failed
-                match await ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.First(horsies.SignalReceived() as received):
+                match await ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
+                    case horsies.SignalReceived() as received:
                         match await ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):

@@ -18,7 +18,7 @@ from . import bullet, heading, run_url, say, start
 def run() -> int:
     """Start one catalog import. Returns a process exit code."""
     heading('Acme Clothing: bulk import')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     import_id = 'IMP-0001'
     run_id = start(

@@ -274,6 +274,8 @@ mod random_value_tests;
 #[cfg(test)]
 mod recorded_answer_tests;
 #[cfg(test)]
+mod value_path_tests;
+#[cfg(test)]
 mod wait_edges_tests;
 #[cfg(test)]
 mod workflow_attribute_tests;
@@ -296,8 +298,7 @@ pub(crate) mod sealed {
         fn schedule_target(&self) -> crate::registry::ScheduleTargetData;
     }
 
-    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data for an input type that is
-    /// `'static`. The trait is unnameable outside the crate.
+    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data. The trait is unnameable outside the crate.
     /// The registry id of a graph node: its builder and its step number. The trait is unnameable outside the crate.
     pub trait NodeRef {
         fn node_ref(&self) -> (u64, i32);
@@ -309,9 +310,8 @@ pub(crate) mod sealed {
         pub version: u16,
         /// Whether the workflow is a graph or a durable function: the core records it with the runs of a held call.
         pub form: horsies_core::definitions::WorkflowForm,
-        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub encoded_input: &'a crate::json_values::EncodedInput,
         pub options: &'a crate::registry::WorkflowCallOptions,
-        pub input: &'a dyn std::any::Any,
     }
 
     /// The parts of a start call. The trait is unnameable outside the crate.
@@ -327,7 +327,7 @@ pub(crate) mod sealed {
     pub struct ChildParts<'a> {
         pub name: &'static str,
         pub version: u16,
-        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub encoded_input: &'a crate::json_values::EncodedInput,
         pub deadline: Option<crate::RunDeadline>,
         pub priority: Option<u8>,
         /// The names that `among` gave.
@@ -344,26 +344,33 @@ pub(crate) mod sealed {
         fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
     }
 
-    pub trait LimitSource<In> {
-        fn to_data(&self) -> crate::registry::RunLimitData
-        where
-            In: 'static;
+    pub trait LimitSource {
+        fn to_data(&self) -> crate::registry::RunLimitData;
     }
 }
 
 /// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
 pub mod blocking {
     pub use crate::blocking_forms::*;
+    pub use horsies_derive::blocking_wait_first as wait_first;
 }
 
 pub mod cli;
 
+/// The exact sets of the calls of a caller transaction: the reasons of each call ([`TxSendReason`](sets::TxSendReason)),
+/// the reasons of the answers of held calls, and the codes of each reason ([`TxSendDeploy`](sets::TxSendDeploy)). A
+/// program names one of them to type a value that it passes on, or to match its reasons. The outcomes themselves are in
+/// the root.
+pub mod sets {
+    pub use crate::code_sets::in_sets::*;
+}
+
 pub use client::*;
-pub use code_sets::*;
+pub use code_sets::in_root::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;
-pub use horsies_derive::{HorsiesError, task, workflow};
+pub use horsies_derive::{HorsiesError, task, wait_first, workflow};
 pub use outcomes::*;
 pub use reasons::*;
 pub use run_filters::*;

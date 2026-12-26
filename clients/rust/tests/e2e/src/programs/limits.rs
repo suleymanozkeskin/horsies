@@ -9,10 +9,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, Reason, RunLimit, RunStop, Signal, StepError, Task,
-    TaskCall, TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, Reason, RunLimit, RunStop, Signal,
+    StepError, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -158,9 +158,9 @@ macro_rules! async_program {
                         step_code: code_of(step),
                         child_code: code_of(child),
                     };
-                    match ctx.wait_first((RESUME.arrival(),), RESUME_WINDOW).await {
-                        FirstOf1::First(_received) => Ok(refusals),
-                        FirstOf1::TimeReached(_reached) => Ok(Refusals {
+                    match ctx.wait(RESUME.arrival(), RESUME_WINDOW).await {
+                        BoundedWaitAnswer::Member(_received) => Ok(refusals),
+                        BoundedWaitAnswer::TimeReached(_reached) => Ok(Refusals {
                             step_code: "RESUME_NEVER_CAME".to_owned(),
                             child_code: "RESUME_NEVER_CAME".to_owned(),
                         }),

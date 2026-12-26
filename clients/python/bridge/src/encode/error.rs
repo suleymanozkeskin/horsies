@@ -213,7 +213,9 @@ impl WalkFailure {
             }
             FailureKind::CoreRefusedValue { detail } => detail.clone(),
             FailureKind::OverBound { limit } => {
-                format!("encoded value exceeds limit of {limit} bytes")
+                format!(
+                    "the JSON of the value is above {limit} bytes, the most that horsies stores"
+                )
             }
             FailureKind::MemberNotInType => {
                 "the member is not named by its type, so it would be dropped".to_owned()
@@ -297,18 +299,7 @@ impl WalkFailure {
                     .call((detail.as_str(),), Some(&kw))
             }
             FailureKind::OverBound { limit } => {
-                // `CoreRefusedValue` with exact text for `STORED_VALUE_MAXIMUM`
-                // (or `OverBound` tag handled by caller when custom limit set).
-                kw.set_item("path", path)?;
-                let detail = if *limit == horsies_core::values::STORED_VALUE_MAXIMUM {
-                    "encoded value exceeds STORED_VALUE_MAXIMUM".to_owned()
-                } else {
-                    format!("encoded value exceeds limit of {limit} bytes")
-                };
-                helpers
-                    .f_core_refused_value
-                    .bind(py)
-                    .call((detail,), Some(&kw))
+                helpers.f_above_stored_maximum.bind(py).call1((*limit,))
             }
             FailureKind::MemberNotInType => helpers.f_member_not_in_type.bind(py).call1((path,)),
             FailureKind::BytesNotJson { detail } => {

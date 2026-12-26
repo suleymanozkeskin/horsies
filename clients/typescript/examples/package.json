@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "horsies": "workspace:*",
-    "zod": "4.1.13"
+    "horsies": "workspace:*"
   }
 }

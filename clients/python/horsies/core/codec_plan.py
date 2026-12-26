@@ -38,6 +38,7 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies.core.codec_failures import (
+    AboveStoredMaximum,
     BytesNotJson,
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
@@ -148,6 +149,7 @@ def _codec_helpers() -> _core.CodecHelpers:
         'NestingTooDeep': NestingTooDeep,
         'ObjectKeyNotText': ObjectKeyNotText,
         'CoreRefusedValue': CoreRefusedValue,
+        'AboveStoredMaximum': AboveStoredMaximum,
         'MemberNotInType': MemberNotInType,
         'BytesNotJson': BytesNotJson,
         'TextNotUtf8': TextNotUtf8,
