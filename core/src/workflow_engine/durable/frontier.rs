@@ -496,14 +496,14 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
+         task_name_id, run_limit_id, step_seq, priority, state, attempt, claims, \
          origin, suspect_count, stop_cause, retention_class_id, \
          queue_stripe, cluster_stripe \
      ) VALUES ( \
          $1, $2, $3, $4, NULL, \
          NULL, NULL, $5, NULL, $6, \
          NULL, NULL, $13, $7, NULL, \
-         $8, $9, $10, $11, 1::smallint, 0::smallint, \
+         $8, $9, $14, $10, $11, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $12, \
          NULL, NULL \
      ) \
@@ -522,6 +522,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,        // $11 state (1 or 6)
         ParameterType::Int2,        // $12 retention_class_id
         ParameterType::Timestamptz, // $13 deadline
+        ParameterType::Int4,        // $14 step_seq
     ],
 );
 
@@ -1901,6 +1902,7 @@ impl DurableContext {
                     .value(&queue_state)
                     .value(&self.wake_up.retention_class_id())
                     .value(&step_deadline)
+                    .value(&step_seq)
                     .finish(),
                 deadline,
             )
