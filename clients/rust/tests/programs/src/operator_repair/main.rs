@@ -78,7 +78,8 @@ pub async fn repair_quarantined_runs(
                             | QuarantineReason::NewSegmentChangesRunLimit
                             | QuarantineReason::ReturnTypeMismatch
                             | QuarantineReason::ReturnNotATaskResult
-                            | QuarantineReason::ReturnValueNotStorable) => {
+                            | QuarantineReason::ReturnValueNotStorable
+                            | QuarantineReason::ResultRefusedByStorage) => {
                                 println!("leaving run {run_id_text} alone (reason: {reason:?})");
                                 RepairAction::LeftAlone {
                                     reason: format!("{reason:?}"),

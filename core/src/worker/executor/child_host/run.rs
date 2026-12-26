@@ -28,7 +28,7 @@ use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
 use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
 use crate::core::codec::{check_json_text, JsonText};
-use crate::core::task::error::{ContractCode, OperationalCode, TaskError};
+use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
@@ -36,10 +36,9 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
-use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::host::returned_output::output_refused_message;
+use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
@@ -284,9 +283,9 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
         )))),
         Err(error) => error_end(
             task_name,
-            TaskError::built_in(
-                ContractCode::ReturnValueNotStorable,
-                output_refused_message(&error),
+            TaskError::from_built_in_code(
+                code_of_fault(error.fault()),
+                output_refused_message(error.fault(), &error),
             ),
         ),
     }

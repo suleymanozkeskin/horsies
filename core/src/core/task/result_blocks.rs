@@ -194,6 +194,44 @@ pub enum OutputRefused {
     Value(UserValueRefused),
 }
 
+impl OutputRefused {
+    /// Where the fault of the output is. Pure.
+    pub(crate) const fn fault(&self) -> OutputFault {
+        match self {
+            Self::Text(refused) => OutputFault::of_text(refused),
+            Self::Value(_) => OutputFault::BreaksAValueRule,
+        }
+    }
+}
+
+/// Where the fault of a refused output is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputFault {
+    /// The text is no JSON. Its writer has the fault, and the value of the body
+    /// can be good.
+    NotJson,
+    /// The text is JSON, and its value breaks a rule of a stored value.
+    BreaksAValueRule,
+}
+
+impl OutputFault {
+    /// The fault of a text that the rule of a user value refused. Pure.
+    pub(crate) const fn of_text(refused: &StrictJsonError) -> Self {
+        match refused {
+            StrictJsonError::Empty
+            | StrictJsonError::NotUtf8 { .. }
+            | StrictJsonError::Syntax { .. } => Self::NotJson,
+            StrictJsonError::NonStandardConstant { .. }
+            | StrictJsonError::IntegerTooLong { .. }
+            | StrictJsonError::NonFiniteFloat { .. }
+            | StrictJsonError::LoneSurrogate { .. }
+            | StrictJsonError::TooDeep { .. }
+            | StrictJsonError::EngineKey { .. }
+            | StrictJsonError::DuplicateKey { .. } => Self::BreaksAValueRule,
+        }
+    }
+}
+
 /// The bytes of one JSON value, in blocks. Appended to, never changed.
 #[derive(Debug)]
 pub struct ResultBlocks {

@@ -8,26 +8,49 @@
 
 use crate::catalog::{BuiltInCode, QuarantineReason};
 use crate::core::codec::{check_json_bytes_with, TextRule};
+use crate::core::task::result_blocks::OutputFault;
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::host::body_end::HostBodyEnd;
 use crate::refusal::BoundedText;
 use crate::workflow_engine::durable::{DatabaseStepBodyError, DurableBodyResult};
 use crate::workflow_engine::quarantine::ReturnFault;
 
-/// The text of the refusal of an output.
-pub(crate) fn output_refused_message(refused: &impl std::fmt::Display) -> String {
-    format!("the returned output is refused: {refused}")
+/// The code of the end of a task run or a step whose output has the fault `fault`. Pure.
+pub(crate) const fn code_of_fault(fault: OutputFault) -> BuiltInCode {
+    match fault {
+        OutputFault::NotJson => BuiltInCode::ResultRefusedByStorage,
+        OutputFault::BreaksAValueRule => BuiltInCode::ReturnValueNotStorable,
+    }
 }
 
-/// The end of a durable body that returned the output `output`. An output that is no user value is a fault of the
-/// workflow code: the run is quarantined with `RETURN_VALUE_NOT_STORABLE` and keeps its recorded steps, so a corrected
-/// build completes it after an unblock. Reads the output once. Pure.
+/// The text of the refusal `refused` of an output with the fault `fault`. Pure.
+pub(crate) fn output_refused_message(
+    fault: OutputFault,
+    refused: &impl std::fmt::Display,
+) -> String {
+    match fault {
+        OutputFault::NotJson => StorageRefusedBy::JsonCheck.message(refused),
+        OutputFault::BreaksAValueRule => format!("the returned output is refused: {refused}"),
+    }
+}
+
+/// The end of a durable body that returned the output `output`. An output that is no user value quarantines the run, which
+/// keeps its recorded steps, so a corrected build completes it after an unblock. The reason is
+/// `RETURN_VALUE_NOT_STORABLE` for JSON that breaks a rule of a stored value, and `RESULT_REFUSED_BY_STORAGE` for a text
+/// that is no JSON. Reads the output once. Pure.
 pub fn returned_workflow_output(output: Vec<u8>) -> HostBodyEnd {
     match check_json_bytes_with(&output, TextRule::UserValue) {
         Ok(()) => HostBodyEnd::Returned(DurableBodyResult::Completed(output)),
-        Err(refused) => HostBodyEnd::ReturnRefused {
-            fault: ReturnFault::ValueNotStorable,
-            message: BoundedText::new(&output_refused_message(&refused)),
-        },
+        Err(refused) => {
+            let fault = OutputFault::of_text(&refused);
+            HostBodyEnd::ReturnRefused {
+                fault: match fault {
+                    OutputFault::NotJson => ReturnFault::RefusedByStorage,
+                    OutputFault::BreaksAValueRule => ReturnFault::ValueNotStorable,
+                },
+                message: BoundedText::new(&output_refused_message(fault, &refused)),
+            }
+        }
     }
 }
 
@@ -65,16 +88,19 @@ pub fn refused_return(code: &str, message: &str) -> HostBodyEnd {
 
 /// The output `output` that the body of a database step returned.
 ///
-/// Errors: the failure of the step with `RETURN_VALUE_NOT_STORABLE` for an output that is no user value. Reads the
+/// Errors: the failure of the step with the code of [`code_of_fault`] for an output that is no user value. Reads the
 /// output once. Pure.
 pub fn returned_step_output(output: Vec<u8>) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match check_json_bytes_with(&output, TextRule::UserValue) {
         Ok(()) => Ok(output),
-        Err(refused) => Err(DatabaseStepBodyError::Declared {
-            error_code: BuiltInCode::ReturnValueNotStorable.as_str().to_owned(),
-            error_message: Some(output_refused_message(&refused)),
-            error_data: None,
-        }),
+        Err(refused) => {
+            let fault = OutputFault::of_text(&refused);
+            Err(DatabaseStepBodyError::Declared {
+                error_code: code_of_fault(fault).as_str().to_owned(),
+                error_message: Some(output_refused_message(fault, &refused)),
+                error_data: None,
+            })
+        }
     }
 }
 
@@ -115,23 +141,34 @@ mod tests {
         assert_eq!(returned_step_output(output.clone()).ok(), Some(output));
     }
 
+    /// The fault of the text decides the code, and it is the same for a step and for a workflow.
     #[test]
-    fn an_output_that_is_no_user_value_quarantines_the_run_or_fails_the_step() {
-        let refused_outputs = [
-            nested(MAX_VALUE_JSON_DEPTH + 1),
-            br#"{"__h_task_result__":true}"#.to_vec(),
-            b"NaN".to_vec(),
-            Vec::new(),
-        ];
-        for output in refused_outputs {
-            let end = returned_workflow_output(output.clone());
-            assert!(matches!(end, HostBodyEnd::ReturnRefused { .. }), "{end:?}");
-            let Err(DatabaseStepBodyError::Declared { error_code, .. }) =
-                returned_step_output(output)
-            else {
-                panic!("the step did not fail");
-            };
-            assert_eq!(error_code, "RETURN_VALUE_NOT_STORABLE");
+    fn an_output_that_is_refused_names_where_its_fault_is() {
+        let storage = ("RESULT_REFUSED_BY_STORAGE", ReturnFault::RefusedByStorage);
+        let value = ("RETURN_VALUE_NOT_STORABLE", ReturnFault::ValueNotStorable);
+        for (output, (code, expected)) in [
+            (Vec::new(), storage),
+            (b"{not json".to_vec(), storage),
+            (b"\"\xff\"".to_vec(), storage),
+            (b"NaN".to_vec(), value),
+            (b"1e999".to_vec(), value),
+            (b"9".repeat(4_301), value),
+            (br#""\ud800""#.to_vec(), value),
+            (br#"{"a":1,"a":2}"#.to_vec(), value),
+            (br#"{"__h_task_result__":true}"#.to_vec(), value),
+            (nested(MAX_VALUE_JSON_DEPTH + 1), value),
+        ] {
+            let text = String::from_utf8_lossy(&output).into_owned();
+            match returned_workflow_output(output.clone()) {
+                HostBodyEnd::ReturnRefused { fault, .. } => assert_eq!(fault, expected, "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+            match returned_step_output(output) {
+                Err(DatabaseStepBodyError::Declared { error_code, .. }) => {
+                    assert_eq!(error_code, code, "{text}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
         }
     }
 }

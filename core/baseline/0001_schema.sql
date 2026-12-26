@@ -1208,7 +1208,7 @@ CREATE TABLE horsies_workflow_run_quarantines (
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
     -- the reasons of horsies_workflow_runs.quarantine_reason
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 22)
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 23)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1882,7 +1882,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- for this run, in the wake-up that reached the crash limit), 18
                                           -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20
                                           -- RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22
-                                          -- RETURN_VALUE_NOT_STORABLE.
+                                          -- RETURN_VALUE_NOT_STORABLE, 23 RESULT_REFUSED_BY_STORAGE.
                                           -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
@@ -1945,7 +1945,7 @@ CREATE TABLE horsies_workflow_runs (
     -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
     -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 22)
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23)
          OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
@@ -2572,7 +2572,7 @@ CREATE TABLE horsies_workflow_run_events (
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 22))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),

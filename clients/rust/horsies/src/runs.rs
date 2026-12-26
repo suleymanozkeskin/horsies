@@ -1425,6 +1425,9 @@ pub enum QuarantineReason {
     /// The function returned a value, or the data of a declared error, that has no stored form. A corrected build and
     /// `unblock` complete the run.
     ReturnValueNotStorable,
+    /// The text of the returned value is no JSON, so no row can hold it. The detail names the fault of the text. A corrected
+    /// build and `unblock` complete the run.
+    ResultRefusedByStorage,
 }
 
 /// The current quarantine of a run.

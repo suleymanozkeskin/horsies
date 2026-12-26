@@ -535,7 +535,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (21 variants, explicit DB smallint 1..=22 bijection; 8 is unused)
+// 5. QuarantineReason (22 variants, explicit DB smallint 1..=23 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -584,10 +584,14 @@ pub enum QuarantineReason {
     /// declared type that has no stored form: it breaks a rule of a stored
     /// value.
     ReturnValueNotStorable,
+    /// The text of the returned value is no JSON, so no row can hold it. The
+    /// fault is in the writer of the text, and the value of the function can be
+    /// good.
+    ResultRefusedByStorage,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -609,6 +613,7 @@ impl QuarantineReason {
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
         Self::ReturnValueNotStorable,
+        Self::ResultRefusedByStorage,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -634,6 +639,7 @@ impl QuarantineReason {
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
+            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
         }
     }
 
@@ -660,11 +666,12 @@ impl QuarantineReason {
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
+            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=22`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=23`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -688,10 +695,11 @@ impl QuarantineReason {
             Self::ReturnTypeMismatch => 20,
             Self::ReturnNotATaskResult => 21,
             Self::ReturnValueNotStorable => 22,
+            Self::ResultRefusedByStorage => 23,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=22`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=23`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -715,6 +723,7 @@ impl QuarantineReason {
             20 => Some(Self::ReturnTypeMismatch),
             21 => Some(Self::ReturnNotATaskResult),
             22 => Some(Self::ReturnValueNotStorable),
+            23 => Some(Self::ResultRefusedByStorage),
             _ => None,
         }
     }
@@ -3521,7 +3530,7 @@ mod tests {
     /// that name the end of a run, a step or an attempt (a reader that tries
     /// them in turn can never read a code as the wrong cause).
     ///
-    /// The three faults of a return are the exception. They end a task run or
+    /// The four faults of a returned value are the exception. They end a task run or
     /// a step, and they quarantine a workflow run, which is no end: one fault
     /// has one name in both places. A reader never tries the two lists in turn,
     /// because a quarantine reason is stored as its number.
@@ -3576,6 +3585,7 @@ mod tests {
         assert_eq!(
             shared,
             [
+                ("RESULT_REFUSED_BY_STORAGE", both()),
                 ("RETURN_NOT_A_TASK_RESULT", both()),
                 ("RETURN_TYPE_MISMATCH", both()),
                 ("RETURN_VALUE_NOT_STORABLE", both()),
@@ -3591,7 +3601,7 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 21);
+        assert_eq!(QuarantineReason::ALL.len(), 22);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 76);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
@@ -3769,6 +3779,7 @@ mod tests {
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
+        assert!(BuiltInCode::ReturnValueNotStorable.is_retryable_by_policy());
         assert!(BuiltInCode::ResultRefusedByStorage.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
@@ -3781,14 +3792,14 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=22 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=22_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=22 but 8");
+        // QuarantineReason: 1..=23 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=23_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=23 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(23), None);
+        assert_eq!(QuarantineReason::from_db_code(24), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
@@ -3803,6 +3814,7 @@ mod tests {
         assert_eq!(QuarantineReason::ReturnTypeMismatch.to_db_code(), 20);
         assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
         assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
+        assert_eq!(QuarantineReason::ResultRefusedByStorage.to_db_code(), 23);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {

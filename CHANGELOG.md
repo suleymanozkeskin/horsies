@@ -607,8 +607,9 @@ before you upgrade a 0.8 deployment.
   run or a step with this code. A value of another type keeps
   `RETURN_TYPE_MISMATCH`. The retry policy treats both codes the same.
 - **A workflow with a bad return is quarantined with a precise reason.** The
-  reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH` and
-  `RETURN_NOT_A_TASK_RESULT`. The run keeps its recorded steps, so a corrected
+  reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH`,
+  `RETURN_NOT_A_TASK_RESULT` and `RESULT_REFUSED_BY_STORAGE`. The last one is
+  for a text that is no JSON. The run keeps its recorded steps, so a corrected
   build and an unblock complete it.
 
 ### Changed

@@ -138,6 +138,7 @@ QUARANTINE = {
     "RETURN_TYPE_MISMATCH": "The function returned a value that does not fit its declared output or error types. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_NOT_A_TASK_RESULT": "The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_VALUE_NOT_STORABLE": "The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run.",
+    "RESULT_REFUSED_BY_STORAGE": "The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run.",
 }
 
 
