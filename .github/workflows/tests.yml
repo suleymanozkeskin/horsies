@@ -619,6 +619,7 @@ jobs:
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
       core_tests: ${{ steps.landing.outputs.core_tests }}
+      core_test_files: ${{ steps.landing.outputs.core_test_files }}
       rust_client_filters: ${{ steps.landing.outputs.rust_client_filters }}
       rust_client_files: ${{ steps.landing.outputs.rust_client_files }}
       python_tests: ${{ steps.landing.outputs.python_tests }}
@@ -1258,10 +1259,17 @@ jobs:
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
 
-      # In a full run the job rust has it, with the other tests from outside the core.
-      - name: Compare the public surface of the core
-        if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
-        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
+      # The files of core/tests/ that need no database server: the public
+      # surface, and the scans of the source, which a change of any Rust file
+      # can break. In a full run the job rust has them with the other files.
+      # The skipped test is the one of these files that needs a server.
+      - name: Test the public surface and the source of the core
+        if: inputs.scope == 'landing' && needs.scope.outputs.core_test_files != ''
+        env:
+          CORE_TEST_FILES: ${{ needs.scope.outputs.core_test_files }}
+        run: >-
+          cargo test --locked -p horsies-core --features web,metrics-endpoint $CORE_TEST_FILES --
+          --skip postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
 
       # The scripts render three files of the Rust client from the spec model,
       # the core enums and the async surface. They need rustfmt and no build.
