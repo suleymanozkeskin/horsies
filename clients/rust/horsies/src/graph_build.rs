@@ -271,8 +271,8 @@ impl GraphBuilderInner {
         GraphJoinTree { rule, members }
     }
 
-    /// The static part and the bindings of an encoded node input. A stand-in of a node becomes a binding; every other
-    /// part keeps the text that the input was written with.
+    /// The static part, as plain JSON text, and the bindings of an encoded node input. A stand-in of a node becomes a
+    /// binding; every other part keeps the text that the input was written with.
     fn extract_inputs(
         &mut self,
         encoded: &EncodedInput,
@@ -287,9 +287,7 @@ impl GraphBuilderInner {
         match EncodedNodeInput::read(bytes) {
             Ok(EncodedNodeInput::StandIn(marker)) => (None, self.whole_input_binding(marker)),
             Ok(EncodedNodeInput::Object(members)) => self.object_input(members),
-            Ok(EncodedNodeInput::Static(text)) => {
-                (self.static_input_of(text.as_bytes()), Vec::new())
-            }
+            Ok(EncodedNodeInput::Static(text)) => (Some(text.into_bytes()), Vec::new()),
             Ok(EncodedNodeInput::StandInInside) => {
                 self.record_mistake(
                     ClientCheckCode::NodeValueUsedOutsideInput,
@@ -328,7 +326,8 @@ impl GraphBuilderInner {
         }
     }
 
-    /// The static part and the bindings of an object input. An input of bindings only has no static part.
+    /// The static part, as plain JSON text, and the bindings of an object input. An input of bindings only has no static
+    /// part.
     fn object_input(
         &mut self,
         members: Vec<(String, NodeInputMember)>,
@@ -352,7 +351,7 @@ impl GraphBuilderInner {
             return (None, bindings);
         }
         match serde_json::to_vec(&InputMembers(remaining)) {
-            Ok(text) => (self.static_input_of(&text), bindings),
+            Ok(text) => (Some(text), bindings),
             Err(cause) => {
                 self.record_error(format!("static node input did not encode as JSON: {cause}"));
                 (None, bindings)
@@ -422,6 +421,7 @@ impl GraphBuilderInner {
     }
 
     /// The stored form of the static part `plain` of a node input.
+    /// The stored form of the plain JSON text `plain` of a static node input. A text that is refused is a build mistake.
     fn static_input_of(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
         match plain_stored_json(plain, self.specs.stored_value_limit) {
             Ok(stored) => Some(stored),
@@ -484,10 +484,11 @@ impl GraphBuilderInner {
     /// of that field of the node's input. A key field that a node binds has no key at
     /// the build: the core refuses such a graph (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`). A whole-value node has no key
     /// at the build: the core keys it from the real upstream value. An input that gives no key is a build mistake.
+    /// `plain_input` is the static part of the input as plain JSON text, not in its stored form.
     fn limit_fields_of(
         &mut self,
         limit: Option<&RunLimitData>,
-        static_input: Option<&[u8]>,
+        plain_input: Option<&[u8]>,
         bindings: &[NodeInputBinding],
     ) -> (Option<String>, Option<Vec<u8>>) {
         let Some(limit) = limit else {
@@ -497,13 +498,12 @@ impl GraphBuilderInner {
             return (None, None);
         };
         let field_name = (*field).to_owned();
-        if Self::is_whole_value_input(static_input, bindings)
+        if Self::is_whole_value_input(plain_input, bindings)
             || bindings.iter().any(|b| b.field() == *field)
         {
             return (Some(field_name), None);
         }
-        match crate::wire::limit_key_text_of(CallName::Check, field, static_input.unwrap_or(b"{}"))
-        {
+        match crate::wire::limit_key_text_of(CallName::Check, field, plain_input.unwrap_or(b"{}")) {
             Ok(key) => (Some(field_name), Some(key.into_bytes())),
             Err(refused) => {
                 self.record_error(format!(
@@ -526,13 +526,16 @@ impl GraphBuilderInner {
         crate::error_codec::register_error::<E>();
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let (static_input, input_bindings) = self.extract_inputs(call.encoded_input());
+        let (plain_input, input_bindings) = self.extract_inputs(call.encoded_input());
+        let static_input = plain_input
+            .as_deref()
+            .and_then(|plain| self.static_input_of(plain));
         let end_hooks = self.hook_targets_of(hooks);
 
         let task_spec = self.specs.task(call.task_name());
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, limit_key_json) =
-            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
+            self.limit_fields_of(run_limit.as_ref(), plain_input.as_deref(), &input_bindings);
 
         let deadline: Option<TaskSendDeadline> = match call.node_start_by() {
             None => None,
@@ -582,7 +585,10 @@ impl GraphBuilderInner {
         let parts = call.child_parts();
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let (static_input, input_bindings) = self.extract_inputs(parts.encoded_input);
+        let (plain_input, input_bindings) = self.extract_inputs(parts.encoded_input);
+        let static_input = plain_input
+            .as_deref()
+            .and_then(|plain| self.static_input_of(plain));
         let end_hooks = self.hook_targets_of(hooks);
 
         let version_i16 = match i16::try_from(parts.version) {
@@ -598,7 +604,7 @@ impl GraphBuilderInner {
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, limit_key_json) =
-            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
+            self.limit_fields_of(run_limit.as_ref(), plain_input.as_deref(), &input_bindings);
 
         let deadline = match crate::wire::child_run_deadline_of(CallName::Check, parts.deadline) {
             Ok(deadline) => deadline,
@@ -1074,8 +1080,12 @@ mod tests {
     }
 
     fn builder() -> GraphBuilder {
+        builder_of(specs())
+    }
+
+    fn builder_of(call_specs: CallSpecs) -> GraphBuilder {
         GraphBuilder::new(
-            Arc::new(specs()),
+            Arc::new(call_specs),
             Origin::SentByCaller,
             Origin::SentByCaller,
         )
@@ -1183,6 +1193,71 @@ mod tests {
         assert_eq!(key.as_deref(), Some(&br#""acme""#[..]));
     }
 
+    #[derive(Debug, Serialize, Deserialize)]
+    struct TenantWork {
+        tenant: String,
+    }
+
+    fn work_of_acme() -> TenantWork {
+        TenantWork {
+            tenant: "acme".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_task_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
+        let mut call_specs = specs();
+        call_specs.tasks.push(crate::registry::TaskCallSpec {
+            name: "work",
+            run_limit: Some(limit_by_tenant()),
+            timeout: std::time::Duration::from_secs(1),
+            stored_options: None,
+            queue_name: "default",
+        });
+        let mut g = builder_of(call_specs);
+        let work = g.task(
+            "work",
+            NodeCall::<TenantWork, String, NoError>::new("work", work_of_acme()),
+        );
+        let end = g.end(&work, AllOf::new().completed(&work));
+        let blueprint = g.finish(&end).expect("the build is accepted").blueprint;
+        let spec = task_spec(&blueprint, 0);
+        assert_eq!(spec.run_limit_key_field.as_deref(), Some("tenant"));
+        assert_eq!(spec.limit_key_json.as_deref(), Some(&br#""acme""#[..]));
+    }
+
+    #[test]
+    fn a_child_node_with_a_static_input_gets_its_keyed_limit_from_that_input() {
+        let mut call_specs = specs();
+        call_specs
+            .workflows
+            .push(crate::registry::WorkflowCallSpec {
+                name: "work_flow",
+                version: 1,
+                deadline: None,
+                run_limit: Some(limit_by_tenant()),
+            });
+        let mut g = builder_of(call_specs);
+        let work = g.child(
+            "work",
+            crate::definitions::DurableChildCall::<TenantWork, String, NoError>::new(
+                "work_flow",
+                1,
+                work_of_acme(),
+            ),
+        );
+        let end = g.end(&work, AllOf::new().completed(&work));
+        let blueprint = g.finish(&end).expect("the build is accepted").blueprint;
+        let GraphNodeKind::ChildWorkflow(spec) = &blueprint.nodes[0].kind else {
+            panic!(
+                "the node is no child workflow: {:?}",
+                blueprint.nodes[0].kind
+            );
+        };
+        assert_eq!(spec.run_limit_key_field.as_deref(), Some("tenant"));
+        assert_eq!(spec.limit_key_json.as_deref(), Some(&br#""acme""#[..]));
+    }
+
     #[test]
     fn whole_value_rule_matches_shared_vectors() {
         let text = include_str!("../../../../core/tests/fixtures/whole_value/vectors.json");
@@ -1262,10 +1337,10 @@ mod tests {
                 rate: 1e-5,
             },
         );
-        let (static_input, bindings) = g.inner.extract_inputs(call.encoded_input());
+        let (plain_input, bindings) = g.inner.extract_inputs(call.encoded_input());
         assert_eq!(bindings.len(), 1, "{bindings:?}");
-        let stored = static_input.expect("three members are static");
-        let written = String::from_utf8(stored[1..].to_vec()).expect("text after the codec header");
+        let plain = plain_input.expect("three members are static");
+        let written = std::str::from_utf8(&plain).expect("a JSON text");
         assert_eq!(
             written,
             format!(
