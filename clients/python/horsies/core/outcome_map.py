@@ -226,7 +226,7 @@ def maybe_written[R: Reason](
             return MaybeSignaled(reason=narrowed, _text=text, _decoder=lost_decoder)
         case WriteVerb.SIGNAL_OR_START:
             # SAFETY: the caller passes the workflow run ref of a signal-or-start start.
-            return MaybeSignaledOrStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)))
+            return MaybeSignaledOrStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
         case WriteVerb.RERUN:
             return MaybeRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
         case WriteVerb.APPLY:

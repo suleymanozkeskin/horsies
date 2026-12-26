@@ -136,7 +136,9 @@ fn signal_of(h: &GraphTestHarness, id: Uuid) -> PreparedSignal {
             workflow_run_id: mint_task_id().expect("a run id"),
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: Some(WORKFLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            WORKFLOW.to_owned(),
+        ),
         signal_name: SIGNAL.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

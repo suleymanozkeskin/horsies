@@ -26,6 +26,7 @@ use crate::core::workflow::definition::{
     MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
 };
 use crate::operations::commands::OperatorReason;
+use crate::operations::reads::ExpectedForm;
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
 use crate::operations::wire::families::sends::values::{
     CallerTrace, DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire,
@@ -327,30 +328,14 @@ wire_request!(SignalWire {
     dedup_key: Option<Text<DEDUP_KEY_PLAIN_MAXIMUM>> => CallField::DedupKey,
 });
 
-/// The signal of a call whose lost reply only its dedup key repairs: as
-/// [`SignalWire`], and the dedup key is required.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DedupedSignalWire {
-    pub name: Text<SIGNAL_NAME_MAXIMUM>,
-    pub payload: PayloadWire,
-    pub match_key: MatchKeyWire,
-    pub dedup_key: Text<DEDUP_KEY_PLAIN_MAXIMUM>,
-}
-
-wire_request!(DedupedSignalWire {
-    name: Text<SIGNAL_NAME_MAXIMUM> => CallField::Payload,
-    payload: PayloadWire => CallField::Payload,
-    match_key: MatchKeyWire => CallField::MatchKey,
-    dedup_key: Text<DEDUP_KEY_PLAIN_MAXIMUM> => CallField::DedupKey,
-});
-
-/// The request of `signal_workflow` (v9 `signal`): the run, the workflow that
-/// the caller's ref names, the signal and the request id.
+/// The request of `signal_workflow` (v9 `signal`): the run, the workflow and
+/// the workflow form that the caller's ref names, the signal and the request id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalWorkflowRequest {
     pub run: WorkflowRunId,
     /// The workflow that the caller's ref names, or `None` when the ref was made from an id alone.
     pub workflow: Option<RegisteredName>,
+    pub form: ExpectedForm,
     pub signal: SignalWire,
     pub request: Option<Uuid>,
 }
@@ -358,55 +343,14 @@ pub struct SignalWorkflowRequest {
 wire_request!(SignalWorkflowRequest {
     run: WorkflowRunId => CallField::Run,
     workflow: Option<RegisteredName> => CallField::Run,
+    form: ExpectedForm => CallField::Workflow,
     signal: SignalWire => CallField::Payload,
     request: Option<Uuid> => CallField::Run,
 });
 
-/// The request of `signal_or_start_workflow` (`signal_or_start` of the app and
-/// of the app of a task attempt): as [`SignalOrStartWorkflowRequest`], and the
-/// dedup key of the signal is required, so the same call again is safe after
-/// every lost reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DedupedSignalOrStartRequest {
-    pub workflow: WorkflowTarget,
-    pub trace: Option<TraceWire>,
-    pub item: WorkflowItem,
-    pub signal: DedupedSignalWire,
-}
-
-wire_request!(DedupedSignalOrStartRequest {
-    workflow: WorkflowTarget => CallField::Workflow,
-    trace: CallerTrace => CallField::Input,
-    item: WorkflowItem => CallField::Input,
-    signal: DedupedSignalWire => CallField::Payload,
-});
-
-impl DedupedSignalOrStartRequest {
-    pub fn subject_target(&self) -> SubjectTarget {
-        SubjectTarget::named(NameKind::Workflow, &self.workflow.name)
-    }
-}
-
-impl From<DedupedSignalOrStartRequest> for SignalOrStartWorkflowRequest {
-    fn from(request: DedupedSignalOrStartRequest) -> Self {
-        Self {
-            workflow: request.workflow,
-            trace: request.trace,
-            item: request.item,
-            signal: SignalWire {
-                name: request.signal.name,
-                payload: request.signal.payload,
-                match_key: request.signal.match_key,
-                dedup_key: Some(request.signal.dedup_key),
-            },
-        }
-    }
-}
-
-/// A `signal_or_start` whose dedup key is optional (in a caller's
-/// transaction the commit decides whether the call exists): the start (its
-/// `key` is required) and the signal. The id of the new run is the request id
-/// of the signal.
+/// The request of `signal_or_start_workflow` and of its form in a caller's
+/// transaction: the start (its `key` is required) and the signal. The id of the
+/// new run is the request id of the signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalOrStartWorkflowRequest {
     pub workflow: WorkflowTarget,

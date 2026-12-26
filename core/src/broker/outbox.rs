@@ -131,7 +131,7 @@ pub(crate) use held_signal_answers::{
 };
 pub use held_signal_calls::HeldSignalCallError;
 pub(crate) use held_signal_calls::{
-    check_call_id_skew, declared_signal_of, encode_held_values, encode_outbox_signal_payload,
+    check_call_id_skew, encode_held_values, encode_outbox_signal_payload,
     encode_signal_or_start_payload, encode_signal_payload, signal_target_not_yet_located,
     HeldPayloadTooLarge, PayloadBound,
 };

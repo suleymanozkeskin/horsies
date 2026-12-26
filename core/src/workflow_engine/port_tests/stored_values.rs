@@ -159,7 +159,9 @@ async fn send_go(h: &GraphTestHarness, workflow: &str, run: Uuid, payload: &[u8]
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: Some(workflow.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            workflow.to_owned(),
+        ),
         signal_name: GO.to_owned(),
         payload: payload.to_vec(),
         match_key: SignalMatchKey::NoKey,
