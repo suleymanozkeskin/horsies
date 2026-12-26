@@ -7121,7 +7121,8 @@ export type DurableStepEndHooksReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
   | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "OPTION_KEY_UNKNOWN";
 export type DurableStepEndHooksReadFaults =
-  | TransientError<DurableStepEndHooksReadTransient> | DeployError<DurableStepEndHooksReadDeploy> | InvalidCall<DurableStepEndHooksReadInvalid>;
+  | TransientError<DurableStepEndHooksReadTransient> | DeployError<DurableStepEndHooksReadDeploy>
+  | InvalidCall<DurableStepEndHooksReadInvalid>;
 
 // profile graph_step_end_hooks_read
 export type GraphStepEndHooksReadTransient =
@@ -7150,7 +7151,8 @@ export type GraphStepEndHooksReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
   | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "OPTION_KEY_UNKNOWN";
 export type GraphStepEndHooksReadFaults =
-  | TransientError<GraphStepEndHooksReadTransient> | DeployError<GraphStepEndHooksReadDeploy> | InvalidCall<GraphStepEndHooksReadInvalid>;
+  | TransientError<GraphStepEndHooksReadTransient> | DeployError<GraphStepEndHooksReadDeploy>
+  | InvalidCall<GraphStepEndHooksReadInvalid>;
 
 // profile run_wait
 export type RunWaitTransient =
