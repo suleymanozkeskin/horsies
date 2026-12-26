@@ -207,7 +207,10 @@ impl CoreWebHandler {
         let allow_commands = self.allow_commands;
         let parsed = (|| -> Result<(RequestParts, AccessGrant, CallKind), String> {
             let method = parse_method(&request.method)?;
-            let (path, grant) = match (request.view_verdict.as_deref(), request.act_verdict.as_deref()) {
+            let (path, grant) = match (
+                request.view_verdict.as_deref(),
+                request.act_verdict.as_deref(),
+            ) {
                 (Some(v), Some(a)) => {
                     let view = parse_verdict("view", v)?;
                     let act = parse_verdict("act", a)?;
@@ -219,7 +222,10 @@ impl CoreWebHandler {
                     (below, verdicts_for_access(access.need, allow_commands))
                 }
                 _ => {
-                    return Err("view_verdict and act_verdict must either both be set or both be omitted".to_owned());
+                    return Err(
+                        "view_verdict and act_verdict must either both be set or both be omitted"
+                            .to_owned(),
+                    );
                 }
             };
             let kind = match method == Method::POST {

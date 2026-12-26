@@ -173,6 +173,7 @@ pub fn uuid_of_text(subject: &str, text: &str) -> Result<Uuid, BoundaryRefusal> 
 }
 
 /// `id` as lower-case hyphenated text. Pure.
+#[cfg(test)]
 pub fn text_of_uuid(id: Uuid) -> String {
     id.hyphenated().to_string()
 }
@@ -311,7 +312,8 @@ mod tests {
     #[test]
     fn efficiency_ts_c4_uuid_of_text_zero_heap_allocations() {
         let text = "01890a5d-ac96-774b-bcce-b302099a8057";
-        let (parsed, counts) = crate::efficiency_alloc::measure_allocs(|| uuid_of_text("taskId", text));
+        let (parsed, counts) =
+            crate::efficiency_alloc::measure_allocs(|| uuid_of_text("taskId", text));
         assert!(parsed.is_ok());
         assert_eq!(
             counts.allocs, 0,
