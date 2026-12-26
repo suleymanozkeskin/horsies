@@ -38,6 +38,9 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'start_steps? answer(\[\])?.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',
     r'start_child answer.(child_workflow_run_id = absent|task_run_id = present)': 'a started child is a workflow run',
     r'start_child answer.refused\?.(ended_at|error_message) = absent': 'the core ends a refused child at once, with a message',
+    r'new_segment answer( = |<)(cancelled_by_end_request|completed|failed|yield)\b.*': (
+        'the core answers the call with a new segment only, and the client calls every other answer a defect'
+    ),
     r'read_other_run .*cause = stopped_at_stop_request': 'the read names the cancel cause of the stop',
     r'set \d+ ENDED': 'the state of an ended task run has its end, not a code',
     r'signal_or_start .*refusal<signal>.refusal(<run_ended>.end| = run_(ended|ending|of_another_definition))': (

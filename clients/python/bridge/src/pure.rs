@@ -27,9 +27,9 @@ use horsies_core::ops_cli::{
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText, FeedPositionWithin,
-    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError,
-    WorkerIdText, WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText,
+    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
+    TaskRunIdText, TextFormError, WorkerIdText, WorkflowRunIdText,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -120,6 +120,20 @@ pub fn parse_worker_id(text: &str) -> PyResult<i32> {
 #[pyfunction]
 pub fn format_worker_id(value: i32) -> PyResult<String> {
     WorkerIdText(value).to_text().map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_child_process_incident_id(text: &str) -> PyResult<i64> {
+    ChildProcessIncidentIdText::parse(text)
+        .map(|parsed| parsed.0)
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn format_child_process_incident_id(value: i64) -> PyResult<String> {
+    ChildProcessIncidentIdText(value)
+        .to_text()
+        .map_err(|e| text_form_err(&e))
 }
 
 #[pyfunction]
@@ -465,6 +479,8 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(format_quarantine_id, module)?)?;
     module.add_function(wrap_pyfunction!(parse_worker_id, module)?)?;
     module.add_function(wrap_pyfunction!(format_worker_id, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_child_process_incident_id, module)?)?;
+    module.add_function(wrap_pyfunction!(format_child_process_incident_id, module)?)?;
     module.add_function(wrap_pyfunction!(parse_feed_position, module)?)?;
     module.add_function(wrap_pyfunction!(format_feed_position, module)?)?;
     module.add_function(wrap_pyfunction!(parse_change_token, module)?)?;

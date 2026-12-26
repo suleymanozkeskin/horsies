@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use horsies::{
-    ChildProcessExitKind, Client, CommandOutcome, ExecutionKind, FeedEvent, HistoryRow,
-    IncidentSuspects, Quarantine, QuarantineId, QuarantineReason, Reason, ReasonCode, RunEndKind,
-    StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent, WorkflowRunState,
+    ChildProcessExitKind, ChildProcessIncidentId, Client, CommandOutcome, ExecutionKind, FeedEvent,
+    HistoryRow, IncidentSuspects, Quarantine, QuarantineId, QuarantineReason, Reason, ReasonCode,
+    RunEndKind, StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent,
+    WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -43,6 +44,7 @@ type Suspected = (WorkerId, ExecutionKind, Option<i32>, Vec<String>);
 
 fn suspected_of(event: FeedEvent) -> Option<Suspected> {
     let FeedEvent::ChildProcessIncident {
+        incident_id,
         worker,
         execution,
         exit_value,
@@ -52,6 +54,11 @@ fn suspected_of(event: FeedEvent) -> Option<Suspected> {
     else {
         return None;
     };
+    assert_eq!(
+        incident_id.to_string().parse::<ChildProcessIncidentId>(),
+        Ok(incident_id),
+        "the text of the id reads back"
+    );
     let mut runs: Vec<String> = groups
         .iter()
         .flat_map(|group| group.runs.iter().map(ToString::to_string))

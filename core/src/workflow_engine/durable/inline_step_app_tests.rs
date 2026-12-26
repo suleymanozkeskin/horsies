@@ -164,7 +164,7 @@ fn runs_the_step(ended: &Kept<DurableStepOutcome>) -> impl DurableBody {
             let outcome = context
                 .run_inline_step(InlineStepCall {
                     task_name: INLINE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 })
@@ -932,7 +932,7 @@ async fn a_call_of_an_ended_inline_step_is_refused_while_its_wake_up_goes_on() {
             let _outcome = context
                 .run_inline_step(InlineStepCall {
                     task_name: INLINE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 })

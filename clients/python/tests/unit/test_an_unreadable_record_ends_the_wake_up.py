@@ -110,7 +110,7 @@ def test_a_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_re
         return horsies.Ok(_FALLBACK)
 
     core: Any = _Core()
-    _assert_unreadable(asyncio.run(wrap_async_durable_body(reader, stored_value_limit=1_000)(core)))
+    _assert_unreadable(asyncio.run(wrap_async_durable_body(reader)(core)))
 
 
 def test_a_blocking_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_record() -> None:
@@ -124,7 +124,7 @@ def test_a_blocking_body_that_goes_on_after_an_unreadable_record_ends_as_an_unre
         return horsies.Ok(_FALLBACK)
 
     core: Any = _Core()
-    _assert_unreadable(wrap_blocking_durable_body(reader, stored_value_limit=1_000)(core))
+    _assert_unreadable(wrap_blocking_durable_body(reader)(core))
 
 
 def test_a_later_call_after_an_unreadable_record_reaches_no_core_and_ends_the_body() -> None:
@@ -138,5 +138,5 @@ def test_a_later_call_after_an_unreadable_record_reaches_no_core_and_ends_the_bo
         raise AssertionError('the second call gave an answer')
 
     core: Any = _Core()
-    _assert_unreadable(asyncio.run(wrap_async_durable_body(reader, stored_value_limit=1_000)(core)))
+    _assert_unreadable(asyncio.run(wrap_async_durable_body(reader)(core)))
     assert core.calls == 1

@@ -372,6 +372,11 @@ before you upgrade a 0.8 deployment.
   `SlotDown`, ...) are removed. Migration: match the event types in one
   handler, use the feed for events that must not be lost, and read the worker
   metrics for the child processes.
+- **Feed positions and incident ids are opaque.** A `FeedPosition` marks a
+  place to resume from. It has a text form and equality, and no client orders
+  two positions. The id of a `ChildProcessIncidentEvent` is a
+  `ChildProcessIncidentId`, an opaque id with a text form (`ci_...`), as every
+  other id.
 - **Reruns.** `app.rerun(run, reason=)` and `rerun_keyed` replace the rerun
   functions and their commands (Python `rerun_task_in_async`, TypeScript
   `horsies/rerun/pg` and `horsies/rerun/postgres`, Rust `horsies::rerun`). A
