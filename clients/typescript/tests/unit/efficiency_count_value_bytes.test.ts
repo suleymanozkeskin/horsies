@@ -363,8 +363,11 @@ describe("Tier 1: per value byte count tests", () => {
     let workerObservedTransfer: boolean | undefined;
 
     const realRunner = createSeatRunner(() => DUMMY_TARGET, {
-      startWorker: (_target, stopCell) => {
-        const real = new Worker(TRANSFER_FIXTURE, { workerData: { stopCell } });
+      startWorker: (_target, init) => {
+        const real = new Worker(TRANSFER_FIXTURE, {
+          workerData: init.workerData,
+          ...(init.preload === undefined ? {} : { preload: [...init.preload] }),
+        });
 
         real.on("message", (msg: Record<string, unknown>) => {
           if (msg["kind"] === "result") {

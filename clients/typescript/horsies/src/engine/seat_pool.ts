@@ -39,6 +39,7 @@ import { HorsiesDefect } from "./results.ts";
 import {
   clearSeatStopCell,
   type MainToSeat,
+  mainToSeatTransferList,
   newSeatStopCell,
   parseSeatToMain,
   type SeatStopCell,
@@ -586,8 +587,14 @@ class SeatPool {
       return;
     }
 
+    const transferList = mainToSeatTransferList(message);
+
     try {
-      slot.worker.postMessage(message);
+      if (transferList !== undefined) {
+        slot.worker.postMessage(message, transferList);
+      } else {
+        slot.worker.postMessage(message);
+      }
     } catch (cause) {
       this.#onSlotLost(slot, `a message to the seat worker failed: ${seatFailureText(cause)}`);
     }

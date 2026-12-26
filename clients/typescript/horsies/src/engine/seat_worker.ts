@@ -28,6 +28,7 @@ import {
   type SeatStopCell,
   type SeatToMain,
   seatFailureText,
+  seatToMainTransferList,
 } from "./seat_protocol.ts";
 import type { Definitions, ValueCodec } from "./types.ts";
 
@@ -169,7 +170,13 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
   let nextWireId = 1;
 
   const send = (message: SeatToMain): void => {
-    port.postMessage(message);
+    const transferList = seatToMainTransferList(message);
+
+    if (transferList !== undefined) {
+      port.postMessage(message, transferList);
+    } else {
+      port.postMessage(message);
+    }
   };
 
   const sayBodyReturned = (job: WorkerJob): Promise<NativeEnvelope<NativeEndPathAnswer>> =>

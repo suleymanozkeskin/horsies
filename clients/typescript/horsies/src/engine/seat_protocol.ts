@@ -73,6 +73,69 @@ export type SeatToMain =
       readonly values: Uint8Array;
     };
 
+/** Collects unique owned full-buffer `ArrayBuffer`s safe to transfer via `postMessage` without detaching shared slabs
+ * or empty singletons. */
+function collectTransferBuffers(candidates: readonly (Uint8Array | null | undefined)[]): ArrayBuffer[] | undefined {
+  let list: ArrayBuffer[] | undefined;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const view = candidates[i];
+
+    if (
+      view === undefined ||
+      view === null ||
+      view.byteLength === 0 ||
+      view.byteOffset !== 0 ||
+      !(view.buffer instanceof ArrayBuffer) ||
+      view.byteLength !== view.buffer.byteLength
+    ) {
+      continue;
+    }
+
+    if (list === undefined) {
+      list = [view.buffer];
+    } else if (!list.includes(view.buffer)) {
+      list.push(view.buffer);
+    }
+  }
+
+  return list;
+}
+
+/** The owned `ArrayBuffer`s of a `MainToSeat` message that can be transferred zero-copy to the seat worker. */
+export function mainToSeatTransferList(message: MainToSeat): ArrayBuffer[] | undefined {
+  switch (message.kind) {
+    case "run":
+      return collectTransferBuffers([message.input]);
+    case "wireReply":
+      return message.envelope.kind === "value"
+        ? collectTransferBuffers([message.envelope.value.meta, message.envelope.value.values])
+        : undefined;
+    case "endPath":
+    case "stopRequested":
+    case "wireError":
+      return undefined;
+    default:
+      return message satisfies never;
+  }
+}
+
+/** The owned `ArrayBuffer`s of a `SeatToMain` message that can be transferred zero-copy to the main thread. */
+export function seatToMainTransferList(message: SeatToMain): ArrayBuffer[] | undefined {
+  switch (message.kind) {
+    case "result":
+      return collectTransferBuffers([message.answer.output, message.answer.errorData]);
+    case "wire":
+      return collectTransferBuffers([message.meta, message.values]);
+    case "ready":
+    case "bodyReturned":
+    case "endPathStep":
+      return undefined;
+    default:
+      return message satisfies never;
+  }
+}
+
 /** The exit code of a seat worker that ends itself after a defect of its own protocol code: a message outside the
  * protocol, a run on a busy seat, a result post that throws. The pool reads any end of a seat worker that holds a run as
  * the loss of the seat, so correctness does not depend on the value; it shows in the cause that the pool gives. Engine
