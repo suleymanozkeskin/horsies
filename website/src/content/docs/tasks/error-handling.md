@@ -33,6 +33,7 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
+    AlreadySent,
     AsyncAttempt,
     Definitions,
     Execution,
@@ -62,7 +63,7 @@ async def careless(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
 async def forwarding(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     key = Once(f"echo-{attempt.operation_key}", keep=timedelta(hours=1))
     match await attempt.app.send_keyed(echo, input, key=key, priority=0):
-        case Sent() | KeyConflict():
+        case Sent() | AlreadySent() | KeyConflict():
             return Ok("sent")
         case failed:
             return failed  # a Not... outcome may be returned: the attempt fails with FAILED_OUTCOME_RETURNED
@@ -363,7 +364,7 @@ async def rerun_task(app: AsyncHorsies, run: AnyTaskRunRef) -> str:
 - A run that completed is refused with `RERUN_REFUSED_SOURCE_COMPLETED`, and a run that has not ended with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/horsies/concepts/fencing-token/).
 - A rerun of a workflow run starts the version of its source. A child workflow run is refused with `RERUN_SOURCE_IS_CHILD`: rerun its root, `reason.root`.
-- `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key. `already_rerun` is true when the key named an earlier, equal rerun.
+- `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key: `Rerun(run)`. `AlreadyRerun(run)` names the run that an earlier, equal rerun made.
 - `tx.now.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
 
 ## Next Steps

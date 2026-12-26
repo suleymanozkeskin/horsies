@@ -371,7 +371,7 @@ pub enum StartBy<B> {
 
 /// An idempotency key. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
 /// While the key's run is open, and for `keep` after its end (or forever), the same request
-/// gives that run (`already_sent`) and another request gives `KeyConflict`.
+/// gives that run (`AlreadySent`, `AlreadyStarted`) and another request gives `KeyConflict`.
 #[derive(Debug, Clone)]
 pub struct Once {
     key: String,

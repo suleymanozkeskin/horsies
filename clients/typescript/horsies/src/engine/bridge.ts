@@ -709,6 +709,8 @@ export interface BridgeAddon {
   parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
   heldCallId(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
+  /** Whether the call had an idempotency key: `KEYED` or `UNKEYED`. */
+  lostCallKey(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;
   scheduleFireTimes(
     patternJson: string,

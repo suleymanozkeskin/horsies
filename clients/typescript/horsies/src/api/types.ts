@@ -2103,10 +2103,13 @@ export interface Repeatable<O> {
 
 // ── send, sendKeyed, sendBatch, sendBatchKeyed ───────────────────────────────────────────────────────────────────────
 
-/** The send committed. `alreadySent`: the key named a run of an earlier, equal send; nothing was written. */
+/** The send committed: this call made `run`. */
 export interface Sent<R = AnyTaskRunRef> extends Outcome<"SENT"> {
   readonly run: R;
-  readonly alreadySent: boolean;
+}
+/** (keyed calls only) An earlier, equal send made `run`. This call wrote nothing, and its options had no effect. */
+export interface AlreadySent<R = AnyTaskRunRef> extends Outcome<"ALREADY_SENT"> {
+  readonly run: R;
 }
 /** Nothing was sent, and nothing will be. */
 export interface NotSent<Why extends Reason = NotSentReason> extends Outcome<"NOT_SENT"> {
@@ -2133,13 +2136,21 @@ export interface KeyConflict<R = AnyRunRef> extends Outcome<"KEY_CONFLICT"> {
 export interface BatchSent<R = AnyTaskRunRef> extends Outcome<"BATCH_SENT"> {
   readonly answers: readonly Sent<R>[];
 }
+/** Every item of the keyed batch has its run: one answer per item, in input order. This call made the run
+ * (`Sent`), or an earlier, equal call did (`AlreadySent`). */
+export interface KeyedBatchSent<R = AnyTaskRunRef> extends Outcome<"KEYED_BATCH_SENT"> {
+  readonly answers: readonly (Sent<R> | AlreadySent<R>)[];
+}
 
 // ── start, startKeyed, startBatch, startBatchKeyed ───────────────────────────────────────────────────────────────────
 
-/** The start committed. `alreadyStarted`: the key named a run of an earlier, equal start; nothing was written. */
+/** The start committed: this call made `run`. */
 export interface Started<R = AnyWorkflowRunRef> extends Outcome<"STARTED"> {
   readonly run: R;
-  readonly alreadyStarted: boolean;
+}
+/** (keyed calls only) An earlier, equal start made `run`. This call wrote nothing, and its options had no effect. */
+export interface AlreadyStarted<R = AnyWorkflowRunRef> extends Outcome<"ALREADY_STARTED"> {
+  readonly run: R;
 }
 /** Nothing was started, and nothing will be. */
 export interface NotStarted<Why extends Reason = NotStartedReason> extends Outcome<"NOT_STARTED"> {
@@ -2156,6 +2167,11 @@ export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = M
 /** Every item of the batch committed in one transaction: one `Started` per item, in input order. */
 export interface BatchStarted<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STARTED"> {
   readonly answers: readonly Started<R>[];
+}
+/** Every item of the keyed batch has its run: one answer per item, in input order. This call made the run
+ * (`Started`), or an earlier, equal call did (`AlreadyStarted`). */
+export interface KeyedBatchStarted<R = AnyWorkflowRunRef> extends Outcome<"KEYED_BATCH_STARTED"> {
+  readonly answers: readonly (Started<R> | AlreadyStarted<R>)[];
 }
 
 // ── signal ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2222,10 +2238,13 @@ export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, W
 
 // ── rerun, rerunKeyed ────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The rerun committed: `run` is the new run. `alreadyRerun`: the key named an earlier, equal rerun. */
+/** The rerun committed: `run` is the new run, which this call made. */
 export interface Rerun<R = AnyRunRef> extends Outcome<"RERUN"> {
   readonly run: R;
-  readonly alreadyRerun: boolean;
+}
+/** (keyed calls only) An earlier, equal rerun made `run`. This call wrote nothing, and its options had no effect. */
+export interface AlreadyRerun<R = AnyRunRef> extends Outcome<"ALREADY_RERUN"> {
+  readonly run: R;
 }
 /** No rerun was made. */
 export interface NotRerun<Why extends Reason = NotRerunReason> extends Outcome<"NOT_RERUN"> {
@@ -2838,6 +2857,7 @@ export type SendOutcome<R = AnyTaskRunRef> =
   | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>;
 export type KeyedSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
+  | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<KeyedSendReason>
   | MaybeSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
@@ -2846,7 +2866,7 @@ export type BatchSendOutcome<R = AnyTaskRunRef> =
   | NotSent<BatchSendReason>
   | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>;
 export type KeyedBatchSendOutcome<R = AnyTaskRunRef> =
-  | BatchSent<R>
+  | KeyedBatchSent<R>
   | NotSent<KeyedBatchSendReason>
   | MaybeBatchSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
 /** What `app.repeat` gives for a lost send: the first call if it committed, else the same request applied now. */
@@ -2861,7 +2881,7 @@ export type RepeatBatchSendOutcome<R = AnyTaskRunRef> =
   | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedSendReason>;
-export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedKeyedSendReason>;
+export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | AlreadySent<R> | KeyConflict<R> | NotSent<RecordedKeyedSendReason>;
 export type TxSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TxSendReason>;
 export type TxKeyedSendOutcome<R = AnyTaskRunRef> =
   | SendHeld<R, HeldKeyedSend<R>>
@@ -2884,6 +2904,7 @@ export type OutboxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedSendAnswer<R = AnyTaskRunRef> =
   | Sent<R>
+  | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<HeldSendReason>
   | MaybeSent<R, OutcomeUnknowable, never>;
@@ -2892,7 +2913,7 @@ export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
   | NotSent<HeldBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
-  | BatchSent<R>
+  | KeyedBatchSent<R>
   | NotSent<HeldKeyedBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 
@@ -2961,6 +2982,7 @@ export type StartOutcome<R = AnyWorkflowRunRef> =
   | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>;
 export type KeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
+  | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<KeyedStartReason>
   | MaybeStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
@@ -2969,7 +2991,7 @@ export type BatchStartOutcome<R = AnyWorkflowRunRef> =
   | NotStarted<BatchStartReason>
   | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>;
 export type KeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
+  | KeyedBatchStarted<R>
   | NotStarted<KeyedBatchStartReason>
   | MaybeBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
 export type RepeatStartOutcome<R = AnyWorkflowRunRef> =
@@ -2985,6 +3007,7 @@ export type RepeatBatchStartOutcome<R = AnyWorkflowRunRef> =
 export type RecordedStartOutcome<R = AnyWorkflowRunRef> = Started<R> | NotStarted<RecordedStartReason>;
 export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
+  | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<RecordedKeyedStartReason>;
 export type TxStartOutcome<R = AnyWorkflowRunRef> =
@@ -3015,6 +3038,7 @@ export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | MaybeStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
+  | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<HeldStartReason>
   | MaybeStarted<R, OutcomeUnknowable, never>;
@@ -3023,7 +3047,7 @@ export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
   | NotStarted<HeldBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchStartAnswer<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
+  | KeyedBatchStarted<R>
   | NotStarted<HeldKeyedBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 
@@ -3182,6 +3206,7 @@ export type TaskRerunOutcome<R = AnyTaskRunRef> =
   | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>;
 export type KeyedTaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
+  | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<KeyedTaskRerunReason>
   | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
@@ -3191,6 +3216,7 @@ export type WorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>;
 export type KeyedWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
+  | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<KeyedWorkflowRerunReason>
   | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
@@ -3225,6 +3251,7 @@ export type HeldRerunAnswer<R = AnyRunRef> =
   | MaybeRerun<R, OutcomeUnknowable, never>;
 export type HeldKeyedRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
+  | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<HeldKeyedRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
@@ -3747,7 +3774,7 @@ export type StartBy = FirstAttempt | EveryAttempt;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
- * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
+ * `Once.forever`), the same request with the key gives that run (`ALREADY_SENT`, `ALREADY_STARTED`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export interface Once {
   readonly [brand]: "Once";
@@ -6245,11 +6272,11 @@ export type TestRuntimeApi = {
 
 /** Every outcome kind of horsies. */
 export type OutcomeKind =
-  | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
-  | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
+  | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "ALREADY_RERUN" | "ALREADY_SENT" | "ALREADY_STARTED" | "APPLIED"
+  | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED" | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
+  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEYED_BATCH_SENT" | "KEYED_BATCH_STARTED" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"

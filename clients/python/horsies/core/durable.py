@@ -16,9 +16,10 @@ from horsies._class_markers import MatchKeyRule, error_code_of, signal_match_key
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM
 from horsies._outcomes import (
+    AlreadyInTargetState,
+    AlreadyStarted,
     AnyOutcome,
     Applied,
-    AlreadyInTargetState,
     ChildOutcome,
     Completed,
     EarlierEndRequestKept,
@@ -38,11 +39,11 @@ from horsies._outcomes import (
     Ok,
     Published,
     RecordedKeyedSendOutcome,
-    RecordedVersionMoveOutcome,
     RecordedPublishedReadOutcome,
     RecordedRequestEndOutcome,
     RecordedSendOutcome,
     RecordedUnblockOutcome,
+    RecordedVersionMoveOutcome,
     RecordedWorkflowCommandOutcome,
     Replied,
     ReplyNotComing,
@@ -149,7 +150,17 @@ from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
-from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, send_times_refused, start_times_refused
+from horsies.core.wire_sends import (
+    _encoded,
+    buffered_count_of,
+    encode_run_limit,
+    keyed_sent,
+    keyed_started,
+    send_times_refused,
+    start_times_refused,
+    unkeyed_sent,
+    unkeyed_started,
+)
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -1904,16 +1915,17 @@ class DurableContextEngine:
         *,
         keyed: bool,
     ) -> RecordedSendOutcome[TaskRunRef[In, T, E]] | RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
-        """`Sent`, `KeyConflict` or `NotSent` of `ctx.send` and `ctx.send_keyed`."""
+        """`Sent`, `AlreadySent`, `KeyConflict` or `NotSent` of `ctx.send` and `ctx.send_keyed`."""
 
         def ref_of(uid: uuid.UUID) -> TaskRunRef[In, T, E]:
             return task.ref(TaskRunId._from_uuid(uid))
 
         match ans:
             case wc.CtxSendAnsSent(task_run_id=uid):
-                return Sent(ref_of(uid), False)
+                return Sent(ref_of(uid))
             case wc.CtxSendAnsKeyReplayed(task_run_id=uid):
-                return Sent(ref_of(uid), True)
+                run = ref_of(uid)
+                return keyed_sent(run, replayed=True) if keyed else unkeyed_sent(run, replayed=True)
             case wc.CtxSendAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxSendAnsRefusedRefusalKeyConflict(existing_run_id=eid):
@@ -2001,18 +2013,19 @@ class DurableContextEngine:
         return wc.encode_ctx_start(req)
 
     def decode_start_answer(
-        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition
-    ) -> Started | KeyConflict[AnyWorkflowRunRef] | NotStarted:
-        """`Started`, `KeyConflict` or `NotStarted` of `ctx.start` and `ctx.start_keyed`."""
+        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition, *, keyed: bool
+    ) -> Started | AlreadyStarted | KeyConflict[AnyWorkflowRunRef] | NotStarted:
+        """`Started`, `AlreadyStarted`, `KeyConflict` or `NotStarted` of `ctx.start` and `ctx.start_keyed`."""
 
         def ref_of(uid: uuid.UUID) -> AnyWorkflowRunRef:
             return workflow.ref(WorkflowRunId._from_uuid(uid))
 
         match ans:
             case wc.CtxStartAnsStarted(workflow_run_id=uid):
-                return Started(ref_of(uid), False)
+                return Started(ref_of(uid))
             case wc.CtxStartAnsKeyReplayed(workflow_run_id=uid):
-                return Started(ref_of(uid), True)
+                run = ref_of(uid)
+                return keyed_started(run, replayed=True) if keyed else unkeyed_started(run, replayed=True)
             case wc.CtxStartAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxStartAnsRefusedRefusalKeyConflict(existing_run_id=eid):

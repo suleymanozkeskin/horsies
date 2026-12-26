@@ -208,52 +208,42 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
             }
 
             rt.lose_next_reply(CallName::Start);
+            // A repaired start answers that this call started the run, not that a run of an earlier start exists.
+            // guarantee: D19p
             let quick = match app.start(program::quick_call(label("quick"))).await {
                 StartOutcome::Started(started) => started,
                 other => panic!("start quick: {other:?}"),
             };
-            // A repaired start answers that this call started the run, not that a run of an earlier start exists.
-            // guarantee: D19p
-            assert!(
-                !quick.already_started,
-                "a repaired start names an earlier start: {quick:?}"
-            );
             workflow_runs.push(AnyWorkflow::Durable(quick.run));
             rt.lose_next_reply(CallName::Start);
+            // guarantee: D19p
             let graph = match app.start(program::one_node_call(label("graph"))).await {
                 StartOutcome::Started(started) => started,
                 other => panic!("start graph: {other:?}"),
             };
-            // guarantee: D19p
-            assert!(
-                !graph.already_started,
-                "a repaired start of a graph names an earlier start: {graph:?}"
-            );
             let graph = graph.run;
             workflow_runs.push(AnyWorkflow::Graph(graph.clone()));
             rt.lose_next_reply(CallName::Start);
             let start_keyed = async || {
                 let call = program::quick_call(label("quick-keyed"));
-                match app
-                    .start_keyed(call, Once::forever("flt08-start-keyed"))
+                app.start_keyed(call, Once::forever("flt08-start-keyed"))
                     .await
-                {
-                    KeyedStartOutcome::Started(started) => started,
-                    other => panic!("start keyed: {other:?}"),
-                }
             };
-            let started_keyed = start_keyed().await;
             // guarantee: D19p
-            assert!(
-                !started_keyed.already_started,
-                "a repaired keyed start names an earlier start: {started_keyed:?}"
-            );
+            let started_keyed = match start_keyed().await {
+                KeyedStartOutcome::Started(started) => started,
+                other => panic!("a repaired keyed start: {other:?}"),
+            };
             // The same keyed start made later is another call: it names the run of the earlier one.
-            let later = start_keyed().await;
-            assert!(later.already_started, "{later:?}");
-            assert_eq!(later.run, started_keyed.run);
+            match start_keyed().await {
+                KeyedStartOutcome::AlreadyStarted(later) => {
+                    assert_eq!(later.run, started_keyed.run)
+                }
+                other => panic!("the same keyed start made later: {other:?}"),
+            }
             workflow_runs.push(AnyWorkflow::Durable(started_keyed.run));
             rt.lose_next_reply(CallName::StartBatch);
+            // guarantee: D19p
             let started_batch = match app
                 .start_batch(vec![
                     program::quick_call(label("q1")),
@@ -266,14 +256,6 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
             };
             // guarantee: S4
             assert_eq!(started_batch.answers.len(), 2, "{started_batch:?}");
-            // guarantee: D19p
-            assert!(
-                started_batch
-                    .answers
-                    .iter()
-                    .all(|answer| !answer.already_started),
-                "a repaired batch names earlier starts: {started_batch:?}"
-            );
             for answer in &started_batch.answers {
                 workflow_runs.push(AnyWorkflow::Durable(answer.run.clone()));
             }
@@ -457,10 +439,12 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 )
                 .await
             {
-                KeyedSendOutcome::Sent(sent) => sent,
+                // A reply lost before the commit made no run, one lost after it did.
+                KeyedSendOutcome::Sent(sent) => sent.run,
+                KeyedSendOutcome::AlreadySent(already) => already.run,
                 other => panic!("keyed send again: {other:?}"),
             };
-            assert_eq!(keyed_again.run.id(), lost_keyed.run.id());
+            assert_eq!(keyed_again.id(), lost_keyed.run.id());
 
             rt.crash_at(point);
             let lost_start = match app.start(program::quick_call(label("m-quick"))).await {
@@ -515,10 +499,11 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 )
                 .await
             {
-                KeyedStartOutcome::Started(started) => started,
+                KeyedStartOutcome::Started(started) => started.run,
+                KeyedStartOutcome::AlreadyStarted(already) => already.run,
                 other => panic!("keyed start again: {other:?}"),
             };
-            assert_eq!(keyed_start_again.run.id(), lost_keyed_start.run.id());
+            assert_eq!(keyed_start_again.id(), lost_keyed_start.run.id());
 
             let workflow_runs = [
                 AnyWorkflow::Durable(lost_start.run.clone()),

@@ -79,6 +79,7 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
     }
     match app.send_keyed(Charge::call(order.clone()), once("k")).await {
         KeyedSendOutcome::Sent(sent) => read(sent.run),
+        KeyedSendOutcome::AlreadySent(already) => read(already.run),
         KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedSendOutcome::NotSent(reason) => {
             reasons!(reason, NoWaitKeyedSendReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
@@ -97,7 +98,7 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         }
     }
     let items = vec![(Charge::call(order.clone()), once("i"))];
-    if let BatchSendOutcome::NotSent(reason) = app.send_batch_keyed(items).await {
+    if let KeyedBatchSendOutcome::NotSent(reason) = app.send_batch_keyed(items).await {
         reasons!(reason, NoWaitKeyedBatchSendReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError});
     }
     match app.start(Fulfill::call(order.clone())).await {
@@ -129,7 +130,7 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         }
     }
     let items = vec![(Fulfill::call(order), once("b"))];
-    if let BatchStartOutcome::NotStarted(reason) = app.start_batch_keyed(items).await {
+    if let KeyedBatchStartOutcome::NotStarted(reason) = app.start_batch_keyed(items).await {
         reasons!(reason, NoWaitKeyedBatchStartReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError});
     }
     Ok(())

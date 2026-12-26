@@ -120,6 +120,7 @@ import os
 from datetime import timedelta
 
 from horsies import (
+    AlreadyStarted,
     AsyncHorsies,
     Completed,
     Database,
@@ -147,8 +148,11 @@ async def start_once(app: AsyncHorsies, customer: Customer) -> GraphRunRef[Custo
     key = Once(f"onboard-{customer.customer_id}", keep=timedelta(days=1))
     for _ in range(2):
         match await app.start_keyed(onboard_customer, customer, key=key):
-            case Started(run, already_started=already_started):
-                print("started a new run" if not already_started else "the key names the run of an earlier start")
+            case Started(run):
+                print("started a new run")
+                return run
+            case AlreadyStarted(run):
+                print("the key names the run of an earlier start")
                 return run
             case KeyConflict(existing):
                 raise SystemExit(f"the key names a run that another request made: {existing.id.to_text()}")
@@ -241,7 +245,7 @@ key holds an ended run: COMPLETED
 `Once(key, keep=)` has two parts.
 
 - `key` is text of 1 to 255 bytes. Build it from the entity: `onboard-{customer_id}`. horsies does not know your entity. It knows the name of the workflow and the key, so the same text on another workflow names another request.
-- `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`already_started=True`), and another request gives `KeyConflict`. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Started` with `already_started=False`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
+- `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`AlreadyStarted(run)`), and another request gives `KeyConflict`. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Started`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
 
 The key names a run for `keep` after the end, so a repeat of an old request is still answered with the old run. After that, the key is free.
 
@@ -249,8 +253,8 @@ The key names a run for `keep` after the end, so a repeat of an old request is s
 
 | Outcome | Meaning |
 |---------|---------|
-| `Started(run, already_started=False)` | A new run started. |
-| `Started(run, already_started=True)` | The key named the run of an earlier equal start. Nothing was written. |
+| `Started(run)` | A new run started. |
+| `AlreadyStarted(run)` | The key named the run of an earlier equal start. Nothing was written. |
 | `KeyConflict(run)` | The key names a run that another request made. `run` is that run. |
 | `NotStarted(reason)` | Nothing was started. `RunLimitFull`, a refused call, a deployment cause or a transient cause. |
 | `MaybeStarted(reason)` | The reply was lost. `retry` is `SAME_CALL_AGAIN`: make the same call again. |
@@ -267,7 +271,7 @@ A workflow that takes signals can be addressed by one call: `app.signal_or_start
 
 `app.start_batch(workflow, items)` starts 1 to 1,000 runs with no key in one transaction. An item is `StartItem(input, ...)`. The options of an item are in [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#starts).
 
-`app.start_batch_keyed(workflow, items)` starts 1 to 1,000 keyed items in one transaction. An item is `KeyedStartItem(input, key=Once(...))`. A key that repeats inside one batch is refused with `KEY_REPEATED_IN_BATCH`. A key conflict refuses the whole batch with `NotStarted(BatchItemKeyConflict)`: `item` is the index of the item, from 0, and `existing` is the run that the key names.
+`app.start_batch_keyed(workflow, items)` starts 1 to 1,000 keyed items in one transaction. An item is `KeyedStartItem(input, key=Once(...))`. `KeyedBatchStarted(answers)` has one `Started` or `AlreadyStarted` per item. A key that repeats inside one batch is refused with `KEY_REPEATED_IN_BATCH`. A key conflict refuses the whole batch with `NotStarted(BatchItemKeyConflict)`: `item` is the index of the item, from 0, and `existing` is the run that the key names.
 
 ## Next Steps
 

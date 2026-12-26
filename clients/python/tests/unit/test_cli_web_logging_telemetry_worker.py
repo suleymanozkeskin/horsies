@@ -433,7 +433,7 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
 @pytest.mark.parametrize(
     ('outcome', 'expected_label'),
     [
-        pytest.param(Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 't'), already_sent=False), cat_pm.SEND_OK_RESULT, id='label_ok'),
+        pytest.param(Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 't')), cat_pm.SEND_OK_RESULT, id='label_ok'),
         pytest.param(KeyConflict(TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 't')), 'KEY_CONFLICT', id='label_key_conflict'),
         pytest.param(NotSent(RunLimitFull(limit='l', max_open=1, subject=ReasonSubject(call=CallName.SEND, target=None), detail='f')), 'RUN_LIMIT_FULL', id='label_run_limit_full'),
         pytest.param(NotSent(InvalidCall(code=InvalidCallCode.INPUT_REFUSED, field='input', subject=ReasonSubject(call=CallName.SEND, target=None), detail='i')), 'INVALID_CALL', id='label_invalid_call'),
@@ -485,8 +485,8 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
     # SAFETY: the test pins the private `_enabled`; no public name reaches it flag of the producer metrics
     assert pm._enabled is True  # pyright: ignore[reportPrivateUsage]
     t0 = pm.start_timer()
-    pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 'charge'), already_sent=False), t0)
-    pm.record_workflow_start('order', Started(run=DurableRunRef[object, object, object](WorkflowRunId(uuid.uuid4()), 'order', 1), already_started=False), t0)
+    pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 'charge')), t0)
+    pm.record_workflow_start('order', Started(run=DurableRunRef[object, object, object](WorkflowRunId(uuid.uuid4()), 'order', 1)), t0)
 
     assert len(recorded_counters) == 2
     assert recorded_counters[0] == (

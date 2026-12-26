@@ -220,7 +220,7 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
             pass
         await asyncio.sleep(0.15)
         after_send = await rt.app.send_keyed(_ext_echo, 'cancel-write', key=key)
-        assert isinstance(after_send, horsies.Sent), after_send
+        assert isinstance(after_send, (horsies.Sent, horsies.AlreadySent)), after_send
         st = await rt.app.state(after_send.run)
         assert isinstance(st, horsies.Found)
 

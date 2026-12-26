@@ -91,9 +91,10 @@ async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string):
   switch (started.kind) {
     case "STARTED":
       run = started.run;
-      if (started.alreadyStarted) {
-        printLine(`replayed existing order run: ${run.id.toText()}`);
-      }
+      break;
+    case "ALREADY_STARTED":
+      run = started.run;
+      printLine(`replayed existing order run: ${run.id.toText()}`);
       break;
     case "KEY_CONFLICT":
       return { ok: false, message: `order key conflict: already names run ${started.run.id.toText()}` };

@@ -16,7 +16,7 @@ pub mod t01 {
     pub async fn case(app: &Client, order: Order) -> u16 {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => 202,
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => 202,
             KeyedSendOutcome::NotSent(_reason) => 503,
             KeyedSendOutcome::MaybeSent(_maybe) => 202,
         }
@@ -32,7 +32,7 @@ pub mod t02 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => "sent".to_string(),
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => "sent".to_string(),
             KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
                 format!("{either:?}")
             }
@@ -53,7 +53,9 @@ pub mod t03 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
+            KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
+            | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
             other => status_for(&other),
         }
     }
@@ -277,6 +279,7 @@ pub mod t21 {
         let key = Once::keep("k", Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
             | KeyedSendOutcome::NotSent(_) => {}
             KeyedSendOutcome::MaybeSent(maybe) => {
@@ -787,7 +790,9 @@ pub mod wait_first_list_and_stop_others_is_gone {
     use std::time::Duration;
     /// The option of a list wait is `ctx.unfinished(Unfinished::Stop).wait_first_list(..)`; no method of its own has it (E0599).
     pub async fn case(ctx: WorkflowContext) {
-        let _ = ctx.wait_first_list_and_stop_others(vec![NUDGE.arrival()], Duration::from_secs(1)).await;
+        let _ = ctx
+            .wait_first_list_and_stop_others(vec![NUDGE.arrival()], Duration::from_secs(1))
+            .await;
     }
 }
 

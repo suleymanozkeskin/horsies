@@ -857,7 +857,7 @@ async def test_surface_02_held_answer_reports_pending_rollback_apply_and_refusal
         worker2 = scenario.workers.start(LOCATOR, name='w2')
         await live_worker_id(app, worker2.pid)
         applied = await wait_held_answer(lambda: app.held_answer(held.call), what='the committed keyed send')
-        assert isinstance(applied, horsies.Sent) and not applied.already_sent, applied
+        assert isinstance(applied, horsies.Sent), applied
         assert applied.run.id == held.run.id, applied
         assert await app.wait(applied.run, max_wait=BOUND) == horsies.Completed(
             Done(label='call-answer-committed')

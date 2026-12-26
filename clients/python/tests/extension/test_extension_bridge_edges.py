@@ -180,7 +180,7 @@ async def test_a_cancel_reaches_an_awaited_write_and_the_write_runs_to_its_end_w
         with psycopg.connect(db_url) as connection:
             runs = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchall()  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     assert elapsed < 2.0, f'the cancel took {elapsed:.2f}s'
-    assert isinstance(replay, horsies.Sent) and replay.already_sent, 'the cancelled write was written'
+    assert isinstance(replay, horsies.AlreadySent), 'the cancelled write was written'
     assert runs == [(1,)] and isinstance(later, horsies.Found)
 
 

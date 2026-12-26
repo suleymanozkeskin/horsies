@@ -103,7 +103,11 @@ async function startInvoice(orderId: string): Promise<Response> {
   }
   switch (sent.kind) {
     case "SENT":
-      return Response.json({ runId: sent.run.id.toText(), alreadySent: sent.alreadySent }, { status: 202 });
+    case "ALREADY_SENT":
+      return Response.json(
+        { runId: sent.run.id.toText(), alreadySent: sent.kind === "ALREADY_SENT" },
+        { status: 202 },
+      );
     case "KEY_CONFLICT":
       return Response.json({ error: "KEY_CONFLICT" }, { status: 409 });
     case "NOT_SENT":

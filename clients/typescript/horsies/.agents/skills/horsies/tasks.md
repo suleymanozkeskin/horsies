@@ -272,7 +272,7 @@ async function sendCharge(app: Horsies): Promise<string> {
 }
 ```
 
-- `SENT` (`run`, `alreadySent`): the run is committed. `run` is a typed `TaskRunRef`.
+- `SENT` (`run`): the run is committed. `run` is a typed `TaskRunRef`.
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
@@ -290,7 +290,9 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
   switch (sent.kind) {
     case "SENT":
-      return `${sent.run.id.toText()} existing=${sent.alreadySent}`;
+      return `sent: ${sent.run.id.toText()}`;
+    case "ALREADY_SENT":
+      return `an earlier, equal send made it: ${sent.run.id.toText()}`;
     case "KEY_CONFLICT":
       return `key names another request: ${sent.run.id.toText()}`;
     case "NOT_SENT":
@@ -303,18 +305,18 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 }
 ```
 
-- While the run is open, and for `keep` after it ends, the same request gives the existing run with `alreadySent: true`.
+- While the run is open, and for `keep` after it ends, the same request gives the existing run: `ALREADY_SENT`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
-  `SENT` with `alreadySent: false`.
+  `SENT`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.runForKey(task, "key-text")` reads the run that a key names (`FOUND`, `NO_RUN_FOR_KEY` or `NOT_READ`).
 
 ### Batches
 
 `app.sendBatch(task, [{ input }, ...])` writes 1 to 1,000 runs in one transaction. `sendBatchKeyed` takes items with a `key`.
-The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order), `MAYBE_BATCH_SENT`, or one `NOT_SENT` for the whole batch
+The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order; `sendBatchKeyed`: `KEYED_BATCH_SENT`, one `SENT` or `ALREADY_SENT` per item), `MAYBE_BATCH_SENT`, or one `NOT_SENT` for the whole batch
 (`BATCH_EMPTY` for 0 items, `COUNT_OUT_OF_RANGE` above 1,000 items): a batch commits every item or none.
 These reasons name the item (`item`, from 0) that stopped the batch: `BATCH_ITEM_REFUSED` (`cause`), `BATCH_ITEM_KEY_CONFLICT` (`existing`: the run that the key names) and `BATCH_ITEM_RUN_LIMIT_FULL` (`limit`).
 
@@ -393,7 +395,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
 }
 ```
 
-- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
+- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TEXT_OF_ANOTHER_KIND`: the same call again repairs it. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
@@ -587,8 +589,8 @@ export async function runKeyCancelRerunExample(url: string): Promise<void> {
     const again = await app.sendKeyed(chargeCard, { account: "o-1", cents: 500 }, { key });
     const other = await app.sendKeyed(chargeCard, { account: "o-1", cents: 900 }, { key });
 
-    assert.ok(first.kind === "SENT" && !first.alreadySent);
-    assert.ok(again.kind === "SENT" && again.alreadySent && again.run.id.toText() === first.run.id.toText());
+    assert.ok(first.kind === "SENT");
+    assert.ok(again.kind === "ALREADY_SENT" && again.run.id.toText() === first.run.id.toText());
     assert.ok(other.kind === "KEY_CONFLICT" && other.run.id.toText() === first.run.id.toText());
 
     const delayed = await app.send(chargeCard, { account: "o-2", cents: 500 }, { delay: Duration.hours(1) });

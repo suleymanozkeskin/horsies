@@ -410,7 +410,7 @@ export async function repeatStart(app: any, pal: Palette, case_: Case, index: nu
   const answerKind = String(answer.kind ?? "");
   let outcome: DeliveryOutcome = "not_sent";
 
-  if (answerKind === "STARTED" && answer.alreadyStarted === true) {
+  if (answerKind === "ALREADY_STARTED") {
     outcome = "replayed";
   } else if (answerKind === "KEY_CONFLICT") {
     outcome = "key_conflict";
@@ -672,7 +672,7 @@ async function startRootSend(
   const rec = asRecord(answer);
   const kind = String(rec.kind ?? "");
 
-  if (kind === "SENT") {
+  if (kind === "SENT" || kind === "ALREADY_SENT") {
     pal.sendLog.records.push({
       sender: "caller",
       workPath: root.work.path,
@@ -680,7 +680,7 @@ async function startRootSend(
       run: rec.run as never,
     });
 
-    return rec.alreadySent === true ? "replayed" : "sent";
+    return kind === "ALREADY_SENT" ? "replayed" : "sent";
   }
 
   if (kind === "MAYBE_SENT") {
@@ -710,7 +710,9 @@ export async function drive(case_: Case, pal: Palette, runtime: any): Promise<Dr
   let startedHow: StartedHow;
 
   if (startedKind === "STARTED") {
-    startedHow = startedRec.alreadyStarted === true ? "replayed" : "started";
+    startedHow = "started";
+  } else if (startedKind === "ALREADY_STARTED") {
+    startedHow = "replayed";
   } else if (startedKind === "MAYBE_STARTED") {
     startedHow = "maybe_started";
   } else {

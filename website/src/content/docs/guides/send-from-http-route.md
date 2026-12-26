@@ -93,6 +93,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 from horsies import (
+    AlreadySent,
     AsyncHorsies,
     Database,
     Err,
@@ -166,8 +167,10 @@ async def charge_once(invoice_id: str, cents: int, idempotency_key: str = Header
     app: AsyncHorsies = api.state.horsies
     key = Once(f"charge-{idempotency_key}", keep=timedelta(days=1))
     match await app.send_keyed(charge, ChargeInput(invoice_id, cents), key=key):
-        case Sent(run, already_sent):
-            return JSONResponse({"run_id": run.id.to_text()}, status_code=200 if already_sent else 202)
+        case Sent(run):
+            return JSONResponse({"run_id": run.id.to_text()}, status_code=202)
+        case AlreadySent(run):
+            return JSONResponse({"run_id": run.id.to_text()}, status_code=200)
         case KeyConflict(other):
             return JSONResponse({"error": "the key names a run with another input", "run_id": other.id.to_text()}, status_code=409)
         case NotSent(reason):
@@ -213,7 +216,7 @@ async def read_run(run_id: str) -> dict[str, str]:
 
 ## The Idempotency Key
 
-`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key, the same input and the same options (`queue`, `priority`, `delay`, `deadline`, `retention`) give the existing run (`Sent` with `already_sent` true). Another input or another option gives `KeyConflict(run)`. Give `delay` and `deadline` as a `timedelta`: a `datetime` from the clock differs in each call.
+`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key, the same input and the same options (`queue`, `priority`, `delay`, `start_by`, `retention`) give the existing run: `AlreadySent(run)`. Another input or another option gives `KeyConflict(run)`. Give `delay` and `start_by` as a `timedelta`: a `datetime` from the clock differs in each call.
 
 The route answers 202 for a new run, 200 for a repeated request and 409 for a key that names another input.
 

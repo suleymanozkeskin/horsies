@@ -437,7 +437,7 @@ class NoWaitApp:
             _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
-            _decoder(decode_send_task_reply, task),
+            _decoder(decode_send_task_reply, task, keyed=False),
         )
 
     def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -448,7 +448,7 @@ class NoWaitApp:
             _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
-            _decoder(decode_send_task_reply, task),
+            _decoder(decode_send_task_reply, task, keyed=True),
         )
 
     def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> NoWaitBatchSendOutcome[TaskRunRef[In, T, E]]:
@@ -459,7 +459,7 @@ class NoWaitApp:
             _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
-            _decoder(decode_send_batch_reply, task),
+            _decoder(decode_send_batch_reply, task, keyed=False),
         )
 
     def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> NoWaitKeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
@@ -470,7 +470,7 @@ class NoWaitApp:
             _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
-            _decoder(decode_send_batch_reply, task),
+            _decoder(decode_send_batch_reply, task, keyed=True),
         )
 
     @overload
@@ -494,7 +494,7 @@ class NoWaitApp:
             workflow,
             build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_workflow_reply, workflow),
+            _decoder(decode_start_workflow_reply, workflow, keyed=False),
         )
 
     @overload
@@ -518,7 +518,7 @@ class NoWaitApp:
             workflow,
             build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_workflow_reply, workflow),
+            _decoder(decode_start_workflow_reply, workflow, keyed=True),
         )
 
     @overload
@@ -535,7 +535,7 @@ class NoWaitApp:
             workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_reply, workflow),
+            _decoder(decode_start_batch_reply, workflow, keyed=False),
         )
 
     @overload
@@ -552,7 +552,7 @@ class NoWaitApp:
             workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_reply, workflow),
+            _decoder(decode_start_batch_reply, workflow, keyed=True),
         )
 
     @overload
@@ -940,7 +940,7 @@ class Horsies(NoWaitApp):
             _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=None, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
-            _decoder(decode_send_task_reply, task),
+            _decoder(decode_send_task_reply, task, keyed=False),
         )
 
     def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> KeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -950,7 +950,7 @@ class Horsies(NoWaitApp):
             _queue_name_for_task(task, queue),
             build_send_task_call(task, input, key=key, start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
-            _decoder(decode_send_task_reply, task),
+            _decoder(decode_send_task_reply, task, keyed=True),
         )
 
     def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> BatchSendOutcome[TaskRunRef[In, T, E]]:
@@ -960,7 +960,7 @@ class Horsies(NoWaitApp):
             _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
-            _decoder(decode_send_batch_reply, task),
+            _decoder(decode_send_batch_reply, task, keyed=False),
         )
 
     def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]:
@@ -970,7 +970,7 @@ class Horsies(NoWaitApp):
             _queue_name_for_batch(task, items),
             build_send_batch_call(task, items),
             NotSent,
-            _decoder(decode_send_batch_reply, task),
+            _decoder(decode_send_batch_reply, task, keyed=True),
         )
 
     @overload
@@ -994,7 +994,7 @@ class Horsies(NoWaitApp):
             workflow,
             build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_workflow_reply, workflow),
+            _decoder(decode_start_workflow_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1018,7 +1018,7 @@ class Horsies(NoWaitApp):
             workflow,
             build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_workflow_reply, workflow),
+            _decoder(decode_start_workflow_reply, workflow, keyed=True),
         )
 
     @overload
@@ -1035,7 +1035,7 @@ class Horsies(NoWaitApp):
             workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_reply, workflow),
+            _decoder(decode_start_batch_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1052,7 +1052,7 @@ class Horsies(NoWaitApp):
             workflow,
             build_start_batch_call(workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_reply, workflow),
+            _decoder(decode_start_batch_reply, workflow, keyed=True),
         )
 
     @overload
@@ -1137,7 +1137,7 @@ class Horsies(NoWaitApp):
             return NotRerun(built)
         meta, values = built
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_rerun_reply(answered, ans_meta, ans_values, source)
+        return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=False)
 
     @overload
     def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> KeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
@@ -1154,7 +1154,7 @@ class Horsies(NoWaitApp):
             return NotRerun(built)
         meta, values = built
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_rerun_reply(answered, ans_meta, ans_values, source)
+        return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=True)
 
     @overload
     def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...

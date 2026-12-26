@@ -203,7 +203,7 @@ if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
+| The answer of the verb | For example `SENT` for a keyed send, or `ALREADY_SENT` when the key named the run of an earlier, equal send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
 | `NOT_READ` | The read failed. `reason` says why. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.

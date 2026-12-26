@@ -239,7 +239,7 @@ async def send_charge(app: AsyncHorsies) -> str:
             return f'lost reply, repair with app.repeat: {maybe.reason.code}'
 ```
 
-- `Sent(run, already_sent)`: the run is committed. `run` is a typed `TaskRunRef`.
+- `Sent(run)`: the run is committed. `run` is a typed `TaskRunRef`.
 - `NotSent(reason)`: nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MaybeSent(reason)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay=timedelta | datetime`, `start_by=FirstAttempt(...)` or `EveryAttempt(...)`, `priority=`, `retention=`, `queue=`.
@@ -249,14 +249,16 @@ async def send_charge(app: AsyncHorsies) -> str:
 ### Keyed send: one run per key
 
 ```python
-from horsies import KeyConflict, Once
+from horsies import AlreadySent, KeyConflict, Once
 
 
 async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
     key = Once(f'charge-{order_id}', keep=timedelta(days=1))
     match await app.send_keyed(charge_card, ChargeInput(account=order_id, cents=500), key=key):
-        case Sent(run, already_sent=already):
-            return f'{run.id.to_text()} existing={already}'
+        case Sent(run):
+            return f'sent: {run.id.to_text()}'
+        case AlreadySent(run):
+            return f'an earlier, equal send made it: {run.id.to_text()}'
         case KeyConflict(run):
             return f'key names another request: {run.id.to_text()}'
         case NotSent(reason):
@@ -265,18 +267,18 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
             return 'call the same send_keyed again: a key makes it safe'
 ```
 
-- While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent=True`.
+- While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent(run)`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `timedelta`, not as a `datetime` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
-  `Sent(run, already_sent=False)`.
+  `Sent(run)`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.run_for_key(task, 'key-text')` reads the run that a key names.
 
 ### Batches
 
 `app.send_batch(task, [SendItem(...), ...])` writes 1 to 1,000 runs in one transaction. `send_batch_keyed` takes `KeyedSendItem`.
-The outcome is `BatchSent(answers)` with one `Sent` per item, in input order, or one `NotSent` for the whole batch: a batch commits every item or none.
+The outcome is `BatchSent(answers)` with one `Sent` per item, in input order (`send_batch_keyed`: `KeyedBatchSent(answers)`, one `Sent` or `AlreadySent` per item), or one `NotSent` for the whole batch: a batch commits every item or none.
 These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused(cause=)`, `BatchItemKeyConflict(existing=)` (the run that the key names) and `BatchItemRunLimitFull(limit=)`.
 
 ## Wait and read
@@ -343,7 +345,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
 ```
 
 - While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
-- `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`.
+- `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TEXT_OF_ANOTHER_KIND`: the same call again repairs it.
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
@@ -466,7 +468,7 @@ A keyed send, a delay, a cancel and a rerun on the test runtime:
 
 <!-- check: run run_key_cancel_rerun_example -->
 ```python
-from horsies import Applied, NotCompleted
+from horsies import AlreadySent, Applied, NotCompleted
 
 
 async def run_key_cancel_rerun_example(url: str) -> None:
@@ -482,8 +484,8 @@ async def run_key_cancel_rerun_example(url: str) -> None:
         first = await app.send_keyed(charge_card, ChargeInput(account='o-1', cents=500), key=key)
         again = await app.send_keyed(charge_card, ChargeInput(account='o-1', cents=500), key=key)
         other = await app.send_keyed(charge_card, ChargeInput(account='o-1', cents=900), key=key)
-        assert isinstance(first, Sent) and not first.already_sent
-        assert isinstance(again, Sent) and again.already_sent and again.run.id == first.run.id
+        assert isinstance(first, Sent)
+        assert isinstance(again, AlreadySent) and again.run.id == first.run.id
         assert isinstance(other, KeyConflict) and other.run.id == first.run.id
 
         delayed = await app.send(charge_card, ChargeInput(account='o-2', cents=500), delay=timedelta(hours=1))

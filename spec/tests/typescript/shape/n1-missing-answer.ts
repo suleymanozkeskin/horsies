@@ -1,4 +1,4 @@
-// N1: a switch that leaves out a required answer fails. After `sendKeyed`, KEY_CONFLICT is one of the four kinds.
+// N1: a switch that leaves out a required answer fails. After `sendKeyed`, KEY_CONFLICT is one of the five kinds.
 //
 // Expected errors (each line carries its `expect:` marker):
 // - TS1360 "Type 'KeyConflict<...>' does not satisfy the expected type 'never'": the never check of a switch with
@@ -16,6 +16,7 @@ export async function reserveWithNeverCheck(order: Order): Promise<Reply> {
   const sent = await app.sendKeyed(reserveStock, order, { key });
   switch (sent.kind) {
     case "SENT":
+    case "ALREADY_SENT":
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "NOT_SENT":
     case "MAYBE_SENT":
@@ -30,6 +31,7 @@ export async function reserveWithNoDefault(order: Order): Promise<Reply> { // ex
   const sent = await app.sendKeyed(reserveStock, order, { key });
   switch (sent.kind) {
     case "SENT":
+    case "ALREADY_SENT":
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "NOT_SENT":
     case "MAYBE_SENT":

@@ -958,7 +958,7 @@ Foreign keys: `FOREIGN KEY (run_limit_id) REFERENCES horsies.horsies_run_limits(
 
 #### `horsies_idempotency_keys`
 
-One idempotency key of a task run send or of a workflow run start. Inside its window after the end, the same request answers `Sent` or `Started` with `already_sent` or `already_started` true, and another request gets the outcome `KeyConflict`.
+One idempotency key of a task run send or of a workflow run start. Inside its window after the end, the same request answers `AlreadySent` or `AlreadyStarted` with the first run, and another request gets the outcome `KeyConflict`.
 
 Fillfactor: 100. CHECK constraints: 5.
 

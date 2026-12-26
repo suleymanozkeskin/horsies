@@ -134,7 +134,7 @@ try {
   const key = Once("greeting-1", { keep: Duration.hours(1) });
   const first = await app.sendKeyed(echo, "hello", { key });
 
-  if (first.kind !== "SENT" || first.alreadySent) {
+  if (first.kind !== "SENT") {
     throw new Error(`keyed send: ${first.kind}`);
   }
 
@@ -142,7 +142,7 @@ try {
 
   const again = await app.sendKeyed(echo, "hello", { key });
 
-  if (again.kind !== "SENT" || !again.alreadySent) {
+  if (again.kind !== "ALREADY_SENT") {
     throw new Error(`keyed repeat: ${again.kind}`);
   }
 
@@ -241,11 +241,13 @@ A call keeps repeating a lost write, always with the same run id, for the `giveU
 
 | Outcome | Meaning |
 |---------|---------|
-| `SENT` | The send committed. `run` names the task run. `alreadySent` is true when a key named a run of an earlier equal request. |
+| `SENT` | The send committed. `run` names the task run that this call made. |
+| `ALREADY_SENT` | Keyed calls only. An earlier, equal send made `run`. This call wrote nothing. |
 | `NOT_SENT` | Nothing was sent, and nothing will be. `reason` has `code`, `retry` and `detail`. |
 | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair. |
 | `KEY_CONFLICT` | Keyed calls only. The key names a run of another request. `run` is that run. Nothing was written. |
 | `BATCH_SENT` | Every item committed. `answers` has one `SENT` per item, in input order. |
+| `KEYED_BATCH_SENT` | `sendBatchKeyed` only. `answers` has one `SENT` or `ALREADY_SENT` per item, in input order. |
 | `MAYBE_BATCH_SENT` | A batch call: the batch may have committed. `reason.retry` says the repair. |
 
 Switch on `kind`. End the switch with `satisfies never`, so that the type checker finds a missing case.
@@ -264,7 +266,7 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 `Once(key, { keep })` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
-A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the start bound as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
+A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `ALREADY_SENT`. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the start bound as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT`. `Once.forever(key)` never frees the key.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
@@ -278,7 +280,7 @@ A database call can lose its reply: the write may have committed. The call then 
 
 - With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
 - Without a key, `reason.retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.toText()` gives the text of a lost reply to store, and `task.parseLostSend(text)` reads it back. The text holds the input: treat it as private data.
+- `maybe.toText()` gives the text of a lost reply to store, and `task.parseLostSend(text)` reads back the text of a send with no key. The text of a keyed send is refused with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
 - While the database does not answer, `app.repeat` gives `MAYBE_SENT` again: the first call may still have written the run. Call `app.repeat` again later.
 - `app.repeat` can give `MAYBE_SENT` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 

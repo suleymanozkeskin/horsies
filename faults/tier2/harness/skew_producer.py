@@ -53,7 +53,8 @@ async def _send(req: dict[str, Any]) -> dict[str, Any]:
 
     result: dict[str, Any] = {'local_epoch': float(time.time())}
     match outcome:
-        case horsies.Sent(run=run, already_sent=already):
+        case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
+            already = isinstance(outcome, horsies.AlreadySent)
             result.update(kind='Sent', already_sent=already, task_id=db_uuid_of(run))
             if req.get('wait'):
                 try:

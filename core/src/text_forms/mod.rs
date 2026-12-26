@@ -35,7 +35,9 @@ use crate::broker::repeat::{
     decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
+use crate::core::history::rerun::RerunKey;
 use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::workflow_engine::signals::{PreparedSignal, SignalDedupOrigin};
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use signal::OutcomeUnknownSignal;
 use signal_or_start::OutcomeUnknownSignalOrStart;
@@ -115,6 +117,66 @@ pub fn subtag_of_text(text: &str) -> Result<LostCallSubtag, TextFormError> {
             expected: TextFormKind::OutcomeUnknown,
             reason: "unknown OutcomeUnknown operation tag",
         })
+}
+
+/// Whether a lost call had a key of its caller. The same call again repairs a
+/// keyed call; only a repeat of its text repairs a call with no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LostCallKey {
+    Keyed,
+    Unkeyed,
+}
+
+impl LostCallKey {
+    fn of(is_keyed: bool) -> Self {
+        match is_keyed {
+            true => Self::Keyed,
+            false => Self::Unkeyed,
+        }
+    }
+}
+
+/// Whether the caller of the signal gave it a dedup key.
+fn has_dedup_key(signal: &PreparedSignal) -> bool {
+    match signal.dedup_origin() {
+        SignalDedupOrigin::CallerKey => true,
+        SignalDedupOrigin::RequestId => false,
+    }
+}
+
+/// Whether the lost call of the text `text` had a key of its caller. Pure:
+/// reads the text only. A batch is keyed when an item has a key. A signal is
+/// keyed when its caller gave a dedup key, and so is a signal or start: the key
+/// of its start does not stop a second delivery of the signal.
+///
+/// Errors: [`TextFormError`] for a text that is not a well-formed
+/// `OutcomeUnknown` text form of one of the eight subtags.
+pub fn key_of_text(text: &str) -> Result<LostCallKey, TextFormError> {
+    let is_keyed = match subtag_of_text(text)? {
+        LostCallSubtag::TaskSend => OutcomeUnknownTaskSend::parse(text)?.send.once.is_some(),
+        LostCallSubtag::TaskSendBatch => {
+            let batch = OutcomeUnknownTaskSendBatch::parse(text)?.batch;
+            batch.items.iter().any(|item| item.once.is_some())
+        }
+        LostCallSubtag::WorkflowStart => OutcomeUnknownWorkflowStart::parse(text)?
+            .start
+            .once
+            .is_some(),
+        LostCallSubtag::WorkflowStartBatch => {
+            let batch = OutcomeUnknownWorkflowStartBatch::parse(text)?.batch;
+            batch.items.iter().any(|item| item.once.is_some())
+        }
+        LostCallSubtag::Signal => has_dedup_key(&OutcomeUnknownSignal::parse(text)?.signal),
+        LostCallSubtag::SignalOrStart => {
+            has_dedup_key(&OutcomeUnknownSignalOrStart::parse(text)?.signal)
+        }
+        LostCallSubtag::TaskRerun => OutcomeUnknownTaskRerun::parse(text)?.request.once.is_some(),
+        LostCallSubtag::WorkflowRerun => match LostWorkflowRerun::parse(text)?.request.key {
+            RerunKey::Keyed(_) => true,
+            RerunKey::Unkeyed => false,
+        },
+    };
+    Ok(LostCallKey::of(is_keyed))
 }
 
 /// The runs that a lost call names: the runs that its first copy created or

@@ -50,7 +50,6 @@ async fn an_equal_keyed_send_replays_the_run_and_a_different_request_under_the_k
                 KeyedSendOutcome::Sent(sent) => sent,
                 other => return Err(format!("expected Sent, got {other:?}").into()),
             };
-            assert!(!first.already_sent);
 
             let replay = match rt
                 .app()
@@ -60,10 +59,9 @@ async fn an_equal_keyed_send_replays_the_run_and_a_different_request_under_the_k
                 )
                 .await
             {
-                KeyedSendOutcome::Sent(sent) => sent,
-                other => return Err(format!("expected Sent as a replay, got {other:?}").into()),
+                KeyedSendOutcome::AlreadySent(already) => already,
+                other => return Err(format!("expected AlreadySent, got {other:?}").into()),
             };
-            assert!(replay.already_sent);
             assert_eq!(replay.run.id(), first.run.id());
 
             match rt
@@ -133,10 +131,9 @@ async fn a_keyed_send_whose_reply_is_lost_makes_one_run() -> TestResult {
                 .send_keyed(GenerateReport::call(report("r2", ReportFormat::Json)), key)
                 .await
             {
-                KeyedSendOutcome::Sent(again) => again,
-                other => return Err(format!("expected Sent as a replay, got {other:?}").into()),
+                KeyedSendOutcome::AlreadySent(again) => again,
+                other => return Err(format!("expected AlreadySent, got {other:?}").into()),
             };
-            assert!(again.already_sent);
             assert_eq!(again.run.id(), sent.run.id());
             Ok(())
         },

@@ -277,7 +277,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          sameWorkflowRunRef(started.run, committed.started.run) && !started.alreadyStarted,
+          sameWorkflowRunRef(started.run, committed.started.run),
           JSON.stringify(started),
         );
 
@@ -298,7 +298,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          sameTaskRunRef(keyed.run, committed.keyed.run) && !keyed.alreadySent,
+          sameTaskRunRef(keyed.run, committed.keyed.run),
           JSON.stringify(keyed),
         );
 
@@ -517,7 +517,7 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         const started = await answerOf(async () => await app.heldAnswer(held.call), "STARTED", "o2: the held start applied");
 
-        assert.ok(sameWorkflowRunRef(started.run, held.run) && !started.alreadyStarted, JSON.stringify(started));
+        assert.ok(sameWorkflowRunRef(started.run, held.run), JSON.stringify(started));
 
         const sentEnd = await helpers.waitForEnd(app, sent.run, { bound: STEP_BOUND });
         const startEnd = await helpers.waitForEnd(app, started.run, { bound: STEP_BOUND });
@@ -603,7 +603,6 @@ describe("TXN-01 the application's transaction beside no worker and beside other
           assert.equal(sentByOther.kind, "SENT", `a send with the key of the open transaction: ${JSON.stringify(sentByOther)}`);
           const otherSent = ofKind(sentByOther, "SENT", "the send of the other caller");
 
-          assert.equal(otherSent.alreadySent, false, JSON.stringify(otherSent));
           assert.deepEqual(
             await helpers.waitForEnd(app, toSignal, { bound: STEP_BOUND }),
             { kind: "COMPLETED", value: { effect: "fulfil", orderId: "to-signal" } },
@@ -623,9 +622,9 @@ describe("TXN-01 the application's transaction beside no worker and beside other
           assert.equal(refused.reason.kind, "RUN_ALREADY_ENDED", JSON.stringify(refused));
         }
 
-        const replayed = await answerOf(async () => await app.heldAnswer(calls.keyed.call), "SENT", "the held keyed send answered");
+        const replayed = await answerOf(async () => await app.heldAnswer(calls.keyed.call), "ALREADY_SENT", "the held keyed send answered");
 
-        assert.ok(replayed.alreadySent && invariants.isSameId(replayed.run.id, other.run.id), JSON.stringify(replayed));
+        assert.ok(invariants.isSameId(replayed.run.id, other.run.id), JSON.stringify(replayed));
 
         for (const [run, effect] of [[calls.sent.run, "confirm"], [other.run, "receipt"], [calls.graph.run, "invoice"]] as const) {
           assert.deepEqual(

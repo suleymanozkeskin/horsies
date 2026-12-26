@@ -286,15 +286,19 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 "send_batch",
             );
             assert_eq!(unkeyed_batch.answers.len(), 1);
-            let keyed_batch = batch_sent(
-                app.send_batch_keyed(vec![(
+            let keyed_batch = app
+                .send_batch_keyed(vec![(
                     DoubleTask::call(4),
                     Once::keep("b4", Duration::from_secs(3600)),
                 )])
-                .await,
-                "send_batch_keyed",
-            );
-            assert_eq!(keyed_batch.answers.len(), 1);
+                .await;
+            let horsies::KeyedBatchSendOutcome::KeyedBatchSent(keyed_batch) = keyed_batch else {
+                panic!("send_batch_keyed: {keyed_batch:?}");
+            };
+            let [horsies::KeyedBatchItemSent::Sent(keyed_sent)] = keyed_batch.answers.as_slice()
+            else {
+                panic!("one new run of the keyed batch: {keyed_batch:?}");
+            };
 
             let wf_batch = batch_started(
                 app.start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)])
@@ -306,7 +310,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             rt.run_until_idle(200).await.expect("run_until_idle");
             assert_eq!(completed(rt, &fired_run).await.text, "40");
             assert_eq!(completed(rt, &unkeyed_batch.answers[0].run).await, 6);
-            assert_eq!(completed(rt, &keyed_batch.answers[0].run).await, 8);
+            assert_eq!(completed(rt, &keyed_sent.run).await, 8);
             assert_eq!(completed(rt, &wf_batch.answers[0].run).await, 11);
             assert_eq!(completed(rt, &wf_batch.answers[1].run).await, 13);
 
@@ -599,11 +603,11 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
                 other => panic!("the text of a lost task rerun: {other:?}"),
             };
             match rt.app().repeat(lost_task).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the task rerun: {other:?}"),
             }
             match rt.app().repeat(read_task).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the read task rerun: {other:?}"),
             }
 
@@ -613,7 +617,7 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
                 other => panic!("expected a lost workflow rerun, got {other:?}"),
             };
             match rt.app().repeat(lost_workflow).await {
-                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                RerunOutcome::Rerun(_) => {}
                 other => panic!("the repeat of the workflow rerun: {other:?}"),
             }
             Ok(())
@@ -638,18 +642,42 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
         other => panic!("expected a lost rerun of {source:?}, got {other:?}"),
     };
     match rt.app().rerun_keyed(source, key, "again").await {
-        KeyedRerunOutcome::Rerun(again) => {
+        KeyedRerunOutcome::AlreadyRerun(again) => {
             assert_eq!(again.run, lost.run);
-            assert!(again.already_rerun, "{again:?}");
         }
         other => panic!("the same call again for {source:?}: {other:?}"),
     }
     rt.lose_next_reply(CallName::Rerun);
     let key = Once::keep("lost-once", day);
     match rt.app().rerun_keyed(source, key, "again").await {
-        KeyedRerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+        KeyedRerunOutcome::Rerun(_) => {}
         other => panic!("the call that repairs its lost reply for {source:?}: {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_text_of_a_lost_send_with_a_key_is_refused_by_every_parse_call() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            rt.lose_reply_until_give_up(CallName::Send);
+            let key = Once::keep("keyed-lost-text", Duration::from_secs(3600));
+            let lost = match rt.app().send_keyed(DoubleTask::call(3), key).await {
+                horsies::KeyedSendOutcome::MaybeSent(lost) => lost,
+                other => panic!("expected a lost keyed send, got {other:?}"),
+            };
+            let text = lost.to_text();
+            let typed = DoubleTask::parse_lost_send(&text).expect_err("the send had a key");
+            assert_eq!(typed.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            let encoded = horsies::parse_lost_call(&text).expect_err("the send had a key");
+            assert_eq!(encoded.code, horsies::ParseInvalid::TextOfAnotherKind);
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

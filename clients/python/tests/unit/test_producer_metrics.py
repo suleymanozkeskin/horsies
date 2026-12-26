@@ -20,12 +20,14 @@ from opentelemetry.sdk.metrics.export import (
 
 import horsies
 from horsies import (
+    AlreadySent,
+    AlreadyStarted,
     AsyncAttempt,
     AsyncWorkflowContext,
-    BatchSent,
-    BatchStarted,
     Execution,
     KeyConflict,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     MaybeSent,
     MaybeStarted,
     NotSent,
@@ -243,12 +245,12 @@ def test_direct_producer_metrics_uses_catalog_label_sets(monkeypatch: pytest.Mon
         pm.record_task_send(
             'charge',
             'payments',
-            Sent(run=horsies.TaskRunRef.of_id(horsies.TaskRunId(uuid.uuid4())), already_sent=False),
+            Sent(run=horsies.TaskRunRef.of_id(horsies.TaskRunId(uuid.uuid4()))),
             t0,
         )
         pm.record_workflow_start(
             'order',
-            Started(run=horsies.DurableRunRef.of_id(horsies.WorkflowRunId(uuid.uuid4())), already_started=False),
+            Started(run=horsies.DurableRunRef.of_id(horsies.WorkflowRunId(uuid.uuid4()))),
             t0,
         )
 
@@ -294,10 +296,10 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
     try:
         async def scenario() -> None:
             ok_app = AsyncNoWaitApp(_FakeAsyncWire(_send_replayed_reply(run_id)))
-            assert isinstance(await ok_app.send(charge, 1), Sent)
+            assert isinstance(await ok_app.send_keyed(charge, 1, key=Once.forever('k')), AlreadySent)
 
             # Queue override appears in both counter and histogram labels.
-            assert isinstance(await ok_app.send(charge, 2, queue=Queue('express', priority=1)), Sent)
+            assert isinstance(await ok_app.send_keyed(charge, 2, key=Once.forever('k'), queue=Queue('express', priority=1)), AlreadySent)
 
             # Refused before DB (non-serializable input).
             # SAFETY: the test passes a non-serializable object as the task's int input on purpose; the call refuses it before encoding.
@@ -317,11 +319,11 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
 
             # Batch send.
             batch_app = AsyncNoWaitApp(_FakeAsyncWire(_send_batch_replayed_reply([run_id])))
-            assert isinstance(await batch_app.send_batch(charge, [horsies.SendItem(1)]), BatchSent)
+            assert isinstance(await batch_app.send_batch_keyed(charge, [horsies.KeyedSendItem(1, key=Once.forever('k'))]), KeyedBatchSent)
 
             # Start ok, refused, lost reply, batch start.
             start_ok_app = AsyncNoWaitApp(_FakeAsyncWire(_start_replayed_reply(run_id)))
-            assert isinstance(await start_ok_app.start(order, 1), Started)
+            assert isinstance(await start_ok_app.start_keyed(order, 1, key=Once.forever('k')), AlreadyStarted)
 
             start_refused_app = AsyncNoWaitApp(_FakeAsyncWire(_run_limit_full_reply('START')))
             assert isinstance(await start_refused_app.start(order, 2), NotStarted)
@@ -330,7 +332,7 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
             assert isinstance(await start_lost_app.start(order, 3), MaybeStarted)
 
             start_batch_app = AsyncNoWaitApp(_FakeAsyncWire(_start_batch_replayed_reply([run_id])))
-            assert isinstance(await start_batch_app.start_batch(order, [horsies.StartItem(1)]), BatchStarted)
+            assert isinstance(await start_batch_app.start_batch_keyed(order, [horsies.KeyedStartItem(1, key=Once.forever('k'))]), KeyedBatchStarted)
 
         asyncio.run(scenario())
 
@@ -372,12 +374,12 @@ def test_blocking_send_and_start_record_producer_metrics(monkeypatch: pytest.Mon
     run_id = uuid.uuid4()
     try:
         send_app = NoWaitApp(_FakeBlockingWire(_send_replayed_reply(run_id)))
-        assert isinstance(send_app.send(charge, 1), Sent)
+        assert isinstance(send_app.send_keyed(charge, 1, key=Once.forever('k')), AlreadySent)
         # SAFETY: the test passes a non-serializable object as the task's int input on purpose; the call refuses it before encoding.
         assert isinstance(send_app.send(charge, cast('int', object())), NotSent)
 
         start_app = NoWaitApp(_FakeBlockingWire(_start_replayed_reply(run_id)))
-        assert isinstance(start_app.start(order, 1), Started)
+        assert isinstance(start_app.start_keyed(order, 1, key=Once.forever('k')), AlreadyStarted)
 
         metrics = _metrics_by_name(reader)
         sent_counts = {(tuple(sorted(a.items())), v) for a, v in _counter_points(metrics, cat_pm.TASK_SENT_NAME)}

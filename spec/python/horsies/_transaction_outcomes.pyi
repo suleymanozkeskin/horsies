@@ -4,13 +4,14 @@
 # `_SignalTarget` and `_RerunSource`: the shared parts of the outcomes, which no module exports.
 
 from ._outcomes import (
-    BatchSent, BatchSentOnCommit, BatchStarted, BatchStartedOnCommit, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied,
-    HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
-    HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict, MaybeBatchSent, MaybeBatchStarted,
-    MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent,
-    NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent,
-    SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started,
-    StartedOnCommit, StartedWithSignal, _RerunSource, _SignalTarget,
+    AlreadyRerun, AlreadySent, AlreadyStarted, BatchSent, BatchSentOnCommit, BatchStarted, BatchStartedOnCommit,
+    CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend,
+    HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict,
+    KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled,
+    MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted,
+    NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld,
+    SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit,
+    StartedWithSignal, _RerunSource, _SignalTarget,
 )
 from ._reasons import (
     ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed,
@@ -36,7 +37,7 @@ type HeldSendAnswer[R] = (
     | MaybeSent[R, OutcomeUnknowable]
 )
 type HeldKeyedSendAnswer[R] = (
-    Sent[R] | KeyConflict[R] | NotSent[RunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
+    Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[RunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
     | NotSent[ApplyRefused] | MaybeSent[R, OutcomeUnknowable]
 )
 type HeldBatchSendAnswer[R] = (
@@ -44,7 +45,7 @@ type HeldBatchSendAnswer[R] = (
     | NotSent[ApplyRefused] | MaybeBatchSent[R, OutcomeUnknowable]
 )
 type HeldKeyedBatchSendAnswer[R] = (
-    BatchSent[R] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed]
+    KeyedBatchSent[R] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed]
     | NotSent[ValueErased] | NotSent[ApplyRefused] | MaybeBatchSent[R, OutcomeUnknowable]
 )
 type HeldStartAnswer[R] = (
@@ -52,7 +53,7 @@ type HeldStartAnswer[R] = (
     | NotStarted[ApplyRefused] | MaybeStarted[R, OutcomeUnknowable]
 )
 type HeldKeyedStartAnswer[R] = (
-    Started[R] | KeyConflict[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
+    Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
     | NotStarted[ApplyRefused] | MaybeStarted[R, OutcomeUnknowable]
 )
 type HeldBatchStartAnswer[R] = (
@@ -60,7 +61,7 @@ type HeldBatchStartAnswer[R] = (
     | NotStarted[ApplyRefused] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
 type HeldKeyedBatchStartAnswer[R] = (
-    BatchStarted[R] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed]
+    KeyedBatchStarted[R] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed]
     | NotStarted[ValueErased] | NotStarted[ApplyRefused] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
 type HeldSignalAnswer[S] = (
@@ -83,7 +84,7 @@ type HeldRerunAnswer[R] = (
 )
 # A held rerun has one answer set for a task source and a workflow source (RerunSourceIsChild is decided at the
 # apply, from the stored request).
-type HeldKeyedRerunAnswer[R] = HeldRerunAnswer[R] | KeyConflict[R] | NotRerun[ValueErased]
+type HeldKeyedRerunAnswer[R] = HeldRerunAnswer[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[ValueErased]
 
 type HeldAnswerOutcome[A] = (
     A | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead[InvalidCall[HeldAnswerInvalid]]

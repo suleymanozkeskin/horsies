@@ -131,6 +131,7 @@ LostCallName = Literal[LostTaskCallName, LostWorkflowCallName, 'SIGNAL', 'SIGNAL
 
 
 def lost_call_subtag(text: str) -> LostCallName: ...
+def lost_call_key(text: str) -> Literal['KEYED', 'UNKEYED']: ...
 LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
 LostWorkflowRuns = TypedDict(
     'LostWorkflowRuns',

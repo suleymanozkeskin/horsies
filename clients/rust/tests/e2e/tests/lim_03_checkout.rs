@@ -414,7 +414,11 @@ async fn scenario() {
         match outcome {
             KeyedSendOutcome::Sent(sent) => Answer::Made {
                 run: sent.run,
-                already: sent.already_sent,
+                already: false,
+            },
+            KeyedSendOutcome::AlreadySent(existing) => Answer::Made {
+                run: existing.run,
+                already: true,
             },
             KeyedSendOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedSendOutcome::NotSent(_) => panic!("a keyed send was refused"),
@@ -426,7 +430,11 @@ async fn scenario() {
         match outcome {
             KeyedStartOutcome::Started(started) => Answer::Made {
                 run: started.run,
-                already: started.already_started,
+                already: false,
+            },
+            KeyedStartOutcome::AlreadyStarted(existing) => Answer::Made {
+                run: existing.run,
+                already: true,
             },
             KeyedStartOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedStartOutcome::NotStarted(_) => panic!("a keyed graph start was refused"),
@@ -438,7 +446,11 @@ async fn scenario() {
         match outcome {
             KeyedStartOutcome::Started(started) => Answer::Made {
                 run: started.run,
-                already: started.already_started,
+                already: false,
+            },
+            KeyedStartOutcome::AlreadyStarted(existing) => Answer::Made {
+                run: existing.run,
+                already: true,
             },
             KeyedStartOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedStartOutcome::NotStarted(_) => panic!("a keyed durable start was refused"),

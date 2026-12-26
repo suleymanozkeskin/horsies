@@ -124,12 +124,12 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         # guarantee: S21
         assert isinstance(committed.keyed, horsies.SendHeld), committed.keyed
         started = await answer_of(app, committed.started.call, wanted=horsies.Started, what='o1: the held start applied')
-        assert started.run == committed.started.run and not started.already_started, started
+        assert started.run == committed.started.run, started
         signalled = await answer_of(app, committed.signalled.call, wanted=horsies.Signaled, what='o1: the held signal applied')
         assert isinstance(signalled, horsies.Signaled), signalled
         invoiced = committed.invoiced
         keyed = await answer_of(app, committed.keyed.call, wanted=horsies.Sent, what='o1: the keyed send applied')
-        assert keyed.run == committed.keyed.run and not keyed.already_sent, keyed
+        assert keyed.run == committed.keyed.run, keyed
 
         # Outcomes of the four runs, and the probe run that opened the id range.
         probe_end = await app.wait(probe.run, max_wait=STEP_BOUND)
@@ -263,7 +263,7 @@ async def test_txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_w
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
         started = await answer_of(app, held.call, wanted=horsies.Started, what='o2: the held start applied')
-        assert started.run == held.run and not started.already_started, started
+        assert started.run == held.run, started
         sent_end = await app.wait(sent.run, max_wait=STEP_BOUND)
         assert sent_end == horsies.Completed(intake.Done(effect='confirm', order_id='o1')), sent_end
         start_end = await app.wait(started.run, max_wait=STEP_BOUND)
@@ -359,7 +359,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
             assert isinstance(cancelled, horsies.Applied), f'a cancel beside the open transaction: {cancelled}'
             other = await app.send_keyed(prog.send_receipt, order, key=key)
             # guarantee: P8-3
-            assert isinstance(other, horsies.Sent) and not other.already_sent, f'a send with the key of the open transaction: {other}'
+            assert isinstance(other, horsies.Sent), f'a send with the key of the open transaction: {other}'
             fulfilled = await app.wait(waiting['to-signal'], max_wait=STEP_BOUND)
             assert fulfilled == horsies.Completed(intake.Done(effect='fulfil', order_id='to-signal')), fulfilled
             stopped = await app.wait(waiting['to-cancel'], max_wait=STEP_BOUND)
@@ -372,8 +372,8 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
         for order_id, call in signals.items():
             refused = await answer_of(app, call, wanted=horsies.NotSignaled, what=f'{order_id}: the held signal answered')
             assert isinstance(refused.reason, horsies.RunAlreadyEnded), (order_id, refused)
-        replayed = await answer_of(app, keyed.call, wanted=horsies.Sent, what='the held keyed send answered')
-        assert replayed.already_sent and replayed.run.id == other.run.id, (replayed, other)
+        replayed = await answer_of(app, keyed.call, wanted=horsies.AlreadySent, what='the held keyed send answered')
+        assert replayed.run.id == other.run.id, (replayed, other)
         for run, effect in ((sent.run, 'confirm'), (other.run, 'receipt'), (graph.run, 'invoice')):
             end = await app.wait(run, max_wait=STEP_BOUND)
             assert end == horsies.Completed(intake.Done(effect=effect, order_id='o1')), (effect, end)
@@ -548,7 +548,7 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
                 answer = await answer_of(
                     app, held.started.call, wanted=horsies.Started, what=f'{held.cart_id}: the fresh relay applied it'
                 )
-                assert not answer.already_started and answer.run.id == held.started.run.id, answer
+                assert answer.run.id == held.started.run.id, answer
 
             second = [await _commit_cart(app, prog, app_db_url, f'c{n:02d}') for n in range(10, 20)]
             await wait_until(lambda: _outbox_empty(app_db_url), bound=STEP_BOUND, what='the second batch outbox empty')
@@ -558,11 +558,11 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
                 started = await answer_of(
                     app, cart.started.call, wanted=horsies.Started, what=f'{cart.cart_id}: checkout start applied'
                 )
-                assert not started.already_started and started.run.id == cart.started.run.id, started
+                assert started.run.id == cart.started.run.id, started
                 sent = await answer_of(
                     app, cart.sent.call, wanted=horsies.Sent, what=f'{cart.cart_id}: email send applied'
                 )
-                assert not sent.already_sent and sent.run.id == cart.sent.run.id, sent
+                assert sent.run.id == cart.sent.run.id, sent
                 session = await answer_of(
                     app, cart.session.call, wanted=horsies.StartedWithSignal,
                     what=f'{cart.cart_id}: cart session signal_or_start applied',

@@ -433,7 +433,7 @@ DeliveryOutcome = Literal[
     'version_move_drops_buffered_signal',
 ]
 """What an outside event got. The first eight words are for a signal, the next four for a command (`CancelRun`), the last two for a
-repeat of the keyed start of the root (`RepeatStart`: `replayed` is `Started` with `already_started` true and the run of the first
+repeat of the keyed start of the root (`RepeatStart`: `replayed` is `AlreadyStarted` with the run of the first
 start, `key_conflict` is `KeyConflict`, `maybe_started` is `MaybeStarted`: the process crashed after the commit of the call, D8). `run_ending` is
 `SignalRefusedWorkflowRunEnding` and `run_ended` is `RunAlreadyEnded`: two refusals of R14 that are two words. The model gives
 `run_ended` only: it ends a graph in the instant of its ending (no event is sent between the two), so a `run_ending` answer
@@ -547,7 +547,7 @@ class Expectation:
     assumptions: frozenset[str]
     open_runs: frozenset[str]
     start_answer: StartAnswer
-    """What the first call of the root start gave: `started` (`already_started` false) or `replayed` (`already_started` true)."""
+    """What the first call of the root start gave: `started` (`Started`) or `replayed` (`AlreadyStarted`)."""
     timer_decided: frozenset[str]
     """The paths of runs where a deadline (`until`) answered a wait: a live run has no clock jump, so such a run cannot be judged live."""
     send_answer: SendAnswer | None = None
@@ -1122,7 +1122,7 @@ class _World:
 
     def simulate_root_send(self, root: KeyedSendRoot) -> SendAnswer:
         """A keyed send from outside the program tree: a second root task run. A repaired lost reply answers what
-        the first call caused: `sent` (already_sent false); the engine answers `replayed` today. The task starts in window
+        the first call caused: `sent` (`Sent`); the engine answers `replayed` today. The task starts in window
         0."""
         self.window = 0
         step = self.simulate_work(None, root.work, 'queued', 0, 0)

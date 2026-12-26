@@ -171,13 +171,17 @@ export async function scheduleVisitReminder(
 
   switch (sent.kind) {
     case "SENT":
-      return { kind: "SCHEDULED", runId: sent.run.id.toText(), replayed: sent.alreadySent, dueAt };
+      return { kind: "SCHEDULED", runId: sent.run.id.toText(), replayed: false, dueAt };
+    case "ALREADY_SENT":
+      return { kind: "SCHEDULED", runId: sent.run.id.toText(), replayed: true, dueAt };
     case "MAYBE_SENT": {
       // A keyed send is repaired by the same call again.
       const again = await app.sendKeyed(sendAppointmentReminder, reminder, options);
       switch (again.kind) {
         case "SENT":
-          return { kind: "SCHEDULED", runId: again.run.id.toText(), replayed: again.alreadySent, dueAt };
+          return { kind: "SCHEDULED", runId: again.run.id.toText(), replayed: false, dueAt };
+        case "ALREADY_SENT":
+          return { kind: "SCHEDULED", runId: again.run.id.toText(), replayed: true, dueAt };
         case "KEY_CONFLICT":
           return { kind: "REJECTED", reason: keyConflictReason(again.run.id.toText()) };
         case "NOT_SENT":

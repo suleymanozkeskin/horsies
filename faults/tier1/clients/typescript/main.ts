@@ -233,7 +233,7 @@ async function readTaskDetail(app: HorsiesApp, rawId: string): Promise<Record<st
 
 function sentRunId(outcome: object, label: string): string {
   const kind = Reflect.get(outcome, "kind");
-  if (kind === "SENT" || kind === "KEY_CONFLICT" || kind === "RERUN") {
+  if (kind === "SENT" || kind === "ALREADY_SENT" || kind === "KEY_CONFLICT" || kind === "RERUN" || kind === "ALREADY_RERUN") {
     const run = Reflect.get(outcome, "run") as { readonly id: TaskRunId };
     return taskRunIdToUuid(run.id);
   }
@@ -625,9 +625,10 @@ async function readCommand(
         return { kind: "pending" };
       case "NOT_READ":
         return { kind: "refused", detail: JSON.stringify(answer) };
-      case "SENT": {
+      case "SENT":
+      case "ALREADY_SENT": {
         const run = Reflect.get(answer, "run") as { readonly id: TaskRunId };
-        const already = Boolean(Reflect.get(answer, "alreadySent"));
+        const already = kind === "ALREADY_SENT";
         if (cmdKind === "l48_rerun") {
           return { kind: "refused", detail: `unexpected SENT for rerun: ${JSON.stringify(answer)}` };
         }
@@ -635,9 +636,10 @@ async function readCommand(
           ? { kind: "task_key_replayed", task_id: taskRunIdToUuid(run.id) }
           : { kind: "task_enqueued", task_id: taskRunIdToUuid(run.id) };
       }
-      case "RERUN": {
+      case "RERUN":
+      case "ALREADY_RERUN": {
         const run = Reflect.get(answer, "run") as { readonly id: TaskRunId };
-        const already = Boolean(Reflect.get(answer, "alreadyRerun"));
+        const already = kind === "ALREADY_RERUN";
         if (cmdKind !== "l48_rerun") {
           return { kind: "refused", detail: `unexpected RERUN for send: ${JSON.stringify(answer)}` };
         }

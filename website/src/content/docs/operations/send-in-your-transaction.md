@@ -247,7 +247,7 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 
 ## Read the Answer of a Held Call
 
-`app.held_answer(call)` reads what became of a held call. It gives the answer of the verb (`Sent`, `KeyConflict`, `NotSent(ApplyRefused)`, and so on) or one of three states of waiting:
+`app.held_answer(call)` reads what became of a held call. It gives the answer of the verb (`Sent`, `AlreadySent` when the key named the run of an earlier, equal send, `KeyConflict`, `NotSent(ApplyRefused)`, and so on) or one of three states of waiting:
 
 | State | Meaning |
 |-------|---------|

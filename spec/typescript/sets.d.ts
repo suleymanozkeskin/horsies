@@ -4,15 +4,16 @@
 // `horsies`.
 
 import type {
-  ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BatchSent,
-  BatchSentOnCommit, BatchStarted, BatchStartedOnCommit, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed,
-  DeployError, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
-  HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
-  MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun,
-  NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit,
-  RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull,
-  RunNotFound, RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld,
-  SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit, StartedWithSignal, TargetNotReadable,
+  AlreadyRerun, AlreadySent, AlreadyStarted, ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused,
+  BatchItemRunLimitFull, BatchSent, BatchSentOnCommit, BatchStarted, BatchStartedOnCommit, CallNotCommitted,
+  CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed, DeployError, HeldRerun, HeldKeyedRerun, HeldSend,
+  HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart,
+  IdRangeClosed, InvalidCall, KeyConflict, KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted,
+  MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled,
+  NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit, RerunRefusedSourceCompleted,
+  RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, RunNotFound,
+  RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalSent,
+  Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit, StartedWithSignal, TargetNotReadable,
   TransientError, ValueErased,
 } from "./horsies.js";
 import type {
@@ -56,6 +57,7 @@ export type OutboxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedSendAnswer<R = AnyTaskRunRef> =
   | Sent<R>
+  | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<HeldSendReason>
   | MaybeSent<R, OutcomeUnknowable, never>;
@@ -64,7 +66,7 @@ export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
   | NotSent<HeldBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
-  | BatchSent<R>
+  | KeyedBatchSent<R>
   | NotSent<HeldKeyedBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type TxStartReason = TxStartTransactionFailure | TxStartFaults;
@@ -108,6 +110,7 @@ export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | MaybeStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
+  | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<HeldStartReason>
   | MaybeStarted<R, OutcomeUnknowable, never>;
@@ -116,7 +119,7 @@ export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
   | NotStarted<HeldBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchStartAnswer<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
+  | KeyedBatchStarted<R>
   | NotStarted<HeldKeyedBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type TxSignalReason = TxSignalTransactionFailure | TxSignalFaults;
@@ -190,6 +193,7 @@ export type HeldRerunAnswer<R = AnyRunRef> =
   | MaybeRerun<R, OutcomeUnknowable, never>;
 export type HeldKeyedRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
+  | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<HeldKeyedRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;

@@ -100,12 +100,17 @@ class Err[E]:
 
 @final
 class Sent[R = AnyTaskRunRef]:
-    """The send committed. `already_sent` is true when the key named a run of an earlier, equal send."""
-    __match_args__ = ("run", "already_sent")
+    """The send committed: this call made `run`."""
+    __match_args__ = ("run",)
     @property
     def run(self) -> R: ...
+
+@final
+class AlreadySent[R = AnyTaskRunRef]:
+    """Keyed calls only: an earlier, equal send made `run`. This call wrote nothing, and its options had no effect."""
+    __match_args__ = ("run",)
     @property
-    def already_sent(self) -> bool: ...
+    def run(self) -> R: ...
 
 @final
 class NotSent[R: Reason = Reason]:
@@ -140,6 +145,14 @@ class BatchSent[R = AnyTaskRunRef]:
     def answers(self) -> tuple[Sent[R], ...]: ...
 
 @final
+class KeyedBatchSent[R = AnyTaskRunRef]:
+    """Every item of the keyed batch has its run: one answer per item, in input order. This call made the run
+    (`Sent`), or an earlier, equal call did (`AlreadySent`)."""
+    __match_args__ = ("answers",)
+    @property
+    def answers(self) -> tuple[Sent[R] | AlreadySent[R], ...]: ...
+
+@final
 class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ("reason",)
@@ -153,12 +166,17 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
 
 @final
 class Started[R = AnyWorkflowRunRef]:
-    """The start committed. `already_started` is true when the key named a run of an earlier, equal start."""
-    __match_args__ = ("run", "already_started")
+    """The start committed: this call made `run`."""
+    __match_args__ = ("run",)
     @property
     def run(self) -> R: ...
+
+@final
+class AlreadyStarted[R = AnyWorkflowRunRef]:
+    """Keyed calls only: an earlier, equal start made `run`. This call wrote nothing, and its options had no effect."""
+    __match_args__ = ("run",)
     @property
-    def already_started(self) -> bool: ...
+    def run(self) -> R: ...
 
 @final
 class NotStarted[R: Reason = Reason]:
@@ -183,6 +201,14 @@ class BatchStarted[R = AnyWorkflowRunRef]:
     __match_args__ = ("answers",)
     @property
     def answers(self) -> tuple[Started[R], ...]: ...
+
+@final
+class KeyedBatchStarted[R = AnyWorkflowRunRef]:
+    """Every item of the keyed batch has its run: one answer per item, in input order. This call made the run
+    (`Started`), or an earlier, equal call did (`AlreadyStarted`)."""
+    __match_args__ = ("answers",)
+    @property
+    def answers(self) -> tuple[Started[R] | AlreadyStarted[R], ...]: ...
 
 @final
 class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason]:
@@ -262,12 +288,17 @@ class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReas
 
 @final
 class Rerun[R = AnyRunRef]:
-    """The rerun committed: `run` is the new run. `already_rerun` is true when the key named an earlier, equal rerun."""
-    __match_args__ = ("run", "already_rerun")
+    """The rerun committed: `run` is the new run, which this call made."""
+    __match_args__ = ("run",)
     @property
     def run(self) -> R: ...
+
+@final
+class AlreadyRerun[R = AnyRunRef]:
+    """Keyed calls only: an earlier, equal rerun made `run`. This call wrote nothing, and its options had no effect."""
+    __match_args__ = ("run",)
     @property
-    def already_rerun(self) -> bool: ...
+    def run(self) -> R: ...
 
 @final
 class NotRerun[R: Reason = Reason]:
@@ -1017,7 +1048,7 @@ type SendOutcome[R] = (
     | NotSent[TransientError[SendTransient]] | MaybeSent[R, LostReplyOnlyAsRepeat]
 )
 type KeyedSendOutcome[R] = (
-    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[KeyedSendInvalid]] | NotSent[RunLimitFull]
+    Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[InvalidCall[KeyedSendInvalid]] | NotSent[RunLimitFull]
     | NotSent[DeployError[KeyedSendDeploy]] | NotSent[TransientError[KeyedSendTransient]]
     | MaybeSent[R, LostReplyCallAgain]
 )
@@ -1027,7 +1058,7 @@ type BatchSendOutcome[R] = (
     | MaybeBatchSent[R, LostReplyOnlyAsRepeat]
 )
 type KeyedBatchSendOutcome[R] = (
-    BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull]
+    KeyedBatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull]
     | NotSent[InvalidCall[KeyedBatchSendInvalid]]
     | NotSent[DeployError[KeyedBatchSendDeploy]]
     | NotSent[TransientError[KeyedBatchSendTransient]] | MaybeBatchSent[R, LostReplyCallAgain]
@@ -1040,7 +1071,7 @@ type StartOutcome[R] = (
     | NotStarted[TransientError[StartTransient]] | MaybeStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedStartOutcome[R] = (
-    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[KeyedStartInvalid]] | NotStarted[RunLimitFull]
+    Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[InvalidCall[KeyedStartInvalid]] | NotStarted[RunLimitFull]
     | NotStarted[DeployError[KeyedStartDeploy]]
     | NotStarted[TransientError[KeyedStartTransient]]
     | MaybeStarted[R, LostReplyCallAgain]
@@ -1052,7 +1083,7 @@ type BatchStartOutcome[R] = (
     | NotStarted[TransientError[BatchStartTransient]] | MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedBatchStartOutcome[R] = (
-    BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull]
+    KeyedBatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull]
     | NotStarted[InvalidCall[KeyedBatchStartInvalid]]
     | NotStarted[DeployError[KeyedBatchStartDeploy]]
     | NotStarted[TransientError[KeyedBatchStartTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
@@ -1109,12 +1140,12 @@ type WorkflowRerunOutcome[R] = (
     | NotRerun[TransientError[WorkflowRerunTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
 )
 type KeyedTaskRerunOutcome[R] = (
-    Rerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedTaskRerunInvalid]]
+    Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedTaskRerunInvalid]]
     | NotRerun[DeployError[KeyedTaskRerunDeploy]] | NotRerun[TransientError[KeyedTaskRerunTransient]]
     | MaybeRerun[R, LostReplyCallAgain]
 )
 type KeyedWorkflowRerunOutcome[R] = (
-    Rerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull]
+    Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull]
     | NotRerun[InvalidCall[KeyedWorkflowRerunInvalid]] | NotRerun[DeployError[KeyedWorkflowRerunDeploy]]
     | NotRerun[TransientError[KeyedWorkflowRerunTransient]] | MaybeRerun[R, LostReplyCallAgain]
 )
@@ -1462,11 +1493,11 @@ type GraphChildNodeOutcome[T] = NodeOutcome[T, Never] | NotCompleted[EndJoinNotM
 type RecordedSendOutcome[R] = Sent[R] | NotSent[InvalidCall[RecordedSendInvalid]] | NotSent[RunLimitFull]
 """`ctx.send` in a durable body: the replay handles the rest."""
 type RecordedKeyedSendOutcome[R] = (
-    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[RecordedKeyedSendInvalid]] | NotSent[RunLimitFull]
+    Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[InvalidCall[RecordedKeyedSendInvalid]] | NotSent[RunLimitFull]
 )
 type RecordedStartOutcome[R] = Started[R] | NotStarted[InvalidCall[RecordedSendInvalid]] | NotStarted[RunLimitFull]
 type RecordedKeyedStartOutcome[R] = (
-    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[RecordedKeyedSendInvalid]] | NotStarted[RunLimitFull]
+    Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[InvalidCall[RecordedKeyedSendInvalid]] | NotStarted[RunLimitFull]
 )
 type RecordedSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[RecordedSignalInvalid]]
 type RecordedSignalOrStartOutcome[R, S] = (
@@ -1533,9 +1564,9 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 """What a durable body returns. A declared error of a step is not here: the author says what it means for the run."""
 
 type AnyOutcome = (
-    Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started
-    | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled
-    | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun
+    Ok[object] | Err[object] | Sent | AlreadySent | NotSent | MaybeSent | KeyConflict | BatchSent | KeyedBatchSent | MaybeBatchSent | Started
+    | AlreadyStarted | NotStarted | MaybeStarted | BatchStarted | KeyedBatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled
+    | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | AlreadyRerun | NotRerun | MaybeRerun
     | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit
     | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied

@@ -129,8 +129,7 @@ fn once(key: &str) -> Once {
 pub async fn sends(app: &Client, order: Order) {
     match app.send(Charge::call(order.clone())).await {
         SendOutcome::Sent(sent) => {
-            let _facts: (TaskRunRef<Order, Receipt, ChargeError>, bool) =
-                (sent.run, sent.already_sent);
+            let _run: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
         }
         SendOutcome::NotSent(reason) => {
             reasons!(reason, SendReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
@@ -139,6 +138,7 @@ pub async fn sends(app: &Client, order: Order) {
     }
     match app.send_keyed(Charge::call(order.clone()), once("c")).await {
         KeyedSendOutcome::Sent(sent) => read(sent.run),
+        KeyedSendOutcome::AlreadySent(already) => read(already.run),
         KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedSendOutcome::NotSent(reason) => {
             reasons!(reason, KeyedSendReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
@@ -160,11 +160,11 @@ pub async fn sends(app: &Client, order: Order) {
     }
     let items = vec![(Charge::call(order), once("i"))];
     match app.send_batch_keyed(items).await {
-        BatchSendOutcome::BatchSent(sent) => read(sent.answers),
-        BatchSendOutcome::NotSent(reason) => {
+        KeyedBatchSendOutcome::KeyedBatchSent(sent) => read(sent.answers),
+        KeyedBatchSendOutcome::NotSent(reason) => {
             reasons!(reason, KeyedBatchSendReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
         }
-        BatchSendOutcome::MaybeBatchSent(maybe) => read(maybe.runs),
+        KeyedBatchSendOutcome::MaybeBatchSent(maybe) => read(maybe.runs),
     }
 }
 
@@ -191,8 +191,7 @@ fn maybe_reason(reason: MaybeReason) {
 pub async fn starts(app: &Client, order: Order) {
     match app.start(Fulfill::call(order.clone())).await {
         StartOutcome::Started(started) => {
-            let _facts: (DurableRunRef<Order, Receipt, OrderError>, bool) =
-                (started.run, started.already_started);
+            let _run: DurableRunRef<Order, Receipt, OrderError> = started.run;
         }
         StartOutcome::NotStarted(reason) => {
             reasons!(reason, StartReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
@@ -212,6 +211,7 @@ pub async fn starts(app: &Client, order: Order) {
         KeyedStartOutcome::Started(started) => {
             let _run: GraphRunRef<Vec<Order>, Receipt> = started.run;
         }
+        KeyedStartOutcome::AlreadyStarted(already) => read(already.run),
         KeyedStartOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedStartOutcome::NotStarted(reason) => {
             reasons!(reason, KeyedStartReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
@@ -233,11 +233,11 @@ pub async fn starts(app: &Client, order: Order) {
     }
     let items = vec![(Reconcile::call(order), once("i"))];
     match app.start_batch_keyed(items).await {
-        BatchStartOutcome::BatchStarted(started) => read(started.answers),
-        BatchStartOutcome::NotStarted(reason) => {
+        KeyedBatchStartOutcome::KeyedBatchStarted(started) => read(started.answers),
+        KeyedBatchStartOutcome::NotStarted(reason) => {
             reasons!(reason, KeyedBatchStartReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
         }
-        BatchStartOutcome::MaybeBatchStarted(maybe) => read(maybe.runs),
+        KeyedBatchStartOutcome::MaybeBatchStarted(maybe) => read(maybe.runs),
     }
 }
 
@@ -301,8 +301,7 @@ pub async fn reruns(
 ) {
     match app.rerun(&task_run, "retry by hand").await {
         RerunOutcome::Rerun(rerun) => {
-            let _facts: (TaskRunRef<Order, Receipt, ChargeError>, bool) =
-                (rerun.run, rerun.already_rerun);
+            let _run: TaskRunRef<Order, Receipt, ChargeError> = rerun.run;
         }
         RerunOutcome::NotRerun(reason) => {
             reasons!(reason, TaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
@@ -317,6 +316,7 @@ pub async fn reruns(
     }
     match app.rerun_keyed(&task_run, once("rt"), "retry").await {
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
+        KeyedRerunOutcome::AlreadyRerun(already) => read(already.run),
         KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedRerunOutcome::NotRerun(reason) => {
             reasons!(reason, KeyedTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
@@ -338,6 +338,7 @@ pub async fn reruns(
     }
     match app.rerun_keyed(&workflow_run, once("rw"), "retry").await {
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
+        KeyedRerunOutcome::AlreadyRerun(already) => read(already.run),
         KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedRerunOutcome::NotRerun(reason) => {
             reasons!(reason, KeyedWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
@@ -514,6 +515,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
         AnyHeldCall::SendKeyed(call) => match resolved(app, call).await {
             None => {}
             Some(KeyedSendOutcome::Sent(sent)) => read(sent.run),
+            Some(KeyedSendOutcome::AlreadySent(already)) => read(already.run),
             Some(KeyedSendOutcome::KeyConflict(conflict)) => read(conflict.run),
             Some(KeyedSendOutcome::NotSent(reason)) => read_reason(&reason),
             Some(KeyedSendOutcome::MaybeSent(maybe)) => read(maybe.reason.run_ids),
@@ -528,11 +530,11 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
         },
         AnyHeldCall::SendBatchKeyed(call) => match resolved(app, call).await {
             None => {}
-            Some(BatchSendOutcome::BatchSent(sent)) => read(sent.answers),
-            Some(BatchSendOutcome::NotSent(reason)) => {
+            Some(KeyedBatchSendOutcome::KeyedBatchSent(sent)) => read(sent.answers),
+            Some(KeyedBatchSendOutcome::NotSent(reason)) => {
                 reasons!(reason, HeldKeyedBatchReason::{BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
             }
-            Some(BatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
+            Some(KeyedBatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
         },
         AnyHeldCall::Start(call) => read(resolved(app, call).await),
         AnyHeldCall::StartKeyed(call) => read(resolved(app, call).await),
@@ -570,6 +572,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
         AnyHeldCall::RerunKeyedTask(call) => match resolved(app, call).await {
             None => {}
             Some(KeyedRerunOutcome::Rerun(rerun)) => read(rerun.run),
+            Some(KeyedRerunOutcome::AlreadyRerun(already)) => read(already.run),
             Some(KeyedRerunOutcome::KeyConflict(conflict)) => read(conflict.run),
             Some(KeyedRerunOutcome::NotRerun(reason)) => {
                 reasons!(reason, HeldKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused})

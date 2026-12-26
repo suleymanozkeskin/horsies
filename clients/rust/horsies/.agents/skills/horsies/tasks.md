@@ -328,7 +328,7 @@ pub async fn send_charge(app: &Client) -> String {
 }
 ```
 
-- `SendOutcome::Sent(sent)`: the run is committed. `sent.run` is a typed `TaskRunRef`. `sent.already_sent` is for keyed sends.
+- `SendOutcome::Sent(sent)`: the run is committed. `sent.run` is a typed `TaskRunRef`.
 - `SendOutcome::NotSent(reason)`: nothing was written, and nothing will be. `reason.code()` names the cause. `reason.retry()` says what must change before a second try works.
 - `SendOutcome::MaybeSent(maybe)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options are builder calls on the call: `.delay(duration_or_instant)`, `.start_by(StartBy::FirstAttempt(..))` or `StartBy::EveryAttempt(..)`, `.priority(n)`, `.retention(..)`, `.queue(..)`.
@@ -347,7 +347,8 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
     let key = Once::keep(format!("charge-{order_id}"), Duration::from_secs(24 * 3_600));
     let call = ChargeCard::call(ChargeInput { account: order_id.to_owned(), cents: 500 });
     match app.send_keyed(call, key).await {
-        KeyedSendOutcome::Sent(sent) => format!("{} existing={}", sent.run.id(), sent.already_sent),
+        KeyedSendOutcome::Sent(sent) => format!("sent: {}", sent.run.id()),
+        KeyedSendOutcome::AlreadySent(already) => format!("an earlier, equal send made it: {}", already.run.id()),
         KeyedSendOutcome::KeyConflict(conflict) => format!("key names another request: {}", conflict.run.id()),
         KeyedSendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
         KeyedSendOutcome::MaybeSent(maybe) => {
@@ -357,11 +358,11 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 }
 ```
 
-- While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
+- While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
-  `Sent` with `already_sent: false`.
+  `Sent`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
 - `app.run_for_key(ChargeCard::definition(), "key-text")` reads the run that a key names (`RunForKeyAnswer::Found(KeyedRun::Open(..) | KeyedRun::Ended(..))` or `NoRunForKey`).
 
@@ -384,7 +385,7 @@ pub async fn send_charge_batch(app: &Client, accounts: Vec<String>) -> String {
 ```
 
 `app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`.
-The outcome is `BatchSent` with one `Sent` per item, in input order, or one `NotSent` for the whole batch: a batch commits every item or none.
+The outcome is `BatchSent` with one `Sent` per item, in input order (`send_batch_keyed`: `KeyedBatchSent`, one `Sent` or `AlreadySent` per item; `item.run()` gives the run of either), or one `NotSent` for the whole batch: a batch commits every item or none.
 These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` (`cause`), `BatchItemKeyConflict` (`existing`: the run that the key names) and `BatchItemRunLimitFull` (`limit`).
 
 ## Wait and read
@@ -456,7 +457,7 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
-- `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`.
+- `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TextOfAnotherKind`: the same call again repairs it.
 - A write outcome is `#[must_use]`. A body may return the reason of a `NotSent` or the maybe of a keyed call with `Err(value.into())`: the attempt then fails with `FailedOutcomeReturned`, and the retry policy decides.
   The `Maybe` of an unkeyed call has no conversion into `AttemptStop`: it does not compile.
 - There is no run-time check for a dropped outcome. The compiler checks it: `#[horsies::task]` denies `unused_must_use` on the task body. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
@@ -646,12 +647,10 @@ pub async fn run_key_cancel_rerun_example(database_url: &str) -> Result<(), Box<
             KeyedSendOutcome::Sent(sent) => sent,
             other => return Err(format!("expected Sent, got {other:?}").into()),
         };
-        assert!(!first.already_sent);
         let again = match app.send_keyed(ChargeCard::call(order.clone()), key.clone()).await {
-            KeyedSendOutcome::Sent(sent) => sent,
-            other => return Err(format!("expected a replay, got {other:?}").into()),
+            KeyedSendOutcome::AlreadySent(already) => already,
+            other => return Err(format!("expected AlreadySent, got {other:?}").into()),
         };
-        assert!(again.already_sent);
         assert_eq!(again.run.id(), first.run.id());
         let other_request = ChargeInput { account: "o-1".to_owned(), cents: 900 };
         match app.send_keyed(ChargeCard::call(other_request), key).await {

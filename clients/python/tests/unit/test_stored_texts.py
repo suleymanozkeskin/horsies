@@ -11,7 +11,7 @@ import hashlib
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, Final, get_args
+from typing import Any, Final, Literal, get_args
 
 import pytest
 
@@ -147,18 +147,25 @@ def test_a_refusal_of_the_core_that_no_parse_call_declares_is_a_defect_that_name
 # --- A text of a lost call that the parse call does not take
 
 
-def _core_reads(monkeypatch: pytest.MonkeyPatch, call: str, runs: dict[str, str | int]) -> None:
+def _core_reads(
+    monkeypatch: pytest.MonkeyPatch, call: str, runs: dict[str, str | int], *, key: Literal['KEYED', 'UNKEYED'] = 'UNKEYED'
+) -> None:
     """Each text reads as the lost `call` of one run, with the facts that the core gives for that call."""
 
     def subtag_of(text: str) -> str:
         _ = text
         return call
 
+    def key_of(text: str) -> str:
+        _ = text
+        return key
+
     def runs_of(text: str) -> dict[str, list[uuid.UUID] | str | int]:
         _ = text
         return {'runs': [_RUN], **runs}
 
     monkeypatch.setattr('horsies._core.lost_call_subtag', subtag_of)
+    monkeypatch.setattr('horsies._core.lost_call_key', key_of)
     monkeypatch.setattr('horsies._core.lost_call_runs', runs_of)
 
 
@@ -197,6 +204,28 @@ def test_the_text_of_each_lost_call_that_a_repeat_takes_reads_back_as_its_outcom
     read = horsies.parse_lost_call('ou_text')
     assert isinstance(read, horsies.Ok), read
     assert isinstance(read.value, outcome)
+
+
+@pytest.mark.parametrize(
+    ('call', 'runs', 'parse'),
+    [
+        ('TASK_SEND', _ECHO_RUN, _echo.parse_lost_send),
+        ('WORKFLOW_START', _FLOW_RUN, _flow.parse_lost_start),
+        ('TASK_SEND', _ECHO_RUN, horsies.parse_lost_call),
+        ('TASK_SEND_BATCH', _ECHO_RUN, horsies.parse_lost_call),
+        ('TASK_RERUN', _ECHO_RUN, horsies.parse_lost_call),
+        ('WORKFLOW_START', _FLOW_RUN, horsies.parse_lost_call),
+        ('WORKFLOW_START_BATCH', _FLOW_RUN, horsies.parse_lost_call),
+        ('WORKFLOW_RERUN', _FLOW_RUN, horsies.parse_lost_call),
+    ],
+)
+def test_the_text_of_a_lost_call_with_a_key_is_of_another_kind(
+    call: str, runs: dict[str, str | int], parse: _Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _core_reads(monkeypatch, call, runs, key='KEYED')
+    refused = _refused(parse('ou_text'))
+    assert refused.code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
+    assert call in refused.detail
 
 
 def test_a_lost_send_of_another_task_is_a_text_of_another_definition(monkeypatch: pytest.MonkeyPatch) -> None:
