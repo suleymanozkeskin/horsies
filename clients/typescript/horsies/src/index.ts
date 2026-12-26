@@ -357,6 +357,7 @@ export type {
   LostCall,
   ReplyLost,
   LostReply,
+  RepeatRefusalCode,
   RepeatRefusedFirstMayArrive,
   RepeatRefusedFirstStillRuns,
   WhyUnknown,

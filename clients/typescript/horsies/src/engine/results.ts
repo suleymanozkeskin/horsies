@@ -7,6 +7,7 @@ import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
 import { runEndKindOf } from "./end_kind.ts";
+import { isAnyReasonCode } from "./reason_codes.ts";
 import type { SchemaFailure } from "./schema.ts";
 import type {
   RetryableBuiltInCode,
@@ -23,7 +24,7 @@ import type {
   NamedTarget,
   Ok,
   ReplyLost,
-  AnyReasonCode,
+  RepeatRefusalCode,
   LostReply,
   WhyUnknown,
   LostReplyRetry,
@@ -443,9 +444,18 @@ function whyUnknownOf(why: WireJsonObject): WhyUnknown {
   }
 }
 
-function refusedRepeatCode(why: WireJsonObject): AnyReasonCode {
-  // SAFETY: the core writes the code of a refusal of its own closed catalog here.
-  return recordText(why, "refusal") as AnyReasonCode;
+function refusedRepeatCode(why: WireJsonObject): RepeatRefusalCode {
+  const code = recordText(why, "refusal");
+
+  if (code === "KEY_CONFLICT") {
+    return code;
+  }
+
+  if (isAnyReasonCode(code)) {
+    return code;
+  }
+
+  throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: ${code} is no refusal code of a repeat`);
 }
 
 /** The instant at `key`, or `undefined` when the record has no such key (the spec names a run end whose time is not known). */

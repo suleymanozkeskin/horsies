@@ -582,19 +582,22 @@ type _LostReplyRetry = Literal[
 class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
+type RepeatRefusalCode = ReasonCode | TransientCode | DeployCode | InvalidCallCode | Literal['KEY_CONFLICT']
+"""What can refuse a repeat while the first copy can still commit: a reason code, or `'KEY_CONFLICT'`."""
+
 @final
 @dataclass(frozen=True)
 class RepeatRefusedFirstMayArrive:
     """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     still arrive and write. A repeat at `final_from` or later gives a final answer."""
-    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    refusal: RepeatRefusalCode
     final_from: datetime
 
 @final
 @dataclass(frozen=True)
 class RepeatRefusedFirstStillRuns:
     """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
-    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    refusal: RepeatRefusalCode
 
 type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
 """Why the outcome of a write is unknown."""

@@ -37,14 +37,24 @@ describe("the reason of an unknown outcome", () => {
     });
   });
 
-  it("gives the code of a repeat that had other options", () => {
+  it("gives the code of a repeat that had other options or met a key conflict", () => {
     assert.deepEqual(whyOf({ kind: "REPEAT_REFUSED_FIRST_STILL_RUNS", refusal: "OPTIONS_OF_DEFINITION_DIFFER" }), {
       kind: "REPEAT_REFUSED_FIRST_STILL_RUNS",
       refusal: "OPTIONS_OF_DEFINITION_DIFFER",
     });
+    assert.deepEqual(whyOf({ kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE", refusal: "KEY_CONFLICT", final_from: 1_000_001 }), {
+      kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE",
+      refusal: "KEY_CONFLICT",
+      finalFrom: Instant.fromEpochMicroseconds(1_000_001n),
+    });
+    assert.deepEqual(whyOf({ kind: "REPEAT_REFUSED_FIRST_STILL_RUNS", refusal: "KEY_CONFLICT" }), {
+      kind: "REPEAT_REFUSED_FIRST_STILL_RUNS",
+      refusal: "KEY_CONFLICT",
+    });
   });
 
-  it("is refused when the client does not know its kind", () => {
+  it("is refused when the client does not know its kind or refusal code", () => {
     assert.throws(() => whyOf({ kind: "ANOTHER" }), /ANOTHER is no reason of an unknown outcome/u);
+    assert.throws(() => whyOf({ kind: "REPEAT_REFUSED_FIRST_STILL_RUNS", refusal: "NO_SUCH_CODE" }), /NO_SUCH_CODE is no refusal code of a repeat/u);
   });
 });

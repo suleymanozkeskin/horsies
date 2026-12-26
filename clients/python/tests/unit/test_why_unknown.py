@@ -37,8 +37,20 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
             ),
         ),
         (
+            {
+                'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE',
+                'refusal': 'KEY_CONFLICT',
+                'final_from': int(_AT.timestamp()) * 1_000_000,
+            },
+            horsies.RepeatRefusedFirstMayArrive(refusal='KEY_CONFLICT', final_from=_AT),
+        ),
+        (
             {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'RUN_LIMIT_FULL'},
             horsies.RepeatRefusedFirstStillRuns(refusal=horsies.ReasonCode.RUN_LIMIT_FULL),
+        ),
+        (
+            {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'KEY_CONFLICT'},
+            horsies.RepeatRefusedFirstStillRuns(refusal='KEY_CONFLICT'),
         ),
     ],
 )

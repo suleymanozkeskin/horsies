@@ -723,17 +723,19 @@ export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends Re
 export interface ReplyLost {
   readonly kind: "REPLY_LOST";
 }
+/** What can refuse a repeat while the first copy can still commit: any reason code, or `"KEY_CONFLICT"`. */
+export type RepeatRefusalCode = AnyReasonCode | "KEY_CONFLICT";
 /** The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can still
  * arrive and write. A repeat at `finalFrom` or later gives a final answer. */
 export interface RepeatRefusedFirstMayArrive {
   readonly kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE";
-  readonly refusal: AnyReasonCode;
+  readonly refusal: RepeatRefusalCode;
   readonly finalFrom: Instant;
 }
 /** The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again. */
 export interface RepeatRefusedFirstStillRuns {
   readonly kind: "REPEAT_REFUSED_FIRST_STILL_RUNS";
-  readonly refusal: AnyReasonCode;
+  readonly refusal: RepeatRefusalCode;
 }
 /** Why the outcome of a write is unknown. */
 export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;

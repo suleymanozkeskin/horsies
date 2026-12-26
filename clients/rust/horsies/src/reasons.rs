@@ -1016,6 +1016,30 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
     }
 }
 
+/// What refused a repeat while the first copy could still commit: a reason code, or a key conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatRefusalCode {
+    /// The repeat was refused with a reason of this code.
+    Reason(ReasonCode),
+    /// Another run holds the key of the call with another request; a repeat after `final_from` gives a final answer.
+    KeyConflict,
+}
+
+impl fmt::Display for RepeatRefusalCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reason(code) => fmt::Display::fmt(code, f),
+            Self::KeyConflict => f.write_str("KEY_CONFLICT"),
+        }
+    }
+}
+
+impl From<ReasonCode> for RepeatRefusalCode {
+    fn from(code: ReasonCode) -> Self {
+        Self::Reason(code)
+    }
+}
+
 /// Why the outcome of a write is unknown.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WhyUnknown {
@@ -1024,11 +1048,11 @@ pub enum WhyUnknown {
     /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     /// still arrive and write. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
-        refusal: ReasonCode,
+        refusal: RepeatRefusalCode,
         final_from: Timestamp,
     },
     /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
-    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+    RepeatRefusedFirstStillRuns { refusal: RepeatRefusalCode },
 }
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`

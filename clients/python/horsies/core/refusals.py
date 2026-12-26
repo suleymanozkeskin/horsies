@@ -62,6 +62,7 @@ from horsies._reasons import (
     Reason,
     ReasonCode,
     ReasonSubject,
+    RepeatRefusalCode,
     RepeatRefusedFirstCallNotCommitted,
     RepeatRefusedFirstMayArrive,
     RepeatRefusedFirstStillRuns,
@@ -526,8 +527,10 @@ def _lost_call_retry(
             raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
-def _refusal_code(text: str) -> ReasonCode | TransientCode | DeployCode | InvalidCallCode:
-    """The code of a refusal, of the catalog that holds it. No text is in two of them."""
+def _refusal_code(text: str) -> RepeatRefusalCode:
+    """The code of a refusal of a repeat: a code of a closed reason catalog, or `'KEY_CONFLICT'`."""
+    if text == 'KEY_CONFLICT':
+        return 'KEY_CONFLICT'
     for catalog in (ReasonCode, TransientCode, DeployCode, InvalidCallCode):
         for code in catalog:
             if code.value == text:

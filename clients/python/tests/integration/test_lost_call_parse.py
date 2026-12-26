@@ -381,6 +381,15 @@ async def test_the_repeat_of_a_keyed_call_whose_key_a_run_with_another_input_has
         first = _lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.Sent).run
         parsed = _echo.parse_lost_keyed_send(lost.to_text())
         assert isinstance(parsed, horsies.Ok), parsed
+
+        # Inside the 5-minute clock-skew window, the repeat stays MaybeKeyedSent with KeyConflict.
+        early = await rt.app.repeat(lost)
+        assert isinstance(early, horsies.MaybeKeyedSent) and isinstance(early.reason, horsies.LostReply), early
+        assert isinstance(early.reason.why, horsies.RepeatRefusedFirstMayArrive)
+        assert early.reason.why.refusal == 'KEY_CONFLICT'
+
+        # Past the 5-minute clock-skew window, the first copy can no longer arrive: KeyConflict is final.
+        assert isinstance(await rt.clock.advance(timedelta(minutes=6)), horsies.Ok)
         for repeated in (await rt.app.repeat(lost), await rt.app.repeat(parsed.value)):
             assert _lost(repeated, horsies.KeyConflict).run == first
 

@@ -247,6 +247,16 @@ describe("a lost call with a key", () => {
       const firstSent = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "SENT").run;
       const firstStarted = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "STARTED").run;
 
+      // Inside the 5-minute clock-skew window, a conflicting repeat stays MAYBE_KEYED_SENT with KEY_CONFLICT.
+      const early = assertKind(await rt.app.repeat(assertOk(echo.parseLostKeyedSend(lostSendText))), "MAYBE_KEYED_SENT");
+
+      assert.equal(early.reason.kind, "LOST_REPLY");
+      assert.equal(early.reason.why.kind, "REPEAT_REFUSED_FIRST_MAY_ARRIVE");
+      assert.equal(early.reason.why.refusal, "KEY_CONFLICT");
+
+      // Past the 5-minute clock-skew window, the first copy can no longer arrive: KEY_CONFLICT is final.
+      assertOk(await rt.clock.advance(Duration.minutes(6)));
+
       for (const [repeated, first] of [
         [await rt.app.repeat(assertOk(echo.parseLostKeyedSend(lostSendText))), firstSent],
         [await rt.app.repeat(assertOk(flow.parseLostKeyedStart(lostStartText))), firstStarted],
@@ -292,7 +302,13 @@ describe("a lost call with a key", () => {
       );
 
       const parsedRefused = assertKind(assertOk(parseLostCall(refusedBatchText)), "MAYBE_KEYED_BATCH_SENT");
+      const earlyBatch = assertKind(await rt.app.repeat(parsedRefused), "MAYBE_KEYED_BATCH_SENT");
 
+      assert.equal(earlyBatch.reason.kind, "LOST_REPLY");
+      assert.equal(earlyBatch.reason.why.kind, "REPEAT_REFUSED_FIRST_MAY_ARRIVE");
+      assert.equal(earlyBatch.reason.why.refusal, "BATCH_ITEM_KEY_CONFLICT");
+
+      assertOk(await rt.clock.advance(Duration.minutes(6)));
       assert.equal(assertKind(await rt.app.repeat(parsedRefused), "NOT_SENT").reason.kind, "BATCH_ITEM_KEY_CONFLICT");
     });
   });

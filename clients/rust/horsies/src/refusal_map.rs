@@ -889,11 +889,14 @@ fn why_unknown_of(why: &CoreWhyUnknown) -> WhyUnknown {
     }
 }
 
-/// The reason code of the refusal of a repeat. A code with no reason of its own is a defect: no repeat of a write
-/// without a key is refused with one.
-fn refused_repeat_code(code: core_refusal::RefusalCode) -> ReasonCode {
+/// What refused a repeat while the first copy could still commit: a reason code, or `KeyConflict`
+/// (which is an answer, not a reason). Any other code with no reason is a defect.
+fn refused_repeat_code(code: core_refusal::RefusalCode) -> RepeatRefusalCode {
+    if code == core_refusal::RefusalCode::KeyConflict {
+        return RepeatRefusalCode::KeyConflict;
+    }
     match mirror::reason_code_of_core(code) {
-        Some(code) => code,
+        Some(code) => RepeatRefusalCode::Reason(code),
         None => crate::link::defect(
             "the refusal of a repeat".to_owned(),
             format!("the core refused a repeat with {code:?}, which no reason has"),
@@ -1073,7 +1076,17 @@ mod tests {
                     final_from,
                 },
                 WhyUnknown::RepeatRefusedFirstMayArrive {
-                    refusal: ReasonCode::TaskNotRegistered,
+                    refusal: RepeatRefusalCode::Reason(ReasonCode::TaskNotRegistered),
+                    final_from,
+                },
+            ),
+            (
+                CoreWhyUnknown::RepeatRefusedFirstMayArrive {
+                    refusal: core_refusal::RefusalCode::KeyConflict,
+                    final_from,
+                },
+                WhyUnknown::RepeatRefusedFirstMayArrive {
+                    refusal: RepeatRefusalCode::KeyConflict,
                     final_from,
                 },
             ),
@@ -1082,7 +1095,7 @@ mod tests {
                     refusal: core_refusal::RefusalCode::RunLimitFull,
                 },
                 WhyUnknown::RepeatRefusedFirstStillRuns {
-                    refusal: ReasonCode::RunLimitFull,
+                    refusal: RepeatRefusalCode::Reason(ReasonCode::RunLimitFull),
                 },
             ),
             (
@@ -1090,7 +1103,15 @@ mod tests {
                     refusal: core_refusal::RefusalCode::OptionsOfDefinitionDiffer,
                 },
                 WhyUnknown::RepeatRefusedFirstStillRuns {
-                    refusal: ReasonCode::OptionsOfDefinitionDiffer,
+                    refusal: RepeatRefusalCode::Reason(ReasonCode::OptionsOfDefinitionDiffer),
+                },
+            ),
+            (
+                CoreWhyUnknown::RepeatRefusedFirstStillRuns {
+                    refusal: core_refusal::RefusalCode::KeyConflict,
+                },
+                WhyUnknown::RepeatRefusedFirstStillRuns {
+                    refusal: RepeatRefusalCode::KeyConflict,
                 },
             ),
         ];

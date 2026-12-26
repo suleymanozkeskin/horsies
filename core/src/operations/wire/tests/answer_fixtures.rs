@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::lost_call_texts::lost_call_texts;
@@ -48,8 +48,8 @@ use crate::check::CheckProblemCode;
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::context::{
-    ContextCallSchema, UnansweredReply, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
-    SEGMENT_STEPS_LEFT_SCHEMA,
+    CONTEXT_CALL_SCHEMAS, ContextCallSchema, NEW_SEGMENT_SCHEMA, SEGMENT_STEPS_LEFT_SCHEMA,
+    UnansweredReply,
 };
 use crate::operations::wire::families::reads::ChangeTokenWire;
 use crate::operations::wire::operation::ReachedFrom;
@@ -58,8 +58,8 @@ use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
-use crate::refusal::tests::one_of_each_domain_class;
 use crate::refusal::WhyUnknown;
+use crate::refusal::tests::one_of_each_domain_class;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode, RefusalDetail,
@@ -333,6 +333,22 @@ fn repeat_refused_for_options() -> RefusalKind {
     }
 }
 
+/// An unknown outcome whose keyed repeat met a key conflict while the first call can still arrive.
+fn repeat_refused_for_key_conflict() -> RefusalKind {
+    RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal: RefusalCode::KeyConflict,
+            final_from: at(),
+        },
+        lost_call: LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![task_run()]).expect("a short list of ids"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            LostCallKeying::Keyed,
+        ),
+    }
+}
+
 /// The forms of a payload that `one_of_each_domain_class` does not give: the other run kind, each state, each end, each
 /// kind of name and each cause.
 fn other_payload_forms() -> Vec<RefusalKind> {
@@ -375,6 +391,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
     ];
     kinds.extend(unsure_forms());
     kinds.push(repeat_refused_for_options());
+    kinds.push(repeat_refused_for_key_conflict());
     kinds.extend(RunEndKind::ALL.map(|end| RefusalKind::RunAlreadyEnded {
         end,
         ended_at: at(),
