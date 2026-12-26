@@ -733,10 +733,14 @@ def _seen_before(cm: _ChangeMember[Any]) -> _SeenBefore:
     if cm._after is None:
         return _NothingSeen()
     text = cm._after.to_text()
+    cached = cm._after._count
+    if cached is not None:
+        return _SeenUpTo(text, cached)
     try:
         _, _, count = _core.read_change_token(text)
     except ValueError:
         return _TokenNotReadable()
+    cm._after._count = count
     return _SeenUpTo(text, count)
 
 
@@ -943,7 +947,10 @@ def _decode_change_answer(
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, call)
-        tok = ChangeToken._from_raw(_core.format_state_change_token(cm._run_uuid, fact.state_change_seq))
+        tok = ChangeToken._from_raw(
+            _core.format_state_change_token(cm._run_uuid, fact.state_change_seq),
+            count=fact.state_change_seq,
+        )
         return Seen(st, tok, _skipped_before(seen, fact.state_change_seq))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
         root: CodecRoot = WorkflowRunId._from_uuid(fact.codec_root)
@@ -1014,7 +1021,7 @@ def _decode_published_fact(
         'the published value of a run does not decode into its declared type',
     )
     token = _core.format_published_change_token(cm._run_uuid, fact.value_name_id, fact.publish_count)
-    return Seen(value, ChangeToken._from_raw(token), _skipped_before(seen, fact.publish_count))
+    return Seen(value, ChangeToken._from_raw(token, count=fact.publish_count), _skipped_before(seen, fact.publish_count))
 
 
 def _stored_or_erased(
@@ -1628,7 +1635,12 @@ class DurableContextEngine:
         its own; the reason of a refusal keeps `call`."""
         tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(self.reading(lambda: decode_fn(ans_meta, ans_values)), tracked_name)
+            try:
+                decoded = decode_fn(ans_meta, ans_values)
+            except _UnreadableRecord as unreadable:
+                self._ended_by = self._ended_by or unreadable
+                raise
+            return track_if_failed(decoded, tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
             raise HorsiesDefect(

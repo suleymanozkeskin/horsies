@@ -24,6 +24,7 @@ import asyncio
 import threading
 import typing
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
@@ -169,12 +170,27 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+_RECORD_RETURN_TYPE_CACHE: weakref.WeakKeyDictionary[Callable[[], Any], object] = weakref.WeakKeyDictionary()
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
+    try:
+        cached = _RECORD_RETURN_TYPE_CACHE.get(compute)
+    except TypeError:
+        cached = None
+    if cached is not None:
+        return cached
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
-        return object
-    return hints.get('return', object)
+        ret: object = object
+    else:
+        ret = hints.get('return', object)
+    try:
+        _RECORD_RETURN_TYPE_CACHE[compute] = ret
+    except TypeError:
+        pass
+    return ret
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
