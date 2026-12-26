@@ -107,7 +107,7 @@ pub(super) async fn turn<F>(
     body: F,
 ) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let options = DurableRunOptions {
         max_steps_per_segment,

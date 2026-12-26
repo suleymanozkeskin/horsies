@@ -4502,14 +4502,25 @@ mod upstream_outcome_tests {
     }
 }
 
+/// The test installs a span sink, which is one for the whole process, so it runs in its own.
 #[cfg(test)]
 mod trace_end_tests {
     use super::*;
-    use serial_test::serial;
+    use crate::test_support::own_process::OwnProcess;
+
+    const OWN_PROCESS: OwnProcess =
+        OwnProcess::of_module("workflow_engine::steps::trace_end_tests", "te_");
+
+    #[test]
+    fn the_test_with_a_span_sink_runs_in_a_process_of_its_own() {
+        OWN_PROCESS.run_module();
+    }
 
     #[tokio::test]
-    #[serial]
     async fn an_already_ended_run_end_emits_no_second_run_span() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = crate::telemetry::hierarchy::capture_into();
         let harness =
             crate::workflow_engine::port_tests::support::GraphTestHarness::default_harness().await;

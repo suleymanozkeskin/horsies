@@ -41,7 +41,7 @@ async fn a_database_step_sends_its_settings_with_its_other_statements() {
         ..database_target(&fx)
     };
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel::<u64>();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel::<(u64, String)>();
     let options = long_wake_up(&fx);
     let ended = run_durable_wake_up(
         Arc::clone(&fx.pool),
@@ -52,6 +52,7 @@ async fn a_database_step_sends_its_settings_with_its_other_statements() {
             Box::pin(async move {
                 for _of_two in 0..2 {
                     let before = steps.statements_sent();
+                    let names_before = steps.sent_by_name().so_far();
                     let config = DatabaseStepConfig::default();
                     let _step = ctx
                         .database_step(&target, "work.db", b"{}".to_vec(), config, &[], |mut tx| {
@@ -61,7 +62,8 @@ async fn a_database_step_sends_its_settings_with_its_other_statements() {
                             })
                         })
                         .await?;
-                    tell.send(steps.statements_sent() - before)
+                    let names = steps.sent_by_name().since(&names_before);
+                    tell.send((steps.statements_sent() - before, format!("{names:?}")))
                         .expect("the test reads");
                 }
                 Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
@@ -70,11 +72,11 @@ async fn a_database_step_sends_its_settings_with_its_other_statements() {
     )
     .await;
     assert!(ended.is_ok(), "{ended:?}");
-    let first = told.try_recv().expect("the count of the first step");
-    let second = told.try_recv().expect("the count of the second step");
+    let (first, _names) = told.try_recv().expect("the count of the first step");
+    let (second, names) = told.try_recv().expect("the count of the second step");
     eprintln!("ROUND_TRIPS database step: first {first}, second {second}");
     assert!(
         second <= DATABASE_STEP_OF_ONE_STATEMENT,
-        "a database step of one statement took {second} round trips; its ceiling is {DATABASE_STEP_OF_ONE_STATEMENT}"
+        "a database step of one statement took {second} round trips; its ceiling is {DATABASE_STEP_OF_ONE_STATEMENT}; {names}"
     );
 }

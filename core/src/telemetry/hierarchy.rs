@@ -80,6 +80,8 @@ static INSTALLED_ENDPOINT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 /// Installs the span sink of this process. A later install replaces it.
 pub fn set_span_sink(sink: Arc<dyn SpanSink>) {
+    #[cfg(test)]
+    crate::test_support::own_process::assert_no_test_shares_the_process("a span sink");
     let guard = SINK.get_or_init(|| RwLock::new(None));
     *guard.write().expect("span sink lock") = Some(sink);
     let endpoint = INSTALLED_ENDPOINT.get_or_init(|| Mutex::new(None));
@@ -346,6 +348,8 @@ fn to_span_data(record: SpanRecord) -> SpanData {
 /// records and a full queue drops a record and logs it. An install with the
 /// same endpoint in this process does nothing.
 pub fn install_otlp_sink(endpoint: String) {
+    #[cfg(test)]
+    crate::test_support::own_process::assert_no_test_shares_the_process("a span sink");
     {
         let installed = INSTALLED_ENDPOINT.get_or_init(|| Mutex::new(None));
         let guard = installed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -463,6 +467,8 @@ where
     (sink, queue)
 }
 
+/// The tests that install a span sink run in a process of their own: the sink is one for the whole
+/// process, and with it each transaction of a run reads the facts of its spans, also in a test beside.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +481,7 @@ mod tests {
     use crate::core::history::identity::uuid7::mint_workflow_id;
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
     use crate::telemetry::logs_tests::SharedBuffer;
+    use crate::test_support::own_process::OwnProcess;
     use crate::workflow_engine::durable::{
         run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
     };
@@ -494,6 +501,13 @@ mod tests {
         record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
         WakeUpFailureKind, WakeUpReleaseOutcome,
     };
+
+    const OWN_PROCESS: OwnProcess = OwnProcess::of_module("telemetry::hierarchy::tests", "hs_");
+
+    #[test]
+    fn the_tests_with_a_span_sink_run_in_a_process_of_their_own() {
+        OWN_PROCESS.run_module();
+    }
 
     fn attribute_of(span: &SpanRecord, key: &str) -> Option<String> {
         span.attributes
@@ -646,6 +660,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn queued_step_task_row_carrier_names_the_step_span_not_the_run() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let mut harness = GraphTestHarness::default_harness().await;
         one_task_graph(&mut harness, "wf.main");
@@ -728,6 +745,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn child_run_span_is_under_the_parent_step_span() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let mut harness = GraphTestHarness::default_harness().await;
         harness.register_builder("wf.main", 1, |_| {
@@ -797,6 +817,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn a_run_with_no_caller_trace_gets_a_minted_trace_and_keeps_public_trace_id_empty() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let _captured = capture_into();
         let mut harness = GraphTestHarness::default_harness().await;
         one_task_graph(&mut harness, "wf.main");
@@ -823,6 +846,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn step_and_wait_spans_name_their_kind_and_end_code() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let cfg = HarnessConfig::default()
             .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
@@ -952,6 +978,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn signal_events_are_bounded_and_carry_no_payload() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let cfg = HarnessConfig::default()
             .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 300));
@@ -1018,6 +1047,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn worker_ended_wake_up_span_ends_once() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let mut harness = GraphTestHarness::default_harness().await;
         one_task_graph(&mut harness, "wf.main");
@@ -1132,6 +1164,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn a_lost_claim_graph_end_answers_lost_claim_with_a_sink_installed() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let _captured = capture_into();
         let cfg = HarnessConfig::default()
             .with_workflow(WorkflowSpecConfig::graph("wf.f1").with_signal("approval", 4));
@@ -1162,6 +1197,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn a_lost_claim_durable_end_answers_lost_claim_with_a_sink_installed() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let _captured = capture_into();
         let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig {
             form: WorkflowForm::DurableFunction,
@@ -1187,6 +1225,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn wake_up_and_step_spans_are_emitted_before_the_run_ends() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let cfg = HarnessConfig::default()
             .with_workflow(WorkflowSpecConfig::graph("wf.f3").with_signal("approval", 4));
@@ -1254,6 +1295,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn skipped_step_without_started_at_has_a_span_and_failed_steps_carry_error_type() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let mut harness = GraphTestHarness::default_harness().await;
         harness.on_task("t.fail", |_| TaskHandlerOutcome::fail("USER_ERR", "boom"));
@@ -1323,6 +1367,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn deadline_immediate_failure_with_no_started_at_has_a_step_span() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph("wf.late"));
         let mut harness = GraphTestHarness::new(cfg).await;
@@ -1368,6 +1415,9 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn wait_span_events_are_capped_at_128_with_one_warning() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
         let captured = capture_into();
         let cfg = HarnessConfig::default()
             .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 300));

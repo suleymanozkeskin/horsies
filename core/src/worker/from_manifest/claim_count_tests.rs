@@ -22,16 +22,18 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::loss_tests::{send_attempts_when_open, until_begun};
 use super::serve_tests::{
     assert_nothing_left, assert_stopped_clean, send_owed_notices, RunningWorker,
 };
-use super::test_child::{core_test_child_command, ECHO_TASK};
+use super::test_child::loss_bodies::BLOCKING_TASK;
+use super::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
 };
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, TaskPlacement};
+use crate::broker::registries::{ClusterCapDeclaration, ExecutionMode, TaskPlacement};
 use crate::catalog::RunEndKind;
 use crate::db::CorePool;
 use crate::test_support::own_process::OwnProcess;
@@ -40,6 +42,7 @@ use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_answering_every_run_after, TestDir,
 };
+use crate::worker::worker::ClaimedModes;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::claim_count_tests", "cc_");
@@ -58,9 +61,34 @@ const CAPPED_QUEUE: &str = "capped";
 /// Far above every step that a claimed run still causes, far below the poll.
 const QUIET: Duration = Duration::from_millis(300);
 
-/// Counts one task claim of the claim loop.
-pub(super) fn claim_sent() {
+/// What the claim loops of this process did since the last [`take_notes`], each with its time:
+/// why a step began, and which claim it sent. A failed count prints it.
+static NOTES: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A panic of another test leaves the notes whole: each change adds one.
+fn notes() -> std::sync::MutexGuard<'static, Vec<(Instant, String)>> {
+    NOTES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Takes the notes since the last call, each with its milliseconds after `began`.
+fn take_notes(began: Instant) -> Vec<String> {
+    std::mem::take(&mut *notes())
+        .into_iter()
+        .map(|(at, what)| format!("{:>5} ms {what}", at.duration_since(began).as_millis()))
+        .collect()
+}
+
+/// Counts one task claim of the claim loop over the routes of `modes`.
+pub(super) fn claim_sent(modes: ClaimedModes<'_>) {
     let _before = CLAIMS.fetch_add(1, Ordering::Relaxed);
+    notes().push((Instant::now(), format!("  claims {modes:?}")));
+}
+
+/// Notes that a claim step begins because of `woke`.
+pub(super) fn step_begins(woke: &impl std::fmt::Debug) {
+    notes().push((Instant::now(), format!("step: {woke:?}")));
 }
 
 /// A worker of one isolated child on a database of its own.
@@ -331,4 +359,84 @@ async fn a_task_whose_doorbell_is_lost_is_claimed_at_the_poll() {
     assert!(lost > 0, "the notice was still owed");
     assert!(delay < 2 * CLAIM_POLL_INTERVAL, "claimed after {delay:?}");
     served.stop().await;
+}
+
+/// The rings while the one permit of the cluster is taken.
+const RINGS: u32 = 5;
+
+/// The time between two rings: above a claim step, and all rings together end before a poll.
+const BETWEEN_RINGS: Duration = Duration::from_millis(200);
+
+/// One worker with two kinds of children under a cluster limit of one. A ring while the permit is
+/// taken starts a step whose first turn sees that; the turns after it send no claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ring_at_a_full_cluster_limit_sends_one_task_claim_and_not_one_for_each_kind_of_child() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let tasks = [
+        (PAUSE_TASK, ExecutionMode::SharedAsync),
+        (BLOCKING_TASK, ExecutionMode::SharedThread),
+    ];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 1,
+    };
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
+    document["claim"]["cluster_wide_cap"] = json!({"kind": "TASKS", "tasks": 1});
+    let mut definitions = app_definitions(&tasks, Vec::new());
+    definitions.cluster_settings.cluster_cap = Some(ClusterCapDeclaration {
+        limit: 1,
+        stripes: None,
+    });
+    let worker = RunningWorker::start(parsed(&document), definitions);
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let holds_the_permit = BETWEEN_RINGS * (RINGS + 5);
+    let micros = u64::try_from(holds_the_permit.as_micros()).expect("a short hold");
+    let input = json!({ "micros": micros }).to_string();
+    let send = |task: &'static str, input: String| {
+        let (pool, database) = (&pool, &database);
+        async move {
+            let run = send_attempts_when_open(pool, task, class, input.as_bytes(), 1).await;
+            send_owed_notices(database).await;
+            run
+        }
+    };
+    let holder = send(PAUSE_TASK, input).await;
+    until_begun(&database, holder).await;
+    tokio::time::sleep(QUIET).await;
+
+    let (before, began) = (CLAIMS.load(Ordering::Relaxed), Instant::now());
+    let _before_the_rings = take_notes(began);
+    let mut waiting = Vec::new();
+    for _ in 0..RINGS {
+        waiting.push(send(BLOCKING_TASK, "{}".to_owned()).await);
+        tokio::time::sleep(BETWEEN_RINGS).await;
+    }
+    let claims = CLAIMS.load(Ordering::Relaxed) - before;
+    let polls = u32::try_from(began.elapsed().as_secs() / CLAIM_POLL_INTERVAL.as_secs() + 1)
+        .expect("a short test");
+    let done = take_notes(began);
+    eprintln!("CLAIMS of {RINGS} rings at a full cluster limit: {claims}, polls at most {polls}");
+    for run in std::iter::once(holder).chain(waiting) {
+        let record = ended_run(&pool, run).await;
+        assert_eq!(
+            record.outcome,
+            RunEndKind::Completed,
+            "{record:?}; {done:#?}"
+        );
+    }
+    pool.close();
+    assert_stopped_clean(&worker.stop().await);
+    database.drop().await;
+    assert!(
+        claims <= RINGS + polls,
+        "{claims} claims for {RINGS} rings and {polls} polls: {done:#?}"
+    );
 }

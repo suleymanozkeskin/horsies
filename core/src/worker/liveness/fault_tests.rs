@@ -1673,14 +1673,17 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     let count_before_jump =
         wait_for_db_beat_count(&client, ids.worker_id, 2, Duration::from_secs(5)).await;
 
-    // Use a short death span (500ms) on the peer tracker and step DB time +2 hours.
-    crate::test_support::set_death_spans(db.url(), Duration::from_millis(500)).await;
+    // The death span is longer than any stand-still of the machine, and shorter than the jump
+    // of the database clock: a peer that judged by that clock would declare the death.
+    const PEER_DEATH_SPAN: Duration = Duration::from_secs(60 * 60);
+    crate::test_support::set_death_spans(db.url(), PEER_DEATH_SPAN).await;
+    let first_look = Instant::now();
     let mut tracker = OwnerDeathTracker::new();
     let init = declare_stalled_workers_dead(
         &direct_pool,
         StatementLog::Off,
         &mut tracker,
-        Instant::now(),
+        first_look,
         Some(reaper_ids.worker_id),
     )
     .await
@@ -1698,15 +1701,16 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         .get(0);
     assert!(jumped, "horsies_now() must jump forward by +2 hours");
 
-    // Poll peer OwnerDeathTracker across > 700ms (exceeding its 500ms death_span)
-    // while the worker keeps writing beats under the jumped DB clock.
-    for _ in 0..8 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // The peer looks three times, each time nearly one death span later on its own clock. The
+    // worker gave a beat before each look, so it lives, although more than one death span passed.
+    let mut seen = count_before_jump;
+    for look in 1..=3 {
+        seen = wait_for_db_beat_count(&client, ids.worker_id, seen + 1, BEAT_FACT_BOUND).await;
         let declared = declare_stalled_workers_dead(
             &direct_pool,
             StatementLog::Off,
             &mut tracker,
-            Instant::now(),
+            first_look + PEER_DEATH_SPAN * 9 / 10 * look,
             Some(reaper_ids.worker_id),
         )
         .await
@@ -1717,14 +1721,6 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         );
     }
 
-    // The live worker goes on with its beats after the jump of the database clock.
-    let _count = wait_for_db_beat_count(
-        &client,
-        ids.worker_id,
-        count_before_jump + 3,
-        BEAT_FACT_BOUND,
-    )
-    .await;
     let row = client
         .query_one(
             "SELECT dead_at, alive_at > now() + interval '1 hour' \
