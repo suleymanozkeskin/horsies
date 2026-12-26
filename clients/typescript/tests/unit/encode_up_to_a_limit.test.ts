@@ -97,7 +97,7 @@ describe("the encode of a value with a limit", () => {
     assert.deepEqual(data, { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: "TOO_MUCH" });
   });
 
-  test("sends error data that is nested too deep for JSON.stringify, and does not call it too large", () => {
+  test("refuses extra members on a declared error with no data schema, even when deeply nested, with RETURN_TYPE_MISMATCH and no data", () => {
     const levels = 200_000;
     let deep: unknown = 1;
 
@@ -109,7 +109,10 @@ describe("the encode of a value with a limit", () => {
     const answer = encodeTaskResultToNativeAnswer({ kind: "ERR", error: { kind: "PLAIN", deep } }, h.string(), [Plain], new OutcomeLedger());
 
     assert.equal(answer.kind, "DECLARED_ERROR");
-    assert.equal(answer.errorCode, "PLAIN");
-    assert.equal(answer.errorData?.length, `{"deep":1}`.length + 2 * levels);
+    assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
+    assert.match(answer.errorMessage ?? "", /the data of the declared error PLAIN/u);
+    assert.match(answer.errorMessage ?? "", /\$\[entry 0\]/u);
+    assert.doesNotMatch(answer.errorMessage ?? "", /\bdeep\b/u);
+    assert.equal(answer.errorData, undefined);
   });
 });

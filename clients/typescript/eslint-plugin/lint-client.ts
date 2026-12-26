@@ -53,11 +53,6 @@ const MADE_UP_FACT_MODULES: readonly string[] = Object.keys(MADE_UP_FACT_ALLOWED
  */
 const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   {
-    file: "engine/app.ts",
-    function: "undeclaredErrorData",
-    reason: "throws again what is not the `RangeError` of a text past the longest string or of a value nested too deep.",
-  },
-  {
     file: "engine/json_text.ts",
     function: "scalarTextWithin",
     reason: "throws again what is not the `RangeError` of a text past the longest string of the runtime.",

@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 
 import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
+import { defineError } from "../../horsies/src/engine/definitions.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 
@@ -62,6 +63,75 @@ describe("the answer for the end of a task body", () => {
     const answer = encodeTaskResultToNativeAnswer(err({ nokind: 1 } as never), h.int(), [], new OutcomeLedger());
 
     assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
+  });
+
+  it("a declared error with no data schema refuses extra members with RETURN_TYPE_MISMATCH, names the error, leaks no key, and never calls JSON.stringify or toJSON", () => {
+    const Plain = defineError("PLAIN");
+    let toJsonCalled = false;
+    let stringifyCalls = 0;
+    const origStringify = JSON.stringify;
+
+    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+      stringifyCalls += 1;
+
+      return origStringify(...args);
+    }) as typeof JSON.stringify;
+
+    try {
+      const withExtra = {
+        kind: "PLAIN",
+        secretExtraKey: {
+          bad: Number.NaN,
+          toJSON() {
+            toJsonCalled = true;
+
+            return 1;
+          },
+        },
+      };
+
+      const task = encodeTaskResultToNativeAnswer({ kind: "ERR", error: withExtra }, h.int(), [Plain], new OutcomeLedger());
+      const durable = encodeDurableResultToNativeAnswer({ kind: "ERR", error: withExtra }, h.int(), [Plain], new OutcomeLedger());
+
+      assert.equal(task.kind, "DECLARED_ERROR");
+      assert.equal(task.errorCode, "RETURN_TYPE_MISMATCH");
+      assert.equal(task.errorData, undefined);
+      assert.match(task.errorMessage ?? "", /the data of the declared error PLAIN/u);
+      assert.match(task.errorMessage ?? "", /\$\[entry 0\]/u);
+      assert.doesNotMatch(task.errorMessage ?? "", /secretExtraKey/u);
+
+      assert.equal(durable.kind, "RETURN_REFUSED");
+      assert.equal(durable.errorCode, "RETURN_TYPE_MISMATCH");
+      assert.match(durable.message ?? "", /the data of the declared error PLAIN/u);
+      assert.match(durable.message ?? "", /\$\[entry 0\]/u);
+      assert.doesNotMatch(durable.message ?? "", /secretExtraKey/u);
+
+      assert.equal(toJsonCalled, false, "toJSON must never run on refused undeclared error members");
+      assert.equal(stringifyCalls, 0, "JSON.stringify must never run on user error data");
+
+      const validPlain = encodeTaskResultToNativeAnswer(err(Plain()), h.int(), [Plain], new OutcomeLedger());
+      const validDurable = encodeDurableResultToNativeAnswer(err(Plain()), h.int(), [Plain], new OutcomeLedger());
+      const withUndefined = encodeTaskResultToNativeAnswer({ kind: "ERR", error: { kind: "PLAIN", ignored: undefined } }, h.int(), [Plain], new OutcomeLedger());
+
+      assert.deepEqual(validPlain, { kind: "DECLARED_ERROR", errorCode: "PLAIN" });
+      assert.deepEqual(validDurable, { kind: "FAILED", errorCode: "PLAIN" });
+      assert.deepEqual(withUndefined, { kind: "DECLARED_ERROR", errorCode: "PLAIN" });
+
+      const undeclaredTask = encodeTaskResultToNativeAnswer({ kind: "ERR", error: { kind: "OTHER", secret: 1 } }, h.int(), [Plain], new OutcomeLedger());
+      const undeclaredDurable = encodeDurableResultToNativeAnswer({ kind: "ERR", error: { kind: "OTHER", secret: 1 } }, h.int(), [Plain], new OutcomeLedger());
+
+      assert.equal(undeclaredTask.kind, "DECLARED_ERROR");
+      assert.equal(undeclaredTask.errorCode, "RETURN_TYPE_MISMATCH");
+      assert.equal(undeclaredTask.errorData, undefined);
+      assert.match(undeclaredTask.errorMessage ?? "", /does not declare the error code OTHER/u);
+
+      assert.equal(undeclaredDurable.kind, "RETURN_REFUSED");
+      assert.equal(undeclaredDurable.errorCode, "RETURN_TYPE_MISMATCH");
+      assert.match(undeclaredDurable.message ?? "", /does not declare the error code OTHER/u);
+      assert.equal(stringifyCalls, 0, "JSON.stringify must never run on undeclared error code data");
+    } finally {
+      JSON.stringify = origStringify;
+    }
   });
 
   it("a body that returns nothing is RETURN_NOT_A_TASK_RESULT", () => {
