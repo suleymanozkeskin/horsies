@@ -759,16 +759,30 @@ function errorDataTypeText(code: string, declaredErrors: readonly AnyErrorDefini
 }
 
 /** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
+type StepRetryWire =
+  | { readonly kind: "no_retry" }
+  | { readonly kind: "by_task_options"; readonly options: Uint8Array };
+
+const NO_STEP_RETRY: StepRetryWire = Object.freeze({ kind: "no_retry" as const });
+const STEP_RETRY_CACHE = new WeakMap<object, StepRetryWire>();
+
 /** The retry of an inline or a database step: by the stored options of its task, none when the task has no policy. */
 function stepRetryOfTask(task: {
   readonly _retry?: Parameters<typeof storedStepOptionsText>[0];
   readonly _timeout: Duration;
-}):
-  | { readonly kind: "no_retry" }
-  | { readonly kind: "by_task_options"; readonly options: Uint8Array } {
-  const text = storedStepOptionsText(task._retry, task._timeout);
+}): StepRetryWire {
+  const cached = STEP_RETRY_CACHE.get(task);
 
-  return text === null ? { kind: "no_retry" } : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const text = storedStepOptionsText(task._retry, task._timeout);
+  const value: StepRetryWire = text === null ? NO_STEP_RETRY : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
+
+  STEP_RETRY_CACHE.set(task, value);
+
+  return value;
 }
 
 /** A value as the request of a call carries it. `above_stored_maximum` says only that its JSON is above the largest stored
