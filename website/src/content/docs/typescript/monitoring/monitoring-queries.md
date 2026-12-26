@@ -226,7 +226,7 @@ try {
   }
 
   // The feed: the events after the position of the reader.
-  const window = await app.feed.read("docs-reader", { after: registered.position, maxWait: Duration.seconds(2) });
+  const window = await app.feed.acknowledgeAndRead("docs-reader", { acknowledgeTo: registered.position, maxWait: Duration.seconds(2) });
   if (window.kind === "FEED_WINDOW") {
     const kinds = new Set(window.events.map((item) => item.event.kind));
     console.log(`feed kinds: ${[...kinds].sort().join(", ")}`);
@@ -275,7 +275,7 @@ A run declares each published value in `published`. The task body publishes with
 The feed holds the events of every run in the order of the transactions. A reader has a name and a position.
 
 - `feed.register(name, { start, maxLag })` creates a durable reader. `start` is `"NOW"`, `"OLDEST"` or a `FeedPosition`. `maxLag` is at least 1 minute: the feed keeps the unread events of the reader for that long.
-- `feed.read(name, { after, maxWait })` returns up to 1,000 events after `after`, or waits up to `maxWait`. `after` acknowledges every event up to it.
+- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait`.
 - `feed.unregister(name)` removes the reader.
 - `feed.currentPosition()` reads the end of the feed.
 

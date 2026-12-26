@@ -418,11 +418,15 @@ class Feed:
     def register(
         self, name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta
     ) -> FeedRegisterOutcome:
-        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
+        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive: the first event that the
+        reader gets is the one after it."""
     def unregister(self, name: str) -> FeedUnregisterOutcome: ...
-    def read(self, name: str, *, after: FeedPosition, max_wait: timedelta) -> FeedReadOutcome:
-        """At most 1,000 events after `after`, in feed order; `after` acknowledges and moves the position of the
-        reader. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
+    def acknowledge_and_read(
+        self, name: str, *, acknowledge_to: FeedPosition, max_wait: timedelta
+    ) -> FeedReadOutcome:
+        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order.
+        Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+        processed. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
     def current_position(self) -> FeedPositionOutcome: ...
 
 @final
