@@ -1009,6 +1009,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "UNHANDLED_EXCEPTION",
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
+  "RESULT_DOES_NOT_READ_BACK",
   "RETURN_VALUE_NOT_STORABLE",
   "STORED_INPUT_UNREADABLE",
   "TASK_RUN_RECORD_UNREADABLE",
@@ -1235,6 +1236,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
   "RESULT_REFUSED_BY_STORAGE",
+  "RESULT_DOES_NOT_READ_BACK",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {
