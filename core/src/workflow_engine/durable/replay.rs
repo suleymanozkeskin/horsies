@@ -922,7 +922,7 @@ impl ReplayCursor {
                         step_seq,
                         QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
-                            &format!("kept step {step_seq} names no child run or no release time"),
+                            &format!("kept step {step_seq} names no child run or no end time of its parent"),
                         ),
                     )
                     .into());

@@ -23,9 +23,9 @@ use super::super::in_process::{
 };
 use super::super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::{
-    after_stopped_run, cancel_grace_of, grace_end_of, isolated_leftover_backstop,
+    after_stopped_run, cancel_grace_of, end_at_bound, grace_end_of, isolated_leftover_backstop,
     killed_after_stop, reported_after_stop, reported_after_timeout, stopped_run_at_loss,
-    timeout_end, timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
+    timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
     IsolatedOccupant, ProgressNotGrowing, RunClock, EXIT_OF_THE_CHILD,
 };
 use crate::events::LostClaimEnd;
@@ -167,7 +167,7 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
                 }
                 AtBound::KillTheChild => {
                     let killed = killed_child(LossCause::KilledByParent);
-                    return run.lost(timeout_end(timeout), &killed);
+                    return run.lost(end_at_bound(clock, timeout), &killed);
                 }
             },
         }

@@ -34,7 +34,7 @@ use crate::broker::outbox::CallRefusedAtApply;
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::history::partitions::call_ranges::{open_closed_ranges_in, RunOfCall};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, SqlScript, Transaction, WorkDeadline};
+use crate::db::{SqlScript, Transaction, WorkDeadline};
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
 static SAVEPOINT_RELAY_RANGES: SqlScript =
@@ -124,7 +124,6 @@ pub(super) struct RunsWithoutRange {
 /// A caller command whose row the transaction of the relay holds, with what
 /// its apply uses.
 pub(super) struct CommandToApply<'a> {
-    pub(super) pool: &'a CorePool,
     pub(super) log: StatementLog,
     pub(super) codec: Option<&'a dyn ValueCodec>,
     pub(super) start_queues: StartQueues<'a>,
@@ -139,7 +138,6 @@ impl CommandToApply<'_> {
         // On the heap: the futures of the send and start paths are large.
         Box::pin(apply_command_inside_locked_tx(
             tx,
-            self.pool,
             self.log,
             self.codec,
             self.start_queues,

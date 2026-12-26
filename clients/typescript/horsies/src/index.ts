@@ -74,6 +74,7 @@ export type {
   AnyReasonCode,
   AnySignal,
   AppDatabase,
+  AppDatabaseWithoutListen,
   Applied,
   ApplyRefused,
   ApplyRefusedDeploy,

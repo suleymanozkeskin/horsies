@@ -1099,6 +1099,18 @@ uses = [
 ]
 
 [[bound]]
+name = "READ_BACK_ANSWERS_KEPT"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The declared types whose answer the Python client keeps when it asks whether a value must be read back. A program declares far fewer. A type that is not kept is walked again with the same result."
+reason_source = "clients/python/horsies/core/read_back.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/read_back.py", name = "_ANSWERS_KEPT", expr = "1_024" },
+]
+
+[[bound]]
 name = "WALK_PAUSES_AFTER"
 value = 5
 unit = "milliseconds"

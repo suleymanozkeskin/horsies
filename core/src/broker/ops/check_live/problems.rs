@@ -17,6 +17,7 @@ use super::{
     LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
     SynchronousReplicationGap, TaskReference,
 };
+use crate::broker::ops::health::whole_seconds;
 use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
@@ -564,6 +565,20 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             CheckProblemCode::ChildProcessExitNotSeen,
             &format!("worker {worker_id}"),
             &format!("child process {child_pid} was killed and its exit was not seen"),
+            runtime_state(),
+        ),
+        LiveFinding::AppDatabaseRelayWithoutListen {
+            worker_id,
+            database,
+            since,
+        } => advice(
+            CheckProblemCode::AppDatabaseRelayWithoutListen,
+            database,
+            &format!(
+                "the relay on worker {worker_id} polls and has no LISTEN since {}; the worker \
+                 tries it again",
+                whole_seconds(*since)
+            ),
             runtime_state(),
         ),
         LiveFinding::HeldCallsRefused { refused } => advice(

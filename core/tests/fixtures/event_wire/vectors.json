@@ -2667,6 +2667,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_DOES_NOT_READ_BACK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RESULT_TOO_LARGE",
       "wire": [
         "FeedNotice",
@@ -2859,6 +2877,24 @@
             [
               "BuiltIn",
               "TASK_RUN_RECORD_UNREADABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_STUCK_AFTER_RETURN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "TASK_STUCK_AFTER_RETURN"
             ]
           ]
         ]

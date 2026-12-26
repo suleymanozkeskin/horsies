@@ -44,6 +44,8 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
+
 mod host_values;
 pub(crate) mod oldest_transaction;
 mod problems;
@@ -339,6 +341,14 @@ pub enum LiveFinding {
     },
     /// A live worker killed a child process and saw no exit.
     ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
+    /// The relay of an app database on a live worker should listen and has no
+    /// LISTEN now: it polls.
+    AppDatabaseRelayWithoutListen {
+        worker_id: i32,
+        database: String,
+        /// Since when: the start of the worker, or the lost connection.
+        since: DateTime<Utc>,
+    },
     /// Task runs wait for a task whose registering worker is dead.
     TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
     /// Held calls were refused at their apply in a recent window.
@@ -507,7 +517,7 @@ pub async fn check_live(
     findings.extend(
         schedule_sets::schedule_set_finding(pool, log, &inputs.declared.code_schedules).await?,
     );
-    findings.extend(workers::child_exit_findings(pool, log).await?);
+    findings.extend(workers::snapshot_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(refused_call_finding(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);

@@ -861,7 +861,7 @@ promise = "Each signal is visible: arrival, dedup key, delivered or buffered, an
 id = "E6"
 area = "End and results"
 status = "released"
-promise = "A return of the wrong type fails RETURN_TYPE_MISMATCH."
+promise = "A return of the wrong type fails RETURN_TYPE_MISMATCH. A stored value reads back equal to the value that was given: a returned value that does not ends RESULT_DOES_NOT_READ_BACK."
 
 [[promises]]
 id = "E07p"
@@ -1583,7 +1583,7 @@ promise = "The feed is densely ordered by commit."
 id = "O03p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start; an unreachable app database does not refuse the boot by this check, but a relay that listens still needs its LISTEN. There is no URL comparison."
+promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start. An app database that does not answer refuses no start: the worker serves all its other work, and a relay that listens polls until its LISTEN works, which the health report and check --live show. A LISTEN URL that delivers no notice refuses the start. There is no URL comparison."
 
 [[promises]]
 id = "O3"
@@ -2124,7 +2124,7 @@ promise = "Signals are consumed FIFO per name and exact match key; no key matche
 id = "R16"
 area = "Retry and crash"
 status = "released"
-promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK on a shared seat; an isolated one ends TASK_TIMEOUT, and its child process is ended."
+promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK on a shared seat; an isolated one ends TASK_TIMEOUT, and its child process is ended. A body that returned and whose end path stops ends TASK_STUCK_AFTER_RETURN, which a retry policy takes only by its name."
 
 [[promises]]
 id = "R16b"

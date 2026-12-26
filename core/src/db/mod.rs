@@ -99,10 +99,10 @@ pub use failure::{
 };
 pub use feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMUM};
 pub use listener::{
-    ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
-    PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity, QueueCapacityError,
-    SubscribeError, WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
-    MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
+    ChannelName, ChannelNameError, Listener, ListenerClose, ListenerLink, ListenerStartFailure,
+    PayloadEvent, PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity,
+    QueueCapacityError, SubscribeError, WakeEvent, WakeSubscription,
+    DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]

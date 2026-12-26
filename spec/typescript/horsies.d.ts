@@ -334,16 +334,22 @@ export type InvalidCallCode =
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
  * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
  * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
- * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). */
+ * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
+ * `RESULT_DOES_NOT_READ_BACK`: the stored form of the returned value reads back as another value. The Python client
+ * gives it; nothing is stored.
+ * `TASK_STUCK_AFTER_RETURN`: the body returned, and the encode and the send of its result made no progress, so the
+ * worker ended the child process. A retry runs a body again that had returned: `Retry.on` must name this code. */
 export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT"
+  | "RESULT_DOES_NOT_READ_BACK"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
   | "RESULT_TOO_LARGE"
   | "TASK_TIMEOUT"
   | "TASK_STUCK"
+  | "TASK_STUCK_AFTER_RETURN"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "STEP_TRANSACTION_ABORTED"
@@ -1669,6 +1675,13 @@ export interface ChildProcessFacts {
   readonly stuck: number;
   readonly drain: DrainClock;
 }
+/** An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again. */
+export interface AppDatabaseWithoutListen {
+  /** The name that the app declares for the database. */
+  readonly name: string;
+  /** Since when: the start of the worker, or the time at which it lost the connection. */
+  readonly since: Instant;
+}
 /** Latest typed worker snapshot. `tasksWithoutBody` and `childProcesses` hold up to 64 items each alongside their full
  * counts (`tasksWithoutBodyCount`, `childProcessCount`). */
 export interface WorkerFacts {
@@ -1702,6 +1715,8 @@ export interface WorkerFacts {
   readonly tasksWithoutBodyCount: number;
   readonly childProcesses: readonly ChildProcessFacts[];
   readonly childProcessCount: number;
+  /** The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order. */
+  readonly appDatabasesWithoutListen: readonly AppDatabaseWithoutListen[];
 }
 /** A worker that has registered but has not written a snapshot yet (it holds no snapshot fields). */
 export interface WorkerWithoutSnapshot {
@@ -1728,7 +1743,9 @@ export type HealthCheckName =
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
   | "ENDING_RUNS"
   /** Reports due work on a queue and execution mode that no live worker serves. */
-  | "UNSERVED_ROUTES";
+  | "UNSERVED_ROUTES"
+  /** Reports a relay of an app database that should listen and polls, because it has no LISTEN. */
+  | "APP_DATABASE_RELAYS";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {
   readonly name: HealthCheckName;
@@ -4555,7 +4572,7 @@ interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, N>>[] | undefined;
 }
-/** What a child step ends with: its run end, or the release of the child at the end of the parent. */
+/** What a child step ends with: its run end, or the end of its parent while the child kept running. */
 type ChildStepEndReason = ChildEndReason | ChildStepKeptRunning;
 /** What a child of the parent `ChildAtParentEnd` does when its parent ends first. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
@@ -4960,7 +4977,7 @@ export interface Database {
 export interface AppDatabase {
   readonly name: string;
   readonly url: string;
-  /** Required; there is no fallback. */
+  /** Required. A relay that listens polls until its LISTEN works, when the database does not answer. */
   readonly relayWake: RelayWake;
   /** The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit; default
    * `"public"`). */
@@ -5346,6 +5363,7 @@ export type CheckProblemCode =
   | "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_UNREADABLE"
+  | "APP_DATABASE_RELAY_WITHOUT_LISTEN"
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
@@ -8069,14 +8087,14 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 // profile task_run_end
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
-  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
-  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE"
+  | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
+  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
+  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 export type TaskRunEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8089,14 +8107,14 @@ export type TaskRunEndReason =
 // profile step_end
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
-  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
-  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE"
+  | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
+  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
+  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8137,15 +8155,15 @@ export type ChildEndReason =
 // profile node_end
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
-  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
-  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL"
-  | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE"
+  | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
+  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
+  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"

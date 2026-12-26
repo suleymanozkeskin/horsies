@@ -1003,7 +1003,8 @@ export type HealthCheckName =
   | 'FEED_SEQUENCER_LAG'
   | 'PINNED_RANGES'
   | 'ENDING_RUNS'
-  | 'UNSERVED_ROUTES';
+  | 'UNSERVED_ROUTES'
+  | 'APP_DATABASE_RELAYS';
 
 export interface HealthCheck {
   name: HealthCheckName;

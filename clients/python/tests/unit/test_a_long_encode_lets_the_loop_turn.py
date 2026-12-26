@@ -77,7 +77,7 @@ def test_a_long_encode_and_its_read_back_let_the_loop_turn_and_show_progress() -
     steps: list[int] = []
     longest = asyncio.run(_longest_step_beside(_runner(body, type(None))(_attempt(steps), b'null')))
     assert longest < LONGEST_STEP, f'the loop did not turn for {longest:.3f} s'
-    assert len(steps) >= 2 * ROWS // 16 - 2, 'each pause of the encode and of the read back counts one piece'
+    assert len(steps) >= 3 * ROWS // 16 - 3, 'each pause of the encode, of the read back and of the encode of the read value counts one piece'
 
 
 def test_the_decode_of_a_long_input_lets_the_loop_turn_and_counts_no_piece() -> None:

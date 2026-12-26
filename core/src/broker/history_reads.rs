@@ -1671,7 +1671,6 @@ pub async fn read_task_run_definition(
     log: StatementLog,
     task_run_id: Uuid,
 ) -> Result<TaskReadOutcome<String>, TaskReadError> {
-    const STMT: &str = "history_reads_task_run_definition";
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
             task_run_id,
@@ -1684,26 +1683,16 @@ pub async fn read_task_run_definition(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let mut missing_leaf_classes = HashSet::new();
-    let candidates = load_candidate_classes_in(&mut tx, log, family, None, deadline).await?;
-    for (class_id, meta) in candidates {
-        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
-        let sql = build_task_run_definition_by_id_sql(&leaf);
-        match probe_leaf_with_savepoint(&mut tx, log, STMT, &sql, task_run_id, class_id, deadline)
-            .await?
-        {
-            LeafQueryOutcome::MissingLeaf => {
-                missing_leaf_classes.insert(class_id);
-            }
-            LeafQueryOutcome::Rows(rows) => {
-                if let Some(row) = rows.first() {
-                    let name: String = decode_col(row, STMT, "task_name")?;
-                    roll_back(tx, deadline).await?;
-                    return Ok(TaskReadOutcome::Found(name));
-                }
-            }
+    let look = in_transaction::look_for_definition_in(&mut tx, log, family, task_run_id, deadline);
+    let missing_leaf_classes = match look.await? {
+        in_transaction::RunLook::Found(name) => {
+            roll_back(tx, deadline).await?;
+            return Ok(TaskReadOutcome::Found(name));
         }
-    }
+        in_transaction::RunLook::NotFound {
+            missing_leaf_classes,
+        } => missing_leaf_classes,
+    };
     roll_back(tx, deadline).await?;
     let reason = classify_absent_task_run_on(
         &mut conn,
@@ -1771,7 +1760,9 @@ use in_transaction::{
     look_for_detail_in_snapshot, look_for_input_in, look_out_of_queue_in, EndsLeaf, OutOfQueue,
     RunLook,
 };
-pub(crate) use in_transaction::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
+pub(crate) use in_transaction::{
+    read_task_run_definition_in, read_task_run_detail_in, read_task_run_input_in, TaskRunRead,
+};
 use inline_attempt::InlineLook;
 #[cfg(test)]
 pub(crate) use inline_attempt::INLINE_ATTEMPT_STATEMENT;

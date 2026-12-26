@@ -1828,14 +1828,31 @@ def model_problems(err: ValueError, models: Sequence[type[object]], value: objec
 def _declared_place(declared: object, loc: Sequence[object], value: object) -> str:
     """The place `loc` of a pydantic problem, as far as `declared` names it: a field by its name, an item by its position, an
     entry of a mapping by its position in `value`. It ends at the first part that the type does not declare."""
-    place, below, held = '', declared, value
+    return place_in_record(declared, loc, value).place
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PlaceInRecord:
+    """A place in a value (`path_under`), and the name of the record class that has it: the last one on the way. `record` is
+    empty when no record is on the way."""
+
+    place: str
+    record: str
+
+
+# SAFETY: as in `_declared_place`.
+def place_in_record(declared: object, loc: Sequence[object], value: object) -> PlaceInRecord:
+    """The place `loc` of a part of `value`, as far as `declared` names it, with its record (`PlaceInRecord`). Pure."""
+    place, record, below, held = '', '', declared, value
     for part in loc:
         step = _declared_step(below, part, held)
         if step is None:
             break
+        if is_record_class(type(held)):
+            record = type(held).__name__
         name, below, held = step
         place = path_under(place, name) if place else name
-    return place
+    return PlaceInRecord(place, record)
 
 
 # SAFETY: as in `_declared_place`; the answer holds the name of the part in a path, its declared type and its value (`None`: not known).
@@ -3306,9 +3323,17 @@ def _cannot_cross_wire(part: object) -> str | None:
         if key_type is not str and key_type is not Any and key_type is not object:
             return f'JSON object keys must be str, not {key_type!r}'
         return None
+    if origin is tuple and any(_is_unpacked(arg) for arg in get_args(part)):
+        return f'type {part!r} has an unpacked part, so its items have no fixed types; use `tuple[T, ...]`, a list, or one type for each item'
     if _is_pydantic_model_class(part):
         return _field_not_read_back(part)
     return None if _is_scalar_wire_type(part) or _is_compound_wire_type(part) else f'type {part!r} cannot cross the wire'
+
+
+# SAFETY: `arg` is a type argument, which the standard library has no type for: the function reads its typing form only.
+def _is_unpacked(arg: object) -> bool:
+    """Whether `arg` is an unpacked type in the arguments of another one (`*tuple[int, ...]`)."""
+    return isinstance(arg, types.GenericAlias) and arg.__unpacked__
 
 
 def _field_not_read_back(model: type[_PydanticModel]) -> str | None:

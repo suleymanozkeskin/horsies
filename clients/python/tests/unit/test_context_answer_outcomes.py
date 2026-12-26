@@ -32,7 +32,7 @@ from tests.context_answer_outcomes import (
 from tests.json_values import Json, object_of
 
 _NEVER_MADE: Final[Mapping[str, str]] = {
-    r'record_(begin|finish) .*(= |<)(cancelled|failed|released)\b.*': 'a recorded value ends with its value only',
+    r'record_(begin|finish) .*(= |<)(cancelled|failed|kept_running)\b.*': 'a recorded value ends with its value only',
     r'.*(outcome|answer)<(cancelled|failed)>.ended_at = absent': 'an ended step has its end time',
     r'(run_\w+|wait_\w+) .*(outcome|answer) = kept_running': 'the body of a run that ended does not run again',
     r'start_steps? answer(\[\])?.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',

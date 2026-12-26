@@ -66,6 +66,7 @@ use LIBPQ_VARIABLES
 use LeafStorageProfile
 use Listener
 use ListenerClose
+use ListenerLink
 use ListenerStartFailure
 use LockSession
 use LockStatement

@@ -153,6 +153,7 @@ pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs
 pub use pass::{
     CallOfNewerVersion, CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal,
 };
+pub(crate) use wake::APP_DATABASE_START_WAIT;
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 pub use walk::NextRelayPass;
 #[cfg(test)]
@@ -602,7 +603,6 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
 
 async fn apply_outbox_names_command(
     tx: &mut Transaction<'_>,
-    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     start_queues: start_of_run::StartQueues<'_>,
@@ -611,10 +611,8 @@ async fn apply_outbox_names_command(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let resolved = match outbox_names::resolve_outbox_call(
-        tx, pool, log, codec, command_id, kind, payload, deadline,
-    )
-    .await
+    let resolved = match outbox_names::resolve_outbox_call(tx, log, codec, kind, payload, deadline)
+        .await
     {
         Ok(resolved) => resolved,
         Err(outbox_names::ResolveError::Refused(refusal)) => {
@@ -759,7 +757,6 @@ const fn payload_form_of(payload: &[u8]) -> PayloadForm {
 
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
-    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     start_queues: start_of_run::StartQueues<'_>,
@@ -793,7 +790,6 @@ async fn apply_command_inside_locked_tx(
     if form == KnownPayload::Names {
         return apply_outbox_names_command(
             tx,
-            pool,
             log,
             codec,
             start_queues,

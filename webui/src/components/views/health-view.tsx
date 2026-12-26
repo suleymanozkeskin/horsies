@@ -46,6 +46,10 @@ export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: stri
     title: 'Unserved routes',
     meaning: 'A live worker serves each queue and execution mode with due work.',
   },
+  APP_DATABASE_RELAYS: {
+    title: 'App databases',
+    meaning: 'Each relay that listens has its LISTEN. Without it the relay polls: held calls are applied later.',
+  },
 };
 
 function Tile({ check }: { check: HealthCheck }): ReactNode {

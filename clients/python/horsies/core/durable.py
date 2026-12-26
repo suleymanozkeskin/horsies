@@ -125,6 +125,7 @@ from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, TextA
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from horsies.core.pieces import Pieces, at_once, in_turns
+from horsies.core.read_back import error_difference_after_read_in_pieces
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -2912,6 +2913,9 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
                 return {'kind': 'ERROR_DATA_ABOVE_STORED_MAXIMUM', 'error_code': error_code}
             raise HorsiesDefect('durable body', f'the data of the declared error cannot be encoded: {payload.error.message}')
         code, message, data_bytes = payload.value
+        changed = yield from error_difference_after_read_in_pieces(err_val, data_bytes)
+        if changed is not None:
+            raise HorsiesDefect('durable body', f'the data of the declared error does not read back as it was returned: {changed.message}')
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}

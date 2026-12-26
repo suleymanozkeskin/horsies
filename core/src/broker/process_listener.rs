@@ -35,10 +35,10 @@ use crate::process_runtime::process_runtime;
 
 use crate::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
-    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, MaskedUrl,
-    NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity, SocketSettings,
-    StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
-    WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, ListenerLink,
+    MaskedUrl, NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity,
+    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeEvent,
+    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
@@ -342,6 +342,11 @@ impl StartedListener {
         &self.masked_url
     }
 
+    /// Whether the listener has its connection now; see [`Listener::link`].
+    pub fn link(&self) -> ListenerLink {
+        self.listener.link()
+    }
+
     /// Subscribes to wakes of `channel`; see [`Listener::subscribe_wake`].
     pub async fn subscribe_wake(
         &self,
@@ -439,6 +444,12 @@ impl ProcessListener {
                 .await
                 .map(|started| &**started),
         }
+    }
+
+    /// Whether the started listener has its connection now. `None`: it was not
+    /// started.
+    pub(crate) fn link(&self) -> Option<ListenerLink> {
+        self.started.get().map(|started| started.link())
     }
 
     /// Subscribes to wakes of `channel`. Returns once the channel is

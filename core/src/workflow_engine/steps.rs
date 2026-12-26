@@ -2177,7 +2177,7 @@ fn build_upstream_outcome_map(
                         return Err(QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
                             &format!(
-                                "kept step {} names no child run or no release time",
+                                "kept step {} names no child run or no end time of its parent",
                                 node.step_seq
                             ),
                         ));

@@ -1028,8 +1028,8 @@ pub enum StepKind {
     RecordedCommand,
 }
 
-/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
-/// (a child step whose run keeps running).
+/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or kept
+/// running (a child step whose run keeps running).
 #[derive(Debug, Clone)]
 pub enum StepFacts {
     Open(StepOpen),
@@ -1514,6 +1514,17 @@ pub struct ChildProcessFacts {
     pub drain: DrainClock,
 }
 
+/// An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the
+/// LISTEN again.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AppDatabaseWithoutListen {
+    /// The name that the app declares for the database.
+    pub name: String,
+    /// Since when: the start of the worker, or the time at which it lost the connection.
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WorkerFacts {
@@ -1545,6 +1556,8 @@ pub struct WorkerFacts {
     pub tasks_without_body_count: u32,
     pub child_processes: Vec<ChildProcessFacts>,
     pub child_process_count: u32,
+    /// The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order.
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// One worker of a health report: one that wrote a snapshot, or one that registered and wrote none yet.
@@ -1577,6 +1590,8 @@ pub enum HealthCheckName {
     EndingRuns,
     /// A live worker serves each queue and execution mode with due work.
     UnservedRoutes,
+    /// Each relay of an app database that should listen has its LISTEN; without it the relay polls.
+    AppDatabaseRelays,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

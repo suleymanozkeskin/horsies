@@ -1440,6 +1440,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_UNREADABLE = 'APP_DATABASE_UNREADABLE'
     """Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked."""
 
+    APP_DATABASE_RELAY_WITHOUT_LISTEN = 'APP_DATABASE_RELAY_WITHOUT_LISTEN'
+    """Live check: the relay of an app database on a live worker should listen and has no LISTEN now, so it polls: every call is relayed, only later. A finding."""
+
     SERVER_CONNECTION_LIMIT_UNREADABLE = 'SERVER_CONNECTION_LIMIT_UNREADABLE'
     """Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked."""
 
@@ -1573,6 +1576,8 @@ class BuiltInCode(Enum):
 
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
 
+    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
@@ -1582,6 +1587,8 @@ class BuiltInCode(Enum):
     TASK_TIMEOUT = 'TASK_TIMEOUT'
 
     TASK_STUCK = 'TASK_STUCK'
+
+    TASK_STUCK_AFTER_RETURN = 'TASK_STUCK_AFTER_RETURN'
 
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
 

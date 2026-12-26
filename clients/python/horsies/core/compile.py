@@ -50,6 +50,7 @@ from horsies.core.codec import (
     declared_error_payload_in_pieces,
 )
 from horsies.core.pieces import Pieces, at_once, in_turns
+from horsies.core.read_back import difference_after_read_in_pieces, error_difference_after_read_in_pieces
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import (
     LOCATOR_KIND,
@@ -757,8 +758,8 @@ def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces
 
     `Ok(value)`: the value must encode and must read back as the declared type, or the end is
     `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work` is not encoded to its end: the
-    end is `RESULT_TOO_LARGE`. `Err(error)`: a declared error whose data must encode. Anything
-    else is `RETURN_NOT_A_TASK_RESULT`.
+    end is `RESULT_TOO_LARGE`. A value that reads back as another one ends `RESULT_DOES_NOT_READ_BACK`, and so does the data
+    of an error. `Err(error)`: a declared error whose data must encode. Anything else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
         # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_in_pieces` takes any value, so `object` is the type read.
@@ -777,6 +778,11 @@ def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces
                 BuiltInCode.RETURN_TYPE_MISMATCH,
                 f'the return value does not fit the declared type: {read_back.error.message}',
             )
+        difference = yield from difference_after_read_in_pieces(encoded.value, read_back.value, ok_tp)
+        if difference is not None:
+            return _built_in_failure_end(
+                BuiltInCode.RESULT_DOES_NOT_READ_BACK, f'the return value does not read back as it was returned: {difference.message}'
+            )
         return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
         # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `declared_error_payload_in_pieces` takes the error as `object`.
@@ -789,6 +795,13 @@ def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
             )
         code, msg, data_bytes = payload.value
+        # SAFETY: as above: the declared error is taken as `object`.
+        changed = yield from error_difference_after_read_in_pieces(cast('Err[object]', res).error, data_bytes)
+        if changed is not None:
+            return _built_in_failure_end(
+                BuiltInCode.RESULT_DOES_NOT_READ_BACK,
+                f'the data of the declared error does not read back as it was returned: {changed.message}',
+            )
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
     if isinstance(res, StopRequested):
         return {'kind': 'STOP_REQUESTED'}

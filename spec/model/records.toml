@@ -108,7 +108,7 @@ variants = [
   { name = "StepSkipped", kind = "SKIPPED", text = "SKIPPED" },
   { name = "StepKeptRunning", kind = "KEPT_RUNNING", text = "KEPT_RUNNING" },
 ]
-meaning = "One step of a workflow run (`app.steps`, `StepState.facts`): open (no end), ended (its run ended, with its end), skipped (it ran no run) or released (a child step whose run keeps running)."
+meaning = "One step of a workflow run (`app.steps`, `StepState.facts`): open (no end), ended (its run ended, with its end), skipped (it ran no run) or kept running (a child step whose run keeps running)."
 text_form = "OPEN STARTED; ENDED SUCCEEDED COMPLETED; SKIPPED; KEPT_RUNNING"
 decision = "`StepEnded` splits by state. `StepEnded` has no `state` field, because `state` and `end` stated one fact twice and allowed contradictory pairs (a child step that its parent cancelled has the end CANCELLED); the state word is derived from `end` (see `StepEnded`). TypeScript alone discriminates `StepFacts` by `state`, so its `StepEnded` has the one discriminant value \"ENDED\" (forms-typescript.toml `[[discriminant]]`). `StepOpen.state` is PENDING, READY or STARTED; `StepEnded` is the step whose run ended (its `end` is a RunEndKind); `StepSkipped` (state SKIPPED) has no run and no end, because a skipped step never ran; `StepKeptRunning` (state KEPT_RUNNING) has no end, because the run of a kept child step keeps running: it holds the child run (`child`) and `parent_ended_at`, the two facts of the ChildStepKeptRunning reason. A field that is meaningless in a state is not in that state's variant. `state` stays a field of `StepOpen`, `StepSkipped` and `StepKeptRunning` (one code in the last two); Rust writes no field for a one-value code (forms-rust.toml `[[field]]`) and its accessor `state()` gives the state word of every variant (derived from the end for `StepEnded`)."
 
@@ -320,6 +320,10 @@ meaning = "The child process has no drain clock: it serves, it closes while its 
 [record.DrainClockRunning]
 fields = ["started_at", "deadline"]
 meaning = "The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."
+
+[record.AppDatabaseWithoutListen]
+fields = ["name", "since"]
+meaning = "An app database whose relay should listen and has no LISTEN: the relay polls. `since` is the start of the worker, or the time at which it lost the connection (`WorkerFacts.app_databases_without_listen`)."
 
 [record.ChildProcessFacts]
 fields = ["pid", "execution", "state", "occupants", "stuck", "drain"]

@@ -1094,6 +1094,7 @@ fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) ->
         Core::PinnedRanges => HealthCheckName::PinnedRanges,
         Core::EndingRuns => HealthCheckName::EndingRuns,
         Core::UnservedRoutes => HealthCheckName::UnservedRoutes,
+        Core::AppDatabaseRelays => HealthCheckName::AppDatabaseRelays,
     }
 }
 
@@ -1165,6 +1166,14 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
+                app_databases_without_listen: snap
+                    .app_databases_without_listen
+                    .into_iter()
+                    .map(|database| AppDatabaseWithoutListen {
+                        name: database.name,
+                        since: database.since,
+                    })
+                    .collect(),
             })
         }
     }

@@ -582,10 +582,10 @@ async function checkCartsDone(app: H.Horsies, url: string, cartIds: ReadonlySet<
 const roundIds = (prefix: string): string[] => Array.from({ length: ROUNDS }, (_, number) => `${prefix}-${String(number)}`);
 
 interface ListenRefusal {
-  /** A session URL on which the LISTEN of a relay cannot work: the horsies database, which gets no notice of the app
-   * database, or a URL that nothing answers. */
+  /** A session URL on which the LISTEN of a relay can never work: the horsies database gets no notice of the app
+   * database. */
   readonly sessionUrl: (horsiesUrl: string) => string;
-  /** The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached. */
+  /** The exit code of `horsies worker` for the refusal: 3 a deployment problem. */
   readonly exitCode: number;
   readonly line: string;
 }
@@ -596,12 +596,9 @@ const LISTEN_REFUSALS: Readonly<Record<string, ListenRefusal>> = {
     exitCode: 3,
     line: "horsies worker refused [APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED]",
   },
-  nothing_answers_the_listen: {
-    sessionUrl: () => "postgresql://postgres@127.0.0.1:1/no_server",
-    exitCode: 4,
-    line: "horsies worker refused [DATABASE_UNREACHABLE]",
-  },
 };
+
+const NOTHING_ANSWERS_URL = "postgresql://postgres@127.0.0.1:1/no_server";
 
 describe("TXN-02 the relay wake that a worker declares", () => {
   // The worker declares a relay that listens. A call whose commit sends the notice is applied at the notice; a call of an
@@ -696,8 +693,52 @@ describe("TXN-02 the relay wake that a worker declares", () => {
     });
   }, 240_000);
 
-  // There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in the
-  // outbox. The same worker app with a session URL of the app database relays them.
+  // Nothing answers on the URL of the LISTEN. The worker starts and serves, the relay applies each held call by its poll,
+  // and the health report names the app database.
+  test("txn_02_a_worker_whose_app_database_does_not_answer_its_listen_serves_and_relays_by_polling", async () => {
+    await harness.withScenario("txn02_polls_for_now", async (scenario) => {
+      const { url, workers } = scenario;
+      const prog = program();
+
+      await withAppDatabase(scenario, async (appUrl) => {
+        const worker = workers.start("storefront:shared_async", {
+          name: "polls_for_now",
+          env: {
+            [APP_DATABASE_URL_VARIABLE]: appUrl,
+            [WAKE_VARIABLE]: "listen_on_session_url",
+            [SESSION_URL_VARIABLE]: NOTHING_ANSWERS_URL,
+          },
+        });
+
+        await withStorefront(url, appUrl, POLLING, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          await commitCart(app, prog, appUrl, "c1");
+          await checkCartsDone(app, url, new Set(["c1"]));
+
+          const check = await harness.waitUntil(
+            async () => {
+              const health = await app.ops.health();
+
+              if (health.kind !== "FOUND") return undefined;
+
+              const named = harness
+                .liveWorkerFacts(health.value)
+                .some((facts) => facts.pid === worker.pid && facts.appDatabasesWithoutListen.length === 1);
+
+              return named ? health.value.checks.find((found) => found.name === "APP_DATABASE_RELAYS") : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the snapshot of the worker names the app database" },
+          );
+
+          // guarantee: O19p
+          assert.equal(check.status, "FAILING", JSON.stringify(check));
+        });
+      });
+    });
+  }, 240_000);
+
+  // A LISTEN that can never work is a wrong configuration: the worker exits at its start, names the cause, and the
+  // committed calls stay in the outbox. The same worker app with a session URL of the app database relays them.
   for (const [label, refusal] of Object.entries(LISTEN_REFUSALS)) {
     test(`txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing [${label}]`, async () => {
       await harness.withScenario("txn02_deaf", async (scenario) => {

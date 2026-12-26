@@ -373,6 +373,8 @@ A worker reads each app database at its start and compares its installation id w
 
 - The same id means that the two are one database. The worker refuses to start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3.
 - An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `horsies.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
+- A relay that listens needs its `LISTEN`. When the app database does not answer, the relay polls every 5 seconds instead, and the worker serves all its other work. The worker tries the `LISTEN` again, at first after half a second and later every 30 seconds, and the relay listens once it works. Until then, the check `APP_DATABASE_RELAYS` of the [health read](/horsies/monitoring/health-reads/) fails, and `horsies check --live` gives the finding `APP_DATABASE_RELAY_WITHOUT_LISTEN`.
+- A `LISTEN` that can never work refuses the start, so that you see a wrong configuration at the deploy: a URL through a transaction pooler, a refused setting, a wrong password, or a database that does not exist.
 
 ## Next Steps
 

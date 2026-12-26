@@ -126,7 +126,7 @@ codes = ["graph_step_read"]
 # The end reasons inside the Found value of app.step (a StepState): the `NotCompleted` of its outcome, by the kind of
 # the definition that the read names. Each has the exact code sets of its profiles, in all three languages.
 # A task step or a graph node (`node_end`) can also be a skipped
-# node; a child (`child_end`) can also be skipped and, at the end of its parent, released. One set per definition kind,
+# node; a child (`child_end`) can also be skipped and, at the end of its parent, kept running. One set per definition kind,
 # not per run form: a durable-function read and a graph read of a definition kind give the same set. Only a graph has
 # signal wait nodes: `Completed` holds the payload of the signal.
 [found_value.step_task]

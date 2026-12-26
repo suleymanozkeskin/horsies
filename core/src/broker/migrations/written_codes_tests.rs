@@ -57,7 +57,7 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
         // The three DEADLINE_PASSED_* codes are deadline causes only; their texts are still written, as
         // `horsies_error_codes` stores the text. The first chain version is unreleased, so an added or a
         // removed code needs no migration.
-        ("BuiltInCode", 33),
+        ("BuiltInCode", 35),
         ("QuarantineReason", 18),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 9),

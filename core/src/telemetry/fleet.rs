@@ -1458,6 +1458,7 @@ mod tests {
                 tasks_without_body_count: 0,
                 child_processes: Vec::new(),
                 child_process_count: 0,
+                app_databases_without_listen: Vec::new(),
             },
         }
     }

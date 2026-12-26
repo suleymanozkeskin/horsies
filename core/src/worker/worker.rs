@@ -35,6 +35,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::children::SnapshotClock;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
     AttemptConfirmation, BeginRoom, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
@@ -72,7 +73,7 @@ use crate::worker::relay::{
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
-    write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
+    write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
     give_back_unbegun_wake_up, reconcile_worker_claimed_wake_ups, release_unreached_wake_up,
@@ -334,12 +335,19 @@ fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOc
 
 /// The stored error message of an exited child occupant: blocked-loop kills
 /// carry the culprit's holder location and blocked duration (or the neighbour
-/// message), while every other seat end stores the child loss detail.
+/// message), an occupant that was stuck after the return of its body says so,
+/// and every other seat end stores the child loss detail.
 fn child_exit_error_message(
     seat_end: SeatEndCode,
+    code: BuiltInCode,
     loss: &str,
     blocked_loop: Option<&BlockedLoopCause>,
 ) -> String {
+    if code == BuiltInCode::TaskStuckAfterReturn {
+        return format!(
+            "the body returned, and the encode and the send of its result made no progress; {loss}"
+        );
+    }
     match seat_end {
         SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
             Some(cause) if !cause.location.as_str().is_empty() => format!(
@@ -1197,7 +1205,8 @@ impl WorkerCoordinator {
             },
             next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
         });
-        let error_message = child_exit_error_message(verdict.seat_end, loss, blocked_loop);
+        let error_message =
+            child_exit_error_message(verdict.seat_end, verdict.built_in_code, loss, blocked_loop);
         EndTaskRunItem::worker_failed(
             fence,
             attempt.retention_class_id,
@@ -1634,6 +1643,20 @@ impl WorkerCoordinator {
             .await
     }
 
+    /// The app databases whose relay should listen and has no LISTEN now, in
+    /// name order: such a relay polls.
+    pub(crate) fn app_databases_without_listen(&self) -> Vec<AppDatabaseWithoutListen> {
+        let clock = SnapshotClock::now();
+        self.app_outboxes
+            .without_listen()
+            .into_iter()
+            .map(|relay| AppDatabaseWithoutListen {
+                name: relay.database.as_str().to_owned(),
+                since: clock.wall_time_of(relay.since),
+            })
+            .collect()
+    }
+
     /// The relays of the app's separate app databases, for the tests that
     /// read the report of each pass.
     #[cfg(test)]
@@ -1871,7 +1894,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
-    use crate::worker::probation::BlockedLoopCulprit;
+    use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still
@@ -2166,7 +2189,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2177,7 +2200,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2929,7 +2952,7 @@ mod tests {
             attempt: attempt.attempt,
             max_attempts,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         };

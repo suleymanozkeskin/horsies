@@ -57,6 +57,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `HELD_CALLS_REFUSED` | FINDING | `<n> held calls were refused at their apply in the last <m> minutes, and their runs were not made: <code> <count>, ...`. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
+| `APP_DATABASE_RELAY_WITHOUT_LISTEN` | FINDING | A relay of an app database on a live worker polls, because it has no `LISTEN` now: it was never set up, or its connection was lost. The finding says since when. The worker tries it again. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
 | `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#isolation-level). |
 | `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |

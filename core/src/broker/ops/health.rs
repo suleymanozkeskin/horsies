@@ -23,10 +23,14 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, SecondsFormat, Utc};
+
 use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
-use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
+use super::worker_facts::{
+    read_worker_facts, WorkerFacts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
+};
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::class_coverage_reads::read_class_coverage;
 use crate::broker::core_rows::{
@@ -108,6 +112,7 @@ health_check_names! {
     PinnedRanges,
     EndingRuns,
     UnservedRoutes,
+    AppDatabaseRelays,
 }
 
 /// The outcome of one check.
@@ -403,6 +408,57 @@ pub fn decide_task_body_missing(workers: &WorkerFactsRead) -> HealthCheck {
     verdict(!lines.is_empty(), HealthCheckName::TaskBodyMissing, detail)
 }
 
+/// `AppDatabaseRelays`: fails when the relay of an app database on a live worker
+/// should listen and has no LISTEN in the newest snapshot of the worker: it was
+/// never set up, or its connection was lost. The relay polls then: every call is
+/// still relayed, only later. A worker whose app database does not answer serves
+/// all its other work, so this check is what shows the state.
+pub fn decide_app_database_relays(workers: &WorkerFactsRead) -> HealthCheck {
+    let serving: Vec<&WorkerFacts> = workers
+        .reported()
+        .filter(|worker| match worker.state {
+            WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => false,
+            WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
+        })
+        .collect();
+    let lines: Vec<String> = serving
+        .iter()
+        .filter(|worker| !worker.snapshot.app_databases_without_listen.is_empty())
+        .map(|worker| {
+            let databases: Vec<String> = worker
+                .snapshot
+                .app_databases_without_listen
+                .iter()
+                .map(|database| {
+                    format!("{} since {}", database.name, whole_seconds(database.since))
+                })
+                .collect();
+            format!(
+                "worker {} polls these app databases, because its relays have no LISTEN ({})",
+                worker.worker_id,
+                named(&databases)
+            )
+        })
+        .collect();
+    let detail = match lines.is_empty() {
+        true => format!(
+            "{} live workers have the LISTEN of each relay that listens",
+            serving.len()
+        ),
+        false => named(&lines),
+    };
+    verdict(
+        !lines.is_empty(),
+        HealthCheckName::AppDatabaseRelays,
+        detail,
+    )
+}
+
+/// `time` in UTC with whole seconds, for a text that a person reads. Pure.
+pub(super) fn whole_seconds(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
 /// The longest wait of a pending group before `FeedSequencerLag` fails.
 pub fn feed_sequencer_stall_limit() -> Duration {
     Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS) * FEED_SEQUENCER_STALL_INTERVALS
@@ -557,6 +613,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
         decide_pinned_ranges(&facts.inputs.retention.pinned),
         decide_ending_runs(&facts.ending),
         decide_unserved_routes(&facts.routes),
+        decide_app_database_relays(&facts.workers),
     ];
     HealthReport {
         workers: facts.workers,

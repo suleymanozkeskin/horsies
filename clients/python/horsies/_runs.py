@@ -1571,6 +1571,17 @@ class ChildProcessFacts:
 
 @final
 @dataclass(frozen=True)
+class AppDatabaseWithoutListen:
+    """An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again."""
+
+    name: str
+    """The name that the app declares for the database."""
+    since: datetime
+    """Since when: the start of the worker, or the time at which it lost the connection."""
+
+
+@final
+@dataclass(frozen=True)
 class WorkerFacts:
     """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals).
     """
@@ -1603,6 +1614,8 @@ class WorkerFacts:
     tasks_without_body_count: int
     child_processes: tuple[ChildProcessFacts, ...]
     child_process_count: int
+    app_databases_without_listen: tuple[AppDatabaseWithoutListen, ...]
+    """The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order."""
 
 
 @final
@@ -1635,6 +1648,8 @@ class HealthCheckName(Enum):
     """Workflow runs in `ENDING` are making progress toward terminal state."""
     UNSERVED_ROUTES = 'UNSERVED_ROUTES'
     """A live worker serves each queue and execution mode with due work."""
+    APP_DATABASE_RELAYS = 'APP_DATABASE_RELAYS'
+    """Each relay of an app database that should listen has its LISTEN; without it the relay polls."""
 
 
 class HealthCheckStatus(Enum):

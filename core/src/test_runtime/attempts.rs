@@ -288,7 +288,7 @@ fn end_of_dead_child(task: &ClaimedTask) -> AttemptEnd {
         trigger_of_loss(&lost),
         vec![SlotOccupant {
             task_run_id: task.task_id,
-            is_stuck: false,
+            stuck: crate::worker::probation::AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         }],

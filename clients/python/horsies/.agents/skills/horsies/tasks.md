@@ -67,6 +67,7 @@ Rules of a definition:
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
   enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
   A type that cannot cross the wire is refused at `create` (`TYPE_CANNOT_CROSS_WIRE`). A value that does not fit the input type is refused at the call, before any write: `NotSent(InvalidCall)` with `INPUT_REFUSED`.
+- A value must read back equal. A class whose `__post_init__`, validator or own `__init__` changes a field again at each read is refused, and so is a set field with `init=False`: a returned value ends the attempt with `RESULT_DOES_NOT_READ_BACK`, and a call answers `INPUT_REFUSED`.
 - Change a stored type with care. Add a field with a default, and deploy the workers before the producers: a build refuses a stored value that has a field its type does not have, and the run then ends `STORED_INPUT_UNREADABLE`.
   To remove, rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 
@@ -112,6 +113,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - An `async def` body waits for a stop request with `await attempt.wait_stop_request()`. To sleep (a `Retry-After`) and wake at a stop: `await asyncio.wait_for(attempt.wait_stop_request(), seconds)`, where `TimeoutError` means that no stop came. horsies cancels a wait that is open when the body returns. A `def` body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- A body that returned, and whose result horsies could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.

@@ -973,3 +973,57 @@ async fn an_outbox_rerun_of_a_run_with_a_run_limit_is_applied_under_the_limit_of
     assert_eq!(limit, limit_of(h, source).await);
     world.teardown().await;
 }
+
+/// A relay pass holds one connection of the worker's pool while it applies a
+/// row. A pool that has one connection for the relay applies a send and a
+/// rerun of the outbox: the rerun needs no second connection of that pool.
+#[tokio::test]
+async fn an_outbox_rerun_is_applied_with_the_one_connection_that_its_relay_holds() {
+    let world = World::new().await;
+    let h = &world.h;
+    let codec = SwitchedCodec::new();
+    let item = TaskSendItem::new("t.echo", h.task_class_id, b"{\"order\":1}".to_vec());
+    let source = failed_run(h, &codec, &item).await;
+    // A checkout of the pool of one waits 2 s at most.
+    let one = crate::broker::pools::core_pool_of_one_for_test_url(h.db.url(), 2);
+    let (app, log) = (&world.app_pool, StatementLog::Off);
+
+    let _send = commit_plain_send(&world).await;
+    let send_pass = relay_app_outbox(
+        &one,
+        app,
+        &world.outbox,
+        log,
+        None,
+        Some(&codec),
+        RELAY_BATCH,
+    )
+    .await
+    .map(|pass| (pass.applied, pass.refused));
+    let new_run = mint_task_id().expect("a run id");
+    let _rerun = commit_rerun(&world, &rerun_of(source, new_run, None)).await;
+    let rerun_pass = relay_app_outbox(
+        &one,
+        app,
+        &world.outbox,
+        log,
+        None,
+        Some(&codec),
+        RELAY_BATCH,
+    )
+    .await;
+
+    let report =
+        format!("the pass of the send: {send_pass:?}; the pass of the rerun: {rerun_pass:?}");
+    one.close();
+    world.teardown().await;
+    assert!(
+        matches!(&send_pass, Ok((1, refused)) if refused.is_empty()),
+        "{report}"
+    );
+    let applied = rerun_pass.map(|pass| (pass.applied, pass.refused));
+    assert!(
+        matches!(&applied, Ok((1, refused)) if refused.is_empty()),
+        "{report}"
+    );
+}
