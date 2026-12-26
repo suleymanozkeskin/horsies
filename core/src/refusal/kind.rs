@@ -131,6 +131,8 @@ pub enum RefusalKind {
     RunNotFound,
     /// Retention dropped the run.
     RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
     /// The run ended with `end` at `ended_at`.
     RunAlreadyEnded {
         end: RunEndKind,
@@ -278,6 +280,7 @@ impl RefusalKind {
             Self::ScheduleNameTaken => RefusalCode::ScheduleNameTaken,
             Self::RunNotFound => RefusalCode::RunNotFound,
             Self::RunDroppedByRetention => RefusalCode::RunDroppedByRetention,
+            Self::RunDroppedOutsideRetention => RefusalCode::RunDroppedOutsideRetention,
             Self::RunAlreadyEnded { .. } => RefusalCode::RunAlreadyEnded,
             Self::SignalRefusedWorkflowRunEnding => RefusalCode::SignalRefusedWorkflowRunEnding,
             Self::AttemptLostClaim => RefusalCode::AttemptLostClaim,
@@ -364,6 +367,7 @@ impl RefusalKind {
             | Self::BatchItemKeyConflict { .. } => RetryCondition::AfterCallChange,
             Self::RunNotFound
             | Self::RunDroppedByRetention
+            | Self::RunDroppedOutsideRetention
             | Self::RunAlreadyEnded { .. }
             | Self::SignalRefusedWorkflowRunEnding
             | Self::AttemptLostClaim

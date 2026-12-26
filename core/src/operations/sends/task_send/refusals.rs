@@ -53,6 +53,7 @@ pub(crate) const RERUN_TASK_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::OutcomeUnknown,
         RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunDroppedOutsideRetention,
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
     ],

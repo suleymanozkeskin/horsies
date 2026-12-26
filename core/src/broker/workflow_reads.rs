@@ -219,6 +219,9 @@ pub enum WorkflowAbsenceReason {
     /// The workflow run's covering partition leaf was detached, dropped, or
     /// purged by retention (monotonic once entered).
     RunDroppedByRetention,
+    /// The partition of the workflow run was dropped by something other than
+    /// retention (monotonic once entered).
+    RunDroppedOutsideRetention,
     /// No workflow run row was found yet, but an open partition range covers
     /// the ID so a concurrent start may still commit.
     RunNotFoundMayStillCommit,
@@ -229,6 +232,7 @@ impl From<TaskAbsenceReason> for WorkflowAbsenceReason {
         match reason {
             TaskAbsenceReason::RunNotFound => Self::RunNotFound,
             TaskAbsenceReason::RunDroppedByRetention => Self::RunDroppedByRetention,
+            TaskAbsenceReason::RunDroppedOutsideRetention => Self::RunDroppedOutsideRetention,
             TaskAbsenceReason::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit,
         }
     }
@@ -3792,6 +3796,42 @@ pub(crate) async fn classify_absent_run_in(
         )?);
     }
     Ok(absence_in(tx, log, &ranges, deadline).await?.into())
+}
+
+/// Why the run (task or workflow) `run_id` of a class is absent, whose leaf a read did
+/// not find: reads the id range that covers the run in a statement of its own, after that
+/// read.
+///
+/// Errors: a failed checkout or statement.
+pub(crate) async fn absence_without_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    run: (Uuid, i16),
+) -> Result<TaskAbsenceReason, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_RANGES_OF_CLASS, deadline).await?;
+    absence_without_leaf_on(&mut conn, log, run, deadline).await
+}
+
+/// [`absence_without_leaf`] on `conn`, which has no open transaction.
+pub(crate) async fn absence_without_leaf_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    (run_id, retention_class_id): (Uuid, i16),
+    deadline: WorkDeadline,
+) -> Result<TaskAbsenceReason, BrokerError> {
+    let statement = &PROBE_RANGES_OF_CLASS;
+    let bound = statement
+        .bind()
+        .value(&retention_class_id)
+        .value(&run_id)
+        .finish();
+    let ranges = query_on(conn, log, &bound, deadline)
+        .await?
+        .iter()
+        .map(|row| RangeSeen::of_row(row, statement, run_id, |_class_id| true))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(absence_after_the_look(&ranges))
 }
 
 async fn classify_workflow_absence(

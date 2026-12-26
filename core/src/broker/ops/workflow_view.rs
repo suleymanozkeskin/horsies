@@ -27,7 +27,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::published_values::{list_workflow_published_values_in, NamedPublishedValue};
 use crate::broker::workflow_history::{wake_up_row, WakeUpRow};
 use crate::broker::workflow_reads::{
-    WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
+    absence_without_leaf_on, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
     WorkflowStepKind, WorkflowStepState,
 };
 use crate::catalog::WorkflowRunState;
@@ -151,7 +151,7 @@ pub(crate) struct WorkflowView {
 /// Reads the view of the run at `location`, whose tree has the codec root
 /// `root`.
 ///
-/// `Absent`: the leaves of the run are gone (retention dropped them). Errors:
+/// `Absent`: the leaves of the run are gone; the id range says why. Errors:
 /// a failed checkout or statement, or a stored row that does not decode.
 pub(crate) async fn read_workflow_view(
     pool: &CorePool,
@@ -168,9 +168,9 @@ pub(crate) async fn read_workflow_view(
         .map_err(BrokerError::from)?;
     let Some(leaves) = workflow_run_leaves_in(&mut tx, log, location, deadline).await? else {
         roll_back(tx, deadline).await?;
-        return Ok(WorkflowReadOutcome::Absent(
-            WorkflowAbsenceReason::RunDroppedByRetention,
-        ));
+        let run = (location.workflow_run_id, location.retention_class_id);
+        let reason = absence_without_leaf_on(&mut conn, log, run, deadline).await?;
+        return Ok(WorkflowReadOutcome::Absent(reason.into()));
     };
     let run = ViewedRun {
         leaves: &leaves,

@@ -67,6 +67,9 @@ pub(super) fn task_absent_failure(reason: TaskAbsenceReason, run: &str) -> Failu
         TaskAbsenceReason::RunDroppedByRetention => {
             Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
         }
+        TaskAbsenceReason::RunDroppedOutsideRetention => {
+            Failure::refused(RefusalKind::RunDroppedOutsideRetention, &detail)
+        }
         TaskAbsenceReason::RunNotFoundMayStillCommit => {
             Failure::refused(RefusalKind::RunNotFoundMayStillCommit, &detail)
         }
@@ -80,6 +83,9 @@ pub(super) fn workflow_absent_failure(reason: WorkflowAbsenceReason, run: &str) 
         WorkflowAbsenceReason::RunNotFound => Failure::refused(RefusalKind::RunNotFound, &detail),
         WorkflowAbsenceReason::RunDroppedByRetention => {
             Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
+        }
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            Failure::refused(RefusalKind::RunDroppedOutsideRetention, &detail)
         }
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
             Failure::refused(RefusalKind::RunNotFoundMayStillCommit, &detail)
@@ -219,6 +225,9 @@ impl RefusalOf for ReplyWaitError {
         match self {
             ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention) => {
                 Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
+            }
+            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedOutsideRetention) => {
+                Failure::refused(RefusalKind::RunDroppedOutsideRetention, &detail)
             }
             ReplyWaitError::ReceiverAbsent(
                 WorkflowAbsenceReason::RunNotFound

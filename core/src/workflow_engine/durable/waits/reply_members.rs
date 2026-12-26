@@ -20,14 +20,15 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{classify_absent_run_in, LeafPresence, WorkflowRunLocation};
 use crate::db::{Transaction, WorkDeadline};
-use crate::workflow_engine::change_waiters::ChangeMemberRefusal;
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::waits::answers::{
     insert_reply_answers_in_tx, AnsweredWait, MemberPosition, ReplyAnswer,
 };
-use crate::workflow_engine::durable::waits::store::{ChangeMemberRead, ReplyMemberRead};
+use crate::workflow_engine::durable::waits::store::{
+    change_refusal_of_workflow_absence, ChangeMemberRead, ReplyMemberRead,
+};
 use crate::workflow_engine::durable::waits::StoredMember;
 use crate::workflow_engine::signals::{
     read_reply_facts_in_tx, workflow_run_leaves_in, LeftInDatabase, WorkflowRunLeaves,
@@ -92,7 +93,9 @@ impl ReplyMembers {
         match workflow_run_leaves_in(tx, log, self.receiver, deadline).await? {
             Some(leaves) => self.read_from_in(tx, log, &leaves, deadline).await,
             None => Ok(self
-                .refused_as_dropped()
+                .refused_as_absent(tx, log, deadline)
+                .await?
+                .into_iter()
                 .map(|(position, read)| (position, ReplyMemberRead::NoReply(read)))
                 .collect()),
         }
@@ -113,7 +116,7 @@ impl ReplyMembers {
         let Some(leaves) = workflow_run_leaves_in(tx, log, self.receiver, deadline).await? else {
             return Ok(StoredReplies {
                 replied: Vec::new(),
-                no_reply: self.refused_as_dropped().collect(),
+                no_reply: self.refused_as_absent(tx, log, deadline).await?,
             });
         };
         let mut stored = StoredReplies {
@@ -156,12 +159,30 @@ impl ReplyMembers {
         Ok(self.positions.iter().copied().zip(reads).collect())
     }
 
-    /// The answer of each member when retention dropped the receiver. Pure.
-    fn refused_as_dropped(&self) -> impl Iterator<Item = (usize, ChangeMemberRead)> + '_ {
-        let dropped = ChangeMemberRefusal::RunDroppedByRetention;
-        self.positions.iter().map(move |position| {
-            let refused = StoredChangeAnswer::Refused(dropped.clone());
-            (*position, ChangeMemberRead::Answered(refused))
-        })
+    /// The answer of each member when the leaves of the receiver are gone: the id range of
+    /// the receiver says why.
+    ///
+    /// Errors: a statement failed.
+    async fn refused_as_absent(
+        &self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<(usize, ChangeMemberRead)>, BrokerError> {
+        let receiver = (
+            self.receiver.workflow_run_id,
+            self.receiver.retention_class_id,
+        );
+        let gone = LeafPresence::Missing;
+        let reason = classify_absent_run_in(tx, log, receiver, gone, deadline).await?;
+        let refusal = change_refusal_of_workflow_absence(reason);
+        Ok(self
+            .positions
+            .iter()
+            .map(|position| {
+                let refused = StoredChangeAnswer::Refused(refusal.clone());
+                (*position, ChangeMemberRead::Answered(refused))
+            })
+            .collect())
     }
 }

@@ -193,6 +193,9 @@ pub(super) fn change_refusal_of_workflow_absence(
             ChangeMemberRefusal::RunNotFoundMayStillCommit
         }
         WorkflowAbsenceReason::RunDroppedByRetention => ChangeMemberRefusal::RunDroppedByRetention,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            ChangeMemberRefusal::RunDroppedOutsideRetention
+        }
     }
 }
 
@@ -207,6 +210,9 @@ pub(super) fn change_refusal_of_task_absence(
             ChangeMemberRefusal::RunNotFoundMayStillCommit
         }
         TaskAbsenceReason::RunDroppedByRetention => ChangeMemberRefusal::RunDroppedByRetention,
+        TaskAbsenceReason::RunDroppedOutsideRetention => {
+            ChangeMemberRefusal::RunDroppedOutsideRetention
+        }
     }
 }
 
@@ -967,6 +973,9 @@ impl<Value> ReplyMemberRead<Value> {
                 ChangeMemberRead::Answered(StoredChangeAnswer::Refused(match reason {
                     WorkflowAbsenceReason::RunDroppedByRetention => {
                         ChangeMemberRefusal::RunDroppedByRetention
+                    }
+                    WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                        ChangeMemberRefusal::RunDroppedOutsideRetention
                     }
                     WorkflowAbsenceReason::RunNotFound => ChangeMemberRefusal::RunNotFound,
                     WorkflowAbsenceReason::RunNotFoundMayStillCommit => {

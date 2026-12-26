@@ -437,6 +437,9 @@ async fn workflow_location_in(
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+                WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                    RefusalKind::RunDroppedOutsideRetention
+                }
                 WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
                     RefusalKind::RunNotFoundMayStillCommit
                 }
@@ -736,7 +739,8 @@ pub(crate) async fn run_signal(
                 kind:
                     RefusalKind::RunNotFound
                     | RefusalKind::RunNotFoundMayStillCommit
-                    | RefusalKind::RunDroppedByRetention,
+                    | RefusalKind::RunDroppedByRetention
+                    | RefusalKind::RunDroppedOutsideRetention,
                 ..
             }) => {
                 let holding = holding_class_in(tx, log, deadline, contract.call)
@@ -861,7 +865,7 @@ pub(crate) async fn run_signal_or_start(
 
 /// The source of a task rerun that a step makes.
 ///
-/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 async fn task_rerun_source_in(

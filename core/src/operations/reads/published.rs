@@ -14,6 +14,7 @@ use crate::broker::published_values::read_workflow_published_value;
 use crate::broker::published_values::{
     resolve_task_value_name_id, ReadWorkflowPublishedValueOutcome,
 };
+use crate::broker::workflow_reads::absence_without_leaf;
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::reads::{TaskPublishedValueRead, TaskReadOutcome};
@@ -154,10 +155,13 @@ async fn read_workflow_published(
             RefusalKind::RunNotFound,
             &format!("the workflow run {id} has no row"),
         )),
-        ReadWorkflowPublishedValueOutcome::MissingLeaf { leaf_name } => Err(Failure::refused(
-            RefusalKind::RunDroppedByRetention,
-            &format!("the leaf {leaf_name} of the workflow run {id} does not exist"),
-        )),
+        ReadWorkflowPublishedValueOutcome::MissingLeaf { .. } => {
+            let run = (location.workflow_run_id, location.retention_class_id);
+            let reason = absence_without_leaf(ctx.pool(), ctx.log(), run)
+                .await
+                .map_err(|error| read_failure(call, error))?;
+            Err(workflow_absent_failure(reason.into(), &id))
+        }
     }
 }
 

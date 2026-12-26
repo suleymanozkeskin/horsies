@@ -152,6 +152,7 @@ impl CoreOperation for RerunWorkflowRun {
             RefusalCode::OutcomeUnknown,
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunNotFoundMayStillCommit,
             RefusalCode::RunOfAnotherDefinition,
         ],

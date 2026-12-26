@@ -368,6 +368,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     RunDroppedByRetention,
     /// The code of a domain or recovery class of refusal.
+    RunDroppedOutsideRetention,
+    /// The code of a domain or recovery class of refusal.
     RunAlreadyEnded,
     /// The code of a domain or recovery class of refusal.
     SignalRefusedWorkflowRunEnding,

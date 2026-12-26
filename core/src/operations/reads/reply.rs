@@ -44,6 +44,7 @@ const WAIT_REPLY_REFUSALS: &[RefusalCode] = refusal_set![
     DEPLOY_CODES,
     [
         RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunDroppedOutsideRetention,
         RefusalCode::ValueErased,
         RefusalCode::DurationOutOfRange,
     ]

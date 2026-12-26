@@ -346,6 +346,8 @@ pub enum ChangeMemberRefusal {
     /// No row yet, and the range of the id is open: a start may still commit.
     RunNotFoundMayStillCommit,
     RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
     /// A task run of an inline or database step: it runs inside a wake-up.
     WaitTargetRunsInsideWakeUp,
     /// The run is a run of `found`, and not of the definition or the workflow
@@ -418,6 +420,9 @@ async fn absent_member(
             ChangeMemberRefusal::RunNotFoundMayStillCommit
         }
         WorkflowAbsenceReason::RunDroppedByRetention => ChangeMemberRefusal::RunDroppedByRetention,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            ChangeMemberRefusal::RunDroppedOutsideRetention
+        }
     }))
 }
 

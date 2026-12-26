@@ -25,7 +25,7 @@ use crate::broker::ops::step_times::{
     read_step_times, RunStepTimes, StepAttemptEnd, StepAttemptTimes, StepTimes,
     RETRIED_ATTEMPTS_MAXIMUM,
 };
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowAbsenceReason};
+use crate::broker::workflow_reads::{absence_without_leaf, read_workflow_run};
 use crate::catalog::RunEndKind;
 
 const LOG: StatementLog = StatementLog::Off;
@@ -151,16 +151,17 @@ async fn step_timing(
     match read {
         Some(times) => Ok(Json(times.into())),
         // The read of the run names why it is absent. A run that it finds has
-        // lost its steps to retention between the two reads.
+        // lost its steps between the two reads.
         None => {
-            let _run = found_run(
+            let run = found_run(
                 run_id,
                 read_workflow_run(pool, LOG, run_id, None, None).await,
             )?;
-            Err(workflow_absence(
-                run_id,
-                WorkflowAbsenceReason::RunDroppedByRetention,
-            ))
+            let lost = (run_id, run.run.retention_class_id);
+            let reason = absence_without_leaf(pool, LOG, lost)
+                .await
+                .map_err(|error| ApiError::from_broker("absent workflow run", &error))?;
+            Err(workflow_absence(run_id, reason.into()))
         }
     }
 }

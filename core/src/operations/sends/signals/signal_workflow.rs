@@ -164,6 +164,7 @@ impl CoreOperation for SignalWorkflow {
         &[
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunNotFoundMayStillCommit,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
@@ -221,6 +222,14 @@ fn failure_of_copy(
         ) => record_lost_to_retention(
             Some(RunId::Workflow(WorkflowRunId::new(target.workflow_run_id))),
             "retention dropped the run and its signals, so the first call cannot be found",
+        ),
+        (
+            CallCopy::Repeat,
+            SignalWorkflowError::Send(SignalSendError::Absent(WorkflowAbsenceReason::RunDroppedOutsideRetention)),
+        ) => record_lost_to_retention(
+            Some(RunId::Workflow(WorkflowRunId::new(target.workflow_run_id))),
+            "the partition of the run and its signals was dropped outside retention, so the first call \
+             cannot be found",
         ),
         (CallCopy::First | CallCopy::Repeat, _) => error.failure(site),
     }

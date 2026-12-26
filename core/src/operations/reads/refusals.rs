@@ -130,9 +130,10 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 76] = [
 ];
 
 /// The three answers of a run that is not there.
-pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
+pub(super) const ABSENT_RUN_CODES: [RefusalCode; 4] = [
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunNotFoundMayStillCommit,
 ];
 

@@ -591,7 +591,8 @@ pub(crate) async fn signal(
 /// drop.
 ///
 /// Errors: as [`workflow_rerun`], except that an absent run (`RunNotFound`,
-/// `RunNotFoundMayStillCommit`, `RunDroppedByRetention`) is no refusal.
+/// `RunNotFoundMayStillCommit`, `RunDroppedByRetention`,
+/// `RunDroppedOutsideRetention`) is no refusal.
 pub(crate) async fn signal_in_caller(
     request: SignalWorkflowRequest,
     context: &BuildContext<'_>,
@@ -606,7 +607,8 @@ pub(crate) async fn signal_in_caller(
             kind:
                 RefusalKind::RunNotFound
                 | RefusalKind::RunNotFoundMayStillCommit
-                | RefusalKind::RunDroppedByRetention,
+                | RefusalKind::RunDroppedByRetention
+                | RefusalKind::RunDroppedOutsideRetention,
             ..
         }) => {
             let holding = holding_class_of_workflow_calls(context.connected, call)

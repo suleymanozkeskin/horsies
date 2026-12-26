@@ -2238,6 +2238,7 @@ mod pure_tests {
             ChangeMemberRefusal::RunNotFound,
             ChangeMemberRefusal::RunNotFoundMayStillCommit,
             ChangeMemberRefusal::RunDroppedByRetention,
+            ChangeMemberRefusal::RunDroppedOutsideRetention,
             ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
             ChangeMemberRefusal::RunOfAnotherDefinition { found },
             ChangeMemberRefusal::PublishedValueNotDeclared {

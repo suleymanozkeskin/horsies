@@ -339,6 +339,9 @@ fn rerun_refusal(refusal: WorkflowRerunRefusal, site: &CallSite, detail: &str) -
         WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunDroppedByRetention) => {
             Failure::refused(RefusalKind::RunDroppedByRetention, detail)
         }
+        WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunDroppedOutsideRetention) => {
+            Failure::refused(RefusalKind::RunDroppedOutsideRetention, detail)
+        }
         WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit) => {
             Failure::refused(RefusalKind::RunNotFoundMayStillCommit, detail)
         }

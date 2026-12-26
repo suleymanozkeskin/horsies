@@ -223,6 +223,7 @@ pub(crate) const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
 pub(crate) const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
 pub(crate) const REFUSAL_TAG_SIGNAL: u8 = 17;
 pub(crate) const REFUSAL_TAG_RERUN_SOURCE_IS_CHILD: u8 = 18;
+pub(crate) const REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION: u8 = 19;
 
 /// Maximum per-item outcome entries of a batch `answer_detail`: the largest
 /// batch. A batch answer of `BATCH_ITEM_MAXIMUM` items is
@@ -882,6 +883,10 @@ pub enum CallRefusedAtApply {
     RunDroppedByRetention {
         target_id: Uuid,
     },
+    /// Something other than retention dropped the partition of the target.
+    RunDroppedOutsideRetention {
+        target_id: Uuid,
+    },
     /// No run has the target id yet, and the id's range is open: a start of
     /// that run may still commit.
     RunNotFoundMayStillCommit {
@@ -927,6 +932,7 @@ impl CallRefusedAtApply {
             Self::RerunSourceNotEnded { .. } => REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED,
             Self::RunNotFound { .. } => REFUSAL_TAG_RUN_NOT_FOUND,
             Self::RunDroppedByRetention { .. } => REFUSAL_TAG_RUN_DROPPED_BY_RETENTION,
+            Self::RunDroppedOutsideRetention { .. } => REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION,
             Self::RunNotFoundMayStillCommit { .. } => REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT,
             Self::RunOfAnotherDefinition { .. } => REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION,
             Self::ValueErased { .. } => REFUSAL_TAG_VALUE_ERASED,
@@ -954,6 +960,7 @@ impl CallRefusedAtApply {
             | Self::RerunSourceIsChild { .. }
             | Self::RunNotFound { .. }
             | Self::RunDroppedByRetention { .. }
+            | Self::RunDroppedOutsideRetention { .. }
             | Self::RunNotFoundMayStillCommit { .. }
             | Self::RunOfAnotherDefinition { .. }
             | Self::ValueErased { .. }
@@ -2505,7 +2512,8 @@ pub(crate) fn encode_refused_answer(
         CallRefusedAtApply::RunNotFound { target_id } => {
             buf.extend_from_slice(target_id.as_bytes());
         }
-        CallRefusedAtApply::RunDroppedByRetention { target_id } => {
+        CallRefusedAtApply::RunDroppedByRetention { target_id }
+        | CallRefusedAtApply::RunDroppedOutsideRetention { target_id } => {
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::RunNotFoundMayStillCommit { target_id } => {
@@ -2746,6 +2754,11 @@ pub(crate) fn decode_command_answer(
                 REFUSAL_TAG_RUN_DROPPED_BY_RETENTION => CallRefusedAtApply::RunDroppedByRetention {
                     target_id: read_uuid_detail(&mut reader)?,
                 },
+                REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION => {
+                    CallRefusedAtApply::RunDroppedOutsideRetention {
+                        target_id: read_uuid_detail(&mut reader)?,
+                    }
+                }
                 REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT => {
                     CallRefusedAtApply::RunNotFoundMayStillCommit {
                         target_id: read_uuid_detail(&mut reader)?,

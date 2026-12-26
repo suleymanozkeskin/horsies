@@ -39,7 +39,8 @@ use crate::broker::outbox::{
     REFUSAL_TAG_ID_RANGE_CLOSED, REFUSAL_TAG_INVALID_CALL, REFUSAL_TAG_KEY_CONFLICT,
     REFUSAL_TAG_PAYLOAD_MALFORMED, REFUSAL_TAG_RERUN_SOURCE_COMPLETED,
     REFUSAL_TAG_RERUN_SOURCE_IS_CHILD, REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED,
-    REFUSAL_TAG_RUN_DROPPED_BY_RETENTION, REFUSAL_TAG_RUN_LIMIT_FULL, REFUSAL_TAG_RUN_NOT_FOUND,
+    REFUSAL_TAG_RUN_DROPPED_BY_RETENTION, REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION,
+    REFUSAL_TAG_RUN_LIMIT_FULL, REFUSAL_TAG_RUN_NOT_FOUND,
     REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT, REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION,
     REFUSAL_TAG_SIGNAL, REFUSAL_TAG_TASK_RUN_ID_CONFLICT, REFUSAL_TAG_VALUE_ERASED,
     REFUSAL_TAG_WORKFLOW_KEY_CONFLICT, REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT,
@@ -145,6 +146,7 @@ pub(crate) fn code_text_of(refusal: &CallRefusedAtApply) -> &'static str {
         | CallRefusedAtApply::RerunSourceIsChild { .. }
         | CallRefusedAtApply::RunNotFound { .. }
         | CallRefusedAtApply::RunDroppedByRetention { .. }
+        | CallRefusedAtApply::RunDroppedOutsideRetention { .. }
         | CallRefusedAtApply::RunNotFoundMayStillCommit { .. }
         | CallRefusedAtApply::RunOfAnotherDefinition { .. }
         | CallRefusedAtApply::ValueErased { .. }
@@ -254,6 +256,9 @@ fn refusal_of_tag(tag: u8, text: &str) -> Option<HeldCallRefusalNotice> {
         REFUSAL_TAG_RERUN_SOURCE_IS_CHILD => reason(HeldCallReasonNotice::RerunSourceIsChild),
         REFUSAL_TAG_RUN_NOT_FOUND => reason(HeldCallReasonNotice::RunNotFound),
         REFUSAL_TAG_RUN_DROPPED_BY_RETENTION => reason(HeldCallReasonNotice::RunDroppedByRetention),
+        REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION => {
+            reason(HeldCallReasonNotice::RunDroppedOutsideRetention)
+        }
         REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT => {
             reason(HeldCallReasonNotice::RunNotFoundMayStillCommit)
         }

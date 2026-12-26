@@ -125,6 +125,9 @@ fn absence_failure(reason: WorkflowAbsenceReason, detail: &str) -> Failure {
     let kind = match reason {
         WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
         WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            RefusalKind::RunDroppedOutsideRetention
+        }
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => RefusalKind::RunNotFoundMayStillCommit,
     };
     Failure::refused(kind, detail)
@@ -150,9 +153,7 @@ impl RefusalOf for RefusedRunReadError {
         let detail = self.to_string();
         match self {
             RefusedRunReadError::Broker(error) => error.failure(site),
-            RefusedRunReadError::RunGone { .. } => {
-                Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
-            }
+            RefusedRunReadError::RunGone { reason, .. } => absence_failure(reason, &detail),
             RefusedRunReadError::StateUnknown { .. } => defect(
                 DefectCause::StoredValueCorrupt {
                     what: StoredWhat::RowShape,

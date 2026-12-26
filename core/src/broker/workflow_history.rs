@@ -38,8 +38,9 @@ use uuid::Uuid;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
-    is_valid_workflow_uuid, look_up_run_in, RunLookup, WorkflowAbsenceReason, WorkflowReadError,
-    WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation, WorkflowStepKind,
+    absence_without_leaf_on, is_valid_workflow_uuid, look_up_run_in, RunLookup,
+    WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunDetail,
+    WorkflowRunLocation, WorkflowStepKind,
 };
 use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
 use crate::core::value_codec::ValueCodec;
@@ -314,9 +315,12 @@ pub(crate) async fn read_run_history(
             detail: run.into_detail(codec)?,
             sources,
         })),
-        None => Ok(WorkflowReadOutcome::Absent(
-            WorkflowAbsenceReason::RunDroppedByRetention,
-        )),
+        None => {
+            let gone = run.location();
+            let id = (gone.workflow_run_id, gone.retention_class_id);
+            let reason = absence_without_leaf_on(&mut conn, log, id, deadline).await?;
+            Ok(WorkflowReadOutcome::Absent(reason.into()))
+        }
     }
 }
 
@@ -324,7 +328,7 @@ pub(crate) async fn read_run_history(
 /// `after`, in one snapshot.
 ///
 /// Reads only. Each list holds at most `size + 1` rows. `Absent`: the leaves
-/// of the run are gone (retention dropped them).
+/// of the run are gone; the id range says why.
 ///
 /// Errors: [`WorkflowReadError`] for a failed statement or a row outside its
 /// check.
@@ -345,7 +349,11 @@ pub async fn read_history_sources(
     roll_back(tx, deadline).await?;
     Ok(match sources {
         Some(sources) => WorkflowReadOutcome::Found(sources),
-        None => WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention),
+        None => {
+            let run = (location.workflow_run_id, location.retention_class_id);
+            let reason = absence_without_leaf_on(&mut conn, log, run, deadline).await?;
+            WorkflowReadOutcome::Absent(reason.into())
+        }
     })
 }
 

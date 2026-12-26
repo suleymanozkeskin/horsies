@@ -1163,6 +1163,11 @@ async fn verify_rerun_source_in_tx(
                 target_id: source_id,
             }))
         }
+        TaskAbsenceReason::RunDroppedOutsideRetention => {
+            Ok(Some(CallRefusedAtApply::RunDroppedOutsideRetention {
+                target_id: source_id,
+            }))
+        }
         TaskAbsenceReason::RunNotFound | TaskAbsenceReason::RunNotFoundMayStillCommit => {
             Ok(Some(CallRefusedAtApply::RunNotFound {
                 target_id: source_id,

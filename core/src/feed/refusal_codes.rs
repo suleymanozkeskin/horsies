@@ -29,6 +29,10 @@ pub(crate) const REASON_CODES: [(HeldCallReasonNotice, &str); 20] = [
         "RUN_DROPPED_BY_RETENTION",
     ),
     (
+        HeldCallReasonNotice::RunDroppedOutsideRetention,
+        "RUN_DROPPED_OUTSIDE_RETENTION",
+    ),
+    (
         HeldCallReasonNotice::RunNotFoundMayStillCommit,
         "RUN_NOT_FOUND_MAY_STILL_COMMIT",
     ),

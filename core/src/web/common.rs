@@ -46,6 +46,8 @@ pub(crate) enum ApiCode {
     RunNotFound,
     /// The retention class of the run dropped it.
     RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
     /// The run is not visible yet and may still commit.
     RunNotFoundMayStillCommit,
     /// A key value names no key of a run limit whose scope is not the input
@@ -483,6 +485,7 @@ mod tests {
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
             ApiCode::RunNotFound => "RUN_NOT_FOUND",
             ApiCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ApiCode::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             ApiCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             ApiCode::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
             ApiCode::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
@@ -540,6 +543,7 @@ mod tests {
         ApiCode::RouteNotFound,
         ApiCode::RunNotFound,
         ApiCode::RunDroppedByRetention,
+        ApiCode::RunDroppedOutsideRetention,
         ApiCode::RunNotFoundMayStillCommit,
         ApiCode::RunLimitHasNoKeyField,
         ApiCode::RunLimitNotKeyedByCreatingRun,

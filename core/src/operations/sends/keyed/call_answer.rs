@@ -204,6 +204,7 @@ const RERUN_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ApplyRefused,
@@ -218,6 +219,7 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ValueErased,
@@ -228,6 +230,7 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
 const SIGNAL_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::RunAlreadyEnded,
@@ -527,6 +530,9 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
         CallRefusedAtApply::RunDroppedByRetention { .. } => {
             ready(RefusalKind::RunDroppedByRetention)
         }
+        CallRefusedAtApply::RunDroppedOutsideRetention { .. } => {
+            ready(RefusalKind::RunDroppedOutsideRetention)
+        }
         CallRefusedAtApply::RunNotFoundMayStillCommit { .. } => {
             ready(RefusalKind::RunNotFoundMayStillCommit)
         }
@@ -628,6 +634,7 @@ impl CoreOperation for CallAnswer {
             RefusalCode::RunLimitFull,
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
             RefusalCode::RunAlreadyEnded,

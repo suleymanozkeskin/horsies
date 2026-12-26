@@ -472,7 +472,7 @@ pub(crate) struct TaskRerunSource {
 
 /// The task of the task run `source` and the retention class of its rerun.
 ///
-/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or
 /// `RunNotFoundMayStillCommit` for a source that the read does not find; the
 /// refusal of [`retention_class_of_rerun`]; the failure of the reads.
 pub(crate) async fn task_rerun_source(
@@ -582,7 +582,7 @@ pub(crate) async fn retention_class_ids(
 
 /// Where the workflow run `run` lives: its retention class.
 ///
-/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 pub(crate) async fn workflow_location(
@@ -602,6 +602,9 @@ pub(crate) async fn workflow_location(
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+                WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                    RefusalKind::RunDroppedOutsideRetention
+                }
                 WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
                     RefusalKind::RunNotFoundMayStillCommit
                 }
@@ -615,7 +618,7 @@ pub(crate) async fn workflow_location(
 /// rerun of it is a run of. The read decodes no value of the run, so a value
 /// that no codec reads does not fail it.
 ///
-/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 pub(crate) async fn workflow_definition(
@@ -634,7 +637,7 @@ pub(crate) async fn workflow_definition(
 
 /// What the workflow run `run` is a run of, from the read `found`. Pure.
 ///
-/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// Errors: `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention` or
 /// `RunNotFoundMayStillCommit` for an absent run.
 pub(crate) fn definition_of_read(
     found: WorkflowReadOutcome<WorkflowRunDefinition>,
@@ -651,6 +654,9 @@ pub(crate) fn definition_of_read(
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+                WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                    RefusalKind::RunDroppedOutsideRetention
+                }
                 WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
                     RefusalKind::RunNotFoundMayStillCommit
                 }

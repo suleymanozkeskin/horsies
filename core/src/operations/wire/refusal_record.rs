@@ -44,6 +44,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::ScheduleNameTaken => "ScheduleNameTaken",
         RefusalKind::RunNotFound => "RunNotFound",
         RefusalKind::RunDroppedByRetention => "RunDroppedByRetention",
+        RefusalKind::RunDroppedOutsideRetention => "RunDroppedOutsideRetention",
         RefusalKind::RunAlreadyEnded { .. } => "RunAlreadyEnded",
         RefusalKind::SignalRefusedWorkflowRunEnding => "SignalRefusedWorkflowRunEnding",
         RefusalKind::AttemptLostClaim => "AttemptLostClaim",
@@ -204,6 +205,7 @@ fn payload(kind: &RefusalKind, family: ClientFamily) -> Map<String, Value> {
         | RefusalKind::ScheduleNameTaken
         | RefusalKind::RunNotFound
         | RefusalKind::RunDroppedByRetention
+        | RefusalKind::RunDroppedOutsideRetention
         | RefusalKind::SignalRefusedWorkflowRunEnding
         | RefusalKind::AttemptLostClaim
         | RefusalKind::OutputAfterLimit

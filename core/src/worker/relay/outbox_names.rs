@@ -443,6 +443,11 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
             TaskAbsenceReason::RunDroppedByRetention => CallRefusedAtApply::RunDroppedByRetention {
                 target_id: source_id,
             },
+            TaskAbsenceReason::RunDroppedOutsideRetention => {
+                CallRefusedAtApply::RunDroppedOutsideRetention {
+                    target_id: source_id,
+                }
+            }
         },
         TaskRerunRefusal::KeyConflict { .. }
         | TaskRerunRefusal::RunLimitFull { .. }
@@ -641,6 +646,11 @@ fn map_workflow_rerun_refusal(
             }
             crate::broker::workflow_reads::WorkflowAbsenceReason::RunDroppedByRetention => {
                 CallRefusedAtApply::RunDroppedByRetention {
+                    target_id: source_id,
+                }
+            }
+            crate::broker::workflow_reads::WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                CallRefusedAtApply::RunDroppedOutsideRetention {
                     target_id: source_id,
                 }
             }

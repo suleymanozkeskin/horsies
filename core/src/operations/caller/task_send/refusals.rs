@@ -42,6 +42,7 @@ pub(crate) const RERUN_TASK_IN_CALLER_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::RerunRefusedSourceNotEnded,
         RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunDroppedOutsideRetention,
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
         RefusalCode::CallerTransactionFailed,

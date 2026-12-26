@@ -397,6 +397,10 @@ pub(crate) fn absent_source_failure(reason: TaskAbsenceReason) -> Failure {
             RefusalKind::RunDroppedByRetention,
             "retention dropped the source task run",
         ),
+        TaskAbsenceReason::RunDroppedOutsideRetention => Failure::refused(
+            RefusalKind::RunDroppedOutsideRetention,
+            "something other than retention dropped the partition of the source task run",
+        ),
         TaskAbsenceReason::RunNotFoundMayStillCommit => Failure::refused(
             RefusalKind::RunNotFoundMayStillCommit,
             "no task run has the source id yet, and its id window is open",
