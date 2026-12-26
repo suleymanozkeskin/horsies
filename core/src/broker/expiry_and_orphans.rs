@@ -279,7 +279,9 @@ pub async fn run_deadline_pass(
     let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
 
     let scan_stmt = SCAN_EXPIRED_DEADLINES
         .bind()
@@ -451,7 +453,9 @@ async fn run_limit_waiter_deadline_pass(
             workflow_run_id,
             retention_class_id,
         };
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         match settle_expired_waiter_in(&mut tx, log, location, deadline).await {
             Ok(WaiterSettlement::NothingToEnd) => {
                 roll_back(tx, deadline).await?;

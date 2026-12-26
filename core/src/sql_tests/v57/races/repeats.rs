@@ -101,7 +101,7 @@ async fn repeated_sends(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let first_copy = pid_in(&mut tx, deadline).await;
@@ -264,7 +264,7 @@ async fn repeated_starts(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let first_copy = pid_in(&mut tx, deadline).await;

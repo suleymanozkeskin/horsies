@@ -204,7 +204,7 @@ async fn a_write_that_waits_for_an_end_in_flight_finds_no_running_attempt_and_wr
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let ender = pid_in(&mut tx, deadline).await;

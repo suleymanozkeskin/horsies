@@ -447,7 +447,7 @@ async fn commit_rerun(
         .await
         .map_err(EndedRerun::failed)?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(|failure| EndedRerun::failed(BrokerError::from(failure)))?;
     let written = match write_rerun_in_tx(&mut tx, log, prepared, mode, deadline).await {

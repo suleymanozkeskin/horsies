@@ -2010,7 +2010,7 @@ async fn finish_inline_success_tx(
     let BegunInlineAttempt { req, run_leaf, .. } = *begun;
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
@@ -2589,7 +2589,7 @@ async fn finish_inline_failure_tx(
 
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 

@@ -85,7 +85,7 @@ async fn quarantine(
         .await
         .expect("checkout");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let written = quarantine_run_in(&mut tx, StatementLog::Off, &request, deadline)
