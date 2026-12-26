@@ -258,7 +258,9 @@ impl DurableContext {
                 .database
                 .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
                 .await?;
-            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            let mut tx = conn
+                .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+                .await?;
             let attempt = self
                 .signal_or_start_try(&mut tx, step, prepared, deadline)
                 .await?;

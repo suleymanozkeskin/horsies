@@ -18,8 +18,8 @@ use crate::broker::registries::{
     WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::declared::{
-    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredScheduleTarget, DeclaredVersionBody,
-    DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredScheduleTarget, DeclaredSignal,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::{
     CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
@@ -499,26 +499,32 @@ fn scoped_repeat_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     }
 }
 
-/// A signal name that a workflow declares more than once: the declarations
-/// give different buffer limits (`SIGNAL_BUFFER_LIMIT_CONFLICT`: the limit
-/// belongs to the workflow and the signal name), or the same limit
-/// (`SIGNAL_NAME_REPEATED`). Pure of everything but `found`.
+/// A signal name that a workflow declares more than once. The buffer limit and
+/// the match key rule belong to the workflow and the signal name, so each fact
+/// in which the declarations differ is one problem
+/// (`SIGNAL_BUFFER_LIMIT_CONFLICT`, `SIGNAL_MATCH_KEY_RULE_CONFLICT`); equal
+/// declarations are `SIGNAL_NAME_REPEATED`. Pure of everything but `found`.
 fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWorkflow, name: &str) {
-    let limits: Vec<String> = workflow
+    let declared: Vec<&DeclaredSignal> = workflow
         .signals
         .iter()
         .filter(|signal| signal.name == name)
+        .collect();
+    let site = declared
+        .last()
+        .map_or(&workflow.site, |signal| &signal.site);
+    let limits: Vec<String> = declared
+        .iter()
         .map(|signal| signal.buffer_limit.to_string())
         .collect();
-    let site = workflow
-        .signals
+    let rules: Vec<&str> = declared
         .iter()
-        .rev()
-        .find(|signal| signal.name == name)
-        .map_or(&workflow.site, |signal| &signal.site);
-    let differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
-    match differ {
-        true => found.add(
+        .map(|signal| signal.match_key_rule.word())
+        .collect();
+    let limits_differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
+    let rules_differ = rules.windows(2).any(|pair| pair[0] != pair[1]);
+    if limits_differ {
+        found.add(
             CheckProblemCode::SignalBufferLimitConflict,
             owner,
             &format!(
@@ -526,14 +532,27 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
                 limits.join(", ")
             ),
             site.location(),
-        ),
-        false => repeat_problem(
+        );
+    }
+    if rules_differ {
+        found.add(
+            CheckProblemCode::SignalMatchKeyRuleConflict,
+            owner,
+            &format!(
+                "signal `{name}` is declared with the match key rules [{}]",
+                rules.join(", ")
+            ),
+            site.location(),
+        );
+    }
+    if !limits_differ && !rules_differ {
+        repeat_problem(
             found,
             CheckProblemCode::SignalNameRepeated,
             owner,
             name,
             site,
-        ),
+        );
     }
 }
 

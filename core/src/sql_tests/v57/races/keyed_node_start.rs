@@ -172,7 +172,7 @@ async fn a_node_keyed_by_the_value_of_an_ended_child_waits_for_the_key_lock_that
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let sender = pid_in(&mut tx, deadline).await;

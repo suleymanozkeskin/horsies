@@ -22,7 +22,7 @@ Each guarantee of horsies is a PostgreSQL primitive:
 - **Ending a run.** One end function writes the run end in one transaction.
 - **Recovery.** All state is rows and timestamps. A reaper repairs the state of a dead worker from the rows.
 - **Workflows.** A graph and a durable function run on the same engine. Both keep their state in rows. See [Database Schema](/horsies/internals/database-schema/).
-- **Dispatch.** A write owes a `NOTIFY` and a drain sends it after the commit. A worker also polls every 5 s, so a lost notice delays a due entry by at most that time. See [Notifications](/horsies/internals/database-schema/#notifications).
+- **Dispatch.** A write owes a `NOTIFY` and a drain sends it after the commit. On a direct or session-mode connection a send of one task sends its `NOTIFY` itself, in the same round trip, after its commit. A worker also polls every 5 s, so a lost notice delays a due entry by at most that time. See [Notifications](/horsies/internals/database-schema/#notifications).
 - **Inspection.** All state is plain tables. You can read it with SQL.
 
 A write that horsies makes to PostgreSQL is fenced. A write that task code makes to another system is not. Use the [fencing token](/horsies/concepts/fencing-token/) for such writes.

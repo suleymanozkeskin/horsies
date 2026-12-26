@@ -31,7 +31,7 @@ use crate::workflow_engine::port_tests::support::GraphTestHarness;
 pub(super) async fn run_of(
     h: &GraphTestHarness,
     depth: i16,
-    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 ) -> Uuid {
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let client = crate::test_support::connect(h.db.url()).await;
@@ -44,7 +44,7 @@ pub(super) async fn run_of(
 pub(super) async fn run_begun_with(
     h: &GraphTestHarness,
     options: &DurableRunOptions,
-    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    body: impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 ) {
     let begun = begin_durable(h).await;
     let report = run_durable_wake_up(

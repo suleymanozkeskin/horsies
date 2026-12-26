@@ -234,6 +234,7 @@ fn durable_definitions() -> crate::worker::from_manifest::AppDefinitions {
         workflow.signals = vec![crate::broker::registries::SignalDeclaration {
             name: "approval".to_owned(),
             buffer_limit: 4,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }];
     }
     for version in &mut defs.workflow_versions {

@@ -625,6 +625,14 @@ class Horsies(NoWaitApp):
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+    def with_give_up_after(self, give_up_after: timedelta) -> Horsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+        It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+        bound does not change it.
+
+        Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+        18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        ...
     def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
         connections of its own: the calls of its running attempts go on."""
@@ -1310,9 +1318,11 @@ class WorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](
         self, workflow: DurableFunction[In, object, object], input: In
-    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-        name, this or another registered version)."""
+        name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+        segment right after this call: with another `ctx` call between them, such an input holds the run
+        (`WORKFLOW_CODE_RAISED`)."""
     def origin(self) -> Origin:
         """What made this workflow run."""
     def root_origin(self) -> Origin:

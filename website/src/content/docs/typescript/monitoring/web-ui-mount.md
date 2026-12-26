@@ -288,6 +288,20 @@ run: NOT_COMPLETED
 | `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events`, and each other GET path under `/api/` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
+A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
+
+```json
+{
+  "code": "QUERY_VALUE_NOT_ACCEPTED",
+  "detail": "owner \"LOST\" is not accepted; accepted values: CODE, DATA",
+  "parameter": "owner",
+  "value": "LOST",
+  "accepted": ["CODE", "DATA"]
+}
+```
+
+Every other refusal has the fields `code` and `detail`.
+
 ## Mount Under a Path
 
 Give `basePath` in the request to serve the web UI under a path of your site, such as `/ops`: `handle({ method, path, headers, body, basePath: "/ops" })`. The page and its API calls use that path. `path` may have the mount path or not: `/ops/api/meta` and `/api/meta` give the same answer. Without `basePath` the web UI is at the root of its origin.

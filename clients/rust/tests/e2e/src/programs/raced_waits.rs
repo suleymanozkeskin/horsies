@@ -224,14 +224,14 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: RaceIn,
                 ) -> Result<Raced, RunStop<NoError>> {
-                    let step = ctx.start_step(Slow::call(value.label())).await;
+                    let step = ctx.start_step(Slow::step_call(value.label())).await;
                     let members = (step, DECIDED.arrival());
                     let until = value.ends_by.window();
                     let answer = match value.others {
                         Others::LetRun => ctx.wait_first(members, until).await,
                         Others::Stop => ctx.wait_first_and_stop_others(members, until).await,
                     };
-                    let _followed: Done = ctx.run_step(Follow::call(value.label())).await?;
+                    let _followed: Done = ctx.run_step(Follow::step_call(value.label())).await?;
                     Ok(Raced {
                         answer: answer_text(answer),
                     })
@@ -322,14 +322,14 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: RaceIn) -> Result<Raced, RunStop<NoError>> {
-            let step = ctx.start_step(Slow::call(value.label()));
+            let step = ctx.start_step(Slow::step_call(value.label()));
             let members = (step, DECIDED.arrival());
             let until = value.ends_by.window();
             let answer = match value.others {
                 Others::LetRun => ctx.wait_first(members, until),
                 Others::Stop => ctx.wait_first_and_stop_others(members, until),
             };
-            let _followed: Done = ctx.run_step(Follow::call(value.label()))?;
+            let _followed: Done = ctx.run_step(Follow::step_call(value.label()))?;
             Ok(Raced {
                 answer: answer_text(answer),
             })

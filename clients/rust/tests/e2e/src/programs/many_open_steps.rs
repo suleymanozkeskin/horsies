@@ -91,7 +91,7 @@ impl DurableFunction for FanOut {
     async fn run(ctx: WorkflowContext, value: FanOutIn) -> Result<Stopped, RunStop<NoError>> {
         let mut steps = Vec::new();
         for number in 1..=value.steps {
-            steps.push(ctx.start_step(HeldStep::call(StepIn { number })).await);
+            steps.push(ctx.start_step(HeldStep::step_call(StepIn { number })).await);
         }
         match ctx.wait_first((STOP_THEM.arrival(),), WAIT_WINDOW).await {
             FirstOf1::First(_) => {}

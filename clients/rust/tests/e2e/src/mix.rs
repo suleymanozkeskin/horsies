@@ -235,6 +235,8 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
         | WakeUpEndCode::SeatOccupantLeaseExpired
         | WakeUpEndCode::SeatDefect
-        | WakeUpEndCode::DatabaseCallFailed => false,
+        | WakeUpEndCode::DatabaseCallFailed
+        | WakeUpEndCode::DatabaseStatementRefused
+        | WakeUpEndCode::RecordUnreadable => false,
     }
 }

@@ -24,6 +24,10 @@ const Q_ZERO_CAP: Queue = Queue::new("zero_cap", 5).cap(Cap::AtMost(0));
 const LIMIT_WAIT: RunLimit = RunLimit::new("lim_wait", 2, WhenFull::Wait);
 const LIMIT_REFUSE: RunLimit = RunLimit::new("lim_refuse", 2, WhenFull::Refuse);
 const SIG_PING: Signal<String, std::convert::Infallible> = Signal::new("ping", 8);
+const SIG_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("keyed", 8).match_key_required();
+const SIG_PING_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("ping", 8).match_key_required();
 const SIG_PING_16: Signal<String, std::convert::Infallible> = Signal::new("ping", 16);
 const PUB_STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -91,6 +95,7 @@ impl Task for HighQueueTask {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
             .queue(Q_HIGH)
             .cancel_grace(Duration::from_secs(2))
+            .output_limit(OutputLimit::AtMost(1_073_741_824))
             .retry(Retry::none())
             .retention(Retention::days(7))
     }
@@ -438,6 +443,28 @@ impl DurableFunction for SimpleDurableV2ConflictSignal {
     }
 }
 
+struct SimpleDurableV2KeyedSignal;
+impl DurableFunction for SimpleDurableV2KeyedSignal {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .signal(SIG_PING_KEYED)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
 struct SimpleDurableAsGraph;
 impl Graph for SimpleDurableAsGraph {
     const NAME: &'static str = "simple_durable";
@@ -451,7 +478,7 @@ impl Graph for SimpleDurableAsGraph {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("h", HighQueueTask::call(()));
+        let n = g.task("h", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
     }
 }
@@ -535,8 +562,45 @@ impl Graph for LimitedGraphOk {
         .run_limit(LIMIT_WAIT)
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("work", HighQueueTask::call(()));
+        let n = g.task("work", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+/// A graph whose node names the queue that the graph itself names.
+struct NodeOnTheQueueOfTheGraph;
+impl Graph for NodeOnTheQueueOfTheGraph {
+    const NAME: &'static str = "node_on_the_queue_of_the_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()).queue(Q_DEFAULT));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+/// A graph whose node names a queue that no definition names.
+struct NodeOnAnUnnamedQueue;
+impl Graph for NodeOnAnUnnamedQueue {
+    const NAME: &'static str = "node_on_an_unnamed_queue";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task(
+            "work",
+            HighQueueTask::node_call(()).queue(Queue::new("bulk", 10)),
+        );
+        g.end(&work, AllOf::new().completed(&work))
     }
 }
 
@@ -553,7 +617,7 @@ impl Graph for ManyCheckInputsGraph {
         (0..100).fold(first, |spec, _| spec.check_input(()))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("work", HighQueueTask::call(()));
+        let n = g.task("work", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
     }
 }
@@ -649,8 +713,8 @@ impl Graph for BadGraphDupNode {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("same", HighQueueTask::call(()));
-        let b = g.task("same", HighQueueTask::call(()));
+        let a = g.task("same", HighQueueTask::node_call(()));
+        let b = g.task("same", HighQueueTask::node_call(()));
         g.end(&a, AllOf::new().completed(&a).completed(&b))
     }
 }
@@ -668,7 +732,7 @@ impl Graph for BadGraphQuorumZero {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
         let j = g.join("j", QuorumOf::new(0).completed(&a));
         g.end(&a, AllOf::new().completed(&j))
     }
@@ -694,45 +758,45 @@ macro_rules! bad_graph {
 }
 
 bad_graph!(BadGraphEmptyEndJoin, "bad_graph_empty_end_join", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     g.end(&a, AllOf::new())
 });
 
 bad_graph!(BadGraphEmptyJoinNode, "bad_graph_empty_join_node", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let empty = g.join("j", AllOf::new());
     g.end(&a, AllOf::new().completed(&a).completed(&empty))
 });
 
 bad_graph!(BadGraphDependencyTwice, "bad_graph_dependency_twice", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let b = g.task_after(
         "b",
-        HighQueueTask::call(()),
+        HighQueueTask::node_call(()),
         AllOf::new().completed(&a).completed(&a),
     );
     g.end(&b, AllOf::new().completed(&b))
 });
 
 bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     g.end(&a, AllOf::new().completed(&a).completed(&a))
 });
 
 bad_graph!(BadGraphReadsStandIn, "bad_graph_reads_stand_in", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     a.value().into_inner();
     g.end(&a, AllOf::new().completed(&a))
 });
 
 bad_graph!(BadGraphHugeQuorum, "bad_graph_huge_quorum", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let j = g.join("j", QuorumOf::new(70_000).completed(&a));
     g.end(&a, AllOf::new().completed(&a).completed(&j))
 });
 
 bad_graph!(BadGraphDeepJoin, "bad_graph_deep_join", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let deep = (0..20).fold(Join::from(AllOf::new().completed(&a)), |inner, _| {
         AllOf::new().join(inner).into()
     });
@@ -755,10 +819,32 @@ impl Graph for SleepsPastItsDeadline {
         GraphSpec::new(Execution::Shared, deadline, ()).queue(Q_DEFAULT)
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let work = g.task("work", HighQueueTask::call(()));
+        let work = g.task("work", HighQueueTask::node_call(()));
         SLEEP_LINE.store(line!() + 1, Ordering::SeqCst);
         let nap = g.sleep("nap", Duration::from_secs(7_200));
         g.end(&work, AllOf::new().completed(&work).completed(&nap))
+    }
+}
+
+/// A graph that waits for a signal with a match key of `KEY_BYTES` bytes.
+struct WaitsWithKeyOf<const KEY_BYTES: usize>;
+impl<const KEY_BYTES: usize> Graph for WaitsWithKeyOf<KEY_BYTES> {
+    const NAME: &'static str = "waits_with_key_of";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let deadline = RunDeadline::After(Duration::from_secs(3_600));
+        GraphSpec::new(Execution::Shared, deadline, ())
+            .queue(Q_DEFAULT)
+            .signal(SIG_KEYED)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()));
+        let arrival = SIG_KEYED.arrival_matching(&"k".repeat(KEY_BYTES));
+        let wait = g.signal_wait("wait", arrival, Duration::from_secs(60));
+        g.end(&work, AllOf::new().completed(&work).completed(&wait))
     }
 }
 
@@ -885,6 +971,30 @@ fn a_problem_of_a_graph_node_names_the_line_of_the_builder_call_that_made_the_no
 }
 
 #[test]
+fn a_graph_wait_with_a_match_key_outside_1_to_255_bytes_is_refused_with_its_code() {
+    let check_of = |graph: Definitions| horsies::check(&graph.task::<HighQueueTask>());
+    let refused = [
+        (0, Definitions::new().graph::<WaitsWithKeyOf<0>>()),
+        (256, Definitions::new().graph::<WaitsWithKeyOf<256>>()),
+    ];
+    for (bytes, graph) in refused {
+        let err = check_of(graph).expect_err("no send can have such a key");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::SignalMatchKeySizeOutOfRange,
+                "workflow waits_with_key_of version 1".to_owned()
+            )],
+            "{bytes} bytes"
+        );
+        let detail = &err.problems[0].detail;
+        assert!(detail.contains("the node `wait`"), "{detail}");
+        assert!(detail.contains(&format!("{bytes} bytes")), "{detail}");
+    }
+    check_of(Definitions::new().graph::<WaitsWithKeyOf<255>>()).expect("255 bytes are allowed");
+}
+
+#[test]
 fn a_retry_policy_outside_2_to_32767_attempts_is_value_out_of_bound_once() {
     let err = horsies::check(&Definitions::new().task::<OneAttemptRetryTask>())
         .expect_err("one attempt is refused");
@@ -921,7 +1031,7 @@ impl Graph for BadGraphQuorumTooHigh {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
         let j = g.join("j", QuorumOf::new(2).completed(&a));
         g.end(&a, AllOf::new().completed(&j))
     }
@@ -940,8 +1050,8 @@ impl Graph for BadGraphSinkNotInEndJoin {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
-        let _orphan = g.task("orphan", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
+        let _orphan = g.task("orphan", HighQueueTask::node_call(()));
         g.end(&a, AllOf::new().completed(&a))
     }
 }
@@ -978,7 +1088,7 @@ impl Graph for GraphWithLargeNodeInput {
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let tenant = "x".repeat(8 * 1024 * 1024);
-        let large = g.task("large", GoodTask::call(KeyedIn { tenant, id: 1 }));
+        let large = g.task("large", GoodTask::node_call(KeyedIn { tenant, id: 1 }));
         g.end(&large, AllOf::new().completed(&large))
     }
 }
@@ -1013,7 +1123,7 @@ fn full_worker_config() -> Config {
                 .wake_up_time_slice(Duration::from_secs(10))
                 .linger(Duration::from_secs(5)),
         )
-        .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(5)))
+        .child_process_start(ChildProcessStart::new(|| Ok(()), Duration::from_secs(5)))
         .claim_lease(Duration::from_secs(60))
         .beat_interval(Duration::from_secs(15))
         .self_stop_after(Duration::from_secs(90))
@@ -1627,7 +1737,7 @@ macro_rules! graph_that_starts {
                     .retention(Retention::days(7))
             }
             fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
-                let child = g.child("child", $child::call(input));
+                let child = g.child("child", $child::child_call(input));
                 g.end(&child, AllOf::new().completed(&child))
             }
         }
@@ -1669,10 +1779,10 @@ impl Graph for CountsDown {
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
         if input == 0 {
-            let work = g.task("work", HighQueueTask::call(()));
+            let work = g.task("work", HighQueueTask::node_call(()));
             return g.end(&work, AllOf::new().completed(&work));
         }
-        let below = g.child("below", CountsDown::call(input - 1));
+        let below = g.child("below", CountsDown::child_call(input - 1));
         g.end(&below, AllOf::new().completed(&below))
     }
 }
@@ -1717,7 +1827,7 @@ impl Graph for KeyOfAWholeNumberGraph {
             .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
-        let work = g.task("work", HighQueueTask::call(()));
+        let work = g.task("work", HighQueueTask::node_call(()));
         g.end(&work, AllOf::new().completed(&work))
     }
 }
@@ -2583,6 +2693,22 @@ fn a_signal_with_two_buffer_limits_on_two_versions_is_one_core_conflict() {
 }
 
 #[test]
+fn a_signal_with_two_match_key_rules_on_two_versions_is_one_core_conflict() {
+    refused_with(
+        || {
+            Definitions::new()
+                .durable_function::<SimpleDurableV1>()
+                .durable_function::<SimpleDurableV2KeyedSignal>()
+        },
+        &[(
+            CheckProblemCode::SignalMatchKeyRuleConflict,
+            "workflow simple_durable".to_owned(),
+            "signal `ping` is declared with the match key rules [NOT_TAKEN, REQUIRED]".to_owned(),
+        )],
+    );
+}
+
+#[test]
 fn a_signal_and_a_published_name_listed_twice_on_one_version_are_each_one_core_problem() {
     refused_with(
         || Definitions::new().durable_function::<DupSignalAndPubWf>(),
@@ -2982,7 +3108,7 @@ impl DurableFunction for RunsHighQueueTask {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
     }
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
-        ctx.run_step(HighQueueTask::call(())).await?;
+        ctx.run_step(HighQueueTask::step_call(())).await?;
         Ok(())
     }
 }
@@ -3024,6 +3150,27 @@ fn a_send_and_a_start_of_an_unlisted_definition_are_refused_and_of_a_listed_one_
             .durable_function::<SendsHighQueueTask>(),
     )
     .expect("each target is listed");
+}
+
+#[test]
+fn a_node_queue_that_no_definition_names_is_refused_and_a_named_one_is_not() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnAnUnnamedQueue>(),
+    )
+    .expect_err("no definition names the queue of the node");
+    assert_eq!(
+        codes_that_name(&err, "`bulk`"),
+        vec![CheckProblemCode::NodeQueueNotInDefinitions],
+        "{err:?}"
+    );
+    let _passed = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnTheQueueOfTheGraph>(),
+    )
+    .expect("the graph names the queue of its node");
 }
 
 /// The codes of the problems that name `text` in their detail.
@@ -3138,9 +3285,10 @@ fn check_lists_every_default_that_a_definition_uses() {
             default_of(DefaultedOption::Retry, "none (at most one attempt)"),
             default_of(DefaultedOption::Retention, "7 days"),
             default_of(DefaultedOption::CancelGrace, "5 s"),
+            default_of(DefaultedOption::OutputLimit, "1 GiB"),
         ]
     );
-    // `HighQueueTask` sets its queue, cancel grace, `Retry::none()`, and `Retention::days(7)` explicitly, so none of
+    // `HighQueueTask` sets its queue, cancel grace, output limit, `Retry::none()`, and `Retention::days(7)` explicitly, so none of
     // them are listed as defaults.
     assert_eq!(used_of(&passed, "task high_queue_task"), vec![]);
     assert_eq!(
@@ -3169,6 +3317,7 @@ fn check_prints_the_defaults_one_line_each() {
         "[DEFAULT] retry (task all_defaults_task): none (at most one attempt)",
         "[DEFAULT] retention (task all_defaults_task): 7 days",
         "[DEFAULT] cancel_grace (task all_defaults_task): 5 s",
+        "[DEFAULT] output_limit (task all_defaults_task): 1 GiB",
     ] {
         assert!(printed.contains(line), "{line} is not in:\n{printed}");
     }
@@ -3257,6 +3406,16 @@ fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
         !used_of(&passed, "task isolated_leave_to_body_task")
             .iter()
             .any(|(option, _)| *option == DefaultedOption::CancelGrace)
+    );
+}
+
+#[test]
+fn a_worker_of_definitions_with_no_queue_is_refused_at_create() {
+    let err = Client::create(Definitions::new(), full_worker_config())
+        .expect_err("a worker that serves no queue is refused");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkerServesNoQueue),
+        "{err:?}"
     );
 }
 

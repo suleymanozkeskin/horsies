@@ -34,7 +34,7 @@ mod batch_statement;
 mod batch_statement_tests;
 
 use self::batch_statement::{
-    answer_of_rows, broken_answer, BatchAnswer, EndColumns, CALL_END_TASK_RUN_BATCH,
+    answer_of_rows, broken_answer, BatchAnswer, BatchArguments, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_in, query_leaf_in, query_on, RowDecodeError, StatementLog};
@@ -379,6 +379,27 @@ impl EndBatchTime {
     }
 }
 
+/// What a batch does at the lock of a workflow run or of a limit key that another transaction holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldLocks {
+    /// The batch waits until each lock is free: every item is answered with its outcome.
+    WaitUntilFree,
+    /// The batch waits for all its held locks together at most this long, in whole milliseconds. An
+    /// item whose lock is still held is not written ([`EndTaskRunBatchOutcome::held`]); the other
+    /// items are.
+    AnswerAfter(Duration),
+}
+
+impl HeldLocks {
+    /// The argument `p_held_lock_wait_ms` of the end function. Pure.
+    fn wait_milliseconds(self) -> Option<i32> {
+        match self {
+            Self::WaitUntilFree => None,
+            Self::AnswerAfter(wait) => Some(i32::try_from(wait.as_millis()).unwrap_or(i32::MAX)),
+        }
+    }
+}
+
 /// Execution options for [`end_task_run_batch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndBatchOptions {
@@ -390,6 +411,8 @@ pub struct EndBatchOptions {
     pub checkout_class: CheckoutClass,
     /// The time of the batch (defaults to [`EndBatchTime::ReadByTheEnd`]).
     pub time: EndBatchTime,
+    /// The locks that other transactions hold (defaults to [`HeldLocks::WaitUntilFree`]).
+    pub held_locks: HeldLocks,
 }
 
 impl Default for EndBatchOptions {
@@ -398,6 +421,7 @@ impl Default for EndBatchOptions {
             stored_value_limit: STORED_VALUE_MAXIMUM,
             checkout_class: CheckoutClass::Reserved,
             time: EndBatchTime::ReadByTheEnd,
+            held_locks: HeldLocks::WaitUntilFree,
         }
     }
 }
@@ -498,8 +522,11 @@ impl EndTaskRunItemOutcome {
 /// Batch outcome returned by [`end_task_run_batch`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EndTaskRunBatchOutcome {
-    /// Outcomes in exact caller input order.
+    /// Outcomes in exact caller input order, without the items of `held`.
     pub results: Vec<(Uuid, EndTaskRunItemOutcome)>,
+    /// The items that are not written, because another transaction still held the lock of their
+    /// workflow run or of their limit key. Empty for [`HeldLocks::WaitUntilFree`].
+    pub held: Vec<Uuid>,
     /// True if at least one item applied a write that may have owed notices.
     pub emitted_notices: bool,
     /// True if at least one item returned `AlreadyApplied`, triggering
@@ -1057,8 +1084,8 @@ async fn end_prepared_in_tx(
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
     let columns = EndColumns::of(prepared);
-    let run_locked_at = options.time.run_locked_at();
-    let rows = query_in(tx, log, &columns.statement(&run_locked_at), deadline).await?;
+    let arguments = BatchArguments::of(&options);
+    let rows = query_in(tx, log, &columns.statement(&arguments), deadline).await?;
     match answer_of_rows(&rows, prepared)? {
         BatchAnswer::Ended(outcome) => Ok(outcome),
         BatchAnswer::NeedsTransaction => Err(broken_answer(
@@ -1094,8 +1121,8 @@ pub(crate) async fn end_task_run_batch_on(
     prepared.sort_by_key(|item| item.task_run_id);
     if !pool.commit_has_a_duty() {
         let columns = EndColumns::of(&prepared);
-        let run_locked_at = options.time.run_locked_at();
-        let statement = columns.statement(&run_locked_at);
+        let arguments = BatchArguments::of(&options);
+        let statement = columns.statement(&arguments);
         let rows = query_on(connection, log, &statement, deadline).await?;
         match answer_of_rows(&rows, &prepared)? {
             BatchAnswer::Ended(outcome) => return Ok(outcome),
@@ -1103,7 +1130,7 @@ pub(crate) async fn end_task_run_batch_on(
         }
     }
     let mut tx = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await?;
     match end_prepared_in_tx(&mut tx, log, &prepared, options, deadline).await {
         Ok(outcome) => {
@@ -1125,9 +1152,11 @@ pub(crate) async fn end_task_run_batch_on(
 ///
 /// The caller holds the limit key locks of every item before the call, so no
 /// batch takes a key lock below one of an earlier batch. Several batches
-/// lock every entry before the first one: a batch gives queue permits back
-/// after its entries are locked, so the entry locks of a later batch would
-/// else come after a permit row, against the order of every other writer.
+/// lock every entry before the first one: the entry locks of a later batch
+/// would else come after the key rows and the waiter entries of an earlier
+/// one, against the order of every other writer. The permits of all batches
+/// are owed: the commit command of the transaction returns them
+/// ([`PooledConnection::begin_owing_permit_returns`]).
 ///
 /// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
 /// the failed one are in the transaction, so the caller rolls it back.
@@ -2527,7 +2556,7 @@ mod tests {
             .await
             .expect("checkout");
         let mut recovery_tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .expect("begin");
         let recovered = end_task_run_batch_in_tx(
@@ -2682,7 +2711,7 @@ mod tests {
             .await
             .expect("checkout");
         let mut recovery_tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .expect("begin");
         let recovered = end_task_run_batch_in_tx(

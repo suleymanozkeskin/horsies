@@ -25,13 +25,13 @@ use crate::broker::core_rows::StatementLog;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, EngineStopCause, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// Why the wake-up of the attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
+pub(super) enum Cause {
     FailedDatabaseCall,
     TimeLimitInDatabaseCall,
 }
@@ -43,9 +43,10 @@ impl Cause {
     fn of_the_wake_up(self) -> WakeUpFailureKind {
         let steps_recorded = StepsRecorded::CountFromJournal;
         match self {
-            Self::FailedDatabaseCall => {
-                WakeUpFailureKind::TransientDatabaseError { steps_recorded }
-            }
+            Self::FailedDatabaseCall => WakeUpFailureKind::EngineStopped {
+                cause: EngineStopCause::DatabaseCallFailed,
+                steps_recorded,
+            },
             Self::TimeLimitInDatabaseCall => WakeUpFailureKind::UnblamedSeatEnd {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall,
                 exit: None,
@@ -156,7 +157,7 @@ async fn store_a_retry_of(fx: &DurableFixture, code: BuiltInCode) -> StepRetry {
 
 /// Runs the due wake-up into the body of its inline step and ends the wake-up
 /// there by `cause`: the attempt has no end, and the run is due again.
-async fn leave_the_attempt(fx: &DurableFixture, retry: StepRetry, cause: Cause) {
+pub(super) async fn leave_the_attempt(fx: &DurableFixture, retry: StepRetry, cause: Cause) {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let (reached, in_the_body) = oneshot::channel();

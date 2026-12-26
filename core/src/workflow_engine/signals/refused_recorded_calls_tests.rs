@@ -266,7 +266,7 @@ async fn turn_with_the_codec<F>(
     body: F,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let begun = h.begin_next_wake_up_of(CALLER).await;
     let mut options = DurableRunOptions::for_test_url(h.db.url());

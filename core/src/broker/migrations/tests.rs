@@ -1404,11 +1404,24 @@ async fn row_rule_calls(client: &tokio_postgres::Client) -> Vec<String> {
         .collect()
 }
 
+/// The name of each function that the contract snapshot lists, sorted. A function with two
+/// signatures is in the list twice. Pure.
+fn functions_of_the_contract() -> Vec<String> {
+    let snapshot = include_str!("../../../contract/contract.snapshot");
+    let mut names: Vec<String> = snapshot
+        .lines()
+        .filter_map(|line| line.strip_prefix("function ")?.split_once('('))
+        .map(|(name, _signature)| name.to_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// Every object of the install is in the schema `horsies` and none is in
 /// `public`; each function binds its search path, except the functions of
 /// [`QUALIFIED_BODY_FUNCTIONS`] and the row rule functions; and those
 /// bodies, with a bound function, run on a session whose search path is
-/// empty.
+/// empty. The functions of the install are the ones that the contract snapshot lists.
 #[tokio::test]
 async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() {
     let database = TestDatabase::create_empty().await;
@@ -1445,7 +1458,9 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 68 + ROW_RULE_FUNCTIONS);
+    let mut names: Vec<String> = functions.iter().map(|row| row.get(0)).collect();
+    names.sort_unstable();
+    assert_eq!(names, functions_of_the_contract());
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1576,6 +1591,7 @@ async fn task_functions_install_on_both_forms() {
         "horsies_lease_expiry_pass",
         "horsies_next_wake_up_route",
         "horsies_next_wake_up_runs_no_code",
+        "horsies_owed_permit_returns_of",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
         "horsies_release_attempt_to_isolated_route",
@@ -1585,7 +1601,10 @@ async fn task_functions_install_on_both_forms() {
         "horsies_release_wake_up",
         "horsies_renew_attempt_leases",
         "horsies_return_attempt_permits",
+        "horsies_return_owed_permits",
         "horsies_return_permits",
+        "horsies_return_permits_now",
+        "horsies_return_permits_of_entries",
         "horsies_return_wake_up_permits",
         "horsies_run_limit_arrive_attempt_locked",
         "horsies_run_limit_arrive_locked",

@@ -98,8 +98,8 @@ class AppDatabase:
 
 @final
 class WorkflowPolicy:
-    """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    """Workflow execution policy for a worker. `wake_up_crash_limit` (required): the count of failed
+    wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well starts the count again. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
     flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
     task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s."""
@@ -301,6 +301,7 @@ class CheckProblemCode(StrEnum):
     GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
     SIGNAL_MATCH_KEY_MISSING = "SIGNAL_MATCH_KEY_MISSING"
     SIGNAL_MATCH_KEY_NOT_TAKEN = "SIGNAL_MATCH_KEY_NOT_TAKEN"
+    SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"
     ERROR_CODE_TEXT_INVALID = "ERROR_CODE_TEXT_INVALID"
     ERROR_CODE_REPEATED = "ERROR_CODE_REPEATED"
     ERROR_CODE_RESERVED = "ERROR_CODE_RESERVED"
@@ -327,6 +328,7 @@ class CheckProblemCode(StrEnum):
     QUEUE_NAME_REPEATED = "QUEUE_NAME_REPEATED"
     SIGNAL_NAME_REPEATED = "SIGNAL_NAME_REPEATED"
     SIGNAL_BUFFER_LIMIT_CONFLICT = "SIGNAL_BUFFER_LIMIT_CONFLICT"
+    SIGNAL_MATCH_KEY_RULE_CONFLICT = "SIGNAL_MATCH_KEY_RULE_CONFLICT"
     PUBLISHED_VALUE_NAME_REPEATED = "PUBLISHED_VALUE_NAME_REPEATED"
     RUN_LIMIT_NAME_REPEATED = "RUN_LIMIT_NAME_REPEATED"
     SCHEDULE_NAME_REPEATED = "SCHEDULE_NAME_REPEATED"
@@ -343,6 +345,7 @@ class CheckProblemCode(StrEnum):
     SLEEP_LONGER_THAN_DEADLINE = "SLEEP_LONGER_THAN_DEADLINE"
     NODE_DEFINITION_NOT_IN_DEFINITIONS = "NODE_DEFINITION_NOT_IN_DEFINITIONS"
     NODE_DEFINITION_NOT_IN_CANDIDATES = "NODE_DEFINITION_NOT_IN_CANDIDATES"
+    NODE_QUEUE_NOT_IN_DEFINITIONS = "NODE_QUEUE_NOT_IN_DEFINITIONS"
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
     CHILD_NESTING_CANNOT_END = "CHILD_NESTING_CANNOT_END"
     RUN_LIMIT_KEY_IS_NODE_REFERENCE = "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -376,6 +379,7 @@ class CheckProblemCode(StrEnum):
     IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
     STORED_OUTCOME_TYPE_CHANGED = "STORED_OUTCOME_TYPE_CHANGED"
     AWAITED_SIGNAL_REMOVED = "AWAITED_SIGNAL_REMOVED"
+    SIGNAL_MATCH_KEY_RULE_CHANGED = "SIGNAL_MATCH_KEY_RULE_CHANGED"
     REFERENCED_TASK_REMOVED = "REFERENCED_TASK_REMOVED"
     BUILDER_WITH_PENDING_CHILD_CHANGED = "BUILDER_WITH_PENDING_CHILD_CHANGED"
     APP_DATABASE_OUTBOX_MISSING = "APP_DATABASE_OUTBOX_MISSING"
@@ -502,6 +506,7 @@ class DefaultedOption(Enum):
     RETRY = "RETRY"
     RETENTION = "RETENTION"
     CANCEL_GRACE = "CANCEL_GRACE"
+    OUTPUT_LIMIT = "OUTPUT_LIMIT"
 
 @final
 @dataclass(frozen=True)
@@ -1346,6 +1351,14 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+    def with_give_up_after(self, give_up_after: timedelta) -> AsyncHorsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+        It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+        bound does not change it.
+
+        Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+        18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        ...
     async def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
         connections of its own: the calls of its running attempts go on."""

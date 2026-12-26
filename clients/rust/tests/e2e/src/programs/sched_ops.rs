@@ -96,7 +96,7 @@ impl Graph for NightlyGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let roll = g.task("roll", RollNode::call(Label { label: value.label }));
+        let roll = g.task("roll", RollNode::node_call(Label { label: value.label }));
         g.end(&roll, AllOf::new().completed(&roll))
     }
 }
@@ -116,7 +116,7 @@ impl DurableFunction for Audit {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .run_step(AuditStep::call(Label { label: value.label }))
+            .run_step(AuditStep::step_call(Label { label: value.label }))
             .await
         {
             Ok(done) => Ok(done),

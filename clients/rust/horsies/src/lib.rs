@@ -31,7 +31,6 @@
 #![allow(unused_variables, dead_code)]
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 #![allow(
-    clippy::result_large_err,
     clippy::type_complexity,
     clippy::needless_pass_by_value,
     clippy::new_without_default,
@@ -165,9 +164,25 @@ macro_rules! code_set {
     };
 }
 
+/// The size of a type at which `clippy::result_large_err` names a `Result` that has it as its error, in bytes: the
+/// default of the lint (`large-error-threshold`).
+pub(crate) const LARGE_ERROR_BYTES: usize = 128;
+
+/// Fails the build when an error type is so large that `clippy::result_large_err` names it in the crate of a user: a
+/// reason holds a large part in a `Box`.
+macro_rules! below_large_error {
+    ($($name:ty),* $(,)?) => {$(
+        const _: () = assert!(
+            std::mem::size_of::<$name>() < crate::LARGE_ERROR_BYTES,
+            "this error type is large: hold its large part in a Box"
+        );
+    )*};
+}
+
 /// A reason set: `Reason` (each method asks the reason inside), `Display` and `std::error::Error`.
 macro_rules! reason_set {
     ($name:ident { $($variant:ident),* $(,)? }) => {
+        below_large_error!($name);
         impl crate::reasons::Reason for $name {
             fn code(&self) -> crate::code_sets::ReasonCode {
                 match self { $(Self::$variant(reason) => reason.code(),)* }
@@ -213,6 +228,7 @@ mod child;
 mod child_boot;
 mod child_nesting;
 mod client;
+mod client_shared;
 mod code_sets;
 mod commands;
 mod compile;
@@ -265,6 +281,11 @@ mod workflow_attribute_tests;
 pub(crate) mod sealed {
     pub trait Sealed {}
 
+    /// The match key rule that a [`MatchKey`](crate::MatchKey) stands for. The trait is unnameable outside the crate.
+    pub trait MatchKeyRuleSource {
+        const RULE: horsies_core::host::MatchKeyRule;
+    }
+
     /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.
     pub trait BoundSource {
         fn to_bound(&self) -> crate::registry::Bound;
@@ -282,7 +303,7 @@ pub(crate) mod sealed {
         fn node_ref(&self) -> (u64, i32);
     }
 
-    /// What a start call (a durable function call or a graph call) holds, for a child node of a graph.
+    /// What a start call (a durable function call or a graph call) holds.
     pub struct StartParts<'a> {
         pub name: &'static str,
         pub version: u16,
@@ -298,6 +319,27 @@ pub(crate) mod sealed {
         /// The ref type of the run that the call starts.
         type RunOf: crate::RunRef;
         fn start_parts(&self) -> StartParts<'_>;
+        /// The ref of the run `id` of this call, with the readers of its types.
+        fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
+    }
+
+    /// What a child call (of a durable function or of a graph) holds.
+    pub struct ChildParts<'a> {
+        pub name: &'static str,
+        pub version: u16,
+        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub deadline: Option<crate::RunDeadline>,
+        pub priority: Option<u8>,
+        /// The names that `among` gave.
+        pub candidates: Option<&'a [&'static str]>,
+        pub input: &'a dyn std::any::Any,
+    }
+
+    /// The parts of a child call. The trait is unnameable outside the crate.
+    pub trait ChildCallData {
+        /// The ref type of the run that the call makes.
+        type RunOf: crate::RunRef;
+        fn child_parts(&self) -> ChildParts<'_>;
         /// The ref of the run `id` of this call, with the readers of its types.
         fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
     }
@@ -328,6 +370,20 @@ pub use run_filters::*;
 pub use runs::*;
 pub use sql_values::*;
 pub use testing::*;
+
+// The error types that hold a reason set and an error of the user, with no error of the user.
+below_large_error!(
+    StepError<NoError, StepEndReason>,
+    StepError<NoError, NodeEndReason>,
+    StepError<NoError, DurableChildEndReason>,
+    StepError<NoError, GraphChildEndReason>,
+    WaitError<NoError, TaskRunEndReason>,
+    WaitError<NoError, DurableRunEndReason>,
+    WaitError<NoError, GraphRunEndReason>,
+    AttemptStop<NoError>,
+    DatabaseStepStop<NoError>,
+    RunStop<NoError>,
+);
 
 mod panics;
 mod producer_metrics;

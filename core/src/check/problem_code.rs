@@ -136,6 +136,11 @@ pub enum CheckProblemCode {
         remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
     )]
     SignalMatchKeyNotTaken,
+    /// The check problem `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE`.
+    #[code_catalog(
+        remedy = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
+    )]
+    SignalMatchKeySizeOutOfRange,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."
@@ -246,6 +251,11 @@ pub enum CheckProblemCode {
         remedy = "Declare one buffer limit for the signal name in every place that declares it."
     )]
     SignalBufferLimitConflict,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
+    #[code_catalog(
+        remedy = "Declare one match key rule for the signal name in every place that declares it. For another rule in a new version, give the signal a new name while the old version stays declared."
+    )]
+    SignalMatchKeyRuleConflict,
     /// The check problem `PUBLISHED_VALUE_NAME_REPEATED`.
     #[code_catalog(remedy = "Give each published value its own name.")]
     PublishedValueNameRepeated,
@@ -322,6 +332,11 @@ pub enum CheckProblemCode {
         remedy = "Add the task or workflow of the node to `among` of the call, or pick one of its list."
     )]
     NodeDefinitionNotInCandidates,
+    /// The check problem `NODE_QUEUE_NOT_IN_DEFINITIONS`.
+    #[code_catalog(
+        remedy = "Name the queue on a task or a workflow of `Definitions`, or remove it from the node."
+    )]
+    NodeQueueNotInDefinitions,
     /// The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`.
     #[code_catalog(
         remedy = "Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends."
@@ -504,6 +519,11 @@ pub enum CheckProblemCode {
     /// The check problem `AWAITED_SIGNAL_REMOVED`.
     #[code_catalog(remedy = "Keep the signal declared until no run awaits it.")]
     AwaitedSignalRemoved,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`.
+    #[code_catalog(
+        remedy = "Deploy one match key rule of the signal in every service: a signal sent under one rule does not reach a wait of the other. When a deploy changes the rule in every service, this stays until the first new worker registers."
+    )]
+    SignalMatchKeyRuleChanged,
     /// The check problem `REFERENCED_TASK_REMOVED`.
     #[code_catalog(remedy = "Keep the task in this build until no open run references it.")]
     ReferencedTaskRemoved,
@@ -730,9 +750,9 @@ pub enum CheckProblemCode {
     /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
     #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
     OnStopRequestOnSharedTask,
-    /// The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code.
+    /// The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in the TypeScript client, `code` in the Python client) or the method `passed_up` in the Python client. The member would replace it.
     #[code_catalog(
-        remedy = "Rename the member that the detail names: its name belongs to the code of the error."
+        remedy = "Rename the member that the detail names: its name belongs to a member that every declared error has."
     )]
     ErrorDataMemberReserved,
     /// A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs.

@@ -34,6 +34,7 @@ import {
   h,
   implement,
   ok,
+  passedUp,
   Retention,
   Retry,
   type TaskResult,
@@ -71,10 +72,7 @@ export const chargeCardBody = implement(chargeCard, async (): Promise<TaskResult
 });
 
 export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, ReturnType<typeof GatewayDown>>> => {
-  const charged = await ctx.runStep(chargeCard, { orderId: input.orderId, cents: input.cents });
-  if (charged.kind === "GATEWAY_DOWN") {
-    return err(charged);
-  }
+  const charged = passedUp(await ctx.runStep(chargeCard, { orderId: input.orderId, cents: input.cents }));
   if (charged.kind !== "COMPLETED") {
     return charged;
   }

@@ -223,6 +223,7 @@ fn durable_registration() -> RegistrationRequest {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 8,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["status".to_owned()],
             },
@@ -232,6 +233,7 @@ fn durable_registration() -> RegistrationRequest {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 8,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec![],
             },

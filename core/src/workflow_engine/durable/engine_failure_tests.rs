@@ -4,6 +4,10 @@
 //! limit it is quarantined with the statement, the SQLSTATE and the text of the
 //! server. A trigger refuses one kind of write of one table, so each case names
 //! the write that fails.
+//!
+//! The crash count of the run decides at the limit: a refused statement, an
+//! unreadable record and a blamed crash count, a deadlock does not, and an end
+//! that ran well starts the count again.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,10 +25,11 @@ use uuid::Uuid;
 
 use super::claim_fence_tests::database_target;
 use super::started_step_tests::cancel;
-use super::step_attempt_tests::turn_of;
+use super::step_attempt_tests::{runs_no_code, turn_of};
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::*;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::WorkflowStartItem;
@@ -41,15 +46,25 @@ use crate::workflow_engine::lifecycle::{
     WorkflowRunCommandAction,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::workflow_engine::wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use crate::workflow_engine::wake_up::{BegunWakeUp, EngineStopCause, WakeUpReleaseOutcome};
 
 /// The primary message of the refused writes.
 const SERVER_TEXT: &str = "the test refuses this write";
+/// The SQLSTATE of a refusal for a cause that stays.
+const CHECK_VIOLATION: &str = "23514";
+/// The SQLSTATE of a refusal for a cause that can clear.
+const DEADLOCK: &str = "40P01";
 const HOUR: Duration = Duration::from_secs(3_600);
 /// Longer than the largest delay after a failed wake-up (30 s).
 const PAST_THE_DELAY: &str = "31 seconds";
+/// The crash limit of the tests that count.
+const CRASH_LIMIT: i16 = 3;
+/// `wake_up_placement` of a run on the route of its version, and of a run whose
+/// wake-ups run alone.
+const DECLARED: i16 = 1;
+const ISOLATED: i16 = 2;
 
-/// One kind of write that the trigger of a test refuses with 23514.
+/// One kind of write that the trigger of a test refuses.
 #[derive(Debug, Clone, Copy)]
 struct RefusedWrite {
     table: &'static str,
@@ -77,14 +92,19 @@ impl RefusedWrite {
         }
     }
 
+    /// The server refuses the write for a cause that stays.
     async fn refuse(&self, fx: &DurableFixture) {
+        self.refuse_with(fx, CHECK_VIOLATION).await;
+    }
+
+    async fn refuse_with(&self, fx: &DurableFixture, sqlstate: &str) {
         let Self { table, event, when } = self;
         fx.db
             .client()
             .batch_execute(&format!(
                 "CREATE OR REPLACE FUNCTION public.test_refuse_write() RETURNS trigger \
                  LANGUAGE plpgsql AS $$ BEGIN \
-                     RAISE EXCEPTION '{SERVER_TEXT}' USING ERRCODE = '23514'; \
+                     RAISE EXCEPTION '{SERVER_TEXT}' USING ERRCODE = '{sqlstate}'; \
                  END $$; \
                  CREATE TRIGGER test_refuse_write BEFORE {event} ON horsies.{table} \
                      FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION public.test_refuse_write()"
@@ -292,7 +312,7 @@ async fn assert_quarantined_by_the_refusal(
         "{case}: {detail}"
     );
     let stored: serde_json::Value = serde_json::from_str(&detail).expect("the detail is JSON");
-    assert_eq!(stored["sqlstate"], "23514", "{case}: {detail}");
+    assert_eq!(stored["sqlstate"], CHECK_VIOLATION, "{case}: {detail}");
     assert_eq!(stored["message"], SERVER_TEXT, "{case}: {detail}");
     assert!(
         stored["statement"]
@@ -448,28 +468,134 @@ async fn a_refused_write_outside_the_body_quarantines_the_run_in_the_state_that_
     }
 }
 
-/// Writes the end of `begun` as the host does for a wake-up that is due again.
-async fn release_as_failed(fx: &DurableFixture, begun: &BegunWakeUp) {
+/// Writes the end `ended_how` of `begun` as its host does, with [`CRASH_LIMIT`].
+/// Gives the answer of the release.
+async fn release_as(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    ended_how: SeatEndCode,
+) -> WakeUpReleaseOutcome {
     let request = WakeUpCommitRequest {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
         worker_id: begun.worker_id,
         claim_generation: begun.claim_generation,
-        ended_how: SeatEndCode::DatabaseCallFailed,
+        ended_how,
         steps_recorded: 0,
         next_due_at: None,
         next_route_id: None,
-        crash_limit: 3,
-        is_transient_db_error: true,
+        crash_limit: CRASH_LIMIT,
     };
     let released = PostgresWakeUpCommitter::new(Arc::clone(&fx.pool), StatementLog::Off)
         .commit(&request)
         .await
-        .expect("the failed wake-up is released");
-    assert_eq!(
-        released,
-        WakeUpCommitOutcome::Committed(WakeUpReleaseOutcome::Released)
-    );
+        .expect("the wake-up is released");
+    match released {
+        WakeUpCommitOutcome::Committed(outcome) => outcome,
+        WakeUpCommitOutcome::AlreadyCommittedByBody => {
+            panic!("the release of the end {ended_how:?} writes nothing")
+        }
+    }
+}
+
+/// What the ended wake-ups of a run left.
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    crash_count: i16,
+    placement: i16,
+    /// How the wake-ups ended, the first one first.
+    ends: Vec<SeatEndCode>,
+}
+
+impl Left {
+    async fn by_the_wake_ups_of(fx: &DurableFixture, run: Uuid) -> Self {
+        let row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT r.wake_up_crash_count, r.wake_up_placement, \
+                        ARRAY(SELECT w.ended_how FROM horsies.horsies_workflow_run_wake_ups w \
+                              WHERE w.workflow_run_id = r.id ORDER BY w.wake_up_generation) \
+                 FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the run and the records of its wake-ups");
+        let ends: Vec<i16> = row.get(2);
+        Self {
+            crash_count: row.get(0),
+            placement: row.get(1),
+            ends: ends
+                .into_iter()
+                .map(|code| SeatEndCode::from_db_code(code).expect("a known seat end"))
+                .collect(),
+        }
+    }
+}
+
+/// What stops the engine of a wake-up in a test.
+#[derive(Debug, Clone, Copy)]
+enum Stop {
+    /// The server refuses a write with 40P01.
+    Deadlock,
+    /// The server refuses a write with 23514.
+    RefusedStatement,
+    /// A row breaks the contract of its reader. The test gives this error itself.
+    UnreadableRecord,
+}
+
+impl Stop {
+    /// The two causes that count toward the crash limit.
+    const THAT_COUNT: [Self; 2] = [Self::RefusedStatement, Self::UnreadableRecord];
+
+    const fn cause(self) -> EngineStopCause {
+        match self {
+            Self::Deadlock => EngineStopCause::DatabaseCallFailed,
+            Self::RefusedStatement => EngineStopCause::DatabaseStatementRefused,
+            Self::UnreadableRecord => EngineStopCause::RecordUnreadable,
+        }
+    }
+
+    /// The error of the engine of `begun`, which meets this stop.
+    async fn error_of(self, fx: &DurableFixture, begun: &BegunWakeUp) -> BrokerError {
+        let sqlstate = match self {
+            Self::Deadlock => DEADLOCK,
+            Self::RefusedStatement => CHECK_VIOLATION,
+            Self::UnreadableRecord => return a_broken_row(),
+        };
+        let call = RefusedCall::RecordedTime;
+        call.write().refuse_with(fx, sqlstate).await;
+        let error = run_turn(fx, begun, call)
+            .await
+            .expect_err("the refused write stops the engine");
+        call.write().allow(fx).await;
+        error
+    }
+}
+
+/// The error of a reader that met a row which breaks its contract.
+fn a_broken_row() -> BrokerError {
+    ContractBreach::impossible("a row of the run", "the test breaks it").into()
+}
+
+/// Runs the due wake-up into `stop` and ends it at [`CRASH_LIMIT`] as its host
+/// does. When the run is due again, the delay of its next wake-up passes.
+async fn wake_up_that_meets(fx: &DurableFixture, stop: Stop) -> FailedWakeUpEnd {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let error = stop.error_of(fx, &begun).await;
+    let end = end_at(fx, &begun, CRASH_LIMIT, &error).await;
+    match end {
+        FailedWakeUpEnd::DueAgain(cause) => {
+            assert_eq!(
+                release_as(fx, &begun, cause.seat_end()).await,
+                WakeUpReleaseOutcome::Released,
+                "{stop:?}"
+            );
+            move_the_clock(fx).await;
+        }
+        FailedWakeUpEnd::Settled => {}
+    }
+    end
 }
 
 /// The id of the current quarantine of `run`.
@@ -500,9 +626,13 @@ async fn the_run_is_due_again_below_the_crash_limit_and_goes_on_after_the_repair
     for failure in 1..=2 {
         let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
         let error = run_turn(&fx, &begun, call).await.expect_err("refused");
-        let end = end_at(&fx, &begun, 3, &error).await;
-        assert_eq!(end, FailedWakeUpEnd::DueAgain, "failure {failure}");
-        release_as_failed(&fx, &begun).await;
+        let end = end_at(&fx, &begun, CRASH_LIMIT, &error).await;
+        let refused = EngineStopCause::DatabaseStatementRefused;
+        assert_eq!(end, FailedWakeUpEnd::DueAgain(refused), "failure {failure}");
+        assert_eq!(
+            release_as(&fx, &begun, refused.seat_end()).await,
+            WakeUpReleaseOutcome::Released
+        );
         assert_eq!(
             fx.read_run_state_and_quarantine(run).await,
             (WorkflowRunState::Active.to_db_code(), None)
@@ -512,7 +642,7 @@ async fn the_run_is_due_again_below_the_crash_limit_and_goes_on_after_the_repair
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let error = run_turn(&fx, &begun, call).await.expect_err("refused");
     assert_eq!(
-        end_at(&fx, &begun, 3, &error).await,
+        end_at(&fx, &begun, CRASH_LIMIT, &error).await,
         FailedWakeUpEnd::Settled
     );
     assert_quarantined_by_the_refusal(&fx, run, WorkflowRunState::Quarantined, "third").await;
@@ -529,28 +659,355 @@ async fn the_run_is_due_again_below_the_crash_limit_and_goes_on_after_the_repair
     );
 }
 
-/// When the quarantine itself is refused, the run is due again: no write is
-/// owed, and nothing panics.
+/// When the quarantine itself is refused, the wake-up ends as a failed database
+/// call: the run is due again and its crash count stays. So the next wake-up that
+/// meets the cause writes the quarantine.
 #[tokio::test]
-async fn a_refused_quarantine_leaves_the_run_due_again() {
+async fn a_refused_quarantine_leaves_the_run_due_again_and_the_next_wake_up_writes_it() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
+    let stop = Stop::RefusedStatement;
+    for _below_the_limit in 1..CRASH_LIMIT {
+        assert_eq!(
+            wake_up_that_meets(&fx, stop).await,
+            FailedWakeUpEnd::DueAgain(stop.cause())
+        );
+    }
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let first = RefusedCall::RecordedTime.write();
-    first.refuse(&fx).await;
-    let error = run_turn(&fx, &begun, RefusedCall::RecordedTime)
-        .await
-        .expect_err("refused");
-    first.allow(&fx).await;
+    let error = stop.error_of(&fx, &begun).await;
     let quarantine_record = RefusedWrite::wake_up_end("NEW.ended_how = 5");
     quarantine_record.refuse(&fx).await;
 
-    let end = end_at(&fx, &begun, 1, &error).await;
+    let end = end_at(&fx, &begun, CRASH_LIMIT, &error).await;
 
-    assert_eq!(end, FailedWakeUpEnd::DueAgain);
-    release_as_failed(&fx, &begun).await;
+    let unwritten = EngineStopCause::DatabaseCallFailed;
+    assert_eq!(end, FailedWakeUpEnd::DueAgain(unwritten));
+    assert_eq!(
+        release_as(&fx, &begun, unwritten.seat_end()).await,
+        WakeUpReleaseOutcome::Released
+    );
     assert_eq!(
         fx.read_run_state_and_quarantine(run).await,
         (WorkflowRunState::Active.to_db_code(), None)
+    );
+    assert_eq!(
+        Left::by_the_wake_ups_of(&fx, run).await,
+        Left {
+            crash_count: 2,
+            placement: DECLARED,
+            ends: vec![
+                SeatEndCode::DatabaseStatementRefused,
+                SeatEndCode::DatabaseStatementRefused,
+                SeatEndCode::DatabaseCallFailed,
+            ],
+        }
+    );
+    quarantine_record.allow(&fx).await;
+    move_the_clock(&fx).await;
+    assert_eq!(
+        wake_up_that_meets(&fx, stop).await,
+        FailedWakeUpEnd::Settled
+    );
+    assert_quarantined_by_the_refusal(&fx, run, WorkflowRunState::Quarantined, "repeat").await;
+}
+
+/// Two deadlocks say nothing about the run. The first failure that stays is the
+/// first one that counts, so a crash limit of 3 does not stop the run.
+#[tokio::test]
+async fn deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run() {
+    for stop in Stop::THAT_COUNT {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        for met in [Stop::Deadlock, Stop::Deadlock, stop] {
+            assert_eq!(
+                wake_up_that_meets(&fx, met).await,
+                FailedWakeUpEnd::DueAgain(met.cause()),
+                "{met:?}"
+            );
+        }
+        assert_eq!(
+            fx.read_run_state_and_quarantine(run).await,
+            (WorkflowRunState::Active.to_db_code(), None),
+            "{stop:?}"
+        );
+        assert_eq!(
+            Left::by_the_wake_ups_of(&fx, run).await,
+            Left {
+                crash_count: 1,
+                placement: DECLARED,
+                ends: vec![
+                    SeatEndCode::DatabaseCallFailed,
+                    SeatEndCode::DatabaseCallFailed,
+                    stop.cause().seat_end(),
+                ],
+            },
+            "{stop:?}"
+        );
+    }
+}
+
+/// The third failure in a row quarantines the run with its own cause. The
+/// records before it name the cause, and each of them added one to the count.
+#[tokio::test]
+async fn the_third_failure_that_stays_quarantines_the_run_with_its_cause() {
+    for (stop, reason, named) in [
+        (
+            Stop::RefusedStatement,
+            QuarantineReason::DatabaseStatementRefused,
+            SERVER_TEXT,
+        ),
+        (
+            Stop::UnreadableRecord,
+            QuarantineReason::RecordUnreadable,
+            "the test breaks it",
+        ),
+    ] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let mut ends = Vec::new();
+        for crash_count in 1..CRASH_LIMIT {
+            assert_eq!(
+                wake_up_that_meets(&fx, stop).await,
+                FailedWakeUpEnd::DueAgain(stop.cause()),
+                "{stop:?}"
+            );
+            ends.push(stop.cause().seat_end());
+            let left = Left::by_the_wake_ups_of(&fx, run).await;
+            assert_eq!((left.crash_count, &left.ends), (crash_count, &ends));
+        }
+
+        let third = wake_up_that_meets(&fx, stop).await;
+
+        assert_eq!(third, FailedWakeUpEnd::Settled, "{stop:?}");
+        let detail = fx.quarantine_text(run).await;
+        assert_eq!(
+            fx.read_run_state_and_quarantine(run).await,
+            (
+                WorkflowRunState::Quarantined.to_db_code(),
+                Some(reason.to_db_code())
+            ),
+            "{detail}"
+        );
+        assert!(detail.contains(named), "{detail}");
+        ends.push(SeatEndCode::QuarantinedWorkflowRun);
+        assert_eq!(Left::by_the_wake_ups_of(&fx, run).await.ends, ends);
+    }
+}
+
+/// The count is of failures in a row: a wake-up that ran well between them starts
+/// it again.
+#[tokio::test]
+async fn a_wake_up_that_ran_well_sets_the_crash_count_to_0() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let stop = Stop::RefusedStatement;
+    for _before in 1..CRASH_LIMIT {
+        let _due_again = wake_up_that_meets(&fx, stop).await;
+    }
+    assert_eq!(Left::by_the_wake_ups_of(&fx, run).await.crash_count, 2);
+
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(
+        release_as(&fx, &begun, SeatEndCode::Yielded).await,
+        WakeUpReleaseOutcome::Released
+    );
+
+    assert_eq!(Left::by_the_wake_ups_of(&fx, run).await.crash_count, 0);
+    for _after in 1..CRASH_LIMIT {
+        assert_eq!(
+            wake_up_that_meets(&fx, stop).await,
+            FailedWakeUpEnd::DueAgain(stop.cause())
+        );
+    }
+    assert_eq!(Left::by_the_wake_ups_of(&fx, run).await.crash_count, 2);
+}
+
+/// Ends the due wake-up at its time limit in the code of the run, which is a
+/// blamed end.
+async fn wake_up_over_its_time_limit(fx: &DurableFixture) -> WakeUpReleaseOutcome {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    release_as(fx, &begun, SeatEndCode::TimeLimitAloneInOwnCode).await
+}
+
+/// A blamed crash and a refused statement count in one row. The one that reaches
+/// the limit gives the reason. Only the crash moves the run to the ISOLATED
+/// placement.
+#[tokio::test]
+async fn a_blamed_crash_and_refused_statements_share_one_count() {
+    let stop = Stop::RefusedStatement;
+    let crash_first = DurableFixture::new().await;
+    let run = crash_first.start_parent(b"{}").await;
+    assert_eq!(
+        wake_up_over_its_time_limit(&crash_first).await,
+        WakeUpReleaseOutcome::Released
+    );
+    assert_eq!(
+        wake_up_that_meets(&crash_first, stop).await,
+        FailedWakeUpEnd::DueAgain(stop.cause())
+    );
+    let left = Left::by_the_wake_ups_of(&crash_first, run).await;
+    assert_eq!((left.crash_count, left.placement), (2, ISOLATED));
+    assert_eq!(
+        wake_up_that_meets(&crash_first, stop).await,
+        FailedWakeUpEnd::Settled
+    );
+    let quarantined = WorkflowRunState::Quarantined;
+    assert_quarantined_by_the_refusal(&crash_first, run, quarantined, "crash first").await;
+
+    let crash_last = DurableFixture::new().await;
+    let run = crash_last.start_parent(b"{}").await;
+    for _refused in 1..CRASH_LIMIT {
+        let _due_again = wake_up_that_meets(&crash_last, stop).await;
+    }
+    let left = Left::by_the_wake_ups_of(&crash_last, run).await;
+    assert_eq!((left.crash_count, left.placement), (2, DECLARED));
+    assert_eq!(
+        wake_up_over_its_time_limit(&crash_last).await,
+        WakeUpReleaseOutcome::Quarantined
+    );
+    assert_eq!(
+        crash_last.read_run_state_and_quarantine(run).await,
+        (
+            quarantined.to_db_code(),
+            Some(QuarantineReason::WakeUpCrashLimitReached.to_db_code())
+        )
+    );
+}
+
+/// The begin gave the count, so the decision below the limit asks the database
+/// nothing. The same wake-up at the limit sends the quarantine, which shows that
+/// the pool counts the statements of the decision.
+#[tokio::test]
+async fn the_decision_below_the_crash_limit_sends_no_statement() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let before = fx.pool.sent_by_name().so_far();
+
+    let below = end_at(&fx, &begun, CRASH_LIMIT, &a_broken_row()).await;
+
+    let sent = fx.pool.sent_by_name().since(&before);
+    assert_eq!(
+        below,
+        FailedWakeUpEnd::DueAgain(EngineStopCause::RecordUnreadable)
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+    let at_the_limit = end_at(&fx, &begun, 1, &a_broken_row()).await;
+    assert_eq!(at_the_limit, FailedWakeUpEnd::Settled);
+    let sent = fx.pool.sent_by_name().since(&before);
+    assert!(sent.contains_key("quarantine_workflow_run"), "{sent:?}");
+}
+
+/// Starts a run and refuses a statement in `failures_before` of its wake-ups and
+/// in the next one, which stays begun. The begin of that wake-up gives the count
+/// `failures_before`.
+async fn run_that_fails_again(
+    fx: &DurableFixture,
+    failures_before: i16,
+) -> (Uuid, BegunWakeUp, BrokerError) {
+    let stop = Stop::RefusedStatement;
+    let run = fx.start_parent(b"{}").await;
+    for _failure in 0..failures_before {
+        assert_eq!(
+            wake_up_that_meets(fx, stop).await,
+            FailedWakeUpEnd::DueAgain(stop.cause())
+        );
+    }
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(begun.wake_up_crash_count, failures_before);
+    let error = stop.error_of(fx, &begun).await;
+    (run, begun, error)
+}
+
+/// Ends `begun`, which is at `crash_limit` by the count of its begin, and asserts
+/// that the database was asked, and that it left the run due again. Then the
+/// wake-up is released with the refused statement.
+async fn the_database_finds_it_below(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    crash_limit: i16,
+    error: &BrokerError,
+) {
+    let refused = EngineStopCause::DatabaseStatementRefused;
+    let before = fx.pool.sent_by_name().so_far();
+    let end = end_at(fx, begun, crash_limit, error).await;
+    let sent = fx.pool.sent_by_name().since(&before);
+    assert!(sent.contains_key("quarantine_workflow_run"), "{sent:?}");
+    assert_eq!(end, FailedWakeUpEnd::DueAgain(refused));
+    assert_eq!(
+        release_as(fx, begun, refused.seat_end()).await,
+        WakeUpReleaseOutcome::Released
+    );
+    move_the_clock(fx).await;
+}
+
+/// An ending that comes while the wake-up runs wins over the crash limit: the
+/// wake-up ran the code of the run, which the ending does not run, so its failure
+/// does not count. A failure of a wake-up of the ending counts. The run ends as
+/// cancelled.
+#[tokio::test]
+async fn an_ending_that_came_during_a_wake_up_wins_over_its_crash_limit() {
+    for (failures_before, crash_limit) in [(2, CRASH_LIMIT), (0, 1)] {
+        let fx = DurableFixture::new().await;
+        let (run, begun, error) = run_that_fails_again(&fx, failures_before).await;
+        cancel(&fx, run).await;
+
+        the_database_finds_it_below(&fx, &begun, crash_limit, &error).await;
+
+        let left = Left::by_the_wake_ups_of(&fx, run).await;
+        assert_eq!(left.crash_count, 0, "{failures_before}");
+        assert_eq!(
+            left.ends.last(),
+            Some(&SeatEndCode::DatabaseStatementRefused),
+            "{failures_before}"
+        );
+        assert_eq!(
+            fx.read_run_state_and_quarantine(run).await,
+            (WorkflowRunState::Ending.to_db_code(), None)
+        );
+        let stop = Stop::UnreadableRecord;
+        assert_eq!(
+            wake_up_that_meets(&fx, stop).await,
+            FailedWakeUpEnd::DueAgain(stop.cause())
+        );
+        assert_eq!(Left::by_the_wake_ups_of(&fx, run).await.crash_count, 1);
+
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let options = DurableRunOptions::for_test_url(fx.db.url());
+        let ended = turn_of(&fx, &begun, &options, runs_no_code).await;
+        assert!(
+            matches!(ended, Ok(DurableTurnOutcome::Cancelled { .. })),
+            "{ended:?}"
+        );
+        assert_eq!(
+            fx.read_run_state_and_quarantine(run).await,
+            (WorkflowRunState::Cancelled.to_db_code(), None)
+        );
+    }
+}
+
+/// A resume sets the crash count to 0 while a wake-up runs. The count that the
+/// begin gave is old then, so the failure of the wake-up is the first one that
+/// counts.
+#[tokio::test]
+async fn a_resume_during_a_wake_up_starts_the_crash_count_again() {
+    let fx = DurableFixture::new().await;
+    let (run, begun, error) = run_that_fails_again(&fx, 2).await;
+    command(&fx, run, WorkflowRunCommandAction::Pause).await;
+    command(&fx, run, WorkflowRunCommandAction::Resume).await;
+
+    the_database_finds_it_below(&fx, &begun, CRASH_LIMIT, &error).await;
+
+    assert_eq!(
+        fx.read_run_state_and_quarantine(run).await,
+        (WorkflowRunState::Active.to_db_code(), None)
+    );
+    assert_eq!(
+        Left::by_the_wake_ups_of(&fx, run).await,
+        Left {
+            crash_count: 1,
+            placement: DECLARED,
+            ends: vec![SeatEndCode::DatabaseStatementRefused; 3],
+        }
     );
 }

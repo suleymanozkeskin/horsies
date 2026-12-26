@@ -80,6 +80,7 @@ pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use crate::workflow_engine::signals::MatchKeyRule;
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.
@@ -215,6 +216,14 @@ pub enum LiveFinding {
         workflow: String,
         signal: String,
         awaiting_runs: u64,
+    },
+    /// The registry holds another match key rule of a signal than this build
+    /// declares: another build registered it.
+    SignalMatchKeyRuleDiffers {
+        workflow: String,
+        signal: String,
+        stored: MatchKeyRule,
+        declared: MatchKeyRule,
     },
     /// A version with open runs waits on or hooks a task that this build does
     /// not declare.

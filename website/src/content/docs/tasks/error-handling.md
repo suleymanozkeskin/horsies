@@ -215,26 +215,32 @@ check passed: 6 definitions, 0 builders
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] retention (task echo): 7 days
 [DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
 [DEFAULT] queue (task careless): default (priority 50)
 [DEFAULT] retry (task careless): none (at most one attempt)
 [DEFAULT] retention (task careless): 7 days
 [DEFAULT] cancel_grace (task careless): 5 s
+[DEFAULT] output_limit (task careless): 1 GiB
 [DEFAULT] queue (task forwarding): default (priority 50)
 [DEFAULT] retry (task forwarding): none (at most one attempt)
 [DEFAULT] retention (task forwarding): 7 days
 [DEFAULT] cancel_grace (task forwarding): 5 s
+[DEFAULT] output_limit (task forwarding): 1 GiB
 [DEFAULT] queue (task deliberate): default (priority 50)
 [DEFAULT] retry (task deliberate): none (at most one attempt)
 [DEFAULT] retention (task deliberate): 7 days
 [DEFAULT] cancel_grace (task deliberate): 5 s
+[DEFAULT] output_limit (task deliberate): 1 GiB
 [DEFAULT] queue (task slow): default (priority 50)
 [DEFAULT] retry (task slow): none (at most one attempt)
 [DEFAULT] retention (task slow): 7 days
 [DEFAULT] cancel_grace (task slow): 5 s
+[DEFAULT] output_limit (task slow): 1 GiB
 [DEFAULT] queue (task until_stopped): default (priority 50)
 [DEFAULT] retry (task until_stopped): none (at most one attempt)
 [DEFAULT] retention (task until_stopped): 7 days
 [DEFAULT] cancel_grace (task until_stopped): 5 s
+[DEFAULT] output_limit (task until_stopped): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 careless: failed with UNHANDLED_FAILED_OUTCOME
 forwarding: failed with FAILED_OUTCOME_RETURNED
@@ -249,7 +255,7 @@ A declared error is a class that extends `horsies.Error` and names its code: `cl
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
-- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
+- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` or `passed_up` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
 - The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED` when the app is built.
 - A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
 - Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.

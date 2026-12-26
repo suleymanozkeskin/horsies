@@ -58,6 +58,11 @@ export type DeferredCall = T.DeferredCall;
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export type OutputLimit = T.OutputLimit;
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
@@ -156,6 +161,7 @@ import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
@@ -223,6 +229,7 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
 export const Cap: T.CapApi = engine_Cap;
+export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
@@ -326,7 +333,7 @@ import {
   GraphRunRef as engine_GraphRunRef,
   NOT_KNOWN as engine_NOT_KNOWN,
 } from "../engine/ids.ts";
-import { ignoreOutcome } from "./outcomes.ts";
+import { ignoreOutcome, passedUpOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
 
@@ -353,3 +360,12 @@ export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
 export function ignore(outcome: { readonly kind: string }): void {
   ignoreOutcome(outcome);
 }
+
+/** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+// SAFETY: `passedUpOutcome` gives each member of `S` in the form that `PassedUp<S>` names.
+export const passedUp = passedUpOutcome as T.passedUpApi;

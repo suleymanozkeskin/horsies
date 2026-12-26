@@ -182,6 +182,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { giveUpMicros } from "./give_up.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -260,6 +261,7 @@ import {
   durationToMicros,
   encodingDurations,
   MICROS_PER_SECOND,
+  waitBoundMicros,
   wholeMicrosOrRefusal,
 } from "./units.ts";
 import {
@@ -1889,15 +1891,6 @@ function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
     : makeInvalidCall("INPUT_REFUSED", call, cause instanceof Error ? cause.message : String(cause), "input");
 }
 
-function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
-  return makeOutcome(
-    "NOT_READ",
-    { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", call, error.message, error.field) },
-    ledger,
-    subject,
-  );
-}
-
 /** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
 function notReadErased(call: CallName, ledger: LedgerSlot): NotRead<ValueErased> {
   return makeOutcome("NOT_READ", { reason: makeValueErased(call) }, ledger, call);
@@ -3295,11 +3288,13 @@ export function createHorsiesApp(
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
+    /** The notice handlers of the app that `withGiveUpAfter` made this one from: the two apps share them. */
+    readonly noticeHandlers?: Map<string, (event: FeedEvent) => void> | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
-  const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
+  const noticeHandlers = options.noticeHandlers ?? new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
   const queues = createQueues(client, ledger);
   const limits = createLimits(client, ledger);
@@ -4260,12 +4255,7 @@ export function createHorsiesApp(
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
       // `maxWait` of zero reads the current answer once (the core gives that answer; the client sends it as it is).
-      const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT", "app.wait", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(waitOptions.maxWait);
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
@@ -4326,12 +4316,7 @@ export function createHorsiesApp(
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-      const maxWaitUs = wholeMicrosOrRefusal(changeOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_CHANGE", "app.waitChange", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(changeOptions.maxWait);
 
       const call =
         changeOptions.after === undefined
@@ -4381,12 +4366,7 @@ export function createHorsiesApp(
     ): Promise<never> {
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
-      const maxWaitUs = wholeMicrosOrRefusal(pubOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_PUBLISHED", "app.waitPublished", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(pubOptions.maxWait);
 
       const after = pubOptions.after;
 
@@ -4471,12 +4451,7 @@ export function createHorsiesApp(
       // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
-      const replyMaxWait = wholeMicrosOrRefusal(replyOptions.maxWait, "maxWait");
-
-      if (replyMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(replyMaxWait, "WAIT_REPLY", "app.waitReply", ledger) as never;
-      }
+      const replyMaxWait = waitBoundMicros(replyOptions.maxWait);
 
       const call = encodeWaitReply({
         sent: {
@@ -4527,12 +4502,7 @@ export function createHorsiesApp(
     async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
       const meta = getTaskRefMeta(run);
 
-      const outputMaxWait = wholeMicrosOrRefusal(outputOptions.maxWait, "maxWait");
-
-      if (outputMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(outputMaxWait, "WAIT_OUTPUT", "app.waitOutput", ledger) as never;
-      }
+      const outputMaxWait = waitBoundMicros(outputOptions.maxWait);
 
       const call = encodeWaitOutput({
         run: taskRunIdToUuid(run.id),
@@ -4563,6 +4533,11 @@ export function createHorsiesApp(
         return makeOutcome("OUTPUT_DONE", { end: ans.end.outcome }, undefined, "app.waitOutput") as never;
       }
 
+      if (ans.kind === "cut") {
+        // SAFETY: the answer is `OUTPUT_CUT` of the call.
+        return makeOutcome("OUTPUT_CUT", { position: { attempt: ans.attempt, number: ans.seq } }, undefined, "app.waitOutput") as never;
+      }
+
       const chunks: OutputChunk[] = [];
 
       for (const item of ans.chunks) {
@@ -4579,7 +4554,7 @@ export function createHorsiesApp(
       // SAFETY: the answer is `OUTPUT_READ` of the call.
       return makeOutcome(
         "OUTPUT_READ",
-        { attempt: ans.attempt, chunks, ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}) },
+        { attempt: ans.attempt, chunks },
         undefined,
         "app.waitOutput",
       ) as never;
@@ -5209,6 +5184,13 @@ export function createHorsiesApp(
           process.off("SIGTERM", onStop);
         }
       });
+    },
+
+    withGiveUpAfter(giveUpAfter: Duration): HorsiesApp {
+      const micros = giveUpMicros(giveUpAfter);
+      const bounded = unwrapSync("app.withGiveUpAfter", () => client.withGiveUpAfter(micros));
+
+      return createHorsiesApp(bounded, definitions, { ...options, noticeHandlers });
     },
 
     async close() {

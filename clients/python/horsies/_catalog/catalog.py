@@ -388,6 +388,9 @@ class RefusalCode(Enum):
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1078,6 +1081,9 @@ class CheckProblemCode(Enum):
     SIGNAL_MATCH_KEY_NOT_TAKEN = 'SIGNAL_MATCH_KEY_NOT_TAKEN'
     """The check problem `SIGNAL_MATCH_KEY_NOT_TAKEN`."""
 
+    SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = 'SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'
+    """The check problem `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE`."""
+
     ERROR_CODE_TEXT_INVALID = 'ERROR_CODE_TEXT_INVALID'
     """The check problem `ERROR_CODE_TEXT_INVALID`."""
 
@@ -1161,6 +1167,9 @@ class CheckProblemCode(Enum):
     SIGNAL_BUFFER_LIMIT_CONFLICT = 'SIGNAL_BUFFER_LIMIT_CONFLICT'
     """The check problem `SIGNAL_BUFFER_LIMIT_CONFLICT`."""
 
+    SIGNAL_MATCH_KEY_RULE_CONFLICT = 'SIGNAL_MATCH_KEY_RULE_CONFLICT'
+    """The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`."""
+
     PUBLISHED_VALUE_NAME_REPEATED = 'PUBLISHED_VALUE_NAME_REPEATED'
     """The check problem `PUBLISHED_VALUE_NAME_REPEATED`."""
 
@@ -1214,6 +1223,9 @@ class CheckProblemCode(Enum):
 
     NODE_DEFINITION_NOT_IN_CANDIDATES = 'NODE_DEFINITION_NOT_IN_CANDIDATES'
     """The check problem `NODE_DEFINITION_NOT_IN_CANDIDATES`."""
+
+    NODE_QUEUE_NOT_IN_DEFINITIONS = 'NODE_QUEUE_NOT_IN_DEFINITIONS'
+    """The check problem `NODE_QUEUE_NOT_IN_DEFINITIONS`."""
 
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR'
     """The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`."""
@@ -1340,6 +1352,9 @@ class CheckProblemCode(Enum):
 
     AWAITED_SIGNAL_REMOVED = 'AWAITED_SIGNAL_REMOVED'
     """The check problem `AWAITED_SIGNAL_REMOVED`."""
+
+    SIGNAL_MATCH_KEY_RULE_CHANGED = 'SIGNAL_MATCH_KEY_RULE_CHANGED'
+    """The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`."""
 
     REFERENCED_TASK_REMOVED = 'REFERENCED_TASK_REMOVED'
     """The check problem `REFERENCED_TASK_REMOVED`."""
@@ -1498,7 +1513,7 @@ class CheckProblemCode(Enum):
     """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
     ERROR_DATA_MEMBER_RESERVED = 'ERROR_DATA_MEMBER_RESERVED'
-    """The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code."""
+    """The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in the TypeScript client, `code` in the Python client) or the method `passed_up` in the Python client. The member would replace it."""
 
     ENDED_NODE_REQUIRED_BY_END_JOIN = 'ENDED_NODE_REQUIRED_BY_END_JOIN'
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs."""
@@ -1691,6 +1706,8 @@ class DeployCode(Enum):
     RUN_LIMIT_NOT_REGISTERED = 'RUN_LIMIT_NOT_REGISTERED'
 
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
 
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
 
@@ -2126,9 +2143,13 @@ class SeatEndCode(Enum):
 
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
 
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+
+    RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (22 codes)."""
+    """How a workflow wake-up ended."""
 
     SUSPENDED = 'SUSPENDED'
     """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
@@ -2195,6 +2216,12 @@ class WakeUpEndCode(Enum):
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
     """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
+
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+    """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+    """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 
 class StateChangeCause(Enum):

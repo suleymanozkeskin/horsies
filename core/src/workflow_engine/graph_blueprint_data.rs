@@ -65,7 +65,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
-use crate::workflow_engine::signals::{signal_match_key_digest, MatchKeyRule};
+use crate::workflow_engine::signals::{MatchKeyRule, WaitMatchKey};
 use crate::workflow_engine::start::ChildRunDeadline;
 
 /// The one graph blueprint data version this core reads.
@@ -593,7 +593,11 @@ impl BodyData {
             Self::SignalWait(wait) => GraphNodeKind::SignalWait(GraphSignalWaitNodeSpec {
                 signal_name: wait.signal_name,
                 match_key_rule: wait.match_key.declared.into_rule(),
-                match_key_digest: wait.match_key.key.as_deref().map(signal_match_key_digest),
+                match_key: wait
+                    .match_key
+                    .key
+                    .as_deref()
+                    .map_or(WaitMatchKey::NotGiven, WaitMatchKey::of_text),
                 until: wait.until.into_target(),
                 publish_as: wait.publish_as,
             }),

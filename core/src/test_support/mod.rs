@@ -4,7 +4,9 @@
 //! schema keeps them ([`schema_rules`]), the prepared database with its
 //! partitions ([`classes_database`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
-//! drains of the owed notices ([`owed_notices`]), the
+//! drains of the owed notices ([`owed_notices`]), the listener on the
+//! doorbells of the claim routes ([`route_doorbells`]), the relay that holds
+//! the answers of the server ([`reply_relay`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
 //! telemetry of a worker under test ([`telemetry`]), and the record of the protocol
 //! messages of a connection ([`wire_recorder`]). The test binary
@@ -19,12 +21,15 @@ mod database;
 mod database_drop_tests;
 pub(crate) mod isolation;
 pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
 pub(crate) mod queue_plans;
+pub(crate) mod reply_relay;
+pub(crate) mod route_doorbells;
 pub(crate) mod schema_rules;
 pub(crate) mod silent_server;
 pub(crate) mod sql;

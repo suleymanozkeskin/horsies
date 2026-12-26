@@ -167,6 +167,9 @@ export type DeployCode =
   | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  /** The call left an option out, and the definition has another value for it now than when the call was made. The
+   * repeat wrote nothing. */
+  | "OPTIONS_OF_DEFINITION_DIFFER"
   | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -1092,7 +1095,9 @@ export type QuarantineReason =
   | "JOURNAL_MISMATCH"
   /** Replay supplied a different input to a previously recorded step. */
   | "STEP_INPUT_CHANGED"
-  /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
+  /** The count of failed wake-ups of the run reached `WorkflowPolicy.wakeUpCrashLimit` at a crash of the child process
+   * alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker
+   * with a lower limit began a wake-up of the run, and the count was at that limit already. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow missing from `Definitions`. */
   | "STEP_NOT_IN_DEFINITIONS"
@@ -1118,8 +1123,8 @@ export type QuarantineReason =
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
   | "STEP_START_DEPLOYMENT_PROBLEM"
-  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
-   * The detail names the statement, the SQLSTATE and the text of the server. */
+  /** The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+   * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
   | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
@@ -1650,7 +1655,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (22 codes). */
+/** How a workflow wake-up ended. */
 export type WakeUpEndCode =
   /** The body waited; the run suspends until its next wake-up. */
   | "SUSPENDED"
@@ -1696,7 +1701,15 @@ export type WakeUpEndCode =
   | "SEAT_DEFECT"
   /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is
    * blamed. */
-  | "DATABASE_CALL_FAILED";
+  | "DATABASE_CALL_FAILED"
+  /** The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+   * The run is due again after a delay that grows with each failure in a row. This end counts toward
+   * `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "DATABASE_STATEMENT_REFUSED"
+  /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+   * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+   * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -2374,11 +2387,16 @@ export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode
   readonly state: S;
 }
 /** (`waitOutput`) Chunks of live output of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB per
- * read). `endMarker`: the output of the attempt stopped at its storage bound at this chunk number. */
+ * read). */
 export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
-  readonly endMarker?: number | undefined;
+}
+/** (`waitOutput`) The output of the attempt of `position` reached the output limit of its task, and every stored chunk
+ * was read. Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the
+ * run. */
+export interface OutputCut extends Outcome<"OUTPUT_CUT"> {
+  readonly position: OutputPosition;
 }
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
@@ -3301,6 +3319,19 @@ export declare const Cap: {
   atMost(limit: number): Cap;
 };
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export interface OutputLimit {
+  readonly [brand]: "OutputLimit";
+}
+export declare const OutputLimit: {
+  /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
+  readonly UNLIMITED: OutputLimit;
+  /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
+  atMost(limit: number): OutputLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -3606,6 +3637,7 @@ interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly retry?: Retry<NoInfer<X>> | undefined;
   /** Absent: the `defaultRetention` of `Definitions`. */
   readonly retention?: Retention | undefined;
+  readonly outputLimit?: OutputLimit | undefined;
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
 }
@@ -4665,7 +4697,11 @@ export interface Cluster {
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
- * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
+ * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
+ *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
+ *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
+ *   count. A wake-up that ran well starts the count again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up waits for fast-completing steps before suspending (0 to 60 s; default 2 s). */
@@ -5488,7 +5524,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReason>>;
@@ -5673,7 +5709,7 @@ export type OutcomeKind =
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_CUT" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"

@@ -28,8 +28,9 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
-    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputPosition,
+    RunEndKind, RunRef, Seen, TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId,
+    WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 
@@ -468,7 +469,7 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 /// A graph run ref whose values stay encoded.
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -483,10 +484,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    crate::lost_parse::parse_lost_encoded(text)
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        crate::lost_parse::parse_lost_encoded(text)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -531,7 +535,7 @@ pub struct RerunOnCommit<R> {
 /// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
 /// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; `text.parse::<DeferredCall>()` reads it back. Sealed: only horsies makes a held
 /// call.
 // One deferred-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces
@@ -558,7 +562,7 @@ mod held_call_seal {
 }
 
 /// A deferred-call type of a verb that makes runs: the stored text, the first run of the call as the template of the
-/// runs of its answer (none for a call read back by [`DeferredCall::parse`]), `Display` (the text to store) and the
+/// runs of its answer (none for a call read back from its text), `Display` (the text to store) and the
 /// seal. Its `HeldCall` impl is written below it.
 macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
@@ -815,7 +819,7 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
+/// A stored held call read back by `text.parse::<DeferredCall>()`, with its values encoded: one variant per held verb (a
 /// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeferredCall {
@@ -856,10 +860,13 @@ impl DeferredCall {
             DeferredCall::RerunKeyedWorkflow(call) => call.id(),
         }
     }
+}
 
+impl std::str::FromStr for DeferredCall {
+    type Err = InvalidCall<ParseDeferredInvalid>;
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+    fn from_str(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         use crate::held_apply::HeldVerb;
         let record = horsies_core::operations::caller::DeferredCallRecord::parse(text)
             .map_err(|error| crate::link::invalid_parse_text::<ParseDeferredInvalid>(&error))?;
@@ -1211,15 +1218,19 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// 4 MiB per read), the place where the output of the attempt was cut, no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
+#[must_use = "an output wait answers OutputRead, OutputCut, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
+    },
+    /// The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    /// Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run.
+    OutputCut {
+        position: OutputPosition,
     },
     OutputDone {
         end: RunEndKind,
@@ -1709,6 +1720,7 @@ pub enum OutcomeKind {
     NoMoreValues,
     NoNewValueYet,
     OutputRead,
+    OutputCut,
     OutputDone,
     NoOutputYet,
     RunEndedValueTooLarge,
@@ -1828,6 +1840,7 @@ impl OutcomeKind {
             Self::NoMoreValues => "NO_MORE_VALUES",
             Self::NoNewValueYet => "NO_NEW_VALUE_YET",
             Self::OutputRead => "OUTPUT_READ",
+            Self::OutputCut => "OUTPUT_CUT",
             Self::OutputDone => "OUTPUT_DONE",
             Self::NoOutputYet => "NO_OUTPUT_YET",
             Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
