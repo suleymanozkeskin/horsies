@@ -64,7 +64,8 @@ const HELD_LEAF_STATEMENT_TEXTS: &[&str] = &[
     //
     // The linger read.
     "durable_read_linger",
-    // The read of the run row, without the row lock and with it: two texts.
+    // The read of the run row: with the row lock in a turn, and without it in
+    // the dry replay of a live run, which no worker runs: two texts.
     "durable_load_run_row",
     "durable_load_run_row",
     // The read of the open wait.
@@ -131,14 +132,17 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// engine tuning.
 ///
 /// The server keeps a prepared statement with its plan in the process of its
-/// connection. Measured with PostgreSQL 18.2 for one statement: a read by a
-/// whole key 20 kB, an update of the run row 38 kB, the linger read 173 kB,
-/// the look for an accepted stop 41 kB.
-/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are about 1 MB together.
+/// connection. Measured with PostgreSQL 18 for one statement: a read by a
+/// whole key 20 kB, an update of the run row 36 kB, the look for an accepted
+/// stop 40 kB, the linger read 163 kB, the begin of a new inline step 263 kB,
+/// the input read of a step attempt 323 kB.
+/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are 2.4 MB together. A worker
+/// holds 25 of them for a leaf of a workflow class (2.1 MB), and one, the
+/// input read, for a leaf of a class of plain tasks (0.2 MB).
 /// Every pooled connection of every process can reach the bound, so the value
 /// counts once for each connection of a deployment. With 4 classes the bound
-/// is about 8 MB for a connection, and a connection that works for two
-/// classes (about 4 MB) is below it.
+/// is 19 MB for a connection. A connection holds only what it ran: one that
+/// works for two workflow classes is below the bound.
 ///
 /// A statement that names the partitioned parent table in place of a leaf
 /// keeps a plan with a part for each leaf of that table, of every retention
