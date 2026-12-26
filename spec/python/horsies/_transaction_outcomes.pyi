@@ -7,7 +7,8 @@ from ._outcomes import (
     AlreadyRerun, AlreadySent, AlreadyStarted, BatchSent, BatchSentOnCommit, BatchStarted, BatchStartedOnCommit,
     CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend,
     HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict,
-    KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled,
+    KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted, MaybeKeyedBatchSent, MaybeKeyedBatchStarted,
+    MaybeKeyedRerun, MaybeKeyedSent, MaybeKeyedStarted, MaybeRerun, MaybeSent, MaybeSignaled,
     MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted,
     NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld,
     SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit,
@@ -38,7 +39,7 @@ type HeldSendAnswer[R] = (
 )
 type HeldKeyedSendAnswer[R] = (
     Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[RunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
-    | NotSent[ApplyRefused] | MaybeSent[R, OutcomeUnknowable]
+    | NotSent[ApplyRefused] | MaybeKeyedSent[R, OutcomeUnknowable]
 )
 type HeldBatchSendAnswer[R] = (
     BatchSent[R] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed] | NotSent[ValueErased]
@@ -46,7 +47,7 @@ type HeldBatchSendAnswer[R] = (
 )
 type HeldKeyedBatchSendAnswer[R] = (
     KeyedBatchSent[R] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[IdRangeClosed]
-    | NotSent[ValueErased] | NotSent[ApplyRefused] | MaybeBatchSent[R, OutcomeUnknowable]
+    | NotSent[ValueErased] | NotSent[ApplyRefused] | MaybeKeyedBatchSent[R, OutcomeUnknowable]
 )
 type HeldStartAnswer[R] = (
     Started[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
@@ -54,7 +55,7 @@ type HeldStartAnswer[R] = (
 )
 type HeldKeyedStartAnswer[R] = (
     Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[RunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
-    | NotStarted[ApplyRefused] | MaybeStarted[R, OutcomeUnknowable]
+    | NotStarted[ApplyRefused] | MaybeKeyedStarted[R, OutcomeUnknowable]
 )
 type HeldBatchStartAnswer[R] = (
     BatchStarted[R] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed] | NotStarted[ValueErased]
@@ -62,7 +63,7 @@ type HeldBatchStartAnswer[R] = (
 )
 type HeldKeyedBatchStartAnswer[R] = (
     KeyedBatchStarted[R] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[IdRangeClosed]
-    | NotStarted[ValueErased] | NotStarted[ApplyRefused] | MaybeBatchStarted[R, OutcomeUnknowable]
+    | NotStarted[ValueErased] | NotStarted[ApplyRefused] | MaybeKeyedBatchStarted[R, OutcomeUnknowable]
 )
 type HeldSignalAnswer[S] = (
     Signaled[S] | _SignalTarget | NotSignaled[ValueErased] | NotSignaled[ApplyRefused]
@@ -84,7 +85,12 @@ type HeldRerunAnswer[R] = (
 )
 # A held rerun has one answer set for a task source and a workflow source (RerunSourceIsChild is decided at the
 # apply, from the stored request).
-type HeldKeyedRerunAnswer[R] = HeldRerunAnswer[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[ValueErased]
+type HeldKeyedRerunAnswer[R] = (
+    Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded]
+    | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention]
+    | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused]
+    | NotRerun[ValueErased] | MaybeKeyedRerun[R, OutcomeUnknowable]
+)
 
 type HeldAnswerOutcome[A] = (
     A | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead[InvalidCall[HeldAnswerInvalid]]

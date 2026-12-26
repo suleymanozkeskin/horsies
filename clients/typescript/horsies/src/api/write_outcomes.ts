@@ -22,7 +22,13 @@ export type MaybeWrittenKind =
   | "MAYBE_BATCH_STARTED"
   | "MAYBE_SIGNALED"
   | "MAYBE_SIGNALED_OR_STARTED"
-  | "MAYBE_RERUN";
+  | "MAYBE_RERUN"
+  | "MAYBE_KEYED_SENT"
+  | "MAYBE_KEYED_BATCH_SENT"
+  | "MAYBE_KEYED_STARTED"
+  | "MAYBE_KEYED_BATCH_STARTED"
+  | "MAYBE_KEYED_SIGNALED"
+  | "MAYBE_KEYED_RERUN";
 
 /** The outcome kinds of one write verb: what a failed write is called. */
 export interface WriteVerbKinds {
@@ -39,6 +45,12 @@ const NOT_WRITTEN_KIND: Readonly<Record<MaybeWrittenKind, NotWrittenKind>> = Obj
   MAYBE_SIGNALED: "NOT_SIGNALED",
   MAYBE_SIGNALED_OR_STARTED: "NOT_SIGNALED_OR_STARTED",
   MAYBE_RERUN: "NOT_RERUN",
+  MAYBE_KEYED_SENT: "NOT_SENT",
+  MAYBE_KEYED_BATCH_SENT: "NOT_SENT",
+  MAYBE_KEYED_STARTED: "NOT_STARTED",
+  MAYBE_KEYED_BATCH_STARTED: "NOT_STARTED",
+  MAYBE_KEYED_SIGNALED: "NOT_SIGNALED",
+  MAYBE_KEYED_RERUN: "NOT_RERUN",
 });
 
 /** The `NOT_...` kind of the verb whose `MAYBE_...` kind is `maybe`. Pure. */
@@ -49,6 +61,30 @@ export function notWrittenKindOf(maybe: MaybeWrittenKind): NotWrittenKind {
 /** Whether `kind` is the kind of a write that may have happened. Pure. */
 export function isMaybeWrittenKind(kind: string): kind is MaybeWrittenKind {
   return Object.hasOwn(NOT_WRITTEN_KIND, kind);
+}
+
+/** The key that a call of the outcome kind `maybe` had. Only a call with one key of one run answers `KEY_CONFLICT`; a
+ * batch names the item instead. Pure. */
+export function keyOfMaybe(maybe: MaybeWrittenKind): "NO_KEY" | "KEY_OF_ONE_RUN" | "KEY_OF_EACH_ITEM" | "DEDUP_KEY" {
+  switch (maybe) {
+    case "MAYBE_SENT":
+    case "MAYBE_BATCH_SENT":
+    case "MAYBE_STARTED":
+    case "MAYBE_BATCH_STARTED":
+    case "MAYBE_SIGNALED":
+    case "MAYBE_RERUN":
+      return "NO_KEY";
+    case "MAYBE_KEYED_SENT":
+    case "MAYBE_KEYED_STARTED":
+    case "MAYBE_KEYED_RERUN":
+      return "KEY_OF_ONE_RUN";
+    case "MAYBE_KEYED_BATCH_SENT":
+    case "MAYBE_KEYED_BATCH_STARTED":
+      return "KEY_OF_EACH_ITEM";
+    case "MAYBE_KEYED_SIGNALED":
+    case "MAYBE_SIGNALED_OR_STARTED":
+      return "DEDUP_KEY";
+  }
 }
 
 /** The runs of a `MAYBE_...` outcome in the member of its kind: `runs` of a batch, `run` of a write of one run, and none
@@ -62,13 +98,19 @@ export function maybeWrittenRuns(
   switch (maybe) {
     case "MAYBE_BATCH_SENT":
     case "MAYBE_BATCH_STARTED":
+    case "MAYBE_KEYED_BATCH_SENT":
+    case "MAYBE_KEYED_BATCH_STARTED":
       return { runs: runs.map(refOf) };
     case "MAYBE_SIGNALED":
+    case "MAYBE_KEYED_SIGNALED":
       return {};
     case "MAYBE_SENT":
     case "MAYBE_STARTED":
     case "MAYBE_SIGNALED_OR_STARTED":
     case "MAYBE_RERUN":
+    case "MAYBE_KEYED_SENT":
+    case "MAYBE_KEYED_STARTED":
+    case "MAYBE_KEYED_RERUN":
       return { run: refOf(onlyRun(runs, subject)) };
   }
 }
@@ -138,6 +180,12 @@ function textMemberOf(maybe: MaybeWrittenKind, reason: LostReply): { readonly to
     case "MAYBE_BATCH_STARTED":
     case "MAYBE_SIGNALED":
     case "MAYBE_RERUN":
+    case "MAYBE_KEYED_SENT":
+    case "MAYBE_KEYED_BATCH_SENT":
+    case "MAYBE_KEYED_STARTED":
+    case "MAYBE_KEYED_BATCH_STARTED":
+    case "MAYBE_KEYED_SIGNALED":
+    case "MAYBE_KEYED_RERUN":
       return { toText: () => lostCallText(reason) };
     case "MAYBE_SIGNALED_OR_STARTED":
       return {};
@@ -234,7 +282,7 @@ export function specWithPlan(
     plan: {
       decode,
       failed: (wire: WireRefusal, lostText: string): object =>
-        failedWrite(wire, { ...full, keyed: false, lostText }),
+        failedWrite(wire, { ...full, lostText }),
     },
   };
 

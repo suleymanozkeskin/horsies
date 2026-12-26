@@ -19,7 +19,7 @@ export async function reserveWithNeverCheck(order: Order): Promise<Reply> {
     case "ALREADY_SENT":
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "NOT_SENT":
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return replyFor(sent.reason);
     default:
       return sent satisfies never; // expect: TS1360 TS2739
@@ -34,7 +34,7 @@ export async function reserveWithNoDefault(order: Order): Promise<Reply> { // ex
     case "ALREADY_SENT":
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "NOT_SENT":
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return replyFor(sent.reason);
   }
 }

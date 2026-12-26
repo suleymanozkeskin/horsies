@@ -2149,13 +2149,14 @@ export interface EventAtPosition<E> {
 // `Sent | NotSent | MaybeSent` takes the outcome of a send of any task.
 // =====================================================================================================================
 
-/** The `MAYBE_…` of an unkeyed send, start, signal or rerun: only `app.repeat` repairs it, because it keeps the run id
+/** The `MAYBE_…` of a send, start, signal or rerun. `app.repeat` repairs it, because it keeps the run id. The same call
+ * again repairs a `MAYBE_KEYED_…` too
  * (`MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED`, `MAYBE_FIRED` and `MAYBE_SIGNALED_OR_STARTED` are not `Repeatable`). `O`: the
  * outcome that the repeat gives. `toText()` stores it (it holds the input of the call: store it as private data).
  * Each repeatable `MAYBE_…` carries the outcome type of its repeat as a phantom, so one `app.repeat`
- * signature gives the exact outcome of each verb; a keyed `MAYBE_…` (`SAME_CALL_AGAIN`) is not `Repeatable`. */
+ * signature gives the exact outcome of each verb. */
 export interface Repeatable<O> {
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  readonly reason: LostReply<"ONLY_AS_REPEAT" | "SAME_CALL_AGAIN">;
   toText(): string;
   readonly [repeatOutcome]: O;
 }
@@ -2178,10 +2179,19 @@ export interface NotSent<Why extends Reason = NotSentReason> extends Outcome<"NO
  * `OutcomeUnknowable` has none, because no call takes such a text. */
 type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => string : undefined;
 
-/** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
- * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
+/** The send may have committed. `run`: the run that it has if it exists. `app.repeat(it)`
+ * repairs it. */
 export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
+  readonly run: R;
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
+}
+/** The keyed send may have committed. `run` is the run that this call made if it committed; the key can
+ * name another run. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatKeyedSendOutcome<R>>
+  extends Outcome<"MAYBE_KEYED_SENT"> {
   readonly run: R;
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
@@ -2218,6 +2228,15 @@ export interface NotStarted<Why extends Reason = NotStartedReason> extends Outco
 /** The start may have committed. `run`: the run that it has if it exists. */
 export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatStartOutcome<R>>
   extends Outcome<"MAYBE_STARTED"> {
+  readonly run: R;
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
+}
+/** The keyed start may have committed. `run` is the run that this call made if it committed; the key can
+ * name another run. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatKeyedStartOutcome<R>>
+  extends Outcome<"MAYBE_KEYED_STARTED"> {
   readonly run: R;
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
@@ -2260,9 +2279,17 @@ export interface Signaled<S = SignalSent> extends Outcome<"SIGNALED"> {
 export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Outcome<"NOT_SIGNALED"> {
   readonly reason: Why;
 }
-/** The signal may have committed. With a dedup key the same call again is safe; with none only `app.repeat`. */
+/** The signal may have committed. It had no dedup key: only `app.repeat(it)` repairs it. */
 export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [phantom]?: (sent: S) => S;
+  readonly [repeatOutcome]: Rep;
+}
+/** The signal with a dedup key may have committed. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatKeyedSignalOutcome<S>>
+  extends Outcome<"MAYBE_KEYED_SIGNALED"> {
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
   readonly [phantom]?: (sent: S) => S;
@@ -2312,6 +2339,15 @@ export interface NotRerun<Why extends Reason = NotRerunReason> extends Outcome<"
 /** The rerun may have committed. `run`: the new run if it exists. */
 export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatRerunOutcome<R>>
   extends Outcome<"MAYBE_RERUN"> {
+  readonly run: R;
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
+}
+/** The keyed rerun may have committed. `run` is the run that this call made if it committed; the key can
+ * name another run. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatKeyedRerunOutcome<R>>
+  extends Outcome<"MAYBE_KEYED_RERUN"> {
   readonly run: R;
   readonly reason: Why;
   readonly toText: LostCallText<Why>;
@@ -2859,11 +2895,18 @@ export type KeyedSendReason = RunLimitFull | KeyedSendFaults;
 export type BatchSendReason = BatchItemRefused | BatchItemRunLimitFull | BatchSendFaults;
 export type KeyedBatchSendReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchSendFaults;
 export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
+export type RepeatKeyedSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatKeyedSendFaults;
 export type RepeatBatchSendReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
   | RepeatBatchSendFaults;
+export type RepeatKeyedBatchSendReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRefused
+  | BatchItemKeyConflict
+  | BatchItemRunLimitFull
+  | RepeatKeyedBatchSendFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
 export type RecordedKeyedSendReason = RunLimitFull | RecordedKeyedSendFaults;
@@ -2875,7 +2918,9 @@ export type NotSentReason =
   | BatchSendReason
   | KeyedBatchSendReason
   | RepeatSendReason
+  | RepeatKeyedSendReason
   | RepeatBatchSendReason
+  | RepeatKeyedBatchSendReason
   | RecordedSendReason
   | RecordedKeyedSendReason
   | TxSendReason
@@ -2895,6 +2940,15 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
   readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
+/** The keyed batch may have committed. `runs` are the runs that this call made if it committed; a key can
+ * name another run. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatKeyedBatchSendOutcome<R>>
+  extends Outcome<"MAYBE_KEYED_BATCH_SENT"> {
+  readonly runs: readonly R[];
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
+}
 
 export type SendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
@@ -2905,7 +2959,7 @@ export type KeyedSendOutcome<R = AnyTaskRunRef> =
   | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<KeyedSendReason>
-  | MaybeSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedSent<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedSendOutcome<R>>;
 export type BatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
   | NotSent<BatchSendReason>
@@ -2913,18 +2967,30 @@ export type BatchSendOutcome<R = AnyTaskRunRef> =
 export type KeyedBatchSendOutcome<R = AnyTaskRunRef> =
   | KeyedBatchSent<R>
   | NotSent<KeyedBatchSendReason>
-  | MaybeBatchSent<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedBatchSent<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedBatchSendOutcome<R>>;
 /** What `app.repeat` gives for a lost send: the first call if it committed, else the same request applied now. */
 export type RepeatSendOutcome<R = AnyTaskRunRef> =
   | Sent<R>
   | NotSent<RepeatSendReason>
   | MaybeSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatSendOutcome<R>>
   | MaybeSent<R, OutcomeUnknowable, never>;
+export type RepeatKeyedSendOutcome<R = AnyTaskRunRef> =
+  | Sent<R>
+  | AlreadySent<R>
+  | KeyConflict<R>
+  | NotSent<RepeatKeyedSendReason>
+  | MaybeKeyedSent<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedSendOutcome<R>>
+  | MaybeKeyedSent<R, OutcomeUnknowable, never>;
 export type RepeatBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSent<R>
   | NotSent<RepeatBatchSendReason>
   | MaybeBatchSent<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchSendOutcome<R>>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
+export type RepeatKeyedBatchSendOutcome<R = AnyTaskRunRef> =
+  | KeyedBatchSent<R>
+  | NotSent<RepeatKeyedBatchSendReason>
+  | MaybeKeyedBatchSent<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedBatchSendOutcome<R>>
+  | MaybeKeyedBatchSent<R, OutcomeUnknowable, never>;
 export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedSendReason>;
 export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | AlreadySent<R> | KeyConflict<R> | NotSent<RecordedKeyedSendReason>;
 
@@ -2935,11 +3001,18 @@ export type KeyedStartReason = RunLimitFull | KeyedStartFaults;
 export type BatchStartReason = BatchItemRefused | BatchItemRunLimitFull | BatchStartFaults;
 export type KeyedBatchStartReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchStartFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
+export type RepeatKeyedStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatKeyedStartFaults;
 export type RepeatBatchStartReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
   | RepeatBatchStartFaults;
+export type RepeatKeyedBatchStartReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRefused
+  | BatchItemKeyConflict
+  | BatchItemRunLimitFull
+  | RepeatKeyedBatchStartFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
 export type RecordedKeyedStartReason = RunLimitFull | RecordedKeyedSendFaults;
@@ -2951,7 +3024,9 @@ export type NotStartedReason =
   | BatchStartReason
   | KeyedBatchStartReason
   | RepeatStartReason
+  | RepeatKeyedStartReason
   | RepeatBatchStartReason
+  | RepeatKeyedBatchStartReason
   | RecordedStartReason
   | RecordedKeyedStartReason
   | TxStartReason
@@ -2973,6 +3048,18 @@ export interface MaybeBatchStarted<
   readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
+/** The keyed batch may have committed. `runs` are the runs that this call made if it committed; a key can
+ * name another run. The same call again repairs it, and so does `app.repeat(it)`. */
+export interface MaybeKeyedBatchStarted<
+  R = AnyWorkflowRunRef,
+  Why extends MaybeReason = MaybeReason,
+  Rep = RepeatKeyedBatchStartOutcome<R>,
+> extends Outcome<"MAYBE_KEYED_BATCH_STARTED"> {
+  readonly runs: readonly R[];
+  readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
+}
 
 export type StartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
@@ -2983,7 +3070,7 @@ export type KeyedStartOutcome<R = AnyWorkflowRunRef> =
   | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<KeyedStartReason>
-  | MaybeStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedStarted<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedStartOutcome<R>>;
 export type BatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
   | NotStarted<BatchStartReason>
@@ -2991,17 +3078,29 @@ export type BatchStartOutcome<R = AnyWorkflowRunRef> =
 export type KeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | KeyedBatchStarted<R>
   | NotStarted<KeyedBatchStartReason>
-  | MaybeBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedBatchStartOutcome<R>>;
 export type RepeatStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
   | NotStarted<RepeatStartReason>
   | MaybeStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatStartOutcome<R>>
   | MaybeStarted<R, OutcomeUnknowable, never>;
+export type RepeatKeyedStartOutcome<R = AnyWorkflowRunRef> =
+  | Started<R>
+  | AlreadyStarted<R>
+  | KeyConflict<R>
+  | NotStarted<RepeatKeyedStartReason>
+  | MaybeKeyedStarted<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedStartOutcome<R>>
+  | MaybeKeyedStarted<R, OutcomeUnknowable, never>;
 export type RepeatBatchStartOutcome<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
   | NotStarted<RepeatBatchStartReason>
   | MaybeBatchStarted<R, LostReply<"ONLY_AS_REPEAT">, RepeatBatchStartOutcome<R>>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
+export type RepeatKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
+  | KeyedBatchStarted<R>
+  | NotStarted<RepeatKeyedBatchStartReason>
+  | MaybeKeyedBatchStarted<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedBatchStartOutcome<R>>
+  | MaybeKeyedBatchStarted<R, OutcomeUnknowable, never>;
 export type RecordedStartOutcome<R = AnyWorkflowRunRef> = Started<R> | NotStarted<RecordedStartReason>;
 export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | Started<R>
@@ -3032,18 +3131,25 @@ type SignalLostReply<Opt> = Opt extends { readonly dedupKey: string }
   : "dedupKey" extends keyof Opt
     ? LostReply
     : LostReply<"ONLY_AS_REPEAT">;
-/** The repeat outcome of a lost signal: only a signal with no dedup key is repaired by `app.repeat`. */
-type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatSignalOutcome<S> : never;
+/** The lost reply of a signal: `MaybeKeyedSignaled` with a dedup key, `MaybeSignaled` with none. */
+type LostSignal<S, L extends LostReply> =
+  | (LostReply<"SAME_CALL_AGAIN"> extends L ? MaybeKeyedSignaled<S, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedSignalOutcome<S>> : never)
+  | (LostReply<"ONLY_AS_REPEAT"> extends L ? MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOutcome<S>> : never);
 
 export type SignalOutcome<S = SignalSent, L extends LostReply = LostReply> =
   | Signaled<S>
   | NotSignaled<SignalReason>
-  | MaybeSignaled<S, L, SignalRepeat<S, L>>;
+  | LostSignal<S, L>;
 export type RepeatSignalOutcome<S = SignalSent> =
   | Signaled<S>
   | NotSignaled<RepeatSignalReason>
   | MaybeSignaled<S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOutcome<S>>
   | MaybeSignaled<S, OutcomeUnknowable, never>;
+export type RepeatKeyedSignalOutcome<S = SignalSent> =
+  | Signaled<S>
+  | NotSignaled<RepeatSignalReason>
+  | MaybeKeyedSignaled<S, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedSignalOutcome<S>>
+  | MaybeKeyedSignaled<S, OutcomeUnknowable, never>;
 export type RecordedSignalOutcome<S = SignalSent> = Signaled<S> | NotSignaled<RecordedSignalReason>;
 
 // ── signalOrStart ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -3072,10 +3178,15 @@ export type KeyedTaskRerunReason = RerunTaskTargetReason | KeyedTaskRerunFaults;
 export type WorkflowRerunReason = RerunWorkflowTargetReason | WorkflowRerunFaults;
 export type KeyedWorkflowRerunReason = RerunWorkflowTargetReason | KeyedWorkflowRerunFaults;
 export type RepeatTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatTaskRerunFaults;
+export type RepeatKeyedTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatKeyedTaskRerunFaults;
 export type RepeatWorkflowRerunReason =
   | RepeatRefusedFirstCallNotCommitted
   | RerunWorkflowTargetReason
   | RepeatWorkflowRerunFaults;
+export type RepeatKeyedWorkflowRerunReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | RerunWorkflowTargetReason
+  | RepeatKeyedWorkflowRerunFaults;
 /** Every reason of `NOT_RERUN`. */
 export type NotRerunReason =
   | TaskRerunReason
@@ -3083,7 +3194,9 @@ export type NotRerunReason =
   | WorkflowRerunReason
   | KeyedWorkflowRerunReason
   | RepeatTaskRerunReason
+  | RepeatKeyedTaskRerunReason
   | RepeatWorkflowRerunReason
+  | RepeatKeyedWorkflowRerunReason
   | TxWorkflowRerunReason
   | TxKeyedRerunReason
   | OutboxRerunReason
@@ -3098,7 +3211,7 @@ export type KeyedTaskRerunOutcome<R = AnyTaskRunRef> =
   | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<KeyedTaskRerunReason>
-  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedRerun<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedTaskRerunOutcome<R>>;
 export type WorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
   | NotRerun<WorkflowRerunReason>
@@ -3108,23 +3221,44 @@ export type KeyedWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<KeyedWorkflowRerunReason>
-  | MaybeRerun<R, LostReply<"SAME_CALL_AGAIN">, never>;
+  | MaybeKeyedRerun<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedWorkflowRerunOutcome<R>>;
 export type RepeatTaskRerunOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
   | NotRerun<RepeatTaskRerunReason>
   | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatTaskRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
+export type RepeatKeyedTaskRerunOutcome<R = AnyTaskRunRef> =
+  | Rerun<R>
+  | AlreadyRerun<R>
+  | KeyConflict<R>
+  | NotRerun<RepeatKeyedTaskRerunReason>
+  | MaybeKeyedRerun<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedTaskRerunOutcome<R>>
+  | MaybeKeyedRerun<R, OutcomeUnknowable, never>;
 export type RepeatWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | Rerun<R>
   | NotRerun<RepeatWorkflowRerunReason>
   | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatWorkflowRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
+export type RepeatKeyedWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
+  | Rerun<R>
+  | AlreadyRerun<R>
+  | KeyConflict<R>
+  | NotRerun<RepeatKeyedWorkflowRerunReason>
+  | MaybeKeyedRerun<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedWorkflowRerunOutcome<R>>
+  | MaybeKeyedRerun<R, OutcomeUnknowable, never>;
 /** The repeat outcome of a lost rerun of a task run or of a workflow run. */
 export type RepeatRerunOutcome<R = AnyRunRef> =
   | Rerun<R>
   | NotRerun<RepeatTaskRerunReason | RepeatWorkflowRerunReason>
   | MaybeRerun<R, LostReply<"ONLY_AS_REPEAT">, RepeatRerunOutcome<R>>
   | MaybeRerun<R, OutcomeUnknowable, never>;
+export type RepeatKeyedRerunOutcome<R = AnyRunRef> =
+  | Rerun<R>
+  | AlreadyRerun<R>
+  | KeyConflict<R>
+  | NotRerun<RepeatKeyedTaskRerunReason | RepeatKeyedWorkflowRerunReason>
+  | MaybeKeyedRerun<R, LostReply<"SAME_CALL_AGAIN">, RepeatKeyedRerunOutcome<R>>
+  | MaybeKeyedRerun<R, OutcomeUnknowable, never>;
 
 /** A workflow run ref of either form, with its values left encoded: the answer of `app.workflowRun(id)`, and the run
  * of a parsed held start. */
@@ -3290,13 +3424,13 @@ export type OutboxInstallOutcome = OutboxInstalled | OutboxAlreadyCurrent | Outb
  * `UNHANDLED_MAYBE_OUTCOME`. */
 export type AttemptCallFailure =
   | NotSent
-  | MaybeSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
-  | MaybeBatchSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeKeyedSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeKeyedBatchSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotStarted
-  | MaybeStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
-  | MaybeBatchStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeKeyedStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeKeyedBatchStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaled
-  | MaybeSignaled<unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeKeyedSignaled<unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaledOrStarted
   | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">>
   | NotApplied
@@ -3776,6 +3910,10 @@ export interface TaskDefinition<I, O, E> {
   parseLostSend(
     text: string,
   ): Ok<MaybeSent<TaskRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
+  /** Reads a stored lost keyed send of this task (`MaybeKeyedSent.toText()`), typed for `app.repeat`. */
+  parseLostKeyedSend(
+    text: string,
+  ): Ok<MaybeKeyedSent<TaskRunRef<I, O, E>, LostReply<"SAME_CALL_AGAIN">>> | Err<InvalidCall<ParseLostInvalid>>;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A database step task: its body runs in the step transaction of the horsies database, so application SQL and the
@@ -3795,6 +3933,10 @@ export interface DurableFunctionDefinition<I, O, E> {
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<DurableRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
+  /** Reads a stored lost keyed start of this workflow (`MaybeKeyedStarted.toText()`), typed for `app.repeat`. */
+  parseLostKeyedStart(
+    text: string,
+  ): Ok<MaybeKeyedStarted<DurableRunRef<I, O, E>, LostReply<"SAME_CALL_AGAIN">>> | Err<InvalidCall<ParseLostInvalid>>;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A graph definition (one name and version). A graph has no declared errors. */
@@ -3807,6 +3949,10 @@ export interface GraphDefinition<I, O> {
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<GraphRunRef<I, O>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
+  /** Reads a stored lost keyed start of this workflow (`MaybeKeyedStarted.toText()`), typed for `app.repeat`. */
+  parseLostKeyedStart(
+    text: string,
+  ): Ok<MaybeKeyedStarted<GraphRunRef<I, O>, LostReply<"SAME_CALL_AGAIN">>> | Err<InvalidCall<ParseLostInvalid>>;
   readonly [phantom]?: readonly [I, O];
 }
 /** A workflow definition of either form. A call that takes it is valid for both forms. */
@@ -3833,7 +3979,13 @@ export type LostCall =
   | MaybeStarted<EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>
   | MaybeBatchStarted<EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>
   | MaybeSignaled<SignalSent, LostReply<"ONLY_AS_REPEAT">>
-  | MaybeRerun<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>;
+  | MaybeRerun<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>
+  | MaybeKeyedSent<TaskRunRef<EncodedValue, EncodedValue, EncodedError>, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeKeyedBatchSent<TaskRunRef<EncodedValue, EncodedValue, EncodedError>, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeKeyedStarted<EncodedWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeKeyedBatchStarted<EncodedWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeKeyedSignaled<SignalSent, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeKeyedRerun<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">>;
 /** Reads a stored lost write of any call (`toText()` of a `MAYBE_…` outcome that `app.repeat` takes), with its values
  * left encoded. Switch on `kind`, then repeat it. */
 export declare function parseLostCall(text: string): Ok<LostCall> | Err<InvalidCall<ParseInvalid>>;
@@ -4419,7 +4571,7 @@ type LostClaimOfRepeat<O> = O extends { readonly kind: "NOT_SENT" }
 /** The outcomes that `repeat` can give to the caller `Self`. A rerun is no call of `attempt.app`, so its `repeat` refuses
  * a `MAYBE_RERUN` by type. */
 type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
-  ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "NOT_RERUN" | "MAYBE_RERUN"> }
+  ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "ALREADY_RERUN" | "NOT_RERUN" | "MAYBE_RERUN" | "MAYBE_KEYED_RERUN"> }
   : unknown;
 
 /** The calls that do not wait for another run, on the app and on `attempt.app`. horsies repeats a lost write and
@@ -6291,7 +6443,9 @@ export type OutcomeKind =
   | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEYED_BATCH_SENT" | "KEYED_BATCH_STARTED" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
-  | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
+  | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_KEYED_BATCH_SENT" | "MAYBE_KEYED_BATCH_STARTED"
+  | "MAYBE_KEYED_RERUN" | "MAYBE_KEYED_SENT" | "MAYBE_KEYED_SIGNALED" | "MAYBE_KEYED_STARTED"
+  | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "SCHEDULE_NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "READER_NOT_REGISTERED" | "READER_NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
@@ -6790,6 +6944,15 @@ export type RepeatSendDeploy =
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
+// profile repeat_keyed_send
+export type RepeatKeyedSendDeploy =
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatKeyedSendFaults = DeployError<RepeatKeyedSendDeploy> | InvalidCall<RepeatKeyedSendInvalid>;
+
 // profile repeat_batch_send
 export type RepeatBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
@@ -6798,6 +6961,17 @@ export type RepeatBatchSendDeploy =
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatBatchSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatBatchSendFaults = DeployError<RepeatBatchSendDeploy> | InvalidCall<RepeatBatchSendInvalid>;
+
+// profile repeat_keyed_batch_send
+export type RepeatKeyedBatchSendDeploy =
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "OPTIONS_OF_DEFINITION_DIFFER" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE"
+  | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedBatchSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatKeyedBatchSendFaults =
+  | DeployError<RepeatKeyedBatchSendDeploy> | InvalidCall<RepeatKeyedBatchSendInvalid>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
@@ -6808,6 +6982,15 @@ export type RepeatStartDeploy =
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
+// profile repeat_keyed_start
+export type RepeatKeyedStartDeploy =
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "OPTIONS_OF_DEFINITION_DIFFER"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatKeyedStartFaults = DeployError<RepeatKeyedStartDeploy> | InvalidCall<RepeatKeyedStartInvalid>;
+
 // profile repeat_batch_start
 export type RepeatBatchStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -6816,6 +6999,16 @@ export type RepeatBatchStartDeploy =
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
 export type RepeatBatchStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatBatchStartFaults = DeployError<RepeatBatchStartDeploy> | InvalidCall<RepeatBatchStartInvalid>;
+
+// profile repeat_keyed_batch_start
+export type RepeatKeyedBatchStartDeploy =
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE" | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedBatchStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatKeyedBatchStartFaults =
+  | DeployError<RepeatKeyedBatchStartDeploy> | InvalidCall<RepeatKeyedBatchStartInvalid>;
 
 // profile repeat_signal
 export type RepeatSignalDeploy =
@@ -6832,6 +7025,14 @@ export type RepeatTaskRerunDeploy =
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatTaskRerunFaults = DeployError<RepeatTaskRerunDeploy>;
 
+// profile repeat_keyed_task_rerun
+export type RepeatKeyedTaskRerunDeploy =
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedTaskRerunFaults = DeployError<RepeatKeyedTaskRerunDeploy>;
+
 // profile repeat_workflow_rerun
 export type RepeatWorkflowRerunDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -6839,6 +7040,14 @@ export type RepeatWorkflowRerunDeploy =
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF";
 export type RepeatWorkflowRerunFaults = DeployError<RepeatWorkflowRerunDeploy>;
+
+// profile repeat_keyed_workflow_rerun
+export type RepeatKeyedWorkflowRerunDeploy =
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RepeatKeyedWorkflowRerunFaults = DeployError<RepeatKeyedWorkflowRerunDeploy>;
 
 // profile command
 export type CommandTransient =

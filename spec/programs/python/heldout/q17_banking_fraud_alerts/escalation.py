@@ -4,7 +4,7 @@ import horsies
 from horsies import (
     AnyWorkflowRunRef,
     AsyncHorsies,
-    MaybeSignaled,
+    MaybeKeyedSignaled,
     NotSignaled,
     Signal,
     Signaled,
@@ -56,6 +56,6 @@ async def notify_escalation_case(
                 return EscalationTold()  # delivered, buffered or a duplicate of an earlier send: the case has the signal
             case NotSignaled(refused):
                 return EscalationNotTold(code=refused.code.value)
-            case MaybeSignaled():
+            case MaybeKeyedSignaled():
                 continue  # the dedup key makes the same call again safe
     return EscalationMaybeTold()

@@ -105,9 +105,9 @@ pub enum KeyedStarted<R> {
 }
 
 /// A send may have committed: its reply was lost and `give_up_after` ran out. `run`: the run that it has if it
-/// exists. `reason` is [`LostReply`] (its `retry()`: `SameCallAgain` with a key, `OnlyAsRepeat` without); a
+/// exists. `reason` is [`LostReply`] (its `retry()`: `OnlyAsRepeat`); a
 /// `repeat` gives [`MaybeReason`]; the apply of a held call gives [`OutcomeUnknowable`]. Not an error: it has no
-/// `std::error::Error`, and a task body returns it only when its call had a key (`MaybeSent<R, LostReply<RepairBySameCall>>`).
+/// `std::error::Error`, and no task body returns it: a later attempt would send again.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeSent<R, M = LostReply> {
@@ -119,6 +119,24 @@ pub struct MaybeSent<R, M = LostReply> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeStarted<R, M = LostReply> {
+    pub run: R,
+    pub reason: M,
+}
+
+/// A send with a key may have committed: [`MaybeSent`] of `send_keyed`. The same call again is safe (`retry()`:
+/// `SameCallAgain`), and `repeat` takes it too. The key can name the run of an earlier, equal call: that run then has
+/// another id than `run`. A task body can return it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedSent<R, M = LostReply<RepairBySameCall>> {
+    pub run: R,
+    pub reason: M,
+}
+
+/// A start with a key may have committed. The same as [`MaybeKeyedSent`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedStarted<R, M = LostReply<RepairBySameCall>> {
     pub run: R,
     pub reason: M,
 }
@@ -136,13 +154,13 @@ pub enum SendOutcome<R, N = SendReason, M = LostReply> {
 /// The outcome of `send_keyed`: the send happened, the key names a run of another request, nothing was sent, or the
 /// send may have happened (the key makes the same call again safe).
 #[derive(Debug, Clone)]
-#[must_use = "a keyed send answers Sent, AlreadySent, KeyConflict, NotSent or MaybeSent"]
+#[must_use = "a keyed send answers Sent, AlreadySent, KeyConflict, NotSent or MaybeKeyedSent"]
 pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall>> {
     Sent(Sent<R>),
     AlreadySent(AlreadySent<R>),
     KeyConflict(KeyConflict<R>),
     NotSent(N),
-    MaybeSent(MaybeSent<R, M>),
+    MaybeKeyedSent(MaybeKeyedSent<R, M>),
 }
 
 /// The outcome of `start`: the start happened, nothing was started, or the start may have happened.
@@ -157,13 +175,13 @@ pub enum StartOutcome<R, N = StartReason, M = LostReply> {
 /// The outcome of `start_keyed`: the start happened, the key names a run of another request, nothing was started, or
 /// the start may have happened (the key makes the same call again safe).
 #[derive(Debug, Clone)]
-#[must_use = "a keyed start answers Started, AlreadyStarted, KeyConflict, NotStarted or MaybeStarted"]
+#[must_use = "a keyed start answers Started, AlreadyStarted, KeyConflict, NotStarted or MaybeKeyedStarted"]
 pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCall>> {
     Started(Started<R>),
     AlreadyStarted(AlreadyStarted<R>),
     KeyConflict(KeyConflict<R>),
     NotStarted(N),
-    MaybeStarted(MaybeStarted<R, M>),
+    MaybeKeyedStarted(MaybeKeyedStarted<R, M>),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -243,6 +261,23 @@ pub struct MaybeBatchStarted<R, M = LostReply> {
     pub reason: M,
 }
 
+/// A send batch whose items have keys may have committed. `runs`: the runs that its items have if no key names an
+/// earlier run, in input order.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedBatchSent<R, M = LostReply<RepairBySameCall>> {
+    pub runs: Vec<R>,
+    pub reason: M,
+}
+
+/// A start batch whose items have keys may have committed. The same as [`MaybeKeyedBatchSent`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedBatchStarted<R, M = LostReply<RepairBySameCall>> {
+    pub runs: Vec<R>,
+    pub reason: M,
+}
+
 /// The outcome of `send_batch`, and of its repeat and its held call (`N` and `M` follow the call): every item
 /// committed, nothing was sent, or the batch may have committed.
 #[derive(Debug, Clone)]
@@ -256,11 +291,11 @@ pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
 /// The outcome of `send_batch_keyed`. A key conflict of one item is the reason `BatchItemKeyConflict`: the batch
 /// wrote nothing.
 #[derive(Debug, Clone)]
-#[must_use = "a keyed batch send answers KeyedBatchSent, NotSent or MaybeBatchSent"]
+#[must_use = "a keyed batch send answers KeyedBatchSent, NotSent or MaybeKeyedBatchSent"]
 pub enum KeyedBatchSendOutcome<R, N = KeyedBatchSendReason, M = LostReply<RepairBySameCall>> {
     KeyedBatchSent(KeyedBatchSent<R>),
     NotSent(N),
-    MaybeBatchSent(MaybeBatchSent<R, M>),
+    MaybeKeyedBatchSent(MaybeKeyedBatchSent<R, M>),
 }
 
 /// The outcome of `start_batch`, and of its repeat and its held call.
@@ -274,11 +309,11 @@ pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
 
 /// The outcome of `start_batch_keyed`.
 #[derive(Debug, Clone)]
-#[must_use = "a keyed batch start answers KeyedBatchStarted, NotStarted or MaybeBatchStarted"]
+#[must_use = "a keyed batch start answers KeyedBatchStarted, NotStarted or MaybeKeyedBatchStarted"]
 pub enum KeyedBatchStartOutcome<R, N = KeyedBatchStartReason, M = LostReply<RepairBySameCall>> {
     KeyedBatchStarted(KeyedBatchStarted<R>),
     NotStarted(N),
-    MaybeBatchStarted(MaybeBatchStarted<R, M>),
+    MaybeKeyedBatchStarted(MaybeKeyedBatchStarted<R, M>),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -306,10 +341,19 @@ pub struct Signaled<R> {
     reply: PhantomData<fn() -> R>,
 }
 
-/// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
+/// A signal with no dedup key may have committed: only `repeat` repairs it.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeSignaled<R, M = LostReply> {
+    pub run: WorkflowRunId,
+    pub reason: M,
+    reply: PhantomData<fn() -> R>,
+}
+
+/// A signal with a dedup key may have committed. The same call again is safe, and `repeat` takes it too.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedSignaled<R, M = LostReply<RepairBySameCall>> {
     pub run: WorkflowRunId,
     pub reason: M,
     reply: PhantomData<fn() -> R>,
@@ -323,6 +367,16 @@ pub enum SignalOutcome<R, N = SignalReason, M = LostReply> {
     Signaled(Signaled<R>),
     NotSignaled(N),
     MaybeSignaled(MaybeSignaled<R, M>),
+}
+
+/// The outcome of `signal` with a dedup key (`SignalCall::dedup_key`): the same as [`SignalOutcome`], and the same call
+/// again is safe after a lost reply.
+#[derive(Debug, Clone)]
+#[must_use = "a signal with a dedup key answers Signaled, NotSignaled or MaybeKeyedSignaled"]
+pub enum KeyedSignalOutcome<R, N = SignalReason, M = LostReply<RepairBySameCall>> {
+    Signaled(Signaled<R>),
+    NotSignaled(N),
+    MaybeKeyedSignaled(MaybeKeyedSignaled<R, M>),
 }
 
 /// The key named an open run; the signal went to it.
@@ -400,6 +454,14 @@ pub struct MaybeRerun<R, M = LostReply> {
     pub reason: M,
 }
 
+/// A rerun with a key may have committed. The same as [`MaybeKeyedSent`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeKeyedRerun<R, M = LostReply<RepairBySameCall>> {
+    pub run: R,
+    pub reason: M,
+}
+
 /// The outcome of `rerun`: the rerun happened, no rerun was made (`N`: `TaskRerunReason` or `WorkflowRerunReason`, the
 /// run kind of the source), or the rerun may have committed.
 #[derive(Debug, Clone)]
@@ -413,13 +475,13 @@ pub enum RerunOutcome<R, N, M = LostReply> {
 /// The outcome of `rerun_keyed`: the rerun happened, the key names a run of another request, no rerun was made, or the
 /// rerun may have committed (the key makes the same call again safe).
 #[derive(Debug, Clone)]
-#[must_use = "a keyed rerun answers Rerun, AlreadyRerun, KeyConflict, NotRerun or MaybeRerun"]
+#[must_use = "a keyed rerun answers Rerun, AlreadyRerun, KeyConflict, NotRerun or MaybeKeyedRerun"]
 pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
     Rerun(Rerun<R>),
     AlreadyRerun(AlreadyRerun<R>),
     KeyConflict(KeyConflict<R>),
     NotRerun(N),
-    MaybeRerun(MaybeRerun<R, M>),
+    MaybeKeyedRerun(MaybeKeyedRerun<R, M>),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -430,16 +492,16 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 /// answers with the flat outcome of its call: a repeat of a `MaybeSent` answers `SendOutcome::{Sent, NotSent,
 /// MaybeSent}`.
 ///
-/// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
-/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a dedup key, a feed reader name) is repaired by the
-/// same call again. `MaybeApplied`, `MaybeScheduleCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
-/// each type states its repair.
+/// `repeat` is the only repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
+/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`) is repaired by `repeat` or by the same call again; its repeat can
+/// also answer `AlreadySent`, `AlreadyStarted` or `AlreadyRerun` and `KeyConflict`. `MaybeApplied`, `MaybeScheduleCreated`,
+/// `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`.
 pub trait Repeatable: Sealed {
     type Outcome;
 }
 
 /// A [`Repeatable`] that `attempt.app().repeat(maybe)` takes: the maybe of a write that a body can make. A rerun is no
-/// call of `attempt.app()`, so a [`MaybeRerun`] is not one.
+/// call of `attempt.app()`, so a [`MaybeRerun`] or a [`MaybeKeyedRerun`] is not one.
 pub trait NoWaitRepeatable: Repeatable {
     /// The outcome of the repair: `AttemptLostClaim` is one more reason of a write.
     type NoWaitOutcome;
@@ -485,9 +547,51 @@ impl<R: RunRef> Repeatable for MaybeRerun<R, LostReply> {
     type Outcome = RerunOutcome<R, R::RepeatRerunReason, MaybeReason>;
 }
 
+impl<R, M> Sealed for MaybeKeyedSent<R, M> {}
+impl<R> Repeatable for MaybeKeyedSent<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedSendOutcome<R, RepeatKeyedSendReason, MaybeKeyedReason>;
+}
+impl<R> NoWaitRepeatable for MaybeKeyedSent<R, LostReply<RepairBySameCall>> {
+    type NoWaitOutcome = KeyedSendOutcome<R, NoWaitRepeatKeyedSendReason, MaybeKeyedReason>;
+}
+impl<R, M> Sealed for MaybeKeyedBatchSent<R, M> {}
+impl<R> Repeatable for MaybeKeyedBatchSent<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedBatchSendOutcome<R, RepeatKeyedBatchSendReason, MaybeKeyedReason>;
+}
+impl<R> NoWaitRepeatable for MaybeKeyedBatchSent<R, LostReply<RepairBySameCall>> {
+    type NoWaitOutcome =
+        KeyedBatchSendOutcome<R, NoWaitRepeatKeyedBatchSendReason, MaybeKeyedReason>;
+}
+impl<R, M> Sealed for MaybeKeyedStarted<R, M> {}
+impl<R> Repeatable for MaybeKeyedStarted<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedStartOutcome<R, RepeatKeyedStartReason, MaybeKeyedReason>;
+}
+impl<R> NoWaitRepeatable for MaybeKeyedStarted<R, LostReply<RepairBySameCall>> {
+    type NoWaitOutcome = KeyedStartOutcome<R, NoWaitRepeatKeyedStartReason, MaybeKeyedReason>;
+}
+impl<R, M> Sealed for MaybeKeyedBatchStarted<R, M> {}
+impl<R> Repeatable for MaybeKeyedBatchStarted<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedBatchStartOutcome<R, RepeatKeyedBatchStartReason, MaybeKeyedReason>;
+}
+impl<R> NoWaitRepeatable for MaybeKeyedBatchStarted<R, LostReply<RepairBySameCall>> {
+    type NoWaitOutcome =
+        KeyedBatchStartOutcome<R, NoWaitRepeatKeyedBatchStartReason, MaybeKeyedReason>;
+}
+impl<R, M> Sealed for MaybeKeyedSignaled<R, M> {}
+impl<R> Repeatable for MaybeKeyedSignaled<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedSignalOutcome<R, RepeatSignalReason, MaybeKeyedReason>;
+}
+impl<R> NoWaitRepeatable for MaybeKeyedSignaled<R, LostReply<RepairBySameCall>> {
+    type NoWaitOutcome = KeyedSignalOutcome<R, NoWaitRepeatSignalReason, MaybeKeyedReason>;
+}
+impl<R, M> Sealed for MaybeKeyedRerun<R, M> {}
+impl<R: RunRef> Repeatable for MaybeKeyedRerun<R, LostReply<RepairBySameCall>> {
+    type Outcome = KeyedRerunOutcome<R, R::RepeatKeyedRerunReason, MaybeKeyedReason>;
+}
+
 macro_rules! lost_text {
-    ($($name:ident < $($param:ident),* >),* $(,)?) => {$(
-        impl<$($param),*> $name<$($param),*, LostReply> {
+    ($repair:ident: $($name:ident < $($param:ident),* >),* $(,)?) => {$(
+        impl<$($param),*> $name<$($param),*, LostReply<$repair>> {
             /// The text to store for a later `repeat`. It holds the request's input: store it as private data.
             pub fn to_text(&self) -> String {
                 unimplemented!("API design crate")
@@ -497,12 +601,22 @@ macro_rules! lost_text {
 }
 
 lost_text!(
+    RepairByRepeat:
     MaybeSent<R>,
     MaybeBatchSent<R>,
     MaybeStarted<R>,
     MaybeBatchStarted<R>,
     MaybeSignaled<R>,
     MaybeRerun<R>
+);
+lost_text!(
+    RepairBySameCall:
+    MaybeKeyedSent<R>,
+    MaybeKeyedBatchSent<R>,
+    MaybeKeyedStarted<R>,
+    MaybeKeyedBatchStarted<R>,
+    MaybeKeyedSignaled<R>,
+    MaybeKeyedRerun<R>
 );
 
 /// A task run ref whose values stay encoded.
@@ -537,12 +651,23 @@ pub enum LostCall {
     RerunTask(MaybeRerun<EncodedTaskRunRef>),
     RerunDurable(MaybeRerun<EncodedDurableRunRef>),
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
+    KeyedSend(MaybeKeyedSent<EncodedTaskRunRef>),
+    KeyedSendBatch(MaybeKeyedBatchSent<EncodedTaskRunRef>),
+    KeyedStartDurable(MaybeKeyedStarted<EncodedDurableRunRef>),
+    KeyedStartGraph(MaybeKeyedStarted<EncodedGraphRunRef>),
+    KeyedStartBatchDurable(MaybeKeyedBatchStarted<EncodedDurableRunRef>),
+    KeyedStartBatchGraph(MaybeKeyedBatchStarted<EncodedGraphRunRef>),
+    KeyedSignal(MaybeKeyedSignaled<EncodedValue>),
+    KeyedRerunTask(MaybeKeyedRerun<EncodedTaskRunRef>),
+    KeyedRerunDurable(MaybeKeyedRerun<EncodedDurableRunRef>),
+    KeyedRerunGraph(MaybeKeyedRerun<EncodedGraphRunRef>),
 }
 
 impl std::str::FromStr for LostCall {
     type Err = InvalidCall<ParseInvalid>;
     /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`, and
+    /// one with a key with `Task::parse_lost_keyed_send` or `DurableFunction::parse_lost_keyed_start`.
     fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
         unimplemented!("API design crate")
     }
@@ -1449,17 +1574,22 @@ pub enum OutcomeKind {
     Sent,
     NotSent,
     MaybeSent,
+    MaybeKeyedSent,
     KeyConflict,
     BatchSent,
     MaybeBatchSent,
+    MaybeKeyedBatchSent,
     Started,
     NotStarted,
     MaybeStarted,
+    MaybeKeyedStarted,
     BatchStarted,
     MaybeBatchStarted,
+    MaybeKeyedBatchStarted,
     Signaled,
     NotSignaled,
     MaybeSignaled,
+    MaybeKeyedSignaled,
     SignaledOpenRun,
     StartedWithSignal,
     NotSignaledOrStarted,
@@ -1467,6 +1597,7 @@ pub enum OutcomeKind {
     Rerun,
     NotRerun,
     MaybeRerun,
+    MaybeKeyedRerun,
     SentOnCommit,
     BatchSentOnCommit,
     StartedOnCommit,

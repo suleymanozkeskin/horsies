@@ -27,7 +27,7 @@ use crate::producer_metrics;
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, RefusalForm, any_refusal, from_any};
 use crate::registry::CallSpecs;
-use crate::run_ops::RepeatOps;
+use crate::run_ops::{RepeatOps, SignalFacts};
 use crate::runs::*;
 use crate::wire;
 
@@ -50,7 +50,7 @@ pub(crate) enum Split<N> {
         run_ids: Vec<RunId>,
     },
     /// The reply was lost; the same call again (the key) is the repair, and the core named no run.
-    LostSameCall(LostReply<RepairBySameCall>),
+    LostSameCall,
 }
 
 /// Splits `refusal`. A refusal that the set `N` does not list is a defect of the core.
@@ -61,7 +61,7 @@ pub(crate) fn split<N: FromAnyRefusal>(refusal: CoreRefusal) -> Split<N> {
             reply,
             run_ids: lost_call.run_ids,
         },
-        RefusalForm::LostReplySameCall(reply) => Split::LostSameCall(reply),
+        RefusalForm::LostReplySameCall(_) => Split::LostSameCall,
         other @ (RefusalForm::ScheduleNameTaken
         | RefusalForm::LostReplyReadsTheState(_)
         | RefusalForm::CoreOnly(_)
@@ -372,7 +372,7 @@ fn result_of_keyed_send_outcome<R, N: CountedReason, M>(
         KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => CallResult::Ok,
         KeyedSendOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedSendOutcome::NotSent(reason) => reason.call_result(),
-        KeyedSendOutcome::MaybeSent(_) => CallResult::LostReply,
+        KeyedSendOutcome::MaybeKeyedSent(_) => CallResult::LostReply,
     }
 }
 
@@ -392,7 +392,7 @@ fn result_of_keyed_batch_send_outcome<R, N: CountedReason, M>(
     match outcome {
         KeyedBatchSendOutcome::KeyedBatchSent(_) => CallResult::Ok,
         KeyedBatchSendOutcome::NotSent(reason) => reason.call_result(),
-        KeyedBatchSendOutcome::MaybeBatchSent(_) => CallResult::LostReply,
+        KeyedBatchSendOutcome::MaybeKeyedBatchSent(_) => CallResult::LostReply,
     }
 }
 
@@ -411,7 +411,7 @@ fn result_of_keyed_start_outcome<R, N: CountedReason, M>(
         KeyedStartOutcome::Started(_) | KeyedStartOutcome::AlreadyStarted(_) => CallResult::Ok,
         KeyedStartOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedStartOutcome::NotStarted(reason) => reason.call_result(),
-        KeyedStartOutcome::MaybeStarted(_) => CallResult::LostReply,
+        KeyedStartOutcome::MaybeKeyedStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -431,7 +431,7 @@ fn result_of_keyed_batch_start_outcome<R, N: CountedReason, M>(
     match outcome {
         KeyedBatchStartOutcome::KeyedBatchStarted(_) => CallResult::Ok,
         KeyedBatchStartOutcome::NotStarted(reason) => reason.call_result(),
-        KeyedBatchStartOutcome::MaybeBatchStarted(_) => CallResult::LostReply,
+        KeyedBatchStartOutcome::MaybeKeyedBatchStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -596,7 +596,7 @@ enum BatchRefused<R, N> {
         reply: LostReply<RepairByRepeat>,
         runs: Vec<R>,
     },
-    LostSameCall(LostReply<RepairBySameCall>),
+    LostSameCall,
 }
 
 async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
@@ -627,7 +627,7 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
                 reply,
                 runs: run_ids.iter().map(|id| task_ref_of(name, id)).collect(),
             },
-            Split::LostSameCall(reply) => BatchRefused::LostSameCall(reply),
+            Split::LostSameCall => BatchRefused::LostSameCall,
             Split::KeyConflict(_) => unexpected_split("send_batch", "a key conflict"),
         }),
     }
@@ -815,7 +815,7 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
                     .map(|id| first.run_of(workflow_id_of("start_batch", id)))
                     .collect(),
             },
-            Split::LostSameCall(reply) => BatchRefused::LostSameCall(reply),
+            Split::LostSameCall => BatchRefused::LostSameCall,
             Split::KeyConflict(_) => unexpected_split("start_batch", "a key conflict"),
         }),
     }
@@ -878,11 +878,13 @@ pub(crate) async fn signal<
     runner: &CallRunner,
     run: &W,
     signal: SignalCall<P, R, K>,
-) -> SignalOutcome<R, N, LostReply<K>> {
+) -> K::Outcome<R, N> {
     let name = run.definition_name();
     let request = match wire::signal_workflow_request(run.id(), name, signal) {
         Ok(request) => request,
-        Err(invalid) => return SignalOutcome::NotSignaled(reason_of_invalid(invalid)),
+        Err(invalid) => {
+            return K::outcome_of(SignalFacts::NotSignaled(reason_of_invalid(invalid)));
+        }
     };
     signal_result(
         run,
@@ -979,7 +981,7 @@ pub(crate) fn send_result<In: Value, T: Value, E: HorsiesError, N>(
                 reason: reply,
             }),
             Split::KeyConflict(_) => unexpected_split("send", "a key conflict"),
-            Split::LostSameCall(_) => {
+            Split::LostSameCall => {
                 unexpected_split("send", "a lost reply with the same call as its repair")
             }
         },
@@ -1001,11 +1003,11 @@ pub(crate) fn send_keyed_result<In: Value, T: Value, E: HorsiesError, N>(
             Split::KeyConflict(existing) => KeyedSendOutcome::KeyConflict(KeyConflict {
                 run: task_ref_of(name, &existing),
             }),
-            Split::Lost { reply, run_ids } => KeyedSendOutcome::MaybeSent(MaybeSent {
+            Split::Lost { reply, run_ids } => KeyedSendOutcome::MaybeKeyedSent(MaybeKeyedSent {
                 run: task_ref_of(name, first_run(&run_ids, "send_keyed")),
                 reason: same_call_reply(reply),
             }),
-            Split::LostSameCall(_) => lost_run_missing("send_keyed"),
+            Split::LostSameCall => lost_run_missing("send_keyed"),
         },
     }
 }
@@ -1028,7 +1030,7 @@ fn batch_send_outcome<R: RunRef, N>(
                 reason: reply,
             })
         }
-        Err(BatchRefused::LostSameCall(_)) => unexpected_split(
+        Err(BatchRefused::LostSameCall) => unexpected_split(
             "send_batch",
             "a lost reply with the same call as its repair",
         ),
@@ -1043,12 +1045,12 @@ fn batch_send_keyed_outcome<R: RunRef, N>(
         Ok(answers) => KeyedBatchSendOutcome::KeyedBatchSent(KeyedBatchSent { answers }),
         Err(BatchRefused::Reason(reason)) => KeyedBatchSendOutcome::NotSent(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
-            KeyedBatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
+            KeyedBatchSendOutcome::MaybeKeyedBatchSent(MaybeKeyedBatchSent {
                 runs,
                 reason: same_call_reply(reply),
             })
         }
-        Err(BatchRefused::LostSameCall(_)) => lost_run_missing("send_batch_keyed"),
+        Err(BatchRefused::LostSameCall) => lost_run_missing("send_batch_keyed"),
     }
 }
 
@@ -1069,7 +1071,7 @@ pub(crate) fn start_result<S: StartCall, N>(
                 reason: reply,
             }),
             Split::KeyConflict(_) => unexpected_split("start", "a key conflict"),
-            Split::LostSameCall(_) => {
+            Split::LostSameCall => {
                 unexpected_split("start", "a lost reply with the same call as its repair")
             }
         },
@@ -1096,14 +1098,16 @@ pub(crate) fn start_keyed_result<S: StartCall, N>(
             Split::KeyConflict(existing) => KeyedStartOutcome::KeyConflict(KeyConflict {
                 run: call.run_of(workflow_id_of("start_keyed", &existing)),
             }),
-            Split::Lost { reply, run_ids } => KeyedStartOutcome::MaybeStarted(MaybeStarted {
-                run: call.run_of(workflow_id_of(
-                    "start_keyed",
-                    first_run(&run_ids, "start_keyed"),
-                )),
-                reason: same_call_reply(reply),
-            }),
-            Split::LostSameCall(_) => lost_run_missing("start_keyed"),
+            Split::Lost { reply, run_ids } => {
+                KeyedStartOutcome::MaybeKeyedStarted(MaybeKeyedStarted {
+                    run: call.run_of(workflow_id_of(
+                        "start_keyed",
+                        first_run(&run_ids, "start_keyed"),
+                    )),
+                    reason: same_call_reply(reply),
+                })
+            }
+            Split::LostSameCall => lost_run_missing("start_keyed"),
         },
     }
 }
@@ -1126,7 +1130,7 @@ fn batch_start_outcome<R: RunRef, N>(
                 reason: reply,
             })
         }
-        Err(BatchRefused::LostSameCall(_)) => unexpected_split(
+        Err(BatchRefused::LostSameCall) => unexpected_split(
             "start_batch",
             "a lost reply with the same call as its repair",
         ),
@@ -1141,12 +1145,12 @@ fn batch_start_keyed_outcome<R: RunRef, N>(
         Ok(answers) => KeyedBatchStartOutcome::KeyedBatchStarted(KeyedBatchStarted { answers }),
         Err(BatchRefused::Reason(reason)) => KeyedBatchStartOutcome::NotStarted(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
-            KeyedBatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
+            KeyedBatchStartOutcome::MaybeKeyedBatchStarted(MaybeKeyedBatchStarted {
                 runs,
                 reason: same_call_reply(reply),
             })
         }
-        Err(BatchRefused::LostSameCall(_)) => lost_run_missing("start_batch_keyed"),
+        Err(BatchRefused::LostSameCall) => lost_run_missing("start_batch_keyed"),
     }
 }
 
@@ -1154,24 +1158,19 @@ fn batch_start_keyed_outcome<R: RunRef, N>(
 pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, N>(
     run: &W,
     raw: Result<horsies_core::host::SignalSendAnswer, Split<N>>,
-) -> SignalOutcome<R, N, LostReply<K>> {
-    match raw {
-        Ok(answer) => SignalOutcome::Signaled(signaled_of(answer)),
-        Err(split) => match split {
-            Split::Reason(reason) => SignalOutcome::NotSignaled(reason),
-            Split::Lost { reply, .. } => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: run.id().clone(),
-                reason: reply.retyped_checked("signal"),
-                reply: std::marker::PhantomData,
-            }),
-            Split::LostSameCall(reply) => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: run.id().clone(),
-                reason: reply.retyped_checked("signal"),
-                reply: std::marker::PhantomData,
-            }),
-            Split::KeyConflict(_) => unexpected_split("signal", "a key conflict"),
+) -> K::Outcome<R, N> {
+    K::outcome_of(match raw {
+        Ok(answer) => SignalFacts::Signaled(signaled_of(answer)),
+        Err(Split::Reason(reason)) => SignalFacts::NotSignaled(reason),
+        Err(Split::Lost { reply, .. }) => SignalFacts::Lost {
+            run: run.id().clone(),
+            reply,
         },
-    }
+        Err(Split::LostSameCall) => {
+            unexpected_split("signal", "a lost reply with no text of the lost call")
+        }
+        Err(Split::KeyConflict(_)) => unexpected_split("signal", "a key conflict"),
+    })
 }
 
 /// Signal or start: the answer of the core, or its refusal, as the outcome of `signal_or_start`.
@@ -1204,7 +1203,7 @@ pub(crate) fn signal_or_start_result<S: StartCall, R, N>(
                     reply: std::marker::PhantomData,
                 })
             }
-            Split::LostSameCall(_) => lost_run_missing("signal_or_start"),
+            Split::LostSameCall => lost_run_missing("signal_or_start"),
         },
     }
 }
@@ -1498,6 +1497,313 @@ impl<R: RunRef> RepeatOps<RerunOutcome<R, R::RepeatRerunReason, MaybeReason>>
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// repeat of a call with a key: the key can name the run of an earlier call
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Why the repeat of a call with a key did not give the answer of the call.
+enum KeyedRepeatRefused<N> {
+    Reason(N),
+    /// The key names a run of another request.
+    KeyConflict(RunId),
+    Maybe(MaybeKeyedReason),
+}
+
+/// Repeats the lost call of `reply`, which had a key.
+async fn repeat_keyed<N: FromAnyRefusal>(
+    runner: &CallRunner,
+    reply: &LostReply<RepairBySameCall>,
+) -> Result<RepeatedAnswer, KeyedRepeatRefused<N>> {
+    let refusal = match repeat_text(runner, lost_text_of(reply)).await {
+        Ok(answer) => return Ok(answer),
+        Err(refusal) => refusal,
+    };
+    Err(match split::<KeyedRepeatReason<N>>(refusal) {
+        Split::Reason(KeyedRepeatReason::Not(reason)) => KeyedRepeatRefused::Reason(reason),
+        Split::Reason(KeyedRepeatReason::Unknowable(found)) => {
+            KeyedRepeatRefused::Maybe(MaybeKeyedReason::OutcomeUnknowable(found))
+        }
+        Split::KeyConflict(existing) => KeyedRepeatRefused::KeyConflict(existing),
+        Split::Lost { reply, .. } => {
+            KeyedRepeatRefused::Maybe(MaybeKeyedReason::LostReply(reply.into_same_call()))
+        }
+        Split::LostSameCall => {
+            unexpected_split("repeat", "a lost reply with no text of the lost call")
+        }
+    })
+}
+
+/// A refusal of a repeat that is no lost reply: a reason of the call, or the record that could tell is gone.
+enum KeyedRepeatReason<N> {
+    Not(N),
+    Unknowable(OutcomeUnknowable),
+}
+
+impl<N: FromAnyRefusal> FromAnyRefusal for KeyedRepeatReason<N> {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match N::from_any(any) {
+            Ok(reason) => Ok(KeyedRepeatReason::Not(reason)),
+            Err(other) => OutcomeUnknowable::from_any(other).map(KeyedRepeatReason::Unknowable),
+        }
+    }
+}
+
+/// The run of an item of a send with a key.
+fn keyed_sent_run<R: RunRef>(template: &R, item: &SendItemOutcome) -> KeyedBatchItemSent<R> {
+    match item {
+        SendItemOutcome::Sent { task_run_id, .. } => KeyedBatchItemSent::Sent(Sent {
+            run: template.with_run(&task_run(*task_run_id)),
+        }),
+        SendItemOutcome::Replayed { task_run_id, .. } => {
+            KeyedBatchItemSent::AlreadySent(AlreadySent {
+                run: template.with_run(&task_run(*task_run_id)),
+            })
+        }
+    }
+}
+
+/// The run of an item of a start with a key.
+fn keyed_started_run<R: RunRef>(
+    template: &R,
+    item: &horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome,
+) -> KeyedBatchItemStarted<R> {
+    use horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome as Item;
+    match item {
+        Item::Started {
+            workflow_run_id, ..
+        } => KeyedBatchItemStarted::Started(Started {
+            run: template.with_run(&workflow_run(*workflow_run_id)),
+        }),
+        Item::Replayed {
+            workflow_run_id, ..
+        } => KeyedBatchItemStarted::AlreadyStarted(AlreadyStarted {
+            run: template.with_run(&workflow_run(*workflow_run_id)),
+        }),
+    }
+}
+
+impl<R: RunRef, N: FromAnyRefusal> RepeatOps<KeyedSendOutcome<R, N, MaybeKeyedReason>>
+    for MaybeKeyedSent<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedSendOutcome<R, N, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<N>(runner, &self.reason).await {
+                Ok(RepeatedAnswer::TaskSend(answer)) => {
+                    match keyed_sent_run(&self.run, &answer.item) {
+                        KeyedBatchItemSent::Sent(made) => KeyedSendOutcome::Sent(made),
+                        KeyedBatchItemSent::AlreadySent(already) => {
+                            KeyedSendOutcome::AlreadySent(already)
+                        }
+                    }
+                }
+                Ok(answer) => unexpected_repeat("repeat", &answer),
+                Err(KeyedRepeatRefused::Reason(reason)) => KeyedSendOutcome::NotSent(reason),
+                Err(KeyedRepeatRefused::KeyConflict(existing)) => {
+                    KeyedSendOutcome::KeyConflict(KeyConflict {
+                        run: self.run.with_run(&existing),
+                    })
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedSendOutcome::MaybeKeyedSent(MaybeKeyedSent {
+                        run: self.run,
+                        reason,
+                    })
+                }
+            }
+        })
+    }
+}
+
+impl<R: RunRef, N: FromAnyRefusal> RepeatOps<KeyedStartOutcome<R, N, MaybeKeyedReason>>
+    for MaybeKeyedStarted<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedStartOutcome<R, N, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<N>(runner, &self.reason).await {
+                Ok(RepeatedAnswer::WorkflowStart(answer)) => {
+                    match keyed_started_run(&self.run, &answer.answer.item) {
+                        KeyedBatchItemStarted::Started(made) => KeyedStartOutcome::Started(made),
+                        KeyedBatchItemStarted::AlreadyStarted(already) => {
+                            KeyedStartOutcome::AlreadyStarted(already)
+                        }
+                    }
+                }
+                Ok(answer) => unexpected_repeat("repeat", &answer),
+                Err(KeyedRepeatRefused::Reason(reason)) => KeyedStartOutcome::NotStarted(reason),
+                Err(KeyedRepeatRefused::KeyConflict(existing)) => {
+                    KeyedStartOutcome::KeyConflict(KeyConflict {
+                        run: self.run.with_run(&existing),
+                    })
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedStartOutcome::MaybeKeyedStarted(MaybeKeyedStarted {
+                        run: self.run,
+                        reason,
+                    })
+                }
+            }
+        })
+    }
+}
+
+impl<R: RunRef, N: FromAnyRefusal> RepeatOps<KeyedBatchSendOutcome<R, N, MaybeKeyedReason>>
+    for MaybeKeyedBatchSent<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedBatchSendOutcome<R, N, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<N>(runner, &self.reason).await {
+                Ok(RepeatedAnswer::TaskSendBatch(batch)) => {
+                    let template = template_of(&self.runs, "repeat");
+                    KeyedBatchSendOutcome::KeyedBatchSent(KeyedBatchSent {
+                        answers: batch
+                            .items
+                            .iter()
+                            .map(|item| keyed_sent_run(template, item))
+                            .collect(),
+                    })
+                }
+                Ok(answer) => unexpected_repeat("repeat", &answer),
+                Err(KeyedRepeatRefused::Reason(reason)) => KeyedBatchSendOutcome::NotSent(reason),
+                Err(KeyedRepeatRefused::KeyConflict(_)) => {
+                    unexpected_split("repeat", "a key conflict that names no item of the batch")
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedBatchSendOutcome::MaybeKeyedBatchSent(MaybeKeyedBatchSent {
+                        runs: self.runs,
+                        reason,
+                    })
+                }
+            }
+        })
+    }
+}
+
+impl<R: RunRef, N: FromAnyRefusal> RepeatOps<KeyedBatchStartOutcome<R, N, MaybeKeyedReason>>
+    for MaybeKeyedBatchStarted<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedBatchStartOutcome<R, N, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<N>(runner, &self.reason).await {
+                Ok(RepeatedAnswer::WorkflowStartBatch(batch)) => {
+                    let template = template_of(&self.runs, "repeat");
+                    KeyedBatchStartOutcome::KeyedBatchStarted(KeyedBatchStarted {
+                        answers: batch
+                            .answer
+                            .items
+                            .iter()
+                            .map(|item| keyed_started_run(template, item))
+                            .collect(),
+                    })
+                }
+                Ok(answer) => unexpected_repeat("repeat", &answer),
+                Err(KeyedRepeatRefused::Reason(reason)) => {
+                    KeyedBatchStartOutcome::NotStarted(reason)
+                }
+                Err(KeyedRepeatRefused::KeyConflict(_)) => {
+                    unexpected_split("repeat", "a key conflict that names no item of the batch")
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedBatchStartOutcome::MaybeKeyedBatchStarted(MaybeKeyedBatchStarted {
+                        runs: self.runs,
+                        reason,
+                    })
+                }
+            }
+        })
+    }
+}
+
+impl<R: Send + 'static, N: FromAnyRefusal> RepeatOps<KeyedSignalOutcome<R, N, MaybeKeyedReason>>
+    for MaybeKeyedSignaled<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedSignalOutcome<R, N, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<N>(runner, &self.reason).await {
+                Ok(RepeatedAnswer::Signal(sent)) => KeyedSignalOutcome::Signaled(signaled_of(sent)),
+                Ok(answer) => unexpected_repeat("repeat", &answer),
+                Err(KeyedRepeatRefused::Reason(reason)) => KeyedSignalOutcome::NotSignaled(reason),
+                Err(KeyedRepeatRefused::KeyConflict(_)) => {
+                    unexpected_split("repeat", "a key conflict of a signal")
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedSignalOutcome::MaybeKeyedSignaled(MaybeKeyedSignaled {
+                        run: self.run,
+                        reason,
+                        reply: std::marker::PhantomData,
+                    })
+                }
+            }
+        })
+    }
+}
+
+impl<R: RunRef> RepeatOps<KeyedRerunOutcome<R, R::RepeatKeyedRerunReason, MaybeKeyedReason>>
+    for MaybeKeyedRerun<R, LostReply<RepairBySameCall>>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, KeyedRerunOutcome<R, R::RepeatKeyedRerunReason, MaybeKeyedReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            match repeat_keyed::<R::RepeatKeyedRerunReason>(runner, &self.reason).await {
+                Ok(answer) => match rerun_run_of(&rerun_facts_of(answer)) {
+                    (id, false) => KeyedRerunOutcome::Rerun(Rerun {
+                        run: self.run.with_run(&id),
+                    }),
+                    (id, true) => KeyedRerunOutcome::AlreadyRerun(AlreadyRerun {
+                        run: self.run.with_run(&id),
+                    }),
+                },
+                Err(KeyedRepeatRefused::Reason(reason)) => KeyedRerunOutcome::NotRerun(reason),
+                Err(KeyedRepeatRefused::KeyConflict(existing)) => {
+                    KeyedRerunOutcome::KeyConflict(KeyConflict {
+                        run: self.run.with_run(&existing),
+                    })
+                }
+                Err(KeyedRepeatRefused::Maybe(reason)) => {
+                    KeyedRerunOutcome::MaybeKeyedRerun(MaybeKeyedRerun {
+                        run: self.run,
+                        reason,
+                    })
+                }
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // rerun, rerun_keyed
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1618,7 +1924,7 @@ pub(crate) async fn rerun<R: RunRef, N: FromAnyRefusal>(
                 reason: reply,
             }),
             Split::KeyConflict(_) => unexpected_split("rerun", "a key conflict"),
-            Split::LostSameCall(_) => {
+            Split::LostSameCall => {
                 unexpected_split("rerun", "a lost reply with the same call as its repair")
             }
         },
@@ -1647,12 +1953,44 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
             Split::KeyConflict(existing) => KeyedRerunOutcome::KeyConflict(KeyConflict {
                 run: source.with_run(&existing),
             }),
-            Split::Lost { reply, run_ids } => KeyedRerunOutcome::MaybeRerun(MaybeRerun {
+            Split::Lost { reply, run_ids } => KeyedRerunOutcome::MaybeKeyedRerun(MaybeKeyedRerun {
                 run: source.with_run(first_run(&run_ids, "rerun_keyed")),
                 reason: same_call_reply(reply),
             }),
-            Split::LostSameCall(_) => lost_run_missing("rerun_keyed"),
+            Split::LostSameCall => lost_run_missing("rerun_keyed"),
         },
+    }
+}
+
+/// The facts of a rerun, from the answer of its repeat.
+fn rerun_facts_of(answer: RepeatedAnswer) -> RerunFacts {
+    match answer {
+        RepeatedAnswer::TaskRerun(answer) => RerunFacts::Task(answer),
+        RepeatedAnswer::WorkflowRerun(answer) => RerunFacts::Workflow(answer.answer),
+        other @ (RepeatedAnswer::TaskSend(_)
+        | RepeatedAnswer::TaskSendBatch(_)
+        | RepeatedAnswer::WorkflowStart(_)
+        | RepeatedAnswer::WorkflowStartBatch(_)
+        | RepeatedAnswer::Signal(_)
+        | RepeatedAnswer::SignalOrStart(_)
+        | RepeatedAnswer::CancelTaskRun(_)
+        | RepeatedAnswer::CancelWorkflowRun(_)
+        | RepeatedAnswer::PauseWorkflowRun(_)
+        | RepeatedAnswer::ResumeWorkflowRun(_)
+        | RepeatedAnswer::UnblockWorkflowRun(_)
+        | RepeatedAnswer::FailWorkflowRun(_)
+        | RepeatedAnswer::RequestWorkflowEnd(_)
+        | RepeatedAnswer::MoveWorkflowToVersion(_)
+        | RepeatedAnswer::CreateSchedule(_)
+        | RepeatedAnswer::ChangeSchedule(_)
+        | RepeatedAnswer::RemoveSchedule(_)
+        | RepeatedAnswer::PauseSchedule(_)
+        | RepeatedAnswer::ResumeSchedule(_)
+        | RepeatedAnswer::FireSchedule(_)
+        | RepeatedAnswer::PauseQueue(_)
+        | RepeatedAnswer::ResumeQueue(_)
+        | RepeatedAnswer::SetMaxOpen(_)
+        | RepeatedAnswer::DrainWorker(_)) => unexpected_repeat("repeat", &other),
     }
 }
 
@@ -1663,16 +2001,7 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
 ) -> RerunOutcome<R, N, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(answer) => {
-            let facts = match answer {
-                RepeatedAnswer::TaskRerun(answer) => RerunFacts::Task(answer),
-                RepeatedAnswer::WorkflowRerun(answer) => RerunFacts::Workflow(answer.answer),
-                other @ (RepeatedAnswer::TaskSend(_)
-                | RepeatedAnswer::TaskSendBatch(_)
-                | RepeatedAnswer::WorkflowStart(_)
-                | RepeatedAnswer::WorkflowStartBatch(_)
-                | RepeatedAnswer::Signal(_)
-                | RepeatedAnswer::SignalOrStart(_)) => unexpected_repeat("repeat", &other),
-            };
+            let facts = rerun_facts_of(answer);
             let id = unkeyed_rerun_of(&facts);
             RerunOutcome::Rerun(Rerun {
                 run: maybe.run.with_run(&id),
@@ -1917,7 +2246,7 @@ mod tests {
             KeyedSendReason,
         >("charge", Err(split))
         {
-            KeyedSendOutcome::MaybeSent(maybe) => {
+            KeyedSendOutcome::MaybeKeyedSent(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
                 assert_eq!(maybe.run.id().to_string(), run_id_text(9));
             }

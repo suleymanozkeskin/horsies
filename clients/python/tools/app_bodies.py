@@ -34,6 +34,12 @@ from horsies._outcomes import (
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedRerun,
+    MaybeKeyedSent,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
@@ -314,16 +320,28 @@ def _repeat_verb(maybe: object) -> WriteVerb:
     match maybe:
         case MaybeSent():
             return WriteVerb.SEND
+        case MaybeKeyedSent():
+            return WriteVerb.KEYED_SEND
         case MaybeBatchSent():
             return WriteVerb.SEND_BATCH
+        case MaybeKeyedBatchSent():
+            return WriteVerb.KEYED_SEND_BATCH
         case MaybeStarted():
             return WriteVerb.START
+        case MaybeKeyedStarted():
+            return WriteVerb.KEYED_START
         case MaybeBatchStarted():
             return WriteVerb.START_BATCH
+        case MaybeKeyedBatchStarted():
+            return WriteVerb.KEYED_START_BATCH
         case MaybeSignaled():
             return WriteVerb.SIGNAL
+        case MaybeKeyedSignaled():
+            return WriteVerb.KEYED_SIGNAL
         case MaybeRerun():
             return WriteVerb.RERUN
+        case MaybeKeyedRerun():
+            return WriteVerb.KEYED_RERUN
         case _:
             raise HorsiesDefect('repeat', f'{type(maybe).__name__} is not a lost write that repeat takes')
 '''
@@ -619,7 +637,7 @@ async def signal(
         self._core,
         build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
         NotSignaled,
-        _decoder(decode_signal_reply, run, payload),
+        _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
     )'''
 APP_BODIES[(_NW, 'signal_or_start')] = '''\
 async def signal_or_start(

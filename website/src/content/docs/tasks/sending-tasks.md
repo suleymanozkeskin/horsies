@@ -220,7 +220,7 @@ limit: second run refused by one_at_a_time, max_open 1
 | Call | Writes | Notes |
 |------|--------|-------|
 | `app.send(task, input, ...)` | one run | No key. A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`. |
-| `app.send_keyed(task, input, key=Once(...), ...)` | one run, or names an existing run | A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`. |
+| `app.send_keyed(task, input, key=Once(...), ...)` | one run, or names an existing run | A lost reply gives `MaybeKeyedSent` with `retry` `SAME_CALL_AGAIN`. |
 | `app.send_batch(task, items)` | 1 to 1,000 runs in one transaction | Items are `SendItem`. No key. |
 | `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. `KeyedBatchSent(answers)` has one `Sent` or `AlreadySent` per item. |
 
@@ -260,13 +260,13 @@ A task that names a `run_limit` takes a place when its run is sent. A delayed ru
 
 ## When the Reply Is Lost
 
-A database call can lose its reply: the write may have committed. The call then gives `MaybeSent`, and the repair depends on the key.
+A database call can lose its reply: the write may have committed. The call then gives `MaybeSent`, or `MaybeKeyedSent` when it had a key. The repair depends on the key.
 
-- With a key, `MaybeSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
+- With a key, `MaybeKeyedSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again, or call `app.repeat(maybe)`. The key makes both safe. The answer can also be `AlreadySent` or `KeyConflict`: the key can name the run of another call.
 - Without a key, `retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads back the text of a send with no key. The text of a keyed send is refused with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
-- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
-- `app.repeat` can give `MaybeSent` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
+- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads back the text of a send with no key. `task.parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
+- While the database does not answer, `app.repeat` gives the same `Maybe` outcome again: the first call may still have written the run. Call `app.repeat` again later.
+- `app.repeat` can give a `Maybe` outcome with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 
 Never answer `MaybeSent` by sending again with no key. That can write the run twice.
 

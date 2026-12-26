@@ -9,6 +9,7 @@ import type {
   CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed, DeployError, HeldRerun, HeldKeyedRerun, HeldSend,
   HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart,
   IdRangeClosed, InvalidCall, KeyConflict, KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted,
+  MaybeKeyedBatchSent, MaybeKeyedBatchStarted, MaybeKeyedRerun, MaybeKeyedSent, MaybeKeyedStarted,
   MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled,
   NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit, RerunRefusedSourceCompleted,
   RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, RunNotFound,
@@ -60,7 +61,7 @@ export type HeldKeyedSendAnswer<R = AnyTaskRunRef> =
   | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<HeldSendReason>
-  | MaybeSent<R, OutcomeUnknowable, never>;
+  | MaybeKeyedSent<R, OutcomeUnknowable, never>;
 export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
   | BatchSent<R>
   | NotSent<HeldBatchSendReason>
@@ -68,7 +69,7 @@ export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
 export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
   | KeyedBatchSent<R>
   | NotSent<HeldKeyedBatchSendReason>
-  | MaybeBatchSent<R, OutcomeUnknowable, never>;
+  | MaybeKeyedBatchSent<R, OutcomeUnknowable, never>;
 export type TxStartReason = TxStartTransactionFailure | TxStartFaults;
 export type TxKeyedStartReason = TxKeyedStartTransactionFailure | TxKeyedStartFaults;
 export type TxBatchStartReason = BatchItemRefused | TxBatchStartTransactionFailure | TxBatchStartFaults;
@@ -113,7 +114,7 @@ export type HeldKeyedStartAnswer<R = AnyWorkflowRunRef> =
   | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<HeldStartReason>
-  | MaybeStarted<R, OutcomeUnknowable, never>;
+  | MaybeKeyedStarted<R, OutcomeUnknowable, never>;
 export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
   | BatchStarted<R>
   | NotStarted<HeldBatchStartReason>
@@ -121,7 +122,7 @@ export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
 export type HeldKeyedBatchStartAnswer<R = AnyWorkflowRunRef> =
   | KeyedBatchStarted<R>
   | NotStarted<HeldKeyedBatchStartReason>
-  | MaybeBatchStarted<R, OutcomeUnknowable, never>;
+  | MaybeKeyedBatchStarted<R, OutcomeUnknowable, never>;
 export type TxSignalReason = TxSignalTransactionFailure | TxSignalFaults;
 export type OutboxSignalReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldSignalReason = SignalTargetReason | ValueErased | ApplyRefused<ApplyRefusedFaults>;
@@ -196,7 +197,7 @@ export type HeldKeyedRerunAnswer<R = AnyRunRef> =
   | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<HeldKeyedRerunReason>
-  | MaybeRerun<R, OutcomeUnknowable, never>;
+  | MaybeKeyedRerun<R, OutcomeUnknowable, never>;
 /** What `app.heldAnswer` gives besides the answer of the apply. */
 export type HeldAnswerPending = CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead<HeldAnswerFaults>;
 

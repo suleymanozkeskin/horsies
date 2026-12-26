@@ -351,7 +351,7 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
         KeyedSendOutcome::AlreadySent(already) => format!("an earlier, equal send made it: {}", already.run.id()),
         KeyedSendOutcome::KeyConflict(conflict) => format!("key names another request: {}", conflict.run.id()),
         KeyedSendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
-        KeyedSendOutcome::MaybeSent(maybe) => {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => {
             format!("call the same send_keyed again: a key makes it safe ({})", maybe.reason)
         }
     }
@@ -363,7 +363,7 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent`.
-- A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
+- A lost reply of a keyed send gives `MaybeKeyedSent`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `AlreadySent` or `KeyConflict`.
 - `app.run_for_key(ChargeCard::definition(), "key-text")` reads the run that a key names (`RunForKeyAnswer::Found(KeyedRun::Open(..) | KeyedRun::Ended(..))` or `NoRunForKey`).
 
 ### Batches
@@ -424,12 +424,12 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun` (a command gives `MaybeApplied`).
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun` (a command gives `MaybeApplied`).
 `maybe.reason.retry()` says the repair.
 
 | `reason.retry()` | Repair |
 |---|---|
-| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again. |
+| `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
 | `RetryCondition::ReconcileByIds` | Only `app.repeat` gives it (`OutcomeUnknowable`): no call can tell whether the first call committed. Read the runs that `reason` names by their ids. |
@@ -457,7 +457,7 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
-- `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TextOfAnotherKind`: the same call again repairs it.
+- `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`. `ChargeCard::parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TextOfAnotherKind`.
 - A write outcome is `#[must_use]`. A body may return the reason of a `NotSent` or the maybe of a keyed call with `Err(value.into())`: the attempt then fails with `FailedOutcomeReturned`, and the retry policy decides.
   The `Maybe` of an unkeyed call has no conversion into `AttemptStop`: it does not compile.
 - There is no run-time check for a dropped outcome. The compiler checks it: `#[horsies::task]` denies `unused_must_use` on the task body. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.

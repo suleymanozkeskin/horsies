@@ -2,10 +2,10 @@
 //! quarantines.
 
 use horsies::{
-    CommandOutcome, DurableRunEndReason, DurableRunRef, NoError, QuarantineReason, RunEndKind,
-    RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
-    WaitError, WakeUpEndCode, WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunQuarantinedCode,
-    WorkflowRunState,
+    CommandOutcome, DurableRunEndReason, DurableRunRef, KeyedSignalOutcome, NoError,
+    QuarantineReason, RunEndKind, RunningSteps, SignalDelivery, StartOutcome, StateChangeCause,
+    StepKind, WaitError, WakeUpEndCode, WorkflowRunEndFailure, WorkflowRunEvent,
+    WorkflowRunQuarantinedCode, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -127,7 +127,7 @@ async fn scenario(mode: Mode) {
             )
             .await;
         match sent {
-            SignalOutcome::Signaled(signaled) => {
+            KeyedSignalOutcome::Signaled(signaled) => {
                 let delivery = signaled.delivery;
                 // guarantee: D45p
                 assert!(
@@ -155,7 +155,7 @@ async fn scenario(mode: Mode) {
             )
             .await;
         match again {
-            SignalOutcome::Signaled(signaled) => {
+            KeyedSignalOutcome::Signaled(signaled) => {
                 // guarantee: D46p
                 assert_eq!(
                     signaled.delivery,

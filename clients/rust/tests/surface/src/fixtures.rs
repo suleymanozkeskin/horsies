@@ -397,7 +397,7 @@ pub mod controls {
             | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_) => Ok(()),
             KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
-            KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),
+            KeyedSendOutcome::MaybeKeyedSent(maybe) => Err(maybe.into()),
         }
     }
 

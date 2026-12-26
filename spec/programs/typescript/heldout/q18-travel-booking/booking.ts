@@ -597,7 +597,7 @@ async function startBookingUntilKnown(
   key: OnceKey,
 ): Promise<KeyedStartOutcome<BookingRun>> {
   let outcome = await app.startKeyed(bookTravel, request, { key });
-  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_STARTED"; attempt += 1) {
+  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_KEYED_STARTED"; attempt += 1) {
     outcome = await app.startKeyed(bookTravel, request, { key });
   }
   return outcome;
@@ -623,7 +623,7 @@ export async function bookTravelAndWait(
         reason: `KEY_CONFLICT: the key names run ${started.run.id.toText()}, made from another request`,
       };
     case "NOT_STARTED":
-    case "MAYBE_STARTED":
+    case "MAYBE_KEYED_STARTED":
       return { kind: "FAILED", runId: "", reason: formatReason(started.reason) };
     default:
       return assertNever(started);

@@ -26,7 +26,7 @@ use crate::context::{
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::json_values::{EncodedInput, input_text_of};
-use crate::outcomes::{MaybeSent, MaybeStarted};
+use crate::outcomes::{MaybeKeyedSent, MaybeKeyedStarted, MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
@@ -830,7 +830,7 @@ impl<P, R, M> Copy for Signal<P, R, M> {}
 /// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
-/// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
+/// after `dedup_key` (the same call again, or `app.repeat`).
 // A signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
 pub struct SignalCall<P, R, K = RepairByRepeat> {
@@ -1320,6 +1320,15 @@ pub trait Task: Sized + Send + Sync + 'static {
     > {
         crate::lost_parse::parse_lost_task_send(Self::NAME, text)
     }
+    /// Reads a stored `MaybeKeyedSent` of a keyed send of this task (`maybe.to_text()`), typed for `repeat`.
+    fn parse_lost_keyed_send(
+        text: &str,
+    ) -> Result<
+        MaybeKeyedSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_keyed_task_send(Self::NAME, text)
+    }
 }
 
 /// A task with a blocking `fn` body (a shared thread seat or an isolated child process). The impl takes
@@ -1368,6 +1377,14 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         InvalidCall<ParseLostInvalid>,
     > {
         crate::lost_parse::parse_lost_task_send(Self::NAME, text)
+    }
+    fn parse_lost_keyed_send(
+        text: &str,
+    ) -> Result<
+        MaybeKeyedSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_keyed_task_send(Self::NAME, text)
     }
 }
 
@@ -1774,6 +1791,15 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     > {
         crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
     }
+    /// Reads a stored `MaybeKeyedStarted` of a keyed start of this function, typed for `repeat`.
+    fn parse_lost_keyed_start(
+        text: &str,
+    ) -> Result<
+        MaybeKeyedStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_keyed_durable_start(Self::NAME, Self::VERSION, text)
+    }
 }
 
 /// A durable function with a blocking `fn` body. The same items as [`DurableFunction`].
@@ -1816,6 +1842,14 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
         InvalidCall<ParseLostInvalid>,
     > {
         crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
+    }
+    fn parse_lost_keyed_start(
+        text: &str,
+    ) -> Result<
+        MaybeKeyedStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_keyed_durable_start(Self::NAME, Self::VERSION, text)
     }
 }
 
@@ -2405,6 +2439,15 @@ pub trait Graph: Sized + Send + Sync + 'static {
     ) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>>
     {
         crate::lost_parse::parse_lost_graph_start(Self::NAME, Self::VERSION, text)
+    }
+    /// Reads a stored `MaybeKeyedStarted` of a keyed start of this graph, typed for `repeat`.
+    fn parse_lost_keyed_start(
+        text: &str,
+    ) -> Result<
+        MaybeKeyedStarted<GraphRunRef<Self::Input, Self::Output>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_keyed_graph_start(Self::NAME, Self::VERSION, text)
     }
 }
 

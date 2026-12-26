@@ -18,7 +18,7 @@ pub mod t01 {
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => 202,
             KeyedSendOutcome::NotSent(_reason) => 503,
-            KeyedSendOutcome::MaybeSent(_maybe) => 202,
+            KeyedSendOutcome::MaybeKeyedSent(_maybe) => 202,
         }
     }
 }
@@ -36,7 +36,7 @@ pub mod t02 {
             KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
                 format!("{either:?}")
             }
-            KeyedSendOutcome::MaybeSent(_maybe) => "not confirmed yet".to_string(),
+            KeyedSendOutcome::MaybeKeyedSent(_maybe) => "not confirmed yet".to_string(),
         }
     }
 }
@@ -269,22 +269,17 @@ pub mod t20 {
     }
 }
 
-#[cfg(feature = "t21_repeat_of_a_keyed_maybe")]
+#[cfg(feature = "t21_repeat_of_a_held_keyed_maybe")]
 pub mod t21 {
     use crate::fixtures::*;
-    use horsies::{Client, KeyedSendOutcome, Once, Task};
-    use std::time::Duration;
-    /// A keyed write is repaired by the same call again; its maybe is not `Repeatable` (E0277).
-    pub async fn case(app: &Client, order: Order) {
-        let key = Once::keep("k", Duration::from_secs(60));
-        match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_)
-            | KeyedSendOutcome::AlreadySent(_)
-            | KeyedSendOutcome::KeyConflict(_)
-            | KeyedSendOutcome::NotSent(_) => {}
-            KeyedSendOutcome::MaybeSent(maybe) => {
-                let _ = app.repeat(maybe).await;
-            }
+    use horsies::{Client, HeldAnswer, HeldKeyedSend, KeyedSendOutcome, TaskRunRef};
+    /// The maybe of a held call has `OutcomeUnknowable`: the record that could tell is gone, so it is not `Repeatable`
+    /// (E0277).
+    pub async fn case(app: &Client, call: HeldKeyedSend<TaskRunRef<Order, Receipt, ChargeError>>) {
+        if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::MaybeKeyedSent(maybe))) =
+            app.held_answer(&call).await
+        {
+            let _ = app.repeat(maybe).await;
         }
     }
 }
@@ -349,11 +344,11 @@ pub mod t26 {
     }
 }
 
-#[cfg(feature = "t27_repeat_of_a_dedup_keyed_signal")]
+#[cfg(feature = "t27_unkeyed_outcome_of_a_dedup_keyed_signal")]
 pub mod t27 {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, SignalOutcome};
-    /// A signal with a dedup key is repaired by the same call again: its `MaybeSignaled` is not `Repeatable` (E0277).
+    /// A signal with a dedup key gives `KeyedSignalOutcome`, whose maybe is `MaybeKeyedSignaled` (E0308).
     pub async fn case(
         app: &Client,
         run: &DurableRunRef<Order, Receipt, OrderError>,

@@ -255,7 +255,7 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 | `CallNotYetApplied` | The transaction committed. horsies has not applied the call yet. |
 | `CallNotCommitted` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 
-`call.to_text()` gives a text that you can store, and `HeldCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
+`call.to_text()` gives a text that you can store, and `HeldCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` (`MaybeKeyedSent` with a key) with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
 ### Name the Type of an Outcome
 

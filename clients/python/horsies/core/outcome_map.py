@@ -17,6 +17,12 @@ from horsies._outcomes import (
     MaybeBatchSent,
     MaybeBatchStarted,
     MaybeFired,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedRerun,
+    MaybeKeyedSent,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     MaybeReaderRegistered,
     MaybeReaderRemoved,
     MaybeRerun,
@@ -96,7 +102,10 @@ type MaybeWrittenOutcome = (
     MaybeSent[AnyTaskRunRef, MaybeReason] | MaybeBatchSent[AnyTaskRunRef, MaybeReason]
     | MaybeStarted[AnyWorkflowRunRef, MaybeReason] | MaybeBatchStarted[AnyWorkflowRunRef, MaybeReason]
     | MaybeSignaled[SignalSent, MaybeReason] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, MaybeReason]
-    | MaybeRerun[AnyRunRef, MaybeReason] | MaybeApplied | MaybeScheduleCreated | MaybeFired | MaybeReaderRegistered | MaybeReaderRemoved
+    | MaybeRerun[AnyRunRef, MaybeReason]
+    | MaybeKeyedSent[AnyTaskRunRef, MaybeReason] | MaybeKeyedBatchSent[AnyTaskRunRef, MaybeReason]
+    | MaybeKeyedStarted[AnyWorkflowRunRef, MaybeReason] | MaybeKeyedBatchStarted[AnyWorkflowRunRef, MaybeReason]
+    | MaybeKeyedSignaled[SignalSent, MaybeReason] | MaybeKeyedRerun[AnyRunRef, MaybeReason] | MaybeApplied | MaybeScheduleCreated | MaybeFired | MaybeReaderRegistered | MaybeReaderRemoved
     | MaybeAcknowledged
 )
 
@@ -110,12 +119,18 @@ class WriteVerb(Enum):
     """The verb of a write, which names its `Not...` and `Maybe...` outcomes."""
 
     SEND = 'SEND'
+    KEYED_SEND = 'KEYED_SEND'
     SEND_BATCH = 'SEND_BATCH'
+    KEYED_SEND_BATCH = 'KEYED_SEND_BATCH'
     START = 'START'
+    KEYED_START = 'KEYED_START'
     START_BATCH = 'START_BATCH'
+    KEYED_START_BATCH = 'KEYED_START_BATCH'
     SIGNAL = 'SIGNAL'
+    KEYED_SIGNAL = 'KEYED_SIGNAL'
     SIGNAL_OR_START = 'SIGNAL_OR_START'
     RERUN = 'RERUN'
+    KEYED_RERUN = 'KEYED_RERUN'
     APPLY = 'APPLY'
     CREATE_SCHEDULE = 'CREATE_SCHEDULE'
     FIRE_SCHEDULE = 'FIRE_SCHEDULE'
@@ -149,15 +164,15 @@ def not_written[R: Reason](
     """The `Not...` outcome of `verb` for `reason`, narrowed by the call's own reason decoder."""
     narrowed = decoder(reason)
     match verb:
-        case WriteVerb.SEND | WriteVerb.SEND_BATCH:
+        case WriteVerb.SEND | WriteVerb.SEND_BATCH | WriteVerb.KEYED_SEND | WriteVerb.KEYED_SEND_BATCH:
             return NotSent(narrowed)
-        case WriteVerb.START | WriteVerb.START_BATCH:
+        case WriteVerb.START | WriteVerb.START_BATCH | WriteVerb.KEYED_START | WriteVerb.KEYED_START_BATCH:
             return NotStarted(narrowed)
-        case WriteVerb.SIGNAL:
+        case WriteVerb.SIGNAL | WriteVerb.KEYED_SIGNAL:
             return NotSignaled(narrowed)
         case WriteVerb.SIGNAL_OR_START:
             return NotSignaledOrStarted(narrowed)
-        case WriteVerb.RERUN:
+        case WriteVerb.RERUN | WriteVerb.KEYED_RERUN:
             return NotRerun(narrowed)
         case WriteVerb.APPLY:
             return NotApplied(narrowed)
@@ -213,22 +228,38 @@ def maybe_written[R: Reason](
         case WriteVerb.SEND:
             # SAFETY: the caller passes task run refs for a send.
             return MaybeSent(reason=narrowed, run=cast('AnyTaskRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_SEND:
+            # SAFETY: the caller passes task run refs for a send.
+            return MaybeKeyedSent(reason=narrowed, run=cast('AnyTaskRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
         case WriteVerb.SEND_BATCH:
             # SAFETY: the caller passes task run refs for a send batch.
             return MaybeBatchSent(reason=narrowed, runs=cast('tuple[AnyTaskRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_SEND_BATCH:
+            # SAFETY: the caller passes task run refs for a send batch.
+            return MaybeKeyedBatchSent(reason=narrowed, runs=cast('tuple[AnyTaskRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
         case WriteVerb.START:
             # SAFETY: the caller passes workflow run refs for a start.
             return MaybeStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_START:
+            # SAFETY: the caller passes workflow run refs for a start.
+            return MaybeKeyedStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)), _text=text, _decoder=lost_decoder)
         case WriteVerb.START_BATCH:
             # SAFETY: the caller passes workflow run refs for a start batch.
             return MaybeBatchStarted(reason=narrowed, runs=cast('tuple[AnyWorkflowRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_START_BATCH:
+            # SAFETY: the caller passes workflow run refs for a start batch.
+            return MaybeKeyedBatchStarted(reason=narrowed, runs=cast('tuple[AnyWorkflowRunRef, ...]', runs), _text=text, _decoder=lost_decoder)
         case WriteVerb.SIGNAL:
             return MaybeSignaled(reason=narrowed, _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_SIGNAL:
+            return MaybeKeyedSignaled(reason=narrowed, _text=text, _decoder=lost_decoder)
         case WriteVerb.SIGNAL_OR_START:
             # SAFETY: the caller passes the workflow run ref of a signal-or-start start.
             return MaybeSignaledOrStarted(reason=narrowed, run=cast('AnyWorkflowRunRef', _first(runs, verb)))
         case WriteVerb.RERUN:
             return MaybeRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
+        case WriteVerb.KEYED_RERUN:
+            return MaybeKeyedRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
         case WriteVerb.APPLY:
             return MaybeApplied(_reads_the_state_only(reason, verb))
         case WriteVerb.CREATE_SCHEDULE:

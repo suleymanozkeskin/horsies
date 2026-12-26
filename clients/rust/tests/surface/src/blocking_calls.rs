@@ -266,7 +266,7 @@ pub fn attempt_calls(
         KeyedSendOutcome::AlreadySent(already) => read(already.run),
         KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedSendOutcome::NotSent(reason) => return Err(reason.into()),
-        KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => return Err(maybe.into()),
     }
     read((
         attempt.run(),

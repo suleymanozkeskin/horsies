@@ -12,7 +12,7 @@ import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
-import type { LostRunsFacts } from "./results.ts";
+import type { ExpectedLostCall, LostRunsFacts } from "./results.ts";
 import { ARRIVAL_KEYS, CLUSTER_KEYS, DAILY_KEYS, DATABASE_STEP_TASK_KEYS, DEFINITIONS_KEYS, DURABLE_FUNCTION_KEYS, END_HOOK_KEYS, GRAPH_BODY_KEYS, GRAPH_KEYS, HOURLY_KEYS, MONTHLY_KEYS, ONCE_KEYS, PER_KEY_KEYS, PUBLISHED_VALUE_KEYS, QUEUE_KEYS, RETRY_EXPONENTIAL_KEYS, RETRY_FIXED_KEYS, RUN_LIMIT_KEYS, SCHEDULE_KEYS, SCHEDULE_SET_KEYS, SIGNAL_DECLARATION_KEYS, TASK_KEYS, WEEKLY_KEYS } from "./definition_keys.ts";
 import { FIRE_TIMES_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
@@ -923,17 +923,18 @@ type RepeatableSubtag =
   | "TASK_RERUN"
   | "WORKFLOW_RERUN";
 
-/** The `LostCall` kind and the run field of each operation that `app.repeat` takes. */
+/** The `LostCall` kinds of each operation that `app.repeat` takes, of a call with no key and of a call with one, and the
+ * run field of both. */
 const LOST_CALL_OUTCOMES: Readonly<
-  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly runField: "run" | "runs" | "none" }>
+  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly keyedKind: LostCall["kind"]; readonly runField: "run" | "runs" | "none" }>
 > = {
-  TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
-  TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
-  WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
-  WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", runField: "runs" },
-  SIGNAL: { kind: "MAYBE_SIGNALED", runField: "none" },
-  TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
-  WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
+  TASK_SEND: { kind: "MAYBE_SENT", keyedKind: "MAYBE_KEYED_SENT", runField: "run" },
+  TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", keyedKind: "MAYBE_KEYED_BATCH_SENT", runField: "runs" },
+  WORKFLOW_START: { kind: "MAYBE_STARTED", keyedKind: "MAYBE_KEYED_STARTED", runField: "run" },
+  WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", keyedKind: "MAYBE_KEYED_BATCH_STARTED", runField: "runs" },
+  SIGNAL: { kind: "MAYBE_SIGNALED", keyedKind: "MAYBE_KEYED_SIGNALED", runField: "none" },
+  TASK_RERUN: { kind: "MAYBE_RERUN", keyedKind: "MAYBE_KEYED_RERUN", runField: "run" },
+  WORKFLOW_RERUN: { kind: "MAYBE_RERUN", keyedKind: "MAYBE_KEYED_RERUN", runField: "run" },
 };
 
 function isRepeatableSubtag(subtag: string): subtag is RepeatableSubtag {
@@ -1003,23 +1004,23 @@ function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undef
 }
 
 /**
- * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expectedSubtag`, when given, is the
- * operation that the caller expects; `definition`, when given, is the task or workflow that the runs must be runs of).
+ * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expected`, when given, is the
+ * operation that the caller expects and whether the call had a key; `definition`, when given, is the task or workflow that the runs must be runs of).
  * The runs are the refs of the runs that the call made, with the definition that the core reads from the text.
  * A text of an operation that `app.repeat` does not take is refused as a text of another kind.
  */
 export function parseLostWrite(
   text: string,
-  expectedSubtag?: RepeatableSubtag,
+  expected?: ExpectedLostCall & { readonly subtag: RepeatableSubtag },
   definition?: LostCallDefinition,
-): Ok<{ readonly kind: LostCall["kind"]; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
-  const parsed = parseLostCallTextForm(text, expectedSubtag);
+): Ok<{ readonly kind: LostCall["kind"]; readonly reason: LostReply; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
+  const parsed = parseLostCallTextForm(text, expected);
 
   if (parsed.kind !== "OK") {
     return parsed;
   }
 
-  const { subtag, reason, named } = parsed.value;
+  const { subtag, keyed, reason, named } = parsed.value;
 
   // The core reads this text too. `LostCall` does not hold it, because `app.repeat` does not take it.
   if (subtag === "SIGNAL_OR_START") {
@@ -1046,7 +1047,7 @@ export function parseLostWrite(
     return refs as Err<InvalidCall<ParseLostInvalid>>;
   }
 
-  const outcome = makeOutcome(lostCall.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
+  const outcome = makeOutcome(keyed ? lostCall.keyedKind : lostCall.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
 
   switch (lostCall.runField) {
     case "run":
@@ -1113,7 +1114,12 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     },
     parseLostSend(text: string) {
       // SAFETY: the parsed outcome is the lost send of this task; its run is a ref of this task.
-      return parseLostWrite(text, "TASK_SEND", def) as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostSend"]>;
+      return parseLostWrite(text, { subtag: "TASK_SEND", keyed: false }, def) as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostSend"]>;
+    },
+
+    parseLostKeyedSend(text: string) {
+      // SAFETY: the parsed outcome is the lost send of this task; its run is a ref of this task.
+      return parseLostWrite(text, { subtag: "TASK_SEND", keyed: true }, def) as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostKeyedSend"]>;
     },
   };
 
@@ -1187,7 +1193,12 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     },
     parseLostStart(text: string) {
       // SAFETY: the parsed outcome is the lost start of this workflow.
-      return parseLostWrite(text, "WORKFLOW_START", def) as unknown as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostStart"]>;
+      return parseLostWrite(text, { subtag: "WORKFLOW_START", keyed: false }, def) as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostStart"]>;
+    },
+
+    parseLostKeyedStart(text: string) {
+      // SAFETY: the parsed outcome is the lost start of this workflow.
+      return parseLostWrite(text, { subtag: "WORKFLOW_START", keyed: true }, def) as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostKeyedStart"]>;
     },
   };
 
@@ -1226,7 +1237,12 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     },
     parseLostStart(text: string) {
       // SAFETY: the parsed outcome is the lost start of this graph.
-      return parseLostWrite(text, "WORKFLOW_START", def) as unknown as ReturnType<GraphDefinition<I, O>["parseLostStart"]>;
+      return parseLostWrite(text, { subtag: "WORKFLOW_START", keyed: false }, def) as ReturnType<GraphDefinition<I, O>["parseLostStart"]>;
+    },
+
+    parseLostKeyedStart(text: string) {
+      // SAFETY: the parsed outcome is the lost start of this graph.
+      return parseLostWrite(text, { subtag: "WORKFLOW_START", keyed: true }, def) as ReturnType<GraphDefinition<I, O>["parseLostKeyedStart"]>;
     },
   };
 

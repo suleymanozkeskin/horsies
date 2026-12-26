@@ -7,7 +7,7 @@ from horsies import (
     Completed,
     Err,
     KeyConflict,
-    MaybeSent,
+    MaybeKeyedSent,
     NoMoreValues,
     NoNewValueYet,
     NoOutputYet,
@@ -66,7 +66,7 @@ async def submit_document_ocr(app: AsyncHorsies, doc: ScanDocumentInput) -> str 
                 )
             case NotSent(reason):
                 return OcrPollRefused(code=reason.code.value, detail=reason.detail)
-            case MaybeSent():
+            case MaybeKeyedSent():
                 continue  # the key makes the same call again safe
     return OcrPollRefused(code="LOST_REPLY", detail="the reply of the send was lost twice; try again later")
 

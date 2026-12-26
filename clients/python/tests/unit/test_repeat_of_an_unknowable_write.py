@@ -37,6 +37,13 @@ def _unknowable_reply(kind: str, run: str) -> CoreStandIn:
         ('app.repeat.signal', horsies.MaybeSignaled, FLOW_RUN),
         ('app.repeat.rerun_task', horsies.MaybeRerun, TASK_RUN),
         ('app.repeat.rerun_workflow', horsies.MaybeRerun, FLOW_RUN),
+        ('app.repeat.keyed_send', horsies.MaybeKeyedSent, TASK_RUN),
+        ('app.repeat.keyed_send_batch', horsies.MaybeKeyedBatchSent, TASK_RUN),
+        ('app.repeat.keyed_start', horsies.MaybeKeyedStarted, FLOW_RUN),
+        ('app.repeat.keyed_start_batch', horsies.MaybeKeyedBatchStarted, FLOW_RUN),
+        ('app.repeat.keyed_signal', horsies.MaybeKeyedSignaled, FLOW_RUN),
+        ('app.repeat.keyed_rerun_task', horsies.MaybeKeyedRerun, TASK_RUN),
+        ('app.repeat.keyed_rerun_workflow', horsies.MaybeKeyedRerun, FLOW_RUN),
     ],
 )
 def test_a_repeat_whose_first_record_is_gone_says_maybe_and_never_not(

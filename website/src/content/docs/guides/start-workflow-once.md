@@ -14,7 +14,7 @@ tags: [guides, workflows, keys, idempotency, start_keyed, signal_or_start]
 
 Use a key when more than one caller can start the same workflow for the same entity: a retried HTTP request, a redelivered event, or two producers that react to the same row. `app.start` has no key. Each call of it makes a new run.
 
-A key is also the safe way to repair a lost reply. A keyed start that gives `MaybeStarted` is repaired by making the same call again.
+A key is also the safe way to repair a lost reply. A keyed start that gives `MaybeKeyedStarted` is repaired by making the same call again.
 
 ## An Example
 
@@ -130,7 +130,7 @@ from horsies import (
     KeyConflict,
     KeyedRunEnded,
     KeyedRunOpen,
-    MaybeStarted,
+    MaybeKeyedStarted,
     NotStarted,
     NoRunForKey,
     Ok,
@@ -158,7 +158,7 @@ async def start_once(app: AsyncHorsies, customer: Customer) -> GraphRunRef[Custo
                 raise SystemExit(f"the key names a run that another request made: {existing.id.to_text()}")
             case NotStarted(reason):
                 raise SystemExit(f"start refused ({reason.code}, retry {reason.retry}): {reason.detail}")
-            case MaybeStarted():
+            case MaybeKeyedStarted():
                 continue
     raise SystemExit("the reply of the start was lost twice")
 
@@ -257,7 +257,7 @@ The key names a run for `keep` after the end, so a repeat of an old request is s
 | `AlreadyStarted(run)` | The key named the run of an earlier equal start. Nothing was written. |
 | `KeyConflict(run)` | The key names a run that another request made. `run` is that run. |
 | `NotStarted(reason)` | Nothing was started. `RunLimitFull`, a refused call, a deployment cause or a transient cause. |
-| `MaybeStarted(reason)` | The reply was lost. `retry` is `SAME_CALL_AGAIN`: make the same call again. |
+| `MaybeKeyedStarted(reason)` | The reply was lost. `retry` is `SAME_CALL_AGAIN`: make the same call again, or call `app.repeat(maybe)`. |
 
 ## Read the Run of a Key
 

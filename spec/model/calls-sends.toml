@@ -73,7 +73,7 @@ inputs = [
 outcomes = [
   "Sent", "AlreadySent", "KeyConflict",
   { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
-  { name = "MaybeSent", reasons = ["LostReply"] },
+  { name = "MaybeKeyedSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_send"]
@@ -92,7 +92,7 @@ inputs = [
 outcomes = [
   "Sent", "AlreadySent", "KeyConflict",
   { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
-  { name = "MaybeSent", reasons = ["LostReply"] },
+  { name = "MaybeKeyedSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_send"]
@@ -149,7 +149,7 @@ inputs = [
 outcomes = [
   "KeyedBatchSent",
   { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeBatchSent", reasons = ["LostReply"] },
+  { name = "MaybeKeyedBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_batch_send"]
@@ -168,7 +168,7 @@ inputs = [
 outcomes = [
   "KeyedBatchSent",
   { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeBatchSent", reasons = ["LostReply"] },
+  { name = "MaybeKeyedBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_batch_send"]
@@ -222,7 +222,7 @@ inputs = [
 outcomes = [
   "Started", "AlreadyStarted", "KeyConflict",
   { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
-  { name = "MaybeStarted", reasons = ["LostReply"] },
+  { name = "MaybeKeyedStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_start"]
@@ -242,7 +242,7 @@ inputs = [
 outcomes = [
   "Started", "AlreadyStarted", "KeyConflict",
   { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
-  { name = "MaybeStarted", reasons = ["LostReply"] },
+  { name = "MaybeKeyedStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_start"]
@@ -302,7 +302,7 @@ inputs = [
 outcomes = [
   "KeyedBatchStarted",
   { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeBatchStarted", reasons = ["LostReply"] },
+  { name = "MaybeKeyedBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_batch_start"]
@@ -322,7 +322,7 @@ inputs = [
 outcomes = [
   "KeyedBatchStarted",
   { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeBatchStarted", reasons = ["LostReply"] },
+  { name = "MaybeKeyedBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_batch_start"]
@@ -345,6 +345,7 @@ outcomes = [
   "Signaled",
   { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaled", reasons = ["LostReply"] },
+  { name = "MaybeKeyedSignaled", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
 codes = ["signal"]
@@ -367,6 +368,7 @@ outcomes = [
   "Signaled",
   { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaled", reasons = ["LostReply"] },
+  { name = "MaybeKeyedSignaled", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
 codes = ["signal"]
@@ -463,7 +465,7 @@ inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason",
 outcomes = [
   "Rerun", "AlreadyRerun", "KeyConflict",
   { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeRerun", reasons = ["LostReply"] },
+  { name = "MaybeKeyedRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_task_rerun"]
@@ -480,7 +482,7 @@ inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "
 outcomes = [
   "Rerun", "AlreadyRerun", "KeyConflict",
   { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
-  { name = "MaybeRerun", reasons = ["LostReply"] },
+  { name = "MaybeKeyedRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["keyed_workflow_rerun"]
@@ -510,6 +512,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_send"]
 
 [[call]]
+id = "app.repeat.keyed_send"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedSent"
+inputs = [{ name = "maybe", type = "MaybeKeyedSent with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Sent", "AlreadySent", "KeyConflict",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_send"]
+
+[[call]]
 id = "no_wait_app.repeat.send"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -525,6 +544,23 @@ outcomes = [
 ]
 lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_send"]
+
+[[call]]
+id = "no_wait_app.repeat.keyed_send"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedSent"
+inputs = [{ name = "maybe", type = "MaybeKeyedSent with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Sent", "AlreadySent", "KeyConflict",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_send"]
 
 [[call]]
 id = "app.repeat.send_batch"
@@ -544,6 +580,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_batch_send"]
 
 [[call]]
+id = "app.repeat.keyed_send_batch"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedBatchSent"
+inputs = [{ name = "maybe", type = "MaybeKeyedBatchSent with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "KeyedBatchSent",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_batch_send"]
+
+[[call]]
 id = "no_wait_app.repeat.send_batch"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -559,6 +612,23 @@ outcomes = [
 ]
 lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_batch_send"]
+
+[[call]]
+id = "no_wait_app.repeat.keyed_send_batch"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedBatchSent"
+inputs = [{ name = "maybe", type = "MaybeKeyedBatchSent with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "KeyedBatchSent",
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_batch_send"]
 
 [[call]]
 id = "app.repeat.start"
@@ -578,6 +648,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_start"]
 
 [[call]]
+id = "app.repeat.keyed_start"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedStarted"
+inputs = [{ name = "maybe", type = "MaybeKeyedStarted with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Started", "AlreadyStarted", "KeyConflict",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_start"]
+
+[[call]]
 id = "no_wait_app.repeat.start"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -593,6 +680,23 @@ outcomes = [
 ]
 lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_start"]
+
+[[call]]
+id = "no_wait_app.repeat.keyed_start"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedStarted"
+inputs = [{ name = "maybe", type = "MaybeKeyedStarted with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Started", "AlreadyStarted", "KeyConflict",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_start"]
 
 [[call]]
 id = "app.repeat.start_batch"
@@ -612,6 +716,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_batch_start"]
 
 [[call]]
+id = "app.repeat.keyed_start_batch"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedBatchStarted"
+inputs = [{ name = "maybe", type = "MaybeKeyedBatchStarted with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "KeyedBatchStarted",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_batch_start"]
+
+[[call]]
 id = "no_wait_app.repeat.start_batch"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -627,6 +748,23 @@ outcomes = [
 ]
 lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_batch_start"]
+
+[[call]]
+id = "no_wait_app.repeat.keyed_start_batch"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedBatchStarted"
+inputs = [{ name = "maybe", type = "MaybeKeyedBatchStarted with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "KeyedBatchStarted",
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_batch_start"]
 
 [[call]]
 id = "app.repeat.signal"
@@ -646,6 +784,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_signal"]
 
 [[call]]
+id = "app.repeat.keyed_signal"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedSignaled"
+inputs = [{ name = "maybe", type = "MaybeKeyedSignaled with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Signaled",
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_signal"]
+
+[[call]]
 id = "no_wait_app.repeat.signal"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -660,6 +815,23 @@ outcomes = [
   { name = "MaybeSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_signal"]
+
+[[call]]
+id = "no_wait_app.repeat.keyed_signal"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeKeyedSignaled"
+inputs = [{ name = "maybe", type = "MaybeKeyedSignaled with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Signaled",
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeKeyedSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
 codes = ["repeat_signal"]
 
 [[call]]
@@ -681,6 +853,24 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_task_rerun"]
 
 [[call]]
+id = "app.repeat.keyed_rerun_task"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+targets = ["task"]
+blocking = true
+repeat_of = "MaybeKeyedRerun"
+inputs = [{ name = "maybe", type = "MaybeKeyedRerun of a task run, with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Rerun", "AlreadyRerun", "KeyConflict",
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
+  { name = "MaybeKeyedRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_task_rerun"]
+
+[[call]]
 id = "app.repeat.rerun_workflow"
 capability = ["SND-15"]
 surfaces = ["app"]
@@ -699,6 +889,24 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_workflow_rerun"]
 
 [[call]]
+id = "app.repeat.keyed_rerun_workflow"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+repeat_of = "MaybeKeyedRerun"
+inputs = [{ name = "maybe", type = "MaybeKeyedRerun of a workflow run, with LostReply SAME_CALL_AGAIN" }]
+outcomes = [
+  "Rerun", "AlreadyRerun", "KeyConflict",
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
+  { name = "MaybeKeyedRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["repeat_keyed_workflow_rerun"]
+
+[[call]]
 id = "task.parse_lost_send"
 capability = ["SND-16"]
 surfaces = ["task"]
@@ -709,12 +917,32 @@ outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
 codes = ["parse_lost"]
 
 [[call]]
+id = "task.parse_lost_keyed_send"
+capability = ["SND-16"]
+surfaces = ["task"]
+name = "parse_lost_keyed_send"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeKeyedSent of this task" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse_lost"]
+
+[[call]]
 id = "durable_function.parse_lost_start"
 capability = ["SND-16"]
 surfaces = ["durable_function", "graph"]
 name = "parse_lost_start"
 family = "work_or_fail"
 inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeStarted of this workflow, of a start with no key" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["parse_lost"]
+
+[[call]]
+id = "durable_function.parse_lost_keyed_start"
+capability = ["SND-16"]
+surfaces = ["durable_function", "graph"]
+name = "parse_lost_keyed_start"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeKeyedStarted of this workflow" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
 codes = ["parse_lost"]
 

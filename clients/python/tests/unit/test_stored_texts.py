@@ -207,22 +207,40 @@ def test_the_text_of_each_lost_call_that_a_repeat_takes_reads_back_as_its_outcom
 
 
 @pytest.mark.parametrize(
-    ('call', 'runs', 'parse'),
+    ('call', 'runs', 'outcome'),
     [
-        ('TASK_SEND', _ECHO_RUN, _echo.parse_lost_send),
-        ('WORKFLOW_START', _FLOW_RUN, _flow.parse_lost_start),
-        ('TASK_SEND', _ECHO_RUN, horsies.parse_lost_call),
-        ('TASK_SEND_BATCH', _ECHO_RUN, horsies.parse_lost_call),
-        ('TASK_RERUN', _ECHO_RUN, horsies.parse_lost_call),
-        ('WORKFLOW_START', _FLOW_RUN, horsies.parse_lost_call),
-        ('WORKFLOW_START_BATCH', _FLOW_RUN, horsies.parse_lost_call),
-        ('WORKFLOW_RERUN', _FLOW_RUN, horsies.parse_lost_call),
+        ('TASK_SEND', _ECHO_RUN, horsies.MaybeKeyedSent),
+        ('TASK_SEND_BATCH', _ECHO_RUN, horsies.MaybeKeyedBatchSent),
+        ('TASK_RERUN', _ECHO_RUN, horsies.MaybeKeyedRerun),
+        ('WORKFLOW_START', _FLOW_RUN, horsies.MaybeKeyedStarted),
+        ('WORKFLOW_START_BATCH', _FLOW_RUN, horsies.MaybeKeyedBatchStarted),
+        ('WORKFLOW_RERUN', _FLOW_RUN, horsies.MaybeKeyedRerun),
+        ('SIGNAL', {'kind': 'SIGNAL_TARGET'}, horsies.MaybeKeyedSignaled),
     ],
 )
-def test_the_text_of_a_lost_call_with_a_key_is_of_another_kind(
-    call: str, runs: dict[str, str | int], parse: _Parse, monkeypatch: pytest.MonkeyPatch
+def test_the_text_of_a_lost_call_with_a_key_reads_back_as_the_keyed_outcome_of_its_call(
+    call: str, runs: dict[str, str | int], outcome: type, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _core_reads(monkeypatch, call, runs, key='KEYED')
+    read = horsies.parse_lost_call('ou_text')
+    assert isinstance(read, horsies.Ok), read
+    assert isinstance(read.value, outcome)
+    assert read.value.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN
+
+
+@pytest.mark.parametrize(
+    ('call', 'runs', 'key', 'parse'),
+    [
+        ('TASK_SEND', _ECHO_RUN, 'KEYED', _echo.parse_lost_send),
+        ('TASK_SEND', _ECHO_RUN, 'UNKEYED', _echo.parse_lost_keyed_send),
+        ('WORKFLOW_START', _FLOW_RUN, 'KEYED', _flow.parse_lost_start),
+        ('WORKFLOW_START', _FLOW_RUN, 'UNKEYED', _flow.parse_lost_keyed_start),
+    ],
+)
+def test_a_typed_parse_call_refuses_the_text_of_a_call_that_differs_from_it_in_its_key(
+    call: str, runs: dict[str, str | int], key: Literal['KEYED', 'UNKEYED'], parse: _Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _core_reads(monkeypatch, call, runs, key=key)
     refused = _refused(parse('ou_text'))
     assert refused.code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
     assert call in refused.detail
@@ -282,22 +300,22 @@ _LOST_FLOW: Final[_core.LostWorkflowRuns] = {
 
 # Each reader of the answer of a repeat, and the answers that it takes.
 _DECODERS: Final[tuple[tuple[str, Callable[[object], object], set[type]], ...]] = (
-    ('send', lambda raw: decode_repeat_task_send(raw, _echo), {wo.RepeatAnsRepairedSendTask}),
-    ('send_batch', lambda raw: decode_repeat_task_batch(raw, _echo), {wo.RepeatAnsRepairedSendTaskBatch}),
-    ('start', lambda raw: decode_repeat_workflow_start(raw, _flow), {wo.RepeatAnsRepairedStartWorkflow}),
-    ('start_batch', lambda raw: decode_repeat_wf_batch(raw, _flow), {wo.RepeatAnsRepairedStartWorkflowBatch}),
+    ('send', lambda raw: decode_repeat_task_send(raw, _echo, keyed=False), {wo.RepeatAnsRepairedSendTask}),
+    ('send_batch', lambda raw: decode_repeat_task_batch(raw, _echo, keyed=False), {wo.RepeatAnsRepairedSendTaskBatch}),
+    ('start', lambda raw: decode_repeat_workflow_start(raw, _flow, keyed=False), {wo.RepeatAnsRepairedStartWorkflow}),
+    ('start_batch', lambda raw: decode_repeat_wf_batch(raw, _flow, keyed=False), {wo.RepeatAnsRepairedStartWorkflowBatch}),
     ('signal', lambda raw: decode_repeat_signal(raw, _FLOW_REF.id, str), {wo.RepeatAnsRepairedSignalWorkflow}),
     ('signal_or_start', lambda raw: decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
-    ('rerun of a task run', lambda raw: decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
-    ('rerun of a workflow run', lambda raw: decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
+    ('rerun of a task run', lambda raw: decode_repeat_task_rerun(raw, _ECHO_REF, keyed=False), {wo.RepeatAnsRepairedRerunTaskRun}),
+    ('rerun of a workflow run', lambda raw: decode_repeat_wf_rerun(raw, _FLOW_REF, keyed=False), {wo.RepeatAnsRepairedRerunWorkflowRun}),
     (
         'task call',
-        encoded_task_decoder('stored_text_echo'),
+        encoded_task_decoder('stored_text_echo', keyed=False),
         {wo.RepeatAnsRepairedSendTask, wo.RepeatAnsRepairedSendTaskBatch, wo.RepeatAnsRepairedRerunTaskRun},
     ),
     (
         'workflow call',
-        encoded_workflow_decoder(_LOST_FLOW),
+        encoded_workflow_decoder(_LOST_FLOW, keyed=False),
         {
             wo.RepeatAnsRepairedStartWorkflow,
             wo.RepeatAnsRepairedStartWorkflowBatch,

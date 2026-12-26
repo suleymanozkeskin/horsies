@@ -2,7 +2,9 @@ from datetime import timedelta
 
 from horsies import (
     AlreadyInTargetState,
+    AlreadyRerun,
     AlreadySent,
+    AlreadyStarted,
     Applied,
     AsyncAttempt,
     AsyncHorsies,
@@ -17,9 +19,17 @@ from horsies import (
     Err,
     Found,
     KeyConflict,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     MaybeApplied,
     MaybeBatchSent,
     MaybeBatchStarted,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedRerun,
+    MaybeKeyedSent,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
@@ -95,7 +105,7 @@ async def start_release_leader(
                 return ReleaseLeaderKeyTaken(run_id=other.id.to_text())
             case NotSent(refused):  # a full run limit (one leader runs now) is a NotSent
                 return ReleaseLeaderRefused(code=refused.code.value, detail=refused.detail)
-            case MaybeSent():
+            case MaybeKeyedSent():
                 continue  # the key makes the same call again safe
     return ReleaseLeaderMaybeSent()
 
@@ -123,7 +133,8 @@ async def repeat_saved_lost_write(
     app: AsyncHorsies,
     saved_lost_token: str,
 ) -> CommandRepeatOutcome:
-    """Repeats a saved write that had no key. The answer is that of the first call if it committed."""
+    """Repeats a saved write. The answer is that of the first call if it committed; a write with a key can also answer the
+    run of an earlier, equal write, or a conflict with it."""
     match parse_lost_call(saved_lost_token):
         case Ok(lost):
             pass
@@ -133,6 +144,10 @@ async def repeat_saved_lost_write(
     match await app.repeat(lost):
         case Sent() | BatchSent() | Started() | BatchStarted() | Signaled() | Rerun():
             return CommandRepairedOk()
+        case AlreadySent() | KeyedBatchSent() | AlreadyStarted() | KeyedBatchStarted() | AlreadyRerun():
+            return CommandRepairedOk()
+        case KeyConflict(run):
+            return CommandRepeatRefused(code="KEY_CONFLICT", detail=f"the key names run {run.id.to_text()} of another request")
         case NotSent(RepeatRefusedFirstCallNotCommitted()):
             return _start_fresh()
         case NotStarted(RepeatRefusedFirstCallNotCommitted()):
@@ -146,7 +161,18 @@ async def repeat_saved_lost_write(
         case MaybeSignaled(OutcomeUnknowable(run_ids=ids)) | MaybeRerun(OutcomeUnknowable(run_ids=ids)):
             return _reconcile_ids(ids)
         case (
+            MaybeKeyedSent(OutcomeUnknowable(run_ids=ids))
+            | MaybeKeyedBatchSent(OutcomeUnknowable(run_ids=ids))
+            | MaybeKeyedStarted(OutcomeUnknowable(run_ids=ids))
+            | MaybeKeyedBatchStarted(OutcomeUnknowable(run_ids=ids))
+            | MaybeKeyedSignaled(OutcomeUnknowable(run_ids=ids))
+            | MaybeKeyedRerun(OutcomeUnknowable(run_ids=ids))
+        ):
+            return _reconcile_ids(ids)
+        case (
             MaybeSent() | MaybeBatchSent() | MaybeStarted() | MaybeBatchStarted() | MaybeSignaled() | MaybeRerun()
+            | MaybeKeyedSent() | MaybeKeyedBatchSent() | MaybeKeyedStarted() | MaybeKeyedBatchStarted()
+            | MaybeKeyedSignaled() | MaybeKeyedRerun()
         ) as still_lost:
             return CommandStillUnknown(lost_token=still_lost.to_text())
         case NotSent(refused) | NotStarted(refused) | NotSignaled(refused) | NotRerun(refused):

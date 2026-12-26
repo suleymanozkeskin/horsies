@@ -297,7 +297,7 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
       return `key names another request: ${sent.run.id.toText()}`;
     case "NOT_SENT":
       return `not sent: ${sent.reason.code}`;
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return "call the same sendKeyed again: a key makes it safe";
     default:
       return sent satisfies never;
@@ -310,13 +310,13 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `SENT`.
-- A lost reply of a keyed send is repaired by the same call again.
+- A lost reply of a keyed send gives `MAYBE_KEYED_SENT`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `ALREADY_SENT` or `KEY_CONFLICT`.
 - `app.runForKey(task, "key-text")` reads the run that a key names (`FOUND`, `NO_RUN_FOR_KEY` or `NOT_READ`).
 
 ### Batches
 
 `app.sendBatch(task, [{ input }, ...])` writes 1 to 1,000 runs in one transaction. `sendBatchKeyed` takes items with a `key`.
-The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order; `sendBatchKeyed`: `KEYED_BATCH_SENT`, one `SENT` or `ALREADY_SENT` per item), `MAYBE_BATCH_SENT`, or one `NOT_SENT` for the whole batch
+The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order; `sendBatchKeyed`: `KEYED_BATCH_SENT`, one `SENT` or `ALREADY_SENT` per item), `MAYBE_BATCH_SENT` (`sendBatchKeyed`: `MAYBE_KEYED_BATCH_SENT`), or one `NOT_SENT` for the whole batch
 (`BATCH_EMPTY` for 0 items, `COUNT_OUT_OF_RANGE` above 1,000 items): a batch commits every item or none.
 These reasons name the item (`item`, from 0) that stopped the batch: `BATCH_ITEM_REFUSED` (`cause`), `BATCH_ITEM_KEY_CONFLICT` (`existing`: the run that the key names) and `BATCH_ITEM_RUN_LIMIT_FULL` (`limit`).
 
@@ -367,11 +367,11 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED` or `MAYBE_FIRED`.
+A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`, and with a key `MAYBE_KEYED_SENT`, `MAYBE_KEYED_STARTED`, `MAYBE_KEYED_SIGNALED` or `MAYBE_KEYED_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED` or `MAYBE_FIRED`.
 
 | `reason.retry` | Repair |
 |---|---|
-| `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again. |
+| `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
 
@@ -395,7 +395,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
 }
 ```
 
-- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TEXT_OF_ANOTHER_KIND`: the same call again repairs it. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
+- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `chargeCard.parseLostKeyedSend(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.

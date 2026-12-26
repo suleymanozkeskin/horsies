@@ -30,7 +30,7 @@ Each start and each item take these options:
 | `priority` | 1 to 100. 1 is the highest. It orders the wake-ups of the run. The default is the priority of the queue. |
 | `retention` | How long the records of the run, its steps and its child runs stay after the end. The default is the retention of the definition. |
 
-A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`, and `KeyConflict(run)` for a key. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted`. When the reply is lost, make the same call again for a start with a key. For a start with no key, call `app.repeat(maybe)`. See [Result Handling](/horsies/concepts/result-handling/).
+A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`. A start with a key can also answer `AlreadyStarted(run)` and `KeyConflict(run)`, and its lost reply is `MaybeKeyedStarted(reason)`. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted` (with keys `KeyedBatchStarted`, `NotStarted` or `MaybeKeyedBatchStarted`). When the reply is lost, make the same call again for a start with a key. For a start with no key, call `app.repeat(maybe)`. See [Result Handling](/horsies/concepts/result-handling/).
 
 ## Run States
 

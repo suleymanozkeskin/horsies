@@ -259,7 +259,7 @@ async function startKeyedBatchUntilKnown(
 ): Promise<KeyedBatchStartOutcome<CampaignRun>> {
   const items = toBatchItems(requests);
   let outcome = await app.startBatchKeyed(campaignReportWorkflow, items);
-  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_BATCH_STARTED"; attempt += 1) {
+  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_KEYED_BATCH_STARTED"; attempt += 1) {
     outcome = await app.startBatchKeyed(campaignReportWorkflow, items);
   }
   return outcome;
@@ -308,7 +308,7 @@ export async function startCampaignBatch(
         return rejectedItem(requests, res.reason.item, res.reason.cause);
       }
       return { kind: "REFUSED", reason: formatReason(res.reason) };
-    case "MAYBE_BATCH_STARTED":
+    case "MAYBE_KEYED_BATCH_STARTED":
       return { kind: "REFUSED", reason: formatReason(res.reason) };
     default:
       return assertNever(res);

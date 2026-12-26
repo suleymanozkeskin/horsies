@@ -9,7 +9,7 @@ from horsies import (
     Err,
     Execution,
     KeyConflict,
-    MaybeSent,
+    MaybeKeyedSent,
     NotSent,
     Ok,
     Once,
@@ -176,7 +176,7 @@ async def sweep_overdue_invoices(attempt: AsyncAttempt, input: DunningSweepInput
                 sent += 1
             case AlreadySent() | KeyConflict():
                 pass  # an earlier sweep sent today's reminder
-            case NotSent() | MaybeSent():
+            case NotSent() | MaybeKeyedSent():
                 not_confirmed += 1  # the next hourly sweep tries again with the same key
     return Ok(DunningSummary(reminders_sent=sent, reminders_not_confirmed=not_confirmed))
 

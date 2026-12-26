@@ -306,8 +306,16 @@ export function requireKeyOfReplay(isKeyed: boolean, subject: string): void {
 /** A stored lost call text, read for its operation: the subtag of the core (`TASK_SEND`, `WORKFLOW_START`, ...). */
 export interface ParsedLostCall {
   readonly subtag: string;
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  /** Whether the call had a key (a signal: a dedup key). */
+  readonly keyed: boolean;
+  readonly reason: LostReply<"ONLY_AS_REPEAT"> | LostReply<"SAME_CALL_AGAIN">;
   readonly named: LostRunsFacts;
+}
+
+/** The lost call that a typed parse reads: its operation, and whether the call had a key. */
+export interface ExpectedLostCall {
+  readonly subtag: string;
+  readonly keyed: boolean;
 }
 
 /** The runs that a lost call text names and what they are runs of, as the core reads them from the text. A signal
@@ -323,10 +331,10 @@ export type LostRunsFacts =
     }
   | { readonly kind: "SIGNAL_TARGET"; readonly runs: readonly WorkflowRunId[] };
 
-let parseLostCallFn: ((text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
+let parseLostCallFn: ((text: string, expected?: ExpectedLostCall) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
 
 export function registerLostCallParser(
-  fn: (text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>,
+  fn: (text: string, expected?: ExpectedLostCall) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>,
 ): void {
   parseLostCallFn = fn;
 }
@@ -334,13 +342,13 @@ export function registerLostCallParser(
 /** Reads the text form of a lost call. Registered by `ids.ts`. */
 export function parseLostCallTextForm(
   text: string,
-  expectedSubtag?: string,
+  expected?: ExpectedLostCall,
 ): Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>> {
   if (parseLostCallFn === null) {
     throw new HorsiesDefect("parseLostCall", "parser not initialized");
   }
 
-  return parseLostCallFn(text, expectedSubtag);
+  return parseLostCallFn(text, expected);
 }
 
 // Lazily registered ID constructors so `refusalFromWireMeta` returns branded IDs.

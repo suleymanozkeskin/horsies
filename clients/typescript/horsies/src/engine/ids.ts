@@ -1,7 +1,7 @@
 // Branded IDs, refs, tokens, cursors, and HeldCall wired directly to
 // horsies-core text-form parsers and formatters via the native bridge.
 
-import type { LostRunsFacts, ParsedLostCall } from "./results.ts";
+import type { ExpectedLostCall, LostRunsFacts, ParsedLostCall } from "./results.ts";
 import { getAddon, unwrapSync, type DeferredVerbName, type NativeTextOutcome } from "./bridge.ts";
 import {
   err,
@@ -1099,11 +1099,11 @@ function textOfAnotherKind(detail: string): Err<InvalidCall<ParseLostInvalid>> {
   );
 }
 
-/** Reads the text form of a lost call, checks its operation (`expectedSubtag`, when given) and reads what its runs are
- * runs of. The text of a call with a key is refused: `app.repeat` takes a call with no key. */
+/** Reads the text form of a lost call, checks its operation and its key (`expected`, when given) and reads what its runs
+ * are runs of. */
 function parseLostCallText(
   text: string,
-  expectedSubtag?: string,
+  expected?: ExpectedLostCall,
 ): Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>> {
   const res = unwrapSync("lostCallSubtag", () => getAddon().lostCallSubtag(text));
 
@@ -1111,8 +1111,8 @@ function parseLostCallText(
     return invalidTextCall(PARSE_LOST_CODES, res);
   }
 
-  if (expectedSubtag !== undefined && res.value !== expectedSubtag) {
-    return textOfAnotherKind(`expected lost call subtag ${expectedSubtag}, got ${res.value}`);
+  if (expected !== undefined && res.value !== expected.subtag) {
+    return textOfAnotherKind(`expected lost call subtag ${expected.subtag}, got ${res.value}`);
   }
 
   const key = unwrapSync("lostCallKey", () => getAddon().lostCallKey(text));
@@ -1121,8 +1121,12 @@ function parseLostCallText(
     return invalidTextCall(PARSE_LOST_CODES, key);
   }
 
-  if (key.value === "KEYED") {
-    return textOfAnotherKind(`the text is of a ${res.value} call with a key: the same call again repairs it`);
+  const keyed = key.value === "KEYED";
+
+  if (expected !== undefined && keyed !== expected.keyed) {
+    const found = keyed ? "a key: a parseLostKeyed... call reads it" : "no key: a parseLost... call reads it";
+
+    return textOfAnotherKind(`the text is of a ${res.value} call with ${found}`);
   }
 
   const named = lostRunsOf(text);
@@ -1133,7 +1137,10 @@ function parseLostCallText(
 
   return ok({
     subtag: res.value,
-    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text }),
+    keyed,
+    reason: keyed
+      ? makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "SAME_CALL_AGAIN", why: REPLY_LOST, text })
+      : makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text }),
     named: named.value,
   });
 }

@@ -72,7 +72,7 @@ function sendReport(app: Horsies, input: ReportInput) {
 async function sendReportAndWait(app: Horsies, input: ReportInput): Promise<ExitOutcome> {
   let sent = await sendReport(app, input);
   // A lost reply is repaired once, by the same call again. Its result is matched like the first one.
-  if (sent.kind === "MAYBE_SENT") {
+  if (sent.kind === "MAYBE_KEYED_SENT") {
     sent = await sendReport(app, input);
   }
 
@@ -89,7 +89,7 @@ async function sendReportAndWait(app: Horsies, input: ReportInput): Promise<Exit
       return { ok: false, message: `key conflict: report-${input.reportId} already names run ${sent.run.id.toText()}` };
     case "NOT_SENT":
       return refusal("send refused", sent.reason);
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return refusal(`send reply lost again; run ${sent.run.id.toText()} may exist`, sent.reason);
     default:
       return sent satisfies never;

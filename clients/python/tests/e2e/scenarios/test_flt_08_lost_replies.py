@@ -184,14 +184,17 @@ async def test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_
         again = await app.repeat(lost_send)
         assert isinstance(again, horsies.Sent) and again.run.id == lost_send.run.id, again
 
-        # A keyed send: the same call again is the repair.
+        # A keyed send: the same call again repairs it, and so does `repeat`.
         rt.crash_at(point)
         key = horsies.Once.forever('flt08-m-keyed')
         lost_keyed = await app.send_keyed(prog.echo, Label(label='m-keyed'), key=key)
-        assert isinstance(lost_keyed, horsies.MaybeSent) and isinstance(lost_keyed.reason, horsies.LostReply), lost_keyed
+        assert isinstance(lost_keyed, horsies.MaybeKeyedSent) and isinstance(lost_keyed.reason, horsies.LostReply), lost_keyed
         assert lost_keyed.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN, lost_keyed
         keyed_again = await app.send_keyed(prog.echo, Label(label='m-keyed'), key=key)
         assert isinstance(keyed_again, (horsies.Sent, horsies.AlreadySent)) and keyed_again.run.id == lost_keyed.run.id, keyed_again
+        keyed_repeated = await app.repeat(lost_keyed)
+        assert isinstance(keyed_repeated, (horsies.Sent, horsies.AlreadySent)), keyed_repeated
+        assert keyed_repeated.run.id == lost_keyed.run.id, keyed_repeated
 
         # An unkeyed start of a durable function and of a graph: `repeat`, twice.
         rt.crash_at(point)
@@ -209,13 +212,16 @@ async def test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_
         graph_again = await app.repeat(lost_graph)
         assert isinstance(graph_again, horsies.Started) and graph_again.run.id == lost_graph.run.id, graph_again
 
-        # A keyed start: the same call again.
+        # A keyed start: the same call again, and `repeat`.
         rt.crash_at(point)
         start_key = horsies.Once.forever('flt08-m-start-keyed')
         lost_keyed_start = await app.start_keyed(prog.quick, Label(label='m-quick-keyed'), key=start_key)
-        assert isinstance(lost_keyed_start, horsies.MaybeStarted), lost_keyed_start
+        assert isinstance(lost_keyed_start, horsies.MaybeKeyedStarted), lost_keyed_start
         keyed_start_again = await app.start_keyed(prog.quick, Label(label='m-quick-keyed'), key=start_key)
         assert isinstance(keyed_start_again, (horsies.Started, horsies.AlreadyStarted)) and keyed_start_again.run.id == lost_keyed_start.run.id
+        keyed_start_repeated = await app.repeat(lost_keyed_start)
+        assert isinstance(keyed_start_repeated, (horsies.Started, horsies.AlreadyStarted)), keyed_start_repeated
+        assert keyed_start_repeated.run.id == lost_keyed_start.run.id, keyed_start_repeated
 
         # No call made a second run: the existing runs are exactly the runs of the Maybe outcomes.
         workflow_runs = [lost_start.run, lost_graph.run, lost_keyed_start.run]

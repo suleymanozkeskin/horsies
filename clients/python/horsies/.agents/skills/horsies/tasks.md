@@ -249,7 +249,7 @@ async def send_charge(app: AsyncHorsies) -> str:
 ### Keyed send: one run per key
 
 ```python
-from horsies import AlreadySent, KeyConflict, Once
+from horsies import AlreadySent, KeyConflict, MaybeKeyedSent, Once
 
 
 async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
@@ -263,7 +263,7 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
             return f'key names another request: {run.id.to_text()}'
         case NotSent(reason):
             return f'not sent: {reason.code}'
-        case MaybeSent():
+        case MaybeKeyedSent():
             return 'call the same send_keyed again: a key makes it safe'
 ```
 
@@ -272,7 +272,7 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
 - A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `timedelta`, not as a `datetime` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent(run)`.
-- A lost reply of a keyed send is repaired by the same call again.
+- A lost reply of a keyed send gives `MaybeKeyedSent`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `AlreadySent` or `KeyConflict`.
 - `app.run_for_key(task, 'key-text')` reads the run that a key names.
 
 ### Batches
@@ -317,14 +317,14 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeScheduleCreated` or `MaybeFired`.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeScheduleCreated` or `MaybeFired`.
 
 | `reason.retry` | Repair |
 |---|---|
-| `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again. |
+| `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `AlreadyInTargetState`). `app.repeat` does not take it. |
-| `RECONCILE_BY_IDS` | `app.repeat` answered `MaybeSent`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
+| `RECONCILE_BY_IDS` | `app.repeat` answered a `Maybe...`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
 
 ```python
 from horsies import Err, MaybeSent, Ok
@@ -344,8 +344,8 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
             return f'not sent: {other}'
 ```
 
-- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
-- `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`. The text of a call with a key is refused with `TEXT_OF_ANOTHER_KIND`: the same call again repairs it.
+- While the database does not answer, `app.repeat` gives the same `Maybe...` again: the first call may still have written the run. Call `app.repeat` again later.
+- `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`. `charge_card.parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`.
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.

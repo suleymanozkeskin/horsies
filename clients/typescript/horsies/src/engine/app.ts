@@ -222,6 +222,7 @@ import {
   failedCommand,
   failedWrite,
   isMaybeWrittenKind,
+  keyOfMaybe,
   maybeWrittenRuns,
   notWrittenKindOf,
   onlyRun,
@@ -2645,24 +2646,29 @@ function decodeSignalOrStartAnswerObject<R>(
 function maybeKindOfVerb(verb: HeldVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
-    case "SEND_KEYED":
       return "MAYBE_SENT";
+    case "SEND_KEYED":
+      return "MAYBE_KEYED_SENT";
     case "SEND_BATCH":
-    case "SEND_BATCH_KEYED":
       return "MAYBE_BATCH_SENT";
+    case "SEND_BATCH_KEYED":
+      return "MAYBE_KEYED_BATCH_SENT";
     case "START":
-    case "START_KEYED":
       return "MAYBE_STARTED";
+    case "START_KEYED":
+      return "MAYBE_KEYED_STARTED";
     case "START_BATCH":
-    case "START_BATCH_KEYED":
       return "MAYBE_BATCH_STARTED";
+    case "START_BATCH_KEYED":
+      return "MAYBE_KEYED_BATCH_STARTED";
     case "SIGNAL":
       return "MAYBE_SIGNALED";
     case "SIGNAL_OR_START":
       return "MAYBE_SIGNALED_OR_STARTED";
     case "RERUN":
-    case "RERUN_KEYED":
       return "MAYBE_RERUN";
+    case "RERUN_KEYED":
+      return "MAYBE_KEYED_RERUN";
   }
 }
 
@@ -2831,15 +2837,19 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
     throw new HorsiesDefect(subject, `${maybeKind} is not a lost write that app.repeat takes`);
   }
 
+  const key = keyOfMaybe(maybeKind);
+  const keyed = key !== "NO_KEY";
+
   const spec = specWithPlan(
     {
       kinds: { not: notWrittenKindOf(maybeKind), maybe: maybeKind },
-      keyed: false,
+      keyed,
       subject,
       ledger,
       maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
+      keyConflict: key === "KEY_OF_ONE_RUN" ? (run) => ({ run: refOf(run) }) : undefined,
     },
-    (repaired) => decodeRepairedWrite(repaired, refs),
+    (repaired) => decodeRepairedWrite(repaired, refs, keyed),
   );
 
   // SAFETY: `specWithPlan` always sets the plan.
@@ -3271,7 +3281,7 @@ function signalOrStartOutcome(
  * The happened outcome of the answer that `app.repeat` gives (the first call if it committed, else the same request
  * applied now). `refs` names the definitions of the lost call; a parsed lost call has encoded refs.
  */
-function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
+function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs, keyed: boolean): object {
   // SAFETY: the value is the `repaired` field of a decoded repeat answer.
   const repaired = repairedValue as RepeatAnsRepaired;
 
@@ -3279,15 +3289,15 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
     case "send_task": {
       const item = repaired.answer.item;
 
-      return sendAnswer(refs.task(makeTaskRunIdFromUuid(item.run)), { replayed: item.kind === "replayed", keyed: false }, "app.repeat");
+      return sendAnswer(refs.task(makeTaskRunIdFromUuid(item.run)), { replayed: item.kind === "replayed", keyed }, "app.repeat");
     }
 
     case "send_task_batch":
       return sendBatchAnswer(
         repaired.answer.items.map((it) =>
-          sendAnswer(refs.task(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed: false }, "app.repeat"),
+          sendAnswer(refs.task(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed }, "app.repeat"),
         ),
-        false,
+        keyed,
         "app.repeat",
       );
     case "start_workflow": {
@@ -3295,7 +3305,7 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
 
       return startAnswer(
         refs.workflow(makeWorkflowRunIdFromUuid(item.run)),
-        { replayed: item.kind === "replayed", keyed: false },
+        { replayed: item.kind === "replayed", keyed },
         "app.repeat",
       );
     }
@@ -3305,11 +3315,11 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
         repaired.answer.answer.items.map((it) =>
           startAnswer(
             refs.workflow(makeWorkflowRunIdFromUuid(it.run)),
-            { replayed: it.kind === "replayed", keyed: false },
+            { replayed: it.kind === "replayed", keyed },
             "app.repeat",
           ),
         ),
-        false,
+        keyed,
         "app.repeat",
       );
     case "signal_workflow": {
@@ -3335,7 +3345,7 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
     case "rerun_task_run":
       return rerunAnswer(
         refs.task(makeTaskRunIdFromUuid(repaired.answer.run)),
-        { replayed: rerunReplayed(repaired.answer), keyed: false },
+        { replayed: rerunReplayed(repaired.answer), keyed },
         "app.repeat",
       );
     case "rerun_workflow_run": {
@@ -3343,7 +3353,7 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
 
       return rerunAnswer(
         refs.workflow(makeWorkflowRunIdFromUuid(inner.run)),
-        { replayed: rerunReplayed(inner), keyed: false },
+        { replayed: rerunReplayed(inner), keyed },
         "app.repeat",
       );
     }
@@ -3481,14 +3491,14 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_SENT", maybe: "MAYBE_SENT" },
+        kinds: { not: "NOT_SENT", maybe: key !== undefined ? "MAYBE_KEYED_SENT" : "MAYBE_SENT" },
         keyed: key !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
         keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
     );
 
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
@@ -3589,14 +3599,14 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_STARTED", maybe: "MAYBE_STARTED" },
+        kinds: { not: "NOT_STARTED", maybe: key !== undefined ? "MAYBE_KEYED_STARTED" : "MAYBE_STARTED" },
         keyed: key !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
         keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
     );
 
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
@@ -3705,13 +3715,13 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_SENT", maybe: "MAYBE_BATCH_SENT" },
+        kinds: { not: "NOT_SENT", maybe: keyed ? "MAYBE_KEYED_BATCH_SENT" : "MAYBE_BATCH_SENT" },
         keyed,
         subject,
         ledger,
         maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, keyed),
     );
 
     const wireItems: SendTaskBatchReqItemsItem[] = [];
@@ -3798,13 +3808,13 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_STARTED", maybe: "MAYBE_BATCH_STARTED" },
+        kinds: { not: "NOT_STARTED", maybe: keyed ? "MAYBE_KEYED_BATCH_STARTED" : "MAYBE_BATCH_STARTED" },
         keyed,
         subject,
         ledger,
         maybeFields: (runs) => ({ runs: runs.map((id) => refs.workflow(id)) }),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, keyed),
     );
 
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
@@ -3889,13 +3899,13 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_SIGNALED", maybe: "MAYBE_SIGNALED" },
+        kinds: { not: "NOT_SIGNALED", maybe: sigOptions?.dedupKey !== undefined ? "MAYBE_KEYED_SIGNALED" : "MAYBE_SIGNALED" },
         keyed: sigOptions?.dedupKey !== undefined,
         subject,
         ledger,
         maybeFields: () => ({}),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, sigOptions?.dedupKey !== undefined),
     );
 
     const unknownOfSignal = unknownOption(sigOptions, SIGNAL_KEYS);
@@ -3977,7 +3987,7 @@ export function createHorsiesApp(
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
         keyConflict: (run) => ({ run: refs.workflow(run) }),
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, true),
     );
 
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(sosOptions.key), matchKey: sosOptions.matchKey, dedupKey: sosOptions.dedupKey });
@@ -4082,14 +4092,14 @@ export function createHorsiesApp(
 
     const spec = specWithPlan(
       {
-        kinds: { not: "NOT_RERUN", maybe: "MAYBE_RERUN" },
+        kinds: { not: "NOT_RERUN", maybe: keyed ? "MAYBE_KEYED_RERUN" : "MAYBE_RERUN" },
         keyed,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refOf(onlyRun(runs, subject)) }),
         keyConflict: keyed ? (run) => ({ run: refOf(run) }) : undefined,
       },
-      (repaired) => decodeRepairedWrite(repaired, refs),
+      (repaired) => decodeRepairedWrite(repaired, refs, keyed),
     );
 
     const unknownOfRerun = unknownOption(rerunOptions, keyed ? RERUN_KEYED_KEYS : RERUN_KEYS);

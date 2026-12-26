@@ -15,11 +15,11 @@ use crate::definitions::{
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome,
-    KeyedStarted, MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled,
-    MaybeSignaledOrStarted, MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
+    KeyedStarted, MaybeKeyedBatchSent, MaybeKeyedBatchStarted, MaybeKeyedSent, MaybeKeyedSignaled,
+    MaybeKeyedStarted, MaybeSignaledOrStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
     PublishedReadAnswer, ReplyNotComing, RequestEndOutcome, SendOutcome, Sent,
-    SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted, StartOutcome, Started,
-    StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    SignalOrStartOutcome, Signaled, SignaledOrStarted, StartOutcome, Started, StepError,
+    StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -118,7 +118,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, NoWaitSignalReason> {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
@@ -997,11 +997,11 @@ macro_rules! attempt_keyed_maybe_from {
 }
 
 attempt_keyed_maybe_from!(
-    MaybeSent<R>,
-    MaybeBatchSent<R>,
-    MaybeStarted<R>,
-    MaybeBatchStarted<R>,
-    MaybeSignaled<R>,
+    MaybeKeyedSent<R>,
+    MaybeKeyedBatchSent<R>,
+    MaybeKeyedStarted<R>,
+    MaybeKeyedBatchStarted<R>,
+    MaybeKeyedSignaled<R>,
     MaybeSignaledOrStarted<W, R>,
 );
 

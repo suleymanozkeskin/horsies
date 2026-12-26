@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from typing import LiteralString, Never, Self, final
     from uuid import UUID
     from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
-    from ._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient, GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
+    from ._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient, GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure, RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid, RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid, RepeatKeyedSendDeploy, RepeatKeyedSendInvalid, RepeatKeyedStartDeploy, RepeatKeyedStartInvalid, RepeatKeyedTaskRerunDeploy, RepeatKeyedWorkflowRerunDeploy
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
     from ._reasons import AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BuiltInFailure, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyOnlyAsRepeat, LostReplyReadsTheState, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound
@@ -105,9 +105,9 @@ class NotSent[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
-    """The send may have committed. `run` is the run it has if it exists. `reason.retry` says the repair: the same
-    call again with a key, `app.repeat(maybe)` without one. `to_text()` stores it (it holds the input: private data)."""
+class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
+    """The send may have committed. `run` is the run it has if it exists. `app.repeat(maybe)` repairs it. `to_text()`
+    stores it (it holds the input: private data)."""
     __match_args__ = ('reason',)
     reason: M
     run: R
@@ -119,6 +119,26 @@ class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=Maybe
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeSent[R, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+    """The keyed send may have committed. `run` is the run that this call made if it committed; the key can name another
+    run. The same call again repairs it, and so does `app.repeat(maybe)`. `to_text()` stores it (private data)."""
+    __match_args__ = ('reason',)
+    reason: M
+    run: R
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedSent[R, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -153,7 +173,7 @@ class KeyedBatchSent[R = AnyTaskRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -166,6 +186,26 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeBatchSent[R, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+    """The keyed batch may have committed. `runs` are the runs that this call made if it committed; a key can name
+    another run. The same call again repairs it, and so does `app.repeat(maybe)`."""
+    __match_args__ = ('reason',)
+    reason: M
+    runs: tuple[R, ...]
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedBatchSent[R, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -199,7 +239,7 @@ class NotStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason]:
     """The start may have committed. `run` is the run it has if it exists."""
     __match_args__ = ('reason',)
     reason: M
@@ -212,6 +252,26 @@ class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclas
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeStarted[R, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+    """The keyed start may have committed. `run` is the run that this call made if it committed; the key can name
+    another run. The same call again repairs it, and so does `app.repeat(maybe)`."""
+    __match_args__ = ('reason',)
+    reason: M
+    run: R
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedStarted[R, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -237,7 +297,7 @@ class KeyedBatchStarted[R = AnyWorkflowRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason]:
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -250,6 +310,26 @@ class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](met
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeBatchStarted[R, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+    """The keyed batch may have committed. `runs` are the runs that this call made if it committed; a key can name
+    another run. The same call again repairs it, and so does `app.repeat(maybe)`."""
+    __match_args__ = ('reason',)
+    reason: M
+    runs: tuple[R, ...]
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedBatchStarted[R, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -274,8 +354,8 @@ class NotSignaled[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
-    """The signal may have committed. `retry` is `SAME_CALL_AGAIN` with a dedup key, else `ONLY_AS_REPEAT`."""
+class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason]:
+    """The signal may have committed. It had no dedup key: `app.repeat(maybe)` repairs it."""
     __match_args__ = ('reason',)
     reason: M
     _text: str | None = field(default=None, repr=False, compare=False)
@@ -285,6 +365,25 @@ class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=Mayb
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeSignaled[S, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+    def _sent_type(self) -> S:
+        raise HorsiesDefect('_sent_type', 'a marker for the type checker; it has no value to give')
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
+    """The signal with a dedup key may have committed. The same call again repairs it, and so does `app.repeat(maybe)`."""
+    __match_args__ = ('reason',)
+    reason: M
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedSignaled[S, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -379,6 +478,26 @@ class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
     def to_text(self: MaybeRerun[R, LostReply]) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+        return self._text
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
+class MaybeKeyedRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
+    """The keyed rerun may have committed. `run` is the run that this call made if it committed; the key can name
+    another run. The same call again repairs it, and so does `app.repeat(maybe)`."""
+    __match_args__ = ('reason',)
+    reason: M
+    run: R
+    _text: str | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
+    def to_text(self: MaybeKeyedRerun[R, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text
@@ -1193,23 +1312,23 @@ type _RerunSource = NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefuse
 
 type SendOutcome[R] = Sent[R] | NotSent[InvalidCall[SendInvalid]] | NotSent[RunLimitFull] | NotSent[DeployError[SendDeploy]] | NotSent[TransientError[SendTransient]] | MaybeSent[R, LostReplyOnlyAsRepeat]
 
-type KeyedSendOutcome[R] = Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[InvalidCall[KeyedSendInvalid]] | NotSent[RunLimitFull] | NotSent[DeployError[KeyedSendDeploy]] | NotSent[TransientError[KeyedSendTransient]] | MaybeSent[R, LostReplyCallAgain]
+type KeyedSendOutcome[R] = Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[InvalidCall[KeyedSendInvalid]] | NotSent[RunLimitFull] | NotSent[DeployError[KeyedSendDeploy]] | NotSent[TransientError[KeyedSendTransient]] | MaybeKeyedSent[R, LostReplyCallAgain]
 
 type BatchSendOutcome[R] = BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[BatchSendInvalid]] | NotSent[DeployError[BatchSendDeploy]] | NotSent[TransientError[BatchSendTransient]] | MaybeBatchSent[R, LostReplyOnlyAsRepeat]
 
-type KeyedBatchSendOutcome[R] = KeyedBatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[KeyedBatchSendInvalid]] | NotSent[DeployError[KeyedBatchSendDeploy]] | NotSent[TransientError[KeyedBatchSendTransient]] | MaybeBatchSent[R, LostReplyCallAgain]
+type KeyedBatchSendOutcome[R] = KeyedBatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[KeyedBatchSendInvalid]] | NotSent[DeployError[KeyedBatchSendDeploy]] | NotSent[TransientError[KeyedBatchSendTransient]] | MaybeKeyedBatchSent[R, LostReplyCallAgain]
 
 type StartOutcome[R] = Started[R] | NotStarted[InvalidCall[StartInvalid]] | NotStarted[RunLimitFull] | NotStarted[DeployError[StartDeploy]] | NotStarted[TransientError[StartTransient]] | MaybeStarted[R, LostReplyOnlyAsRepeat]
 
-type KeyedStartOutcome[R] = Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[InvalidCall[KeyedStartInvalid]] | NotStarted[RunLimitFull] | NotStarted[DeployError[KeyedStartDeploy]] | NotStarted[TransientError[KeyedStartTransient]] | MaybeStarted[R, LostReplyCallAgain]
+type KeyedStartOutcome[R] = Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[InvalidCall[KeyedStartInvalid]] | NotStarted[RunLimitFull] | NotStarted[DeployError[KeyedStartDeploy]] | NotStarted[TransientError[KeyedStartTransient]] | MaybeKeyedStarted[R, LostReplyCallAgain]
 
 type BatchStartOutcome[R] = BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemRunLimitFull] | NotStarted[InvalidCall[BatchStartInvalid]] | NotStarted[DeployError[BatchStartDeploy]] | NotStarted[TransientError[BatchStartTransient]] | MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
 
-type KeyedBatchStartOutcome[R] = KeyedBatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[InvalidCall[KeyedBatchStartInvalid]] | NotStarted[DeployError[KeyedBatchStartDeploy]] | NotStarted[TransientError[KeyedBatchStartTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
+type KeyedBatchStartOutcome[R] = KeyedBatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[InvalidCall[KeyedBatchStartInvalid]] | NotStarted[DeployError[KeyedBatchStartDeploy]] | NotStarted[TransientError[KeyedBatchStartTransient]] | MaybeKeyedBatchStarted[R, LostReplyCallAgain]
 
 type SignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]] | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyOnlyAsRepeat]
 
-type DedupSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]] | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyCallAgain]
+type DedupSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]] | NotSignaled[TransientError[SignalTransient]] | MaybeKeyedSignaled[S, LostReplyCallAgain]
 
 type SignalOrStartOutcome[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]] | MaybeSignaledOrStarted[R, S, LostReplyCallAgain]
 
@@ -1245,13 +1364,23 @@ type NoWaitRepeatBatchStartOutcome[R] = RepeatBatchStartOutcome[R] | NotStarted[
 
 type NoWaitRepeatSignalOutcome[S] = RepeatSignalOutcome[S] | NotSignaled[AttemptLostClaim]
 
+type NoWaitRepeatKeyedSendOutcome[R] = RepeatKeyedSendOutcome[R] | NotSent[AttemptLostClaim]
+
+type NoWaitRepeatKeyedBatchSendOutcome[R] = RepeatKeyedBatchSendOutcome[R] | NotSent[AttemptLostClaim]
+
+type NoWaitRepeatKeyedStartOutcome[R] = RepeatKeyedStartOutcome[R] | NotStarted[AttemptLostClaim]
+
+type NoWaitRepeatKeyedBatchStartOutcome[R] = RepeatKeyedBatchStartOutcome[R] | NotStarted[AttemptLostClaim]
+
+type NoWaitRepeatKeyedSignalOutcome[S] = RepeatKeyedSignalOutcome[S] | NotSignaled[AttemptLostClaim]
+
 type TaskRerunOutcome[R] = Rerun[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[TaskRerunInvalid]] | NotRerun[DeployError[TaskRerunDeploy]] | NotRerun[TransientError[TaskRerunTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
 
 type WorkflowRerunOutcome[R] = Rerun[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[InvalidCall[WorkflowRerunInvalid]] | NotRerun[DeployError[WorkflowRerunDeploy]] | NotRerun[TransientError[WorkflowRerunTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
 
-type KeyedTaskRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedTaskRerunInvalid]] | NotRerun[DeployError[KeyedTaskRerunDeploy]] | NotRerun[TransientError[KeyedTaskRerunTransient]] | MaybeRerun[R, LostReplyCallAgain]
+type KeyedTaskRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedTaskRerunInvalid]] | NotRerun[DeployError[KeyedTaskRerunDeploy]] | NotRerun[TransientError[KeyedTaskRerunTransient]] | MaybeKeyedRerun[R, LostReplyCallAgain]
 
-type KeyedWorkflowRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedWorkflowRerunInvalid]] | NotRerun[DeployError[KeyedWorkflowRerunDeploy]] | NotRerun[TransientError[KeyedWorkflowRerunTransient]] | MaybeRerun[R, LostReplyCallAgain]
+type KeyedWorkflowRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedWorkflowRerunInvalid]] | NotRerun[DeployError[KeyedWorkflowRerunDeploy]] | NotRerun[TransientError[KeyedWorkflowRerunTransient]] | MaybeKeyedRerun[R, LostReplyCallAgain]
 
 type RepeatSendOutcome[R] = Sent[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[RunLimitFull] | NotSent[InvalidCall[RepeatSendInvalid]] | NotSent[DeployError[RepeatSendDeploy]] | MaybeSent[R, LostReplyOnlyAsRepeat] | MaybeSent[R, OutcomeUnknowable]
 
@@ -1267,13 +1396,28 @@ type RepeatTaskRerunOutcome[R] = Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCo
 
 type RepeatWorkflowRerunOutcome[R] = Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatWorkflowRerunDeploy]] | MaybeRerun[R, LostReplyOnlyAsRepeat] | MaybeRerun[R, OutcomeUnknowable]
 
-type LostCall = MaybeSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeBatchSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat] | MaybeBatchStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat] | MaybeSignaled[SignalSent, LostReplyOnlyAsRepeat] | MaybeRerun[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeRerun[DurableRunRef[EncodedValue, EncodedValue, EncodedError], LostReplyOnlyAsRepeat] | MaybeRerun[GraphRunRef[EncodedValue, EncodedValue], LostReplyOnlyAsRepeat]
+type RepeatKeyedSendOutcome[R] = Sent[R] | AlreadySent[R] | KeyConflict[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[RunLimitFull] | NotSent[InvalidCall[RepeatKeyedSendInvalid]] | NotSent[DeployError[RepeatKeyedSendDeploy]] | MaybeKeyedSent[R, LostReplyCallAgain] | MaybeKeyedSent[R, OutcomeUnknowable]
+
+type RepeatKeyedBatchSendOutcome[R] = KeyedBatchSent[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[RepeatKeyedBatchSendInvalid]] | NotSent[DeployError[RepeatKeyedBatchSendDeploy]] | MaybeKeyedBatchSent[R, LostReplyCallAgain] | MaybeKeyedBatchSent[R, OutcomeUnknowable]
+
+type RepeatKeyedStartOutcome[R] = Started[R] | AlreadyStarted[R] | KeyConflict[R] | NotStarted[RepeatRefusedFirstCallNotCommitted] | NotStarted[RunLimitFull] | NotStarted[InvalidCall[RepeatKeyedStartInvalid]] | NotStarted[DeployError[RepeatKeyedStartDeploy]] | MaybeKeyedStarted[R, LostReplyCallAgain] | MaybeKeyedStarted[R, OutcomeUnknowable]
+
+type RepeatKeyedBatchStartOutcome[R] = KeyedBatchStarted[R] | NotStarted[RepeatRefusedFirstCallNotCommitted] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull] | NotStarted[InvalidCall[RepeatKeyedBatchStartInvalid]] | NotStarted[DeployError[RepeatKeyedBatchStartDeploy]] | MaybeKeyedBatchStarted[R, LostReplyCallAgain] | MaybeKeyedBatchStarted[R, OutcomeUnknowable]
+
+type RepeatKeyedSignalOutcome[S] = Signaled[S] | NotSignaled[RepeatRefusedFirstCallNotCommitted] | _SignalTarget | NotSignaled[InvalidCall[RepeatSignalInvalid]] | NotSignaled[DeployError[RepeatSignalDeploy]] | MaybeKeyedSignaled[S, LostReplyCallAgain] | MaybeKeyedSignaled[S, OutcomeUnknowable]
+
+type RepeatKeyedTaskRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatKeyedTaskRerunDeploy]] | MaybeKeyedRerun[R, LostReplyCallAgain] | MaybeKeyedRerun[R, OutcomeUnknowable]
+
+type RepeatKeyedWorkflowRerunOutcome[R] = Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatKeyedWorkflowRerunDeploy]] | MaybeKeyedRerun[R, LostReplyCallAgain] | MaybeKeyedRerun[R, OutcomeUnknowable]
+
+type LostCall = MaybeSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeBatchSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat] | MaybeBatchStarted[EncodedWorkflowRunRef, LostReplyOnlyAsRepeat] | MaybeSignaled[SignalSent, LostReplyOnlyAsRepeat] | MaybeRerun[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeRerun[DurableRunRef[EncodedValue, EncodedValue, EncodedError], LostReplyOnlyAsRepeat] | MaybeRerun[GraphRunRef[EncodedValue, EncodedValue], LostReplyOnlyAsRepeat] | MaybeKeyedSent[EncodedTaskRunRef, LostReplyCallAgain] | MaybeKeyedBatchSent[EncodedTaskRunRef, LostReplyCallAgain] | MaybeKeyedStarted[EncodedWorkflowRunRef, LostReplyCallAgain] | MaybeKeyedBatchStarted[EncodedWorkflowRunRef, LostReplyCallAgain] | MaybeKeyedSignaled[SignalSent, LostReplyCallAgain] | MaybeKeyedRerun[EncodedTaskRunRef, LostReplyCallAgain] | MaybeKeyedRerun[DurableRunRef[EncodedValue, EncodedValue, EncodedError], LostReplyCallAgain] | MaybeKeyedRerun[GraphRunRef[EncodedValue, EncodedValue], LostReplyCallAgain]
 
 'Any lost write that `app.repeat` takes, as `parse_lost_call` reads it back: each ref names its form, so\n`app.repeat(lost)` takes every member.'
 
 def parse_lost_call(text: str) -> Ok[LostCall] | Err[InvalidCall[ParseInvalid]]:
-    """Reads back the stored `to_text()` of any `Maybe...` outcome that `app.repeat` takes (a write with no key). A
-    typed form for one definition: `task.parse_lost_send`, `workflow.parse_lost_start`."""
+    """Reads back the stored `to_text()` of any `Maybe...` outcome that `app.repeat` takes: the outcome of a call with a
+    key is a `MaybeKeyed...`. Typed forms for one definition: `task.parse_lost_send`, `task.parse_lost_keyed_send`,
+    `workflow.parse_lost_start`, `workflow.parse_lost_keyed_start`."""
     from horsies.core.lost_calls import parse_lost_call_text
 
     return parse_lost_call_text(text)
@@ -1468,7 +1612,7 @@ type PublishedChange[V] = Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTar
 
 type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
 
-type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain]
+type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeKeyedSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeKeyedBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeKeyedStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeKeyedBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeKeyedSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain]
 
 'A failed outcome of an `attempt` call that the next attempt can safely repeat: a `Not...` outcome (nothing was\nwritten), or the `Maybe...` of a KEYED call (`LostReplyCallAgain`: the same call again is safe). A task body may\nreturn it: the attempt fails with that cause (`FAILED_OUTCOME_RETURNED`), and the retry policy decides. The `Maybe...`\nof an unkeyed call (`LostReplyOnlyAsRepeat`: a repeat would write twice) and `OutcomeUnknowable` are not in it, so\nreturning one is a type error. A body that never looks at one ends with `UNHANDLED_MAYBE_OUTCOME`.'
 
@@ -1488,7 +1632,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | AlreadySent | NotSent | MaybeSent | KeyConflict | BatchSent | KeyedBatchSent | MaybeBatchSent | Started | AlreadyStarted | NotStarted | MaybeStarted | BatchStarted | KeyedBatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | AlreadyRerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputCut | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[LiteralString, object] | FirstOfList[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | AlreadySent | NotSent | MaybeSent | MaybeKeyedSent | KeyConflict | BatchSent | KeyedBatchSent | MaybeBatchSent | MaybeKeyedBatchSent | Started | AlreadyStarted | NotStarted | MaybeStarted | MaybeKeyedStarted | BatchStarted | KeyedBatchStarted | MaybeBatchStarted | MaybeKeyedBatchStarted | Signaled | NotSignaled | MaybeSignaled | MaybeKeyedSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | AlreadyRerun | NotRerun | MaybeRerun | MaybeKeyedRerun | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputCut | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[LiteralString, object] | FirstOfList[object]
 
 'Every outcome of a call (no base class joins them).'
 
@@ -1500,7 +1644,7 @@ def ignore(outcome: AnyOutcome | Error) -> None:
 
 
 # The names that the type aliases above read when the codec expands them at run time.
-from horsies._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient, GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure  # noqa: E402
+from horsies._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient, GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure, RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid, RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid, RepeatKeyedSendDeploy, RepeatKeyedSendInvalid, RepeatKeyedStartDeploy, RepeatKeyedStartInvalid, RepeatKeyedTaskRerunDeploy, RepeatKeyedWorkflowRerunDeploy  # noqa: E402
 from horsies._reasons import AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BuiltInFailure, CancelRefusedTaskRunning, Cancelled, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError, EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyOnlyAsRepeat, LostReplyReadsTheState, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp, WorkerAlreadyDeclaredDead, WorkerNotFound  # noqa: E402
 
 

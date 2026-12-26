@@ -851,7 +851,7 @@ impl<R> RangeOutcome for KeyedSendOutcome<R> {
             | KeyedSendOutcome::Sent(_)
             | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
-            | KeyedSendOutcome::MaybeSent(_) => false,
+            | KeyedSendOutcome::MaybeKeyedSent(_) => false,
         }
     }
 }
@@ -866,7 +866,7 @@ impl<R> RangeOutcome for KeyedStartOutcome<R> {
             | KeyedStartOutcome::Started(_)
             | KeyedStartOutcome::AlreadyStarted(_)
             | KeyedStartOutcome::KeyConflict(_)
-            | KeyedStartOutcome::MaybeStarted(_) => false,
+            | KeyedStartOutcome::MaybeKeyedStarted(_) => false,
         }
     }
 }
@@ -894,7 +894,7 @@ impl<R> RangeOutcome for KeyedBatchSendOutcome<R> {
             }
             KeyedBatchSendOutcome::NotSent(_)
             | KeyedBatchSendOutcome::KeyedBatchSent(_)
-            | KeyedBatchSendOutcome::MaybeBatchSent(_) => false,
+            | KeyedBatchSendOutcome::MaybeKeyedBatchSent(_) => false,
         }
     }
 }
@@ -920,7 +920,7 @@ impl<R> RangeOutcome for KeyedBatchStartOutcome<R> {
             }
             KeyedBatchStartOutcome::NotStarted(_)
             | KeyedBatchStartOutcome::KeyedBatchStarted(_)
-            | KeyedBatchStartOutcome::MaybeBatchStarted(_) => false,
+            | KeyedBatchStartOutcome::MaybeKeyedBatchStarted(_) => false,
         }
     }
 }
