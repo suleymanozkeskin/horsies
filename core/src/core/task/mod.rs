@@ -12,6 +12,7 @@ pub mod result;
 pub(crate) mod result_blocks;
 pub mod seat_relay;
 pub mod send_types;
+pub(crate) mod unstorable_result;
 
 pub use declared_options::check_max_attempts;
 pub use error::{

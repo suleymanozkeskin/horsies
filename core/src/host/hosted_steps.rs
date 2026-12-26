@@ -34,6 +34,7 @@ use crate::core::task::result_blocks::result_over_bound_error;
 use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
+use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
@@ -362,7 +363,13 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
         || failed_end_of(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match raw {
         RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => Err(above_the_bound()),
-        RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
+        RawTaskResult::Ok(blocks) => match blocks.check_output() {
+            Ok(()) => Ok(blocks.into_vec()),
+            Err(refused) => Err(failed_end_of(TaskError::from_built_in_code(
+                code_of_fault(refused.fault()),
+                output_refused_message(refused.fault(), &refused),
+            ))),
+        },
         RawTaskResult::OverBound(_) => Err(above_the_bound()),
         RawTaskResult::StopRequested => Err(InlineStepBodyError::StopRequested),
         RawTaskResult::Err(error) => Err(failed_end_of(error)),
@@ -429,7 +436,7 @@ mod end_of_a_task_body_tests {
             else {
                 panic!("the step ends with a built-in code: {failed:?}")
             };
-            assert_eq!(error_code.as_str(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error_code.as_str(), "RESULT_TOO_LARGE");
             assert_eq!(
                 error_message,
                 Some(format!(

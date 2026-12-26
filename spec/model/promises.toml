@@ -2846,7 +2846,7 @@ promise = "A greedy run that fills its segment quarantines with SEGMENT_FULL and
 id = "X4"
 area = "Execution modes"
 status = "released"
-promise = "A shared row with no usable stored timeout (or grace) fails `WORKER_SERIALIZATION_ERROR`, once, with no task code run."
+promise = "A shared row with no usable stored timeout (or grace) fails `TASK_RUN_RECORD_UNREADABLE`, once, with no task code run."
 
 [[promises]]
 id = "X05p"

@@ -362,3 +362,34 @@ def decode_failure_of_encode(failure: EncodeFailure) -> ValueRefused:
     if isinstance(failure, _FailureOfAPart | MemberNotInType):
         return ValueRefused('JSON value', failure.problem, path=failure.path)
     return ValueRefused('JSON value', failure.problem)
+
+
+def has_no_stored_form(failure: EncodeFailure | DecodeFailure) -> bool:
+    """Whether the value is of a type that horsies stores and breaks a rule of a stored value. `False`: the value is of another
+    type than the wire form or its declaration takes."""
+    match failure:
+        case (
+            NumberNotFinite()
+            | DatetimeNotTimezoneAware()
+            | DatetimeOutsideUtcYears()
+            | NestingTooDeep()
+            | TextAboveLimit()
+            | CoreRefusedValue()
+            | AboveStoredMaximum()
+        ):
+            return True
+        case (
+            TypeCannotCrossWire()
+            | ObjectKeyNotText()
+            | KeyKindNotCanonical()
+            | LimitKeyFieldMissing()
+            | MemberNotInType()
+            | BytesNotJson()
+            | TextNotUtf8()
+            | WrongJsonKind()
+            | MemberMissing()
+            | ValueRefused()
+            | NoUnionBranch()
+            | ErrorCodeNotDeclared()
+        ):
+            return False

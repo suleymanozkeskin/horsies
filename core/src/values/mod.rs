@@ -12,8 +12,9 @@
 )]
 
 pub use crate::core::codec::{
-    to_json_writer_strict, JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason,
-    UserValueRefused, MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH,
+    format_stored_float, BoundedTextRefused, FloatNotFinite, JsonConstant, JsonText,
+    JsonTextRefused, StrictJsonError, SyntaxReason, TextRule, UserValueRefused, WriteBound,
+    MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH, STORED_FLOAT_TEXT_MAXIMUM,
 };
 pub use crate::core::defaults::GIVE_UP_AFTER_MAXIMUM_MICROSECONDS;
 pub use crate::core::history::identity::keys::{

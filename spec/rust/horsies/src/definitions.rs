@@ -246,6 +246,9 @@ pub enum BuiltInCode {
     ReturnNotATaskResult,
     /// The stored form of the returned value reads back as another value. The Python client gives it; nothing is stored.
     ResultDoesNotReadBack,
+    /// The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks
+    /// a rule of a stored value, such as a float that is not finite.
+    ReturnValueNotStorable,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at its last claim, so no attempt began.
     TaskRunRecordUnreadable,
@@ -289,7 +292,7 @@ pub enum BuiltInCode {
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultRefusedByStorage,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,

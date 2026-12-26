@@ -34,10 +34,10 @@ use crate::worker::executor::protocol::{
     ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
     ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize,
-    PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame,
-    RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
-    SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
-    TaskInputText, TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
+    PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ReportedResult, ResultFrame, RssReading,
+    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild,
+    SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText,
+    TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
@@ -279,8 +279,8 @@ pub(super) fn run_ref(task: &ClaimedTask, dispatch: u64) -> RunRef {
 
 /// The result envelope of a task that returned `value`, in the stored form
 /// of a task result (`core/task/result.rs`).
-pub(super) fn ok_envelope(value: u32) -> ResultEnvelopeText {
-    ResultEnvelopeText::new(format!(
+pub(super) fn ok_envelope(value: u32) -> ReportedResult {
+    ReportedResult::of_envelope_text(format!(
         r#"{{"__h_task_result__":true,"ok":{value},"err":null}}"#
     ))
 }
@@ -303,7 +303,7 @@ pub(super) fn result_frame(task: &ClaimedTask, value: u32) -> ChildFrame {
 /// [`shared_result`]: the result, with the start that the frame reports.
 pub(super) fn reported(value: u32) -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ok_envelope(value),
+        result: ok_envelope(value),
         start: crate::events::AttemptStart::Reported {
             started_at: started_at(),
         },
@@ -1546,7 +1546,7 @@ fn the_scripted_envelope_reads_as_a_task_result() {
 
     let envelope = ok_envelope(3);
 
-    match read_task_result_text(&envelope.to_text()) {
+    match read_task_result_text(&envelope.to_envelope_text()) {
         Ok(TaskResultText::Ok(value)) => assert_eq!(value, "3"),
         other => panic!("expected the value 3, got {other:?}"),
     }

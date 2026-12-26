@@ -266,7 +266,7 @@ A body that returned does not run again after a timeout code. When the work of h
 
 `Horsies.create` and `horsies check` also refuse these policies:
 
-- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
+- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 ## A Retried Body Must Be Safe to Run Again

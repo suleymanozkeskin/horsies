@@ -1199,7 +1199,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         &proxy_pool,
         StatementLog::Off,
         fx.ids.worker_id,
-        &[ahead(&live), ahead(&expired)],
+        vec![ahead(&live), ahead(&expired)],
         NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
@@ -1210,7 +1210,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
     let dispatched: Vec<Uuid> = pass
         .ready_to_dispatch
         .iter()
-        .map(|a| a.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect();
     assert_eq!(dispatched, vec![live.task_run_id]);
     let unanswered: Vec<Uuid> = pass
@@ -1227,7 +1227,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         &fx.core,
         StatementLog::Off,
         fx.ids.worker_id,
-        &pass.begin_unanswered,
+        pass.begin_unanswered,
         NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )

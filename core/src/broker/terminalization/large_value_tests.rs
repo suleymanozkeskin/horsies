@@ -120,7 +120,7 @@ async fn the_end_of_a_run_with_a_large_value_keeps_it_in_no_step() {
     );
 
     let result = EndTaskRunKind::Completed {
-        result: Some(large.clone()),
+        result: Some(PlainStoredValue::of_plain(&large)),
     };
     let failed = |retry| EndTaskRunKind::Failed {
         error_code: "CUSTOM_TRANSIENT".to_owned(),

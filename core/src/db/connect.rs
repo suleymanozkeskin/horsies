@@ -28,7 +28,7 @@ use super::environment::{
     EnvironmentPassword, HomeDirectory, PasswordFileEntry, PasswordFileError, PasswordFileMatch,
     PasswordFileRead, PasswordLookup,
 };
-use super::failure::{ConnectError, ConnectFailure, PlainRetry};
+use super::failure::{ConfiguredPassword, ConnectError, ConnectFailure, PlainRetry};
 use super::tls::{load_tls, TlsLoadError, TlsNegotiation, TlsPolicy};
 use super::url::{
     ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword, Endpoint,
@@ -326,6 +326,14 @@ pub(crate) fn connections_opened_in_this_process() -> u64 {
     CONNECTIONS_OPENED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Whether `config` holds a password. Pure.
+fn configured_password(config: &Config) -> ConfiguredPassword {
+    match config.get_password() {
+        Some(_) => ConfiguredPassword::Present,
+        None => ConfiguredPassword::Absent,
+    }
+}
+
 async fn connect_once(
     plan: &ConnectPlan,
     config: &Config,
@@ -336,7 +344,11 @@ async fn connect_once(
             CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(pair)
         }
-        Ok(Err(error)) => Err(ConnectError::from_driver(plan.masked_url.clone(), error)),
+        Ok(Err(error)) => Err(ConnectError::from_driver(
+            plan.masked_url.clone(),
+            configured_password(config),
+            error,
+        )),
         Err(_elapsed) => Err(ConnectError {
             masked_url: plan.masked_url.clone(),
             cause: ConnectFailure::TimedOut {

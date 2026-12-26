@@ -152,32 +152,37 @@ impl ValueCodec for RefusingOneValue {
 }
 
 /// The body of the step returned, and the codec refuses its output. The attempt
-/// ends failed, also under a policy that names the code: a retry would repeat the
-/// effects of the body. The function gets the failure and goes on.
+/// ends failed. Another attempt follows only when the policy names the code; else
+/// the function gets the failure and goes on.
 #[tokio::test]
 async fn an_inline_output_that_the_codec_refuses_fails_its_step() {
-    let fx = DurableFixture::new().await;
-    let options = DurableRunOptions {
-        codec: Arc::new(RefusingOneValue),
-        ..DurableRunOptions::for_test_url(fx.db.url())
+    let code = BuiltInCode::ResultRefusedByStorage.as_str();
+    let ends = Attempts {
+        end: Some((Some(code.to_owned()), Some(1))),
+        superseded: 0,
     };
-    let code = BuiltInCode::WorkerSerializationError.as_str();
-    let run = fx.start_parent(b"{}").await;
+    let retried = Attempts {
+        end: None,
+        superseded: 1,
+    };
+    for (named, expected, function_ends) in [("FLAKY", ends, true), (code, retried, false)] {
+        let fx = DurableFixture::new().await;
+        let options = DurableRunOptions {
+            codec: Arc::new(RefusingOneValue),
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        };
+        let run = fx.start_parent(b"{}").await;
 
-    let body = || async { Ok(REFUSED_OUTPUT.to_vec()) };
-    let ended = inline_turn(&fx, &options, retries(code), body).await;
+        let body = || async { Ok(REFUSED_OUTPUT.to_vec()) };
+        let ended = inline_turn(&fx, &options, retries(named), body).await;
 
-    assert!(
-        matches!(ended, DurableTurnOutcome::Completed { .. }),
-        "the function takes the failure of its step: {ended:?}"
-    );
-    assert_eq!(
-        attempts_of(&fx, run).await,
-        Attempts {
-            end: Some((Some(code.to_owned()), Some(1))),
-            superseded: 0,
-        }
-    );
+        assert_eq!(
+            matches!(ended, DurableTurnOutcome::Completed { .. }),
+            function_ends,
+            "the policy: {named}: {ended:?}"
+        );
+        assert_eq!(attempts_of(&fx, run).await, expected, "the policy: {named}");
+    }
 }
 
 /// The worker stops while the body of an inline step runs. The body reads the

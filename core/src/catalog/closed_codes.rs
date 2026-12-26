@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (35 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (36 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -59,6 +59,10 @@ pub enum BuiltInCode {
     /// The body returned a value whose stored form reads back as another value
     /// (a class that changes a field when it is made). Nothing is stored.
     ResultDoesNotReadBack,
+    /// The body returned a value, or the data of a declared error, of the
+    /// declared type that has no stored form: it breaks a rule of a stored
+    /// value.
+    ReturnValueNotStorable,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at any of its last
     /// claims: the run ended before an attempt began.
@@ -104,7 +108,10 @@ pub enum BuiltInCode {
     /// write twice.
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    /// The result of a body, or a part of the end of its attempt, that no row can
+    /// hold: it is not valid JSON, or the value codec or the database refused it. The
+    /// message names who refused it.
+    ResultRefusedByStorage,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -129,12 +136,18 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 /// returned.
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
+/// The names of built-in codes that no end has any more. A new code never takes one
+/// of them: a program or a log that holds the old name would take the old meaning for
+/// the new one.
+pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
+
 impl BuiltInCode {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
         Self::ResultDoesNotReadBack,
+        Self::ReturnValueNotStorable,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
         Self::ResultTooLarge,
@@ -162,7 +175,7 @@ impl BuiltInCode {
         Self::FailedOutcomeReturned,
         Self::UnhandledMaybeOutcome,
         Self::WorkerResolutionError,
-        Self::WorkerSerializationError,
+        Self::ResultRefusedByStorage,
         Self::TaskCancelled,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
@@ -174,6 +187,7 @@ impl BuiltInCode {
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
+            Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
@@ -203,7 +217,7 @@ impl BuiltInCode {
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
-            Self::WorkerSerializationError => "WORKER_SERIALIZATION_ERROR",
+            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
             Self::TaskCancelled => "TASK_CANCELLED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -216,6 +230,7 @@ impl BuiltInCode {
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
+            "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
@@ -251,7 +266,7 @@ impl BuiltInCode {
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
             "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
-            "WORKER_SERIALIZATION_ERROR" => Some(Self::WorkerSerializationError),
+            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
@@ -278,13 +293,14 @@ impl BuiltInCode {
     /// Whether a task retry policy may list and retry this code.
     ///
     /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
-    /// never retried by a task retry policy. A passed deadline is no
-    /// failure: its codes are [`DeadlineCause`]s, which no policy names.
+    /// never retried by a task retry policy, and neither is a result that is too large. A
+    /// passed deadline is no failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -534,7 +550,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (18 variants, explicit DB smallint 1..=19 bijection; 8 is unused)
+// 5. QuarantineReason (22 variants, explicit DB smallint 1..=23 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -575,10 +591,22 @@ pub enum QuarantineReason {
     /// `new_segment` names a version with another run limit than the version of
     /// the run: the limit place of a run cannot change.
     NewSegmentChangesRunLimit,
+    /// The function returned a value that is not of its declared type.
+    ReturnTypeMismatch,
+    /// The function returned something that is no result of a workflow.
+    ReturnNotATaskResult,
+    /// The function returned a value, or the data of a declared error, of the
+    /// declared type that has no stored form: it breaks a rule of a stored
+    /// value.
+    ReturnValueNotStorable,
+    /// The text of the returned value is no JSON, so no row can hold it. The
+    /// fault is in the writer of the text, and the value of the function can be
+    /// good.
+    ResultRefusedByStorage,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -597,6 +625,10 @@ impl QuarantineReason {
         Self::DatabaseStatementRefused,
         Self::NewSegmentDropsBufferedSignal,
         Self::NewSegmentChangesRunLimit,
+        Self::ReturnTypeMismatch,
+        Self::ReturnNotATaskResult,
+        Self::ReturnValueNotStorable,
+        Self::ResultRefusedByStorage,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -619,6 +651,10 @@ impl QuarantineReason {
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
             Self::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
             Self::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
+            Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
+            Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
+            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
         }
     }
 
@@ -642,11 +678,15 @@ impl QuarantineReason {
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" => Some(Self::NewSegmentDropsBufferedSignal),
             "NEW_SEGMENT_CHANGES_RUN_LIMIT" => Some(Self::NewSegmentChangesRunLimit),
+            "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
+            "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
+            "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
+            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=19`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=23`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -667,10 +707,14 @@ impl QuarantineReason {
             Self::DatabaseStatementRefused => 17,
             Self::NewSegmentDropsBufferedSignal => 18,
             Self::NewSegmentChangesRunLimit => 19,
+            Self::ReturnTypeMismatch => 20,
+            Self::ReturnNotATaskResult => 21,
+            Self::ReturnValueNotStorable => 22,
+            Self::ResultRefusedByStorage => 23,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=19`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=23`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -691,6 +735,10 @@ impl QuarantineReason {
             17 => Some(Self::DatabaseStatementRefused),
             18 => Some(Self::NewSegmentDropsBufferedSignal),
             19 => Some(Self::NewSegmentChangesRunLimit),
+            20 => Some(Self::ReturnTypeMismatch),
+            21 => Some(Self::ReturnNotATaskResult),
+            22 => Some(Self::ReturnValueNotStorable),
+            23 => Some(Self::ResultRefusedByStorage),
             _ => None,
         }
     }
@@ -951,10 +999,12 @@ pub enum DeployCode {
     WakeUpRouteNotRegistered,
     TaskNotQueued,
     DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 76] = [
+    pub const ALL: [Self; 78] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1031,6 +1081,8 @@ impl DeployCode {
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
         Self::DatabaseConnectionVariableRefused,
+        Self::DatabasePasswordMissing,
+        Self::DatabaseAuthenticationFailedInClient,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1119,6 +1171,10 @@ impl DeployCode {
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
             Self::DatabaseConnectionVariableRefused => "DATABASE_CONNECTION_VARIABLE_REFUSED",
+            Self::DatabasePasswordMissing => "DATABASE_PASSWORD_MISSING",
+            Self::DatabaseAuthenticationFailedInClient => {
+                "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+            }
         }
     }
 
@@ -1214,6 +1270,10 @@ impl DeployCode {
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
             "DATABASE_CONNECTION_VARIABLE_REFUSED" => Some(Self::DatabaseConnectionVariableRefused),
+            "DATABASE_PASSWORD_MISSING" => Some(Self::DatabasePasswordMissing),
+            "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" => {
+                Some(Self::DatabaseAuthenticationFailedInClient)
+            }
             _ => None,
         }
     }
@@ -3496,8 +3556,13 @@ mod tests {
     /// One list owns each end code: no text is a member of two of the lists
     /// that name the end of a run, a step or an attempt (a reader that tries
     /// them in turn can never read a code as the wrong cause).
+    ///
+    /// The four faults of a returned value are the exception. They end a task run or
+    /// a step, and they quarantine a workflow run, which is no end: one fault
+    /// has one name in both places. A reader never tries the two lists in turn,
+    /// because a quarantine reason is stored as its number.
     #[test]
-    fn no_end_code_is_a_member_of_two_lists() {
+    fn only_the_faults_of_a_return_are_an_end_code_and_a_quarantine_reason() {
         let lists: [(&str, Vec<&str>); 5] = [
             (
                 "BuiltInCode",
@@ -3543,19 +3608,29 @@ mod tests {
             .into_iter()
             .filter(|(_, lists)| lists.len() > 1)
             .collect();
-        assert!(shared.is_empty(), "codes in two lists: {shared:?}");
+        let both = || vec!["BuiltInCode", "QuarantineReason"];
+        assert_eq!(
+            shared,
+            [
+                ("RESULT_REFUSED_BY_STORAGE", both()),
+                ("RETURN_NOT_A_TASK_RESULT", both()),
+                ("RETURN_TYPE_MISMATCH", both()),
+                ("RETURN_VALUE_NOT_STORABLE", both()),
+            ],
+            "codes in two lists"
+        );
     }
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 35);
+        assert_eq!(BuiltInCode::ALL.len(), 36);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 18);
+        assert_eq!(QuarantineReason::ALL.len(), 22);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 76);
+        assert_eq!(DeployCode::ALL.len(), 78);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
@@ -3724,8 +3799,15 @@ mod tests {
         for code in PROCESS_LOSS_CODES {
             assert!(code.is_retryable_by_policy());
         }
+        for retired in RETIRED_BUILT_IN_CODES {
+            assert_eq!(BuiltInCode::from_str_code(retired), None, "{retired}");
+        }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
+        assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
+        assert!(BuiltInCode::ReturnValueNotStorable.is_retryable_by_policy());
+        assert!(BuiltInCode::ResultRefusedByStorage.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());
@@ -3737,14 +3819,14 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=19 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=19_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=19 but 8");
+        // QuarantineReason: 1..=23 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=23_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=23 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(20), None);
+        assert_eq!(QuarantineReason::from_db_code(24), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
@@ -3756,6 +3838,10 @@ mod tests {
             18
         );
         assert_eq!(QuarantineReason::NewSegmentChangesRunLimit.to_db_code(), 19);
+        assert_eq!(QuarantineReason::ReturnTypeMismatch.to_db_code(), 20);
+        assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
+        assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
+        assert_eq!(QuarantineReason::ResultRefusedByStorage.to_db_code(), 23);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {
@@ -3952,7 +4038,7 @@ mod tests {
         for code in family_codes {
             assert!(codes.contains(&code), "{code} is not registered");
         }
-        assert!(codes.contains(&"WORKER_SERIALIZATION_ERROR"));
+        assert!(codes.contains(&"RESULT_REFUSED_BY_STORAGE"));
         for code in DURABLE_STEP_ERROR_CODES {
             assert!(codes.contains(&code), "{code}");
         }

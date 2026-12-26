@@ -25,6 +25,7 @@ use crate::context::{
     RunStop, SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
+use crate::json_values::{EncodedInput, input_text_of};
 use crate::outcomes::{MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
@@ -309,6 +310,9 @@ pub enum BuiltInCode {
     ReturnNotATaskResult,
     /// The stored form of the returned value reads back as another value. The Python client gives it; nothing is stored.
     ResultDoesNotReadBack,
+    /// The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks
+    /// a rule of a stored value, such as a float that is not finite.
+    ReturnValueNotStorable,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at its last claim, so no attempt began.
     TaskRunRecordUnreadable,
@@ -352,7 +356,7 @@ pub enum BuiltInCode {
     /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultRefusedByStorage,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -367,6 +371,7 @@ impl BuiltInCode {
         BuiltInCode::ReturnTypeMismatch,
         BuiltInCode::ReturnNotATaskResult,
         BuiltInCode::ResultDoesNotReadBack,
+        BuiltInCode::ReturnValueNotStorable,
         BuiltInCode::StoredInputUnreadable,
         BuiltInCode::TaskRunRecordUnreadable,
         BuiltInCode::ResultTooLarge,
@@ -394,7 +399,7 @@ impl BuiltInCode {
         BuiltInCode::FailedOutcomeReturned,
         BuiltInCode::UnhandledMaybeOutcome,
         BuiltInCode::WorkerResolutionError,
-        BuiltInCode::WorkerSerializationError,
+        BuiltInCode::ResultRefusedByStorage,
         BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord,
         BuiltInCode::ValueTooLargeToPublish,
@@ -1392,7 +1397,7 @@ pub struct TaskCall<In, T, E> {
     send_facts: fn() -> TaskSendFacts,
     input: In,
     /// The input as the JSON the core stores, or the reason it does not encode.
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     options: TaskCallOptions,
     types: PhantomData<fn() -> (T, E)>,
 }
@@ -1453,7 +1458,7 @@ pub struct StepCall<In, T, E> {
     task_name: &'static str,
     input: In,
     /// The input as the JSON the core stores, or the reason it does not encode.
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     options: StepCallOptions,
     types: PhantomData<fn() -> (T, E)>,
 }
@@ -1493,7 +1498,7 @@ impl<In, T, E> StepCall<In, T, E> {
 pub struct InlineStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
     types: PhantomData<fn() -> (T, E)>,
@@ -1674,7 +1679,7 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
 pub struct DatabaseStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
     types: PhantomData<fn() -> (T, E)>,
@@ -1827,7 +1832,7 @@ pub struct DurableFunctionCall<In, T, E> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     options: WorkflowCallOptions,
     types: PhantomData<fn() -> (T, E)>,
 }
@@ -1855,7 +1860,7 @@ pub struct GraphCall<In, T> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     options: WorkflowCallOptions,
     types: PhantomData<fn() -> T>,
 }
@@ -1965,7 +1970,7 @@ impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
 pub struct NodeCall<In, T, E> {
     task_name: &'static str,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     start_by: Option<StartBy<crate::registry::Bound>>,
     priority: Option<u8>,
     queue: Option<Queue>,
@@ -2016,7 +2021,7 @@ pub struct DurableChildCall<In, T, E> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     deadline: Option<RunDeadline>,
     priority: Option<u8>,
     /// The names that `among` gave.
@@ -2061,7 +2066,7 @@ pub struct GraphChildCall<In, T> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
-    encoded_input: Result<Vec<u8>, String>,
+    encoded_input: EncodedInput,
     deadline: Option<RunDeadline>,
     priority: Option<u8>,
     /// The names that `among` gave.
@@ -2137,7 +2142,7 @@ impl<In, T, E> NodeCall<In, T, E> {
     pub(crate) fn input(&self) -> &In {
         &self.input
     }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+    pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
     pub(crate) fn node_priority(&self) -> Option<u8> {
@@ -3172,7 +3177,7 @@ impl DurableDraft {
 #[derive(Debug, Clone)]
 pub(crate) struct GraphDraft {
     shared: WorkflowShared,
-    check_inputs: Vec<Result<Vec<u8>, String>>,
+    check_inputs: Vec<EncodedInput>,
 }
 
 impl GraphDraft {
@@ -3218,8 +3223,8 @@ impl GraphDraft {
 }
 
 /// The input as the JSON the core stores, or the reason it does not encode.
-fn encode_input<In: Serialize>(input: &In) -> Result<Vec<u8>, String> {
-    crate::json_values::json_bytes_of(input)
+fn encode_input<In: Serialize>(input: &In) -> EncodedInput {
+    input_text_of(input)
 }
 
 fn wait_target_of<R>(definition: &DefinitionRef<R>) -> WaitTargetData {
@@ -3263,7 +3268,7 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub(crate) fn send_facts(&self) -> TaskSendFacts {
         (self.send_facts)()
     }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+    pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
     pub(crate) fn options(&self) -> &TaskCallOptions {
@@ -3291,7 +3296,7 @@ impl<In, T, E> StepCall<In, T, E> {
     pub(crate) fn input(&self) -> &In {
         &self.input
     }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+    pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
     pub(crate) fn options(&self) -> &StepCallOptions {
@@ -3334,7 +3339,7 @@ impl<In, T, E> InlineStepCall<In, T, E> {
     pub(crate) fn task_name(&self) -> &'static str {
         self.task_name
     }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+    pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
 }
@@ -3374,7 +3379,7 @@ impl<In, T, E> DatabaseStepCall<In, T, E> {
     pub(crate) fn task_name(&self) -> &'static str {
         self.task_name
     }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+    pub(crate) fn encoded_input(&self) -> &EncodedInput {
         &self.encoded_input
     }
 }
@@ -3424,7 +3429,7 @@ macro_rules! workflow_call_data {
             pub(crate) fn workflow_version(&self) -> u16 {
                 self.workflow_version
             }
-            pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+            pub(crate) fn encoded_input(&self) -> &EncodedInput {
                 &self.encoded_input
             }
             pub(crate) fn options(&self) -> &WorkflowCallOptions {
@@ -3445,7 +3450,7 @@ workflow_call_data!(GraphCall<In, T>);
 fn workflow_schedule_target(
     name: &'static str,
     version: u16,
-    encoded_input: &Result<Vec<u8>, String>,
+    encoded_input: &EncodedInput,
     options: &WorkflowCallOptions,
 ) -> ScheduleTargetData {
     let mut forbidden_options = Vec::new();
@@ -3795,37 +3800,38 @@ mod tests {
             BuiltInCode::ReturnTypeMismatch => 1,
             BuiltInCode::ReturnNotATaskResult => 2,
             BuiltInCode::ResultDoesNotReadBack => 3,
-            BuiltInCode::StoredInputUnreadable => 4,
-            BuiltInCode::TaskRunRecordUnreadable => 5,
-            BuiltInCode::ResultTooLarge => 6,
-            BuiltInCode::TaskTimeout => 7,
-            BuiltInCode::TaskStuck => 8,
-            BuiltInCode::TaskStuckAfterReturn => 9,
-            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 10,
-            BuiltInCode::InlineStepStoppedByDatabaseFailure => 11,
-            BuiltInCode::StepTransactionAborted => 12,
-            BuiltInCode::AttemptCrashedItsChildProcess => 13,
-            BuiltInCode::AttemptLostWithSharedChildProcess => 14,
-            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 15,
-            BuiltInCode::AttemptLostWithWorker => 16,
-            BuiltInCode::AttemptLostAtWorkerShutdown => 17,
-            BuiltInCode::AttemptLostSeatLeaseExpired => 18,
-            BuiltInCode::AttemptLostSeatDefect => 19,
-            BuiltInCode::NeighbourBlockedLoop => 20,
-            BuiltInCode::NeighbourStuck => 21,
-            BuiltInCode::TaskBlockedEventLoop => 22,
-            BuiltInCode::StepInputRefused => 23,
-            BuiltInCode::RunLimitFull => 24,
-            BuiltInCode::ChildDepthLimitReached => 25,
-            BuiltInCode::SignalWaitTimedOut => 26,
-            BuiltInCode::UnhandledFailedOutcome => 27,
-            BuiltInCode::FailedOutcomeReturned => 28,
-            BuiltInCode::UnhandledMaybeOutcome => 29,
-            BuiltInCode::WorkerResolutionError => 30,
-            BuiltInCode::WorkerSerializationError => 31,
-            BuiltInCode::TaskCancelled => 32,
-            BuiltInCode::ValueTooLargeToRecord => 33,
-            BuiltInCode::ValueTooLargeToPublish => 34,
+            BuiltInCode::ReturnValueNotStorable => 4,
+            BuiltInCode::StoredInputUnreadable => 5,
+            BuiltInCode::TaskRunRecordUnreadable => 6,
+            BuiltInCode::ResultTooLarge => 7,
+            BuiltInCode::TaskTimeout => 8,
+            BuiltInCode::TaskStuck => 9,
+            BuiltInCode::TaskStuckAfterReturn => 10,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 11,
+            BuiltInCode::InlineStepStoppedByDatabaseFailure => 12,
+            BuiltInCode::StepTransactionAborted => 13,
+            BuiltInCode::AttemptCrashedItsChildProcess => 14,
+            BuiltInCode::AttemptLostWithSharedChildProcess => 15,
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 16,
+            BuiltInCode::AttemptLostWithWorker => 17,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 18,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 19,
+            BuiltInCode::AttemptLostSeatDefect => 20,
+            BuiltInCode::NeighbourBlockedLoop => 21,
+            BuiltInCode::NeighbourStuck => 22,
+            BuiltInCode::TaskBlockedEventLoop => 23,
+            BuiltInCode::StepInputRefused => 24,
+            BuiltInCode::RunLimitFull => 25,
+            BuiltInCode::ChildDepthLimitReached => 26,
+            BuiltInCode::SignalWaitTimedOut => 27,
+            BuiltInCode::UnhandledFailedOutcome => 28,
+            BuiltInCode::FailedOutcomeReturned => 29,
+            BuiltInCode::UnhandledMaybeOutcome => 30,
+            BuiltInCode::WorkerResolutionError => 31,
+            BuiltInCode::ResultRefusedByStorage => 32,
+            BuiltInCode::TaskCancelled => 33,
+            BuiltInCode::ValueTooLargeToRecord => 34,
+            BuiltInCode::ValueTooLargeToPublish => 35,
         }
     }
 
@@ -3986,7 +3992,7 @@ mod tests {
             .as_ref()
             .expect("the first input encodes");
         assert_eq!(
-            serde_json::from_slice::<Order>(first).expect("reads"),
+            serde_json::from_str::<Order>(first.get()).expect("reads"),
             order()
         );
     }
@@ -4065,10 +4071,9 @@ mod tests {
                 matches!(options.delay, Some(Bound::After(length)) if length == Duration::from_secs(10))
             );
             assert!(options.start_by.is_some());
-            let text =
-                String::from_utf8(call.encoded_input().clone().expect("encodes")).expect("text");
+            let text = call.encoded_input().as_ref().expect("encodes");
             assert_eq!(
-                serde_json::from_str::<Order>(&text).expect("reads"),
+                serde_json::from_str::<Order>(text.get()).expect("reads"),
                 order()
             );
         }

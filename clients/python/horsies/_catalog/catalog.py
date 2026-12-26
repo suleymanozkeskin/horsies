@@ -568,6 +568,12 @@ class RefusalCode(Enum):
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
     """A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do."""
 
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+    """The server asks for a password and the connection has none. `detail` names the URL with its password masked."""
+
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+    """The client could not complete the login exchange the server asked for. `detail` names what to check."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -1503,6 +1509,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
     """The configuration lists one app database name twice."""
 
+    CONFIG_KEY_UNKNOWN = 'CONFIG_KEY_UNKNOWN'
+    """The configuration has a key that it does not take."""
+
     RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
     """A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member."""
 
@@ -1579,7 +1588,7 @@ class BuiltInCode(Enum):
 
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
 
-    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
@@ -1635,7 +1644,7 @@ class BuiltInCode(Enum):
 
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
 
-    WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
 
     TASK_CANCELLED = 'TASK_CANCELLED'
 
@@ -1851,6 +1860,10 @@ class DeployCode(Enum):
 
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
 
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+
 
 class InvalidCallCode(Enum):
     """Why a call is not valid."""
@@ -1998,6 +2011,14 @@ class QuarantineReason(Enum):
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
 
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
+
+    RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
+
+    RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
+
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
 
 
 class RetryCondition(Enum):

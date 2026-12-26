@@ -8,6 +8,7 @@ mod context_calls
 mod context_handle
 mod end_above_stored_maximum
 mod hosted_steps
+mod returned_output
 mod step_statements
 mod task_body_built_in_end
 mod unhandled_failed_outcome
@@ -226,6 +227,7 @@ use RequestedStop
 use RerunEpoch
 use ResultBlocks
 use ResultOverBound
+use ReturnFault
 use ReturnedFailedOutcome
 use RootOrigin
 use RunCancelSignal
@@ -333,7 +335,10 @@ use in_end_path
 use in_host_callback
 use input_field_key_text
 use parse_graph_blueprint_data
+use refused_return
 use render_quarantine_detail
+use returned_step_output
+use returned_workflow_output
 use run_bounded_host_callback
 use run_cancel_signal
 use run_cancel_state
