@@ -100,7 +100,7 @@ export function problemsOfRefusedCheck(
   return [first, ...rest];
 }
 
-/** The option that the core names. Defect: a text that is not one of the four options. Pure. */
+/** The option that the core names. Defect: a text that is not one of the options. Pure. */
 function defaultedOptionOf(native: NativeUsedDefault, subject: string): DefaultedOption {
   switch (native.option) {
     case "QUEUE":
@@ -111,6 +111,8 @@ function defaultedOptionOf(native: NativeUsedDefault, subject: string): Defaulte
       return "RETENTION";
     case "CANCEL_GRACE":
       return "CANCEL_GRACE";
+    case "OUTPUT_LIMIT":
+      return "OUTPUT_LIMIT";
     default:
       throw new HorsiesDefect(subject, `the core gave the default the option ${JSON.stringify(native.option)}`);
   }

@@ -612,6 +612,7 @@ class DefaultedOption(Enum):
     RETRY = 'RETRY'
     RETENTION = 'RETENTION'
     CANCEL_GRACE = 'CANCEL_GRACE'
+    OUTPUT_LIMIT = 'OUTPUT_LIMIT'
 
 
 @final

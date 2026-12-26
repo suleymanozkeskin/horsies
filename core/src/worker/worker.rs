@@ -1981,6 +1981,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"step-1-log".to_vec(),
                 codec_root: CodecRoot::task_run(fence0.task_run_id),
+                limit: crate::core::task::OutputLimit::Unlimited,
             },
             None,
         )

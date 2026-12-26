@@ -1036,16 +1036,19 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         match self {
             DefaultedOption::Queue => "queue",
             DefaultedOption::Retry => "retry",
             DefaultedOption::Retention => "retention",
             DefaultedOption::CancelGrace => "cancel_grace",
+            DefaultedOption::OutputLimit => "output_limit",
         }
     }
 }

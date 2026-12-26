@@ -123,10 +123,12 @@ check passed: 5 definitions, 1 builders
 [DEFAULT] retry (task send_digest): none (at most one attempt)
 [DEFAULT] retention (task send_digest): 7 days
 [DEFAULT] cancel_grace (task send_digest): 5 s
+[DEFAULT] output_limit (task send_digest): 1 GiB
 [DEFAULT] queue (task rollup_step): default (priority 50)
 [DEFAULT] retry (task rollup_step): none (at most one attempt)
 [DEFAULT] retention (task rollup_step): 7 days
 [DEFAULT] cancel_grace (task rollup_step): 5 s
+[DEFAULT] output_limit (task rollup_step): 1 GiB
 [DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```

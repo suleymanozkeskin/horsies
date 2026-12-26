@@ -33,6 +33,7 @@ use super::pool::{
 use super::seat_runs::{place_on_shared_child, OpenChildLoad, Placement, SharedChildKind};
 use super::shared_slot::run_shared_slot;
 use super::wake_up_end::{SubmittedWakeUp, WakeUpAnswer, WakeUpEnd};
+use crate::core::task::OutputLimit;
 use crate::events::QueueName;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::executor::placement::ChildCpus;
@@ -128,6 +129,8 @@ pub(super) fn shared_run_frame_of(
 /// One task that waits for a seat. Its run number is set at the submit.
 pub(super) struct QueuedSeatRun {
     pub(super) frame: SharedRunFrame,
+    /// The output limit of its task.
+    pub(super) output_limit: OutputLimit,
     pub(super) answer: Answer,
     /// The log fields of the attempt.
     pub(super) log: AttemptLog,
@@ -801,6 +804,7 @@ impl SharedPool {
                         work,
                         self.shared.config.worker_id,
                     ),
+                    output_limit: task.options.output_limit(),
                     answer: Answer::watched(sender, watch, self.shared.class),
                     log: task.log(),
                 }));

@@ -146,6 +146,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] queue (task echo_profile): default (priority 50)
 [DEFAULT] retry (task echo_profile): none (at most one attempt)
 [DEFAULT] cancel_grace (task echo_profile): 5 s
+[DEFAULT] output_limit (task echo_profile): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 round trip: ada 3 2026-12-18T10:30:00.123Z admin,beta
 nickname is absent: true
