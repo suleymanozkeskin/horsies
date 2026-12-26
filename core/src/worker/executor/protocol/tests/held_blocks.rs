@@ -252,6 +252,10 @@ fn a_body_over_the_bound_is_refused_by_the_sum_of_its_blocks() {
     );
 }
 
+fn bytes_of(frame: &ChildFrame) -> Vec<u8> {
+    encode_child_frame(frame).unwrap().to_bytes()
+}
+
 /// The parent judges the text of a value itself, by the rule of a user value: a
 /// child that sends another text than its host judged sends a malformed frame.
 #[test]
@@ -267,7 +271,7 @@ fn a_value_that_is_no_user_value_makes_its_frame_malformed() {
         too_deep.as_bytes(),
     ];
     for plain in refused {
-        let frame = child_bytes(&result_frame(ReportedResult::value(plain)));
+        let frame = bytes_of(&result_frame(ReportedResult::value(plain)));
         assert!(
             matches!(malformed_child(&frame), MalformedFrame::ValueRefused(_)),
             "{plain:?}"
@@ -276,7 +280,7 @@ fn a_value_that_is_no_user_value_makes_its_frame_malformed() {
     let deepest = result_frame(ReportedResult::value(
         nested(MAX_VALUE_JSON_DEPTH).as_bytes(),
     ));
-    assert_eq!(decode_child_bytes(&child_bytes(&deepest)).unwrap(), deepest);
+    assert_eq!(decode_child_bytes(&bytes_of(&deepest)).unwrap(), deepest);
 }
 
 /// The body of an error end is the result envelope of an error: a text that is
@@ -285,7 +289,7 @@ fn a_value_that_is_no_user_value_makes_its_frame_malformed() {
 fn an_error_whose_envelope_does_not_read_makes_its_frame_malformed() {
     const ERROR: &str = r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#;
     let error = result_frame(ReportedResult::of_envelope_text(ERROR));
-    let bytes = child_bytes(&error);
+    let bytes = bytes_of(&error);
     assert_eq!(decode_child_bytes(&bytes).unwrap(), error);
 
     let meta = String::from_utf8(split(&bytes).0).expect("metadata is JSON text");
