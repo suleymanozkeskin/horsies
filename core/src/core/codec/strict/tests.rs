@@ -301,9 +301,9 @@ fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
         (9.0 * 2.0_f64.powi(-23), "1.0728836059570312e-06"),
         (2.0_f64.powi(-24), "5.960464477539063e-08"),
         (3.0 * 2.0_f64.powi(-24), "1.7881393432617188e-07"),
-        (1_281_733_275_774_077.25, "1281733275774077.2"),
-        (2_128_560_656_839_984.25, "2128560656839984.2"),
-        (28_449_252_590_942.6875, "28449252590942.688"),
+        (5_126_933_103_096_309.0 / 4.0, "1281733275774077.2"),
+        (8_514_242_627_359_937.0 / 4.0, "2128560656839984.2"),
+        (455_188_041_455_083.0 / 16.0, "28449252590942.688"),
     ];
     for (float, python) in table {
         assert_eq!(to_json_string(&float).expect("finite"), python);
@@ -550,7 +550,7 @@ fn a_write_stops_at_its_limit_and_tells_its_progress() {
         above,
         Err(BoundedTextRefused::AboveLimit { limit: 1_000 })
     ));
-    assert_eq!(counts, []);
+    assert!(counts.is_empty(), "{counts:?}");
 }
 
 /// Two keys with equal hashes are no repeated key: a read of the object tells.
