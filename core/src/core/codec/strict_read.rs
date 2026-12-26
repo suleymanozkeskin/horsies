@@ -51,6 +51,11 @@ enum KeyRef {
     Arena(usize, usize),
 }
 
+type SpilledKeyTable = (
+    HashSet<u64, BuildHasherDefault<IdentityKeyHasher>>,
+    Vec<KeyRef>,
+);
+
 #[derive(Default)]
 struct IdentityKeyHasher(u64);
 
@@ -628,10 +633,7 @@ impl<S: ByteSource> Reader<S> {
     fn object_entries(&mut self, depth: usize) -> Result<(), StrictJsonError> {
         let mut inline_keys = [KeyRef::Source(0, 0); INLINE_OBJECT_KEYS];
         let mut inline_len = 0_usize;
-        let mut many_keys: Option<(
-            HashSet<u64, BuildHasherDefault<IdentityKeyHasher>>,
-            Vec<KeyRef>,
-        )> = None;
+        let mut many_keys: Option<SpilledKeyTable> = None;
         loop {
             let key_offset = self.position();
             match self.peek() {
