@@ -1,0 +1,648 @@
+//! The statement for the start of one run and the transaction leave the same rows, and
+//! the statement writes nothing where the transaction must answer
+//! ([`super::one_statement`]).
+//!
+//! - Each case starts one run by the statement and one by the transaction, and compares
+//!   the run row, its wake-up entry, its key row, the feed events, the notices owed and
+//!   the answer. An id, a digest and an instant of the call are left out; the relations
+//!   between them are in the comparison.
+//! - A start that the statement does not serve sends no statement, or writes nothing, and
+//!   the transaction then gives its answer or its refusal.
+
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use uuid::Uuid;
+
+use super::{
+    start_in_one_statement, start_workflow, NotAsked, NotWritten, OneStatementStart,
+    StartLimitDisposition, StartLineage, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::pools::core_pool_for_test_url;
+use crate::broker::registries::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm, WorkflowRunDeadline,
+};
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
+use crate::core::SendOnce;
+use crate::db::CorePool;
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
+    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem, WorkflowStartTrace,
+};
+
+const LOG: StatementLog = StatementLog::Off;
+const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
+
+/// A graph with no run deadline.
+const GRAPH: &str = "wf.main";
+/// A durable function with no run deadline.
+const FUNCTION: &str = "fn.main";
+/// A graph whose version has a run deadline of [`VERSION_DEADLINE`] after the due time.
+const TIMED: &str = "wf.timed";
+/// A graph whose version has a run limit.
+const LIMITED: &str = "wf.limited";
+/// The run limit of [`LIMITED`].
+const LIMIT: &str = "one_at_a_time";
+
+/// The run deadline of the version of [`TIMED`]: a value of the test.
+const VERSION_DEADLINE: Duration = Duration::from_secs(600);
+
+/// The harness of the tests, and its workflow class that is kept for ever.
+struct Started {
+    h: GraphTestHarness,
+    forever_class: i16,
+}
+
+/// A harness with the four workflows of the tests and a second workflow class, which is
+/// kept for ever. One start by the transaction in each class lets the pool read the class.
+async fn started() -> Started {
+    let limit = RunLimitDeclaration {
+        name: LIMIT.to_owned(),
+        initial_max_open: 1,
+        place_reuse: None,
+        when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    };
+    let limited = WorkflowSpecConfig::graph(LIMITED).with_run_limit(RunLimitBinding {
+        limit_name: LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    let function = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(FUNCTION)
+    };
+    let timed = WorkflowSpecConfig::graph(TIMED)
+        .with_run_deadline(WorkflowRunDeadline::AfterDue(VERSION_DEADLINE));
+    let config = HarnessConfig::default()
+        .with_run_limit(limit)
+        .with_workflow(function)
+        .with_workflow(timed)
+        .with_workflow(limited)
+        .with_workflow_class_below(RetentionKind::Forever);
+    let h = GraphTestHarness::new(config).await;
+    let forever = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Forever,
+    };
+    let forever_class = *h
+        .ids
+        .retention_classes
+        .get(&forever)
+        .expect("the class that is kept for ever");
+    for class in [h.workflow_class_id, forever_class] {
+        let item = WorkflowStartItem::new(GRAPH, Some(1), class, b"0".to_vec());
+        let _warm = by_transaction(&h.pool, &prepared(&item))
+            .await
+            .expect("a start by the transaction");
+    }
+    Started { h, forever_class }
+}
+
+fn prepared(item: &WorkflowStartItem) -> PreparedWorkflowStart {
+    prepare_workflow_start(item, &PrepareWorkflowStartConfig::default()).expect("a valid start")
+}
+
+async fn by_transaction(
+    pool: &CorePool,
+    start: &PreparedWorkflowStart,
+) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
+    start_workflow(pool, LOG, DRAIN, start, StartMode::Fresh)
+        .await
+        .map(|answer| answer.item)
+}
+
+async fn by_statement(
+    pool: &CorePool,
+    start: &PreparedWorkflowStart,
+    lineage: StartLineage,
+) -> OneStatementStart {
+    start_in_one_statement(pool, LOG, DRAIN, start, lineage)
+        .await
+        .expect("the statement answers")
+}
+
+/// The ways of a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Statement,
+    Transaction,
+}
+
+impl Way {
+    /// The word of this way in the key of a case ([`cases`]): each way sends a key of its
+    /// own, so that the second start is no repeat of the first.
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Statement => "statement",
+            Self::Transaction => "transaction",
+        }
+    }
+}
+
+/// The instant that some cases name as their due time.
+fn far() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2100, 1, 1, 0, 0, 0)
+        .single()
+        .expect("an instant")
+}
+
+/// The instant that one case names as its deadline.
+fn far_deadline() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2100, 1, 2, 0, 0, 0)
+        .single()
+        .expect("an instant")
+}
+
+/// An instant long before each call.
+fn long_ago() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
+        .single()
+        .expect("an instant")
+}
+
+/// The start of each case; `tag` makes the keys of the two ways differ.
+fn cases(started: &Started, tag: &str) -> Vec<(&'static str, WorkflowStartItem)> {
+    let class = started.h.workflow_class_id;
+    let plain =
+        |workflow: &str| WorkflowStartItem::new(workflow, Some(1), class, b"{\"n\":1}".to_vec());
+    let hour = Duration::from_secs(3_600);
+    let trace = |trace_id: Uuid| WorkflowStartTrace {
+        trace_id,
+        trace_carrier: "00-1-2-01".to_owned(),
+    };
+    let with_key = SendOnce::new(format!("k-{tag}"), 3_600).expect("a key");
+    let for_ever = SendOnce::forever(format!("f-{tag}")).expect("a key");
+    vec![
+        ("a graph", plain(GRAPH)),
+        ("a durable function", plain(FUNCTION)),
+        (
+            "in a class that is kept for ever",
+            WorkflowStartItem {
+                retention_class_id: started.forever_class,
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "with a key and a window",
+            WorkflowStartItem {
+                once: Some(with_key),
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "with a key for ever",
+            WorkflowStartItem {
+                once: Some(for_ever),
+                ..plain(FUNCTION)
+            },
+        ),
+        (
+            "after a delay",
+            WorkflowStartItem {
+                due: WorkflowStartDue::AfterDelay(hour),
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "at an instant",
+            WorkflowStartItem {
+                due: WorkflowStartDue::At(far()),
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "at an instant in the past",
+            WorkflowStartItem {
+                due: WorkflowStartDue::At(long_ago()),
+                ..plain(GRAPH)
+            },
+        ),
+        ("the deadline of a version with a length", plain(TIMED)),
+        (
+            "a named deadline",
+            WorkflowStartItem {
+                deadline: WorkflowStartDeadline::At(far_deadline()),
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "a deadline after the due time",
+            WorkflowStartItem {
+                due: WorkflowStartDue::AfterDelay(hour),
+                deadline: WorkflowStartDeadline::AfterDue(hour * 2),
+                ..plain(FUNCTION)
+            },
+        ),
+        (
+            "no deadline on a version with a length",
+            WorkflowStartItem {
+                deadline: WorkflowStartDeadline::NoDeadline,
+                ..plain(TIMED)
+            },
+        ),
+        (
+            "a priority of its own",
+            WorkflowStartItem {
+                priority_override: Some(9),
+                ..plain(GRAPH)
+            },
+        ),
+        (
+            "a trace",
+            WorkflowStartItem {
+                trace: Some(trace(Uuid::from_u128(7))),
+                ..plain(FUNCTION)
+            },
+        ),
+        (
+            "a trace id of zero",
+            WorkflowStartItem {
+                trace: Some(trace(Uuid::nil())),
+                ..plain(GRAPH)
+            },
+        ),
+    ]
+}
+
+/// The rows of the run `id`, as text: the run, its wake-up entry and its key row. An id,
+/// a digest and an instant of the call are left out; the relations between them are in it.
+/// The key text holds one fixed word in the place of the tag of `way`, which is the only
+/// part of the key that differs between the two ways.
+async fn rows_of(h: &GraphTestHarness, id: Uuid, way: Way) -> String {
+    h.db.client()
+        .query_one(
+            "SELECT jsonb_pretty(jsonb_build_object( \
+                'run', to_jsonb(r) - '{id,root_workflow_run_id,request_digest,key_digest,key_text,trace_id, \
+                        run_trace_id,run_span_id,started_at,due_at,answer_due_at,deadline}'::text[] \
+                    || jsonb_build_object( \
+                        'root_is_the_run', r.root_workflow_run_id = r.id, \
+                        'due', CASE WHEN r.due_at = '2100-01-01Z' THEN 'the named instant' \
+                                    ELSE round(extract(epoch FROM r.due_at - r.started_at) / 600)::text END, \
+                        'answer_due_is_the_due', r.answer_due_at = r.due_at, \
+                        'deadline', CASE WHEN r.deadline IS NULL THEN 'none' \
+                                         WHEN r.deadline = '2100-01-02Z' THEN 'the named instant' \
+                                         ELSE (r.deadline - r.due_at)::text END, \
+                        'key_text', replace(encode(r.key_text, 'hex'), \
+                                            encode(convert_to($2, 'UTF8'), 'hex'), '(the tag of the way)'), \
+                        'trace', coalesce(r.trace_id::text, 'none'), \
+                        'run_trace_is_the_trace', r.run_trace_id = r.trace_id, \
+                        'run_trace_is_made', r.run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid, \
+                        'has_run_span', r.run_span_id IS NOT NULL), \
+                'entry', (SELECT to_jsonb(q) - '{workflow_run_id,due_at}'::text[] \
+                            || jsonb_build_object('due_is_the_due_of_the_run', q.due_at = r.due_at) \
+                          FROM horsies.horsies_wake_up_queue q WHERE q.workflow_run_id = r.id), \
+                'key', (SELECT to_jsonb(k) - '{key_digest,subject_id,request_digest}'::text[] \
+                            || jsonb_build_object('names_the_run', k.subject_id = r.id, \
+                                                  'has_the_digest_of_the_run', k.request_digest = r.request_digest) \
+                        FROM horsies.horsies_idempotency_keys k WHERE k.key_digest = r.key_digest) \
+             ))::text \
+             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+            &[&id, &way.tag()],
+        )
+        .await
+        .expect("the rows of the run")
+        .get(0)
+}
+
+/// The count of the feed groups, the count of their events, and the notices owed.
+async fn events_and_notices(h: &GraphTestHarness) -> (i64, i64, Vec<(String, String)>) {
+    let client = h.db.client();
+    let row = client
+        .query_one(
+            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM horsies.horsies_feed_pending",
+            &[],
+        )
+        .await
+        .expect("count the events");
+    let notices = client
+        .query(
+            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("read the notices")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    (row.get(0), row.get(1), notices)
+}
+
+/// The answer of a start with its id and its instants left out.
+fn shape_of(outcome: &StartWorkflowItemOutcome) -> String {
+    match outcome {
+        StartWorkflowItemOutcome::Started {
+            workflow_version_id,
+            version,
+            form,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+            ..
+        } => {
+            let after_due = deadline.map(|deadline| deadline.signed_duration_since(*due_at));
+            format!(
+                "started version {workflow_version_id}/{version} {form:?} on route {route_id}, \
+                 {limit:?}, deadline {after_due:?} after due"
+            )
+        }
+        StartWorkflowItemOutcome::Replayed { .. } => {
+            panic!("a new start is no replay: {outcome:?}")
+        }
+    }
+}
+
+/// What one start leaves: the rows of its run, its answer, the feed groups and events
+/// that it adds, and the notices that it owes.
+type Left = (String, String, (i64, i64), Vec<(String, String)>);
+
+/// Starts `item` on `way`, which must write it, and gives what the start leaves.
+async fn left_by(started: &Started, way: Way, item: &WorkflowStartItem) -> Left {
+    let h = &started.h;
+    let start = prepared(item);
+    let (groups, events, owed_before) = events_and_notices(h).await;
+    let outcome = match way {
+        Way::Transaction => by_transaction(&h.pool, &start)
+            .await
+            .expect("the transaction starts it"),
+        Way::Statement => match by_statement(&h.pool, &start, StartLineage::Caller).await {
+            OneStatementStart::Started(answer) => answer.item,
+            OneStatementStart::NotWritten(why) => panic!("the statement starts it: {why:?}"),
+        },
+    };
+    let (groups_after, events_after, owed_after) = events_and_notices(h).await;
+    (
+        rows_of(h, start.workflow_run_id, way).await,
+        shape_of(&outcome),
+        (groups_after - groups, events_after - events),
+        owed_after[owed_before.len()..].to_vec(),
+    )
+}
+
+/// Each case leaves the same run, wake-up entry, key row, feed event, owed notice and
+/// answer on both ways, and each start owes the doorbell of its route.
+#[tokio::test]
+async fn each_start_leaves_the_same_rows_on_both_ways() {
+    let started = started().await;
+    let mut different = Vec::new();
+    let for_the_transaction = cases(&started, Way::Transaction.tag());
+    for ((name, item), (_, other)) in cases(&started, Way::Statement.tag())
+        .iter()
+        .zip(&for_the_transaction)
+    {
+        let by_statement = left_by(&started, Way::Statement, item).await;
+        let by_transaction = left_by(&started, Way::Transaction, other).await;
+        assert_eq!(by_transaction.2, (1, 1), "{name}: one feed event");
+        assert_eq!(by_transaction.3.len(), 1, "{name}: one notice owed");
+        if by_statement != by_transaction {
+            different.push(format!("{name}:\n{by_statement:#?}\n{by_transaction:#?}"));
+        }
+    }
+    assert!(different.is_empty(), "{}", different.join("\n"));
+    started.h.teardown().await;
+}
+
+/// A start that the client does not ask the server for sends no statement: the pool
+/// counts no round trip.
+#[tokio::test]
+async fn a_start_that_is_not_asked_sends_no_statement() {
+    let started = started().await;
+    let h = &started.h;
+    let class = h.workflow_class_id;
+    let plain = WorkflowStartItem::new(GRAPH, Some(1), class, b"{}".to_vec());
+    let of_a_run = StartLineage::StartedByTaskRun {
+        task_run_id: Uuid::from_u128(1),
+    };
+    let unread_class = core_pool_for_test_url(h.db.url());
+    let knows_the_class: &CorePool = &h.pool;
+    let not_asked: [(NotAsked, &CorePool, WorkflowStartItem, StartLineage); 5] = [
+        (
+            NotAsked::OtherOrigin,
+            knows_the_class,
+            plain.clone(),
+            of_a_run,
+        ),
+        (
+            NotAsked::RunLimit,
+            knows_the_class,
+            WorkflowStartItem {
+                declared_run_limit: Some(DeclaredRunLimitBinding::whole(LIMIT)),
+                ..WorkflowStartItem::new(LIMITED, Some(1), class, b"{}".to_vec())
+            },
+            StartLineage::Caller,
+        ),
+        (
+            NotAsked::NoVersionNamed,
+            knows_the_class,
+            WorkflowStartItem::new(GRAPH, None, class, b"{}".to_vec()),
+            StartLineage::Caller,
+        ),
+        (
+            NotAsked::ClassNotRead,
+            &unread_class,
+            plain.clone(),
+            StartLineage::Caller,
+        ),
+        (
+            NotAsked::OutOfRange,
+            knows_the_class,
+            WorkflowStartItem {
+                due: WorkflowStartDue::AfterDelay(Duration::from_nanos(1_500)),
+                ..plain
+            },
+            StartLineage::Caller,
+        ),
+    ];
+    for (why, pool, item, lineage) in not_asked {
+        let before = pool.statements_sent();
+        let answer = by_statement(pool, &prepared(&item), lineage).await;
+        assert_eq!(
+            answer,
+            OneStatementStart::NotWritten(NotWritten::NotAsked(why)),
+            "{why:?}"
+        );
+        assert_eq!(pool.statements_sent(), before, "{why:?}");
+    }
+    unread_class.close();
+    started.h.teardown().await;
+}
+
+/// The count of the workflow runs of the database.
+async fn runs(h: &GraphTestHarness) -> i64 {
+    h.db.client()
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the runs")
+        .get(0)
+}
+
+/// A start that the server does not write takes one round trip and leaves no run. The
+/// transaction then gives the answer or the refusal of the start.
+#[tokio::test]
+async fn a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers() {
+    let started = started().await;
+    let h = &started.h;
+    let class = h.workflow_class_id;
+    let plain = |workflow: &str, version: i16| {
+        WorkflowStartItem::new(workflow, Some(version), class, b"{}".to_vec())
+    };
+    let key = || SendOnce::new("taken", 3_600).expect("a key");
+    let first = WorkflowStartItem {
+        once: Some(key()),
+        ..plain(GRAPH, 1)
+    };
+    let first = by_transaction(&h.pool, &prepared(&first))
+        .await
+        .expect("the first start of the key");
+    let StartWorkflowItemOutcome::Started {
+        workflow_run_id: run_of_the_key,
+        ..
+    } = first
+    else {
+        panic!("the first start of the key is new: {first:?}");
+    };
+    let same_call = WorkflowStartItem {
+        once: Some(key()),
+        ..plain(GRAPH, 1)
+    };
+    let other_call = WorkflowStartItem {
+        once: Some(key()),
+        ..WorkflowStartItem::new(GRAPH, Some(1), class, b"{\"other\":1}".to_vec())
+    };
+    let not_after_due = WorkflowStartItem {
+        deadline: WorkflowStartDeadline::At(long_ago()),
+        ..plain(GRAPH, 1)
+    };
+    let not_written = [
+        ("a version that is not registered", plain(GRAPH, 2)),
+        ("a run limit that only the registry has", plain(LIMITED, 1)),
+        ("a key that exists, the same call", same_call),
+        ("a key that exists, another call", other_call),
+        ("a deadline that is not after the due time", not_after_due),
+    ];
+    let mut answers = Vec::new();
+    for (name, item) in &not_written {
+        let start = prepared(item);
+        let (before, runs_before) = (h.pool.statements_sent(), runs(h).await);
+        let answer = by_statement(&h.pool, &start, StartLineage::Caller).await;
+        assert_eq!(
+            answer,
+            OneStatementStart::NotWritten(NotWritten::AtTheServer),
+            "{name}"
+        );
+        assert_eq!(h.pool.statements_sent() - before, 1, "{name}");
+        assert_eq!(runs(h).await, runs_before, "{name}");
+        answers.push(by_transaction(&h.pool, &start).await);
+    }
+    let [unregistered, limited, replayed, conflict, deadline] = answers.as_slice() else {
+        panic!("five answers");
+    };
+    assert!(
+        matches!(
+            unregistered,
+            Err(StartWorkflowError::WorkflowVersionNotRegistered { .. })
+        ),
+        "{unregistered:?}"
+    );
+    assert!(
+        matches!(
+            limited,
+            Err(StartWorkflowError::RunLimitOfDefinitionDiffers { .. })
+        ),
+        "{limited:?}"
+    );
+    assert!(
+        matches!(
+            replayed,
+            Ok(StartWorkflowItemOutcome::Replayed { workflow_run_id, .. })
+                if *workflow_run_id == run_of_the_key
+        ),
+        "{replayed:?}"
+    );
+    assert!(
+        matches!(conflict, Err(StartWorkflowError::KeyConflict { .. })),
+        "{conflict:?}"
+    );
+    assert!(
+        matches!(
+            deadline,
+            Err(StartWorkflowError::DeadlineNotAfterDueTime { .. })
+        ),
+        "{deadline:?}"
+    );
+    started.h.teardown().await;
+}
+
+/// A start with an id that exists is refused as the transaction refuses it, and the
+/// statement names the id.
+#[tokio::test]
+async fn a_start_with_an_id_that_exists_is_a_conflict_of_the_run_id() {
+    let started = started().await;
+    let h = &started.h;
+    let item = WorkflowStartItem::new(GRAPH, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let start = prepared(&item);
+    let first = by_statement(&h.pool, &start, StartLineage::Caller).await;
+    assert!(matches!(first, OneStatementStart::Started(_)), "{first:?}");
+
+    let again = start_in_one_statement(&h.pool, LOG, DRAIN, &start, StartLineage::Caller).await;
+
+    assert!(
+        matches!(
+            again,
+            Err(StartWorkflowError::WorkflowRunIdConflict { workflow_run_id })
+                if workflow_run_id == start.workflow_run_id
+        ),
+        "{again:?}"
+    );
+    started.h.teardown().await;
+}
+
+/// The answer of the statement is the answer that the stored facts of the run give: an
+/// unlimited start, on the route of the wake-ups of its version.
+#[tokio::test]
+async fn the_answer_of_the_statement_names_the_run_its_version_and_its_route() {
+    let started = started().await;
+    let h = &started.h;
+    let item = WorkflowStartItem::new(FUNCTION, Some(1), h.workflow_class_id, b"{}".to_vec());
+    let start = prepared(&item);
+
+    let answer = by_statement(&h.pool, &start, StartLineage::Caller).await;
+
+    let OneStatementStart::Started(answer) = answer else {
+        panic!("the statement starts it: {answer:?}");
+    };
+    let stored = h
+        .db
+        .client()
+        .query_one(
+            "SELECT r.workflow_version_id, wv.version, r.form, r.due_at, r.deadline, r.answer_route_id \
+             FROM horsies.horsies_workflow_runs r \
+             JOIN horsies.horsies_workflow_versions wv USING (workflow_version_id) WHERE r.id = $1",
+            &[&start.workflow_run_id],
+        )
+        .await
+        .expect("the run of the start");
+    let form: i16 = stored.get(2);
+    assert_eq!(
+        answer.item,
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id: start.workflow_run_id,
+            workflow_version_id: stored.get(0),
+            version: stored.get(1),
+            form: WorkflowForm::from_i16(form).expect("a form"),
+            due_at: stored.get(3),
+            deadline: stored.get(4),
+            route_id: stored.get(5),
+            limit: StartLimitDisposition::Unlimited,
+        }
+    );
+    assert_eq!(form, WorkflowForm::DurableFunction.as_i16());
+    started.h.teardown().await;
+}

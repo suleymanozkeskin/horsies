@@ -886,6 +886,7 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
 mod engine;
 pub(crate) mod inline;
 mod insert;
+mod one_statement;
 mod resolve;
 pub(crate) mod route_pairs;
 
@@ -896,8 +897,13 @@ pub(crate) use engine::{
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 #[cfg(test)]
 pub(crate) use insert::OWE_START_NOTICES;
+pub(crate) use one_statement::{
+    start_in_one_statement, version_for_the_statement, NotAsked, NotWritten, OneStatementStart,
+};
 pub(crate) use resolve::check_start_items;
 
+#[cfg(test)]
+mod one_statement_tests;
 #[cfg(test)]
 mod tests;
 

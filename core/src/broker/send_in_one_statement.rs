@@ -58,10 +58,10 @@ use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The largest whole number up to which the server multiplies an interval exactly: it
 /// takes the factor as a double. A longer time goes to the transaction.
-const EXACT_MICROS_MAXIMUM: i64 = 1 << 53;
+pub(crate) const EXACT_MICROS_MAXIMUM: i64 = 1 << 53;
 
 /// How far the clock of a client may be off, in microseconds.
-const CLOCK_SKEW_MICROS: i64 = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
+pub(crate) const CLOCK_SKEW_MICROS: i64 = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
 
 /// Which form of the statement sends the items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

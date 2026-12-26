@@ -309,7 +309,7 @@ impl RefusalOf for RepeatSendError {
 }
 
 /// Why the outcome of a call is unknown whose repeat was refused for `refusal`. Pure.
-fn why_unknown(refusal: RefusalCode, first: UnsettledFirstCopy) -> WhyUnknown {
+pub(crate) fn why_unknown(refusal: RefusalCode, first: UnsettledFirstCopy) -> WhyUnknown {
     match first {
         UnsettledFirstCopy::MayArrive { final_from } => WhyUnknown::RepeatRefusedFirstMayArrive {
             refusal,
