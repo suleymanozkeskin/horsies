@@ -238,7 +238,7 @@ context_union! {
 impl From<ComputedWire> for RecordComputed {
     fn from(wire: ComputedWire) -> Self {
         match wire {
-            ComputedWire::Value { value } => Self::Value(value.0),
+            ComputedWire::Value { value } => Self::Value(value.into_bytes()),
             ComputedWire::AboveStoredMaximum {} => Self::AboveStoredMaximum,
             ComputedWire::Raised {
                 error_type,

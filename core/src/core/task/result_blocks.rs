@@ -8,11 +8,13 @@
 use std::io::{self, Read};
 use std::ops::Range;
 
-use serde::de::IgnoredAny;
-use serde::Deserialize;
-
-use crate::core::codec::{task_result_to_json_string, JsonText};
-use crate::core::task::error::{OperationalCode, TaskError};
+use crate::catalog::BuiltInCode;
+use crate::core::codec::{
+    check_json_bytes_with, check_json_reader_with, check_user_value_text,
+    task_result_to_json_string, JsonText, ReaderCheckError, StrictJsonError, TextRule,
+    UserValueRefused, MAX_VALUE_JSON_DEPTH,
+};
+use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
 use crate::worker::executor::protocol::MAX_BODY_BYTES;
 
@@ -101,16 +103,14 @@ pub fn result_over_bound_message() -> String {
 }
 
 /// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]:
-/// `WORKER_SERIALIZATION_ERROR` with [`result_over_bound_message`], and `data`
+/// `RESULT_TOO_LARGE` with [`result_over_bound_message`], and `data`
 /// with the `task_name`, `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
 /// lower bound of the size of the result, not its size), `refused_outcome`,
 /// and `refused_error_code` for a refused error only. The one writer of its
 /// message and data. Pure.
 pub(crate) fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
-    let mut error = TaskError::built_in(
-        OperationalCode::WorkerSerializationError,
-        result_over_bound_message(),
-    );
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::ResultTooLarge, result_over_bound_message());
     let mut data = serde_json::Map::new();
     let _no_earlier_name = data.insert(
         RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
@@ -157,7 +157,7 @@ pub fn result_over_bound_envelope_text(task_name: &str, refused: &RefusedOutcome
 }
 
 /// The output would pass the bound of its blocks. It carries no number: the
-/// child host writes the run's `WORKER_SERIALIZATION_ERROR` with its own
+/// child host writes the run's `RESULT_TOO_LARGE` with its own
 /// bound, [`MAX_RESULT_VALUE_BYTES`], so the bound of a client's blocks
 /// cannot change what is stored. Only an append of [`ResultBlocks`] makes
 /// one; a client passes it on.
@@ -173,12 +173,72 @@ fn result_value_bound() -> usize {
     usize::try_from(MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
 }
 
+/// What is known of the bytes of result blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutputProof {
+    /// The blocks hold a [`JsonText`], with this verdict of the rules of a
+    /// user value.
+    Judged(Result<(), UserValueRefused>),
+    /// Nobody has read the bytes yet.
+    NotRead,
+}
+
+/// Why the output of a body is not stored.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OutputRefused {
+    /// The bytes break a rule of the text of a user value.
+    #[error(transparent)]
+    Text(StrictJsonError),
+    /// The checked text breaks a rule of a user value.
+    #[error(transparent)]
+    Value(UserValueRefused),
+}
+
+impl OutputRefused {
+    /// Where the fault of the output is. Pure.
+    pub(crate) const fn fault(&self) -> OutputFault {
+        match self {
+            Self::Text(refused) => OutputFault::of_text(refused),
+            Self::Value(_) => OutputFault::BreaksAValueRule,
+        }
+    }
+}
+
+/// Where the fault of a refused output is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputFault {
+    /// The text is no JSON. Its writer has the fault, and the value of the body
+    /// can be good.
+    NotJson,
+    /// The text is JSON, and its value breaks a rule of a stored value.
+    BreaksAValueRule,
+}
+
+impl OutputFault {
+    /// The fault of a text that the rule of a user value refused. Pure.
+    pub(crate) const fn of_text(refused: &StrictJsonError) -> Self {
+        match refused {
+            StrictJsonError::Empty
+            | StrictJsonError::NotUtf8 { .. }
+            | StrictJsonError::Syntax { .. } => Self::NotJson,
+            StrictJsonError::NonStandardConstant { .. }
+            | StrictJsonError::IntegerTooLong { .. }
+            | StrictJsonError::NonFiniteFloat { .. }
+            | StrictJsonError::LoneSurrogate { .. }
+            | StrictJsonError::TooDeep { .. }
+            | StrictJsonError::EngineKey { .. }
+            | StrictJsonError::DuplicateKey { .. } => Self::BreaksAValueRule,
+        }
+    }
+}
+
 /// The bytes of one JSON value, in blocks. Appended to, never changed.
 #[derive(Debug)]
 pub struct ResultBlocks {
     blocks: Vec<Vec<u8>>,
     len: usize,
     bound: usize,
+    proof: OutputProof,
 }
 
 impl ResultBlocks {
@@ -199,6 +259,7 @@ impl ResultBlocks {
             blocks: Vec::new(),
             len: 0,
             bound,
+            proof: OutputProof::NotRead,
         }
     }
 
@@ -211,6 +272,47 @@ impl ResultBlocks {
             blocks: vec![bytes],
             len,
             bound: result_value_bound(),
+            proof: OutputProof::NotRead,
+        }
+    }
+
+    /// The block of the checked text `text`, which owns its bytes. No byte is
+    /// copied, and [`Self::check_output`] reads none. The child host checks
+    /// the length, as for [`Self::from_vec`].
+    pub fn of_text(text: JsonText) -> Self {
+        Self {
+            proof: OutputProof::Judged(check_user_value_text(&text, MAX_VALUE_JSON_DEPTH)),
+            ..Self::from_vec(text.into_bytes())
+        }
+    }
+
+    /// The blocks `blocks` of an output that a writer of another crate proved
+    /// while it wrote it: together they are one strict JSON text that keeps
+    /// the rules of a user value ([`TextRule::UserValue`]). No byte is copied,
+    /// and [`Self::check_output`] reads none. The child host checks the
+    /// length, as for [`Self::from_vec`].
+    ///
+    /// The mark serves inside the process that wrote the blocks: a reader of
+    /// their frame checks the bytes itself.
+    ///
+    /// Panics: in a build with debug assertions, for blocks that break the
+    /// rule, a defect of their writer.
+    #[doc(hidden)]
+    pub fn from_proven_blocks(blocks: Vec<Vec<u8>>) -> Self {
+        let unread = Self {
+            len: blocks.iter().map(Vec::len).sum(),
+            blocks,
+            bound: result_value_bound(),
+            proof: OutputProof::NotRead,
+        };
+        debug_assert_eq!(
+            unread.check_output(),
+            Ok(()),
+            "the writer proved the output"
+        );
+        Self {
+            proof: OutputProof::Judged(Ok(())),
+            ..unread
         }
     }
 
@@ -246,6 +348,7 @@ impl ResultBlocks {
                 })
             }
         }
+        self.proof = OutputProof::NotRead;
         while !bytes.is_empty() {
             let room = match self.blocks.last() {
                 Some(block) if block.len() < RESULT_BLOCK_BYTES => RESULT_BLOCK_BYTES - block.len(),
@@ -306,19 +409,28 @@ impl ResultBlocks {
         self.blocks.get(index).map(Vec::capacity)
     }
 
-    /// Check that the bytes are one JSON value with nothing after it but
-    /// white space. Reads the blocks once and copies none.
-    pub(crate) fn check_json(&self) -> Result<(), serde_json::Error> {
-        match self.blocks.as_slice() {
-            [only] => serde_json::from_slice::<IgnoredAny>(only).map(|_ignored| ()),
-            blocks => {
-                let mut deserializer = serde_json::Deserializer::from_reader(BlocksReader {
+    /// Judge the bytes as the output of a body, by the rules that every client's
+    /// output has: one strict JSON text of a user value. Reads the blocks once
+    /// and copies none; the blocks of a checked text are not read.
+    pub(crate) fn check_output(&self) -> Result<(), OutputRefused> {
+        match (&self.proof, self.blocks.as_slice()) {
+            (OutputProof::Judged(verdict), _) => verdict.clone().map_err(OutputRefused::Value),
+            (OutputProof::NotRead, [only]) => {
+                check_json_bytes_with(only, TextRule::UserValue).map_err(OutputRefused::Text)
+            }
+            (OutputProof::NotRead, blocks) => {
+                let reader = BlocksReader {
                     blocks,
                     block: 0,
                     at: 0,
-                });
-                IgnoredAny::deserialize(&mut deserializer)?;
-                deserializer.end()
+                };
+                match check_json_reader_with(reader, TextRule::UserValue) {
+                    Ok(()) => Ok(()),
+                    Err(ReaderCheckError::Refused(refused)) => Err(OutputRefused::Text(refused)),
+                    Err(ReaderCheckError::Read(error)) => {
+                        unreachable!("a read of blocks in memory does not fail: {error}")
+                    }
+                }
             }
         }
     }

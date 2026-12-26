@@ -40,7 +40,7 @@ async fn hook_texts(h: &GraphTestHarness, codec: Option<&dyn ValueCodec>) -> BTr
     begin_hook_attempts(h, codec)
         .await
         .iter()
-        .map(|begun| parsed(begun.decoded_input.as_deref().expect("an input")))
+        .map(|begun| parsed(&begun.input))
         .map(|text| (text["step_seq"].as_i64().expect("a step"), text))
         .collect()
 }
@@ -229,7 +229,7 @@ async fn a_workflow_that_is_the_hook_of_a_refused_start_receives_the_same_text()
     assert_eq!(text["input"], json!({"n": 2}));
     let begun = begin_hook_attempts(&h, None).await;
     assert_eq!(begun.len(), 1, "{begun:?}");
-    let of_the_hook_run = parsed(begun[0].decoded_input.as_deref().expect("an input"));
+    let of_the_hook_run = parsed(&begun[0].input);
     assert_eq!(of_the_hook_run["subject"], "RUN_END");
     assert_eq!(of_the_hook_run["run_id"], hook_run.to_string());
     assert_eq!(of_the_hook_run["input"], text);

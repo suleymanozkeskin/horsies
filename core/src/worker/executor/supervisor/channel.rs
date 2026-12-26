@@ -36,7 +36,8 @@ use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, encode_waited_parent_frame, AttemptReply,
     AttemptReplyFrame, ChildFrame, ChildFrameRefusal, DispatchNumber, EncodedFrame, EndWork,
     FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
-    ReceivedProtocol, RunLease, RunRef, MAX_BODY_BYTES, MAX_META_BYTES,
+    RawFrame, ReceivedProtocol, RunLease, RunRef, DIRECT_BODY_BYTES, MAX_BODY_BYTES,
+    MAX_META_BYTES,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -452,6 +453,23 @@ fn partial_of(reader: &FrameReader) -> PartialFrame {
 
 /// Read frames until EOF, a failed read or a violation, and hand each to
 /// the inbox. Each pass of the outer loop is one read of the socket.
+/// Decodes `raw`. A body above [`DIRECT_BODY_BYTES`] is decoded on a blocking
+/// thread: the check of its text reads each byte, and the runtime of the worker
+/// must not wait for it. The next frame of the child waits for this one.
+async fn decode_off_the_runtime(raw: RawFrame) -> Result<ChildFrame, ChildFrameRefusal> {
+    match raw.body.len() > DIRECT_BODY_BYTES {
+        false => decode_child_frame(&raw.meta, raw.body),
+        true => {
+            let decoding =
+                tokio::task::spawn_blocking(move || decode_child_frame(&raw.meta, raw.body));
+            match decoding.await {
+                Ok(decoded) => decoded,
+                Err(ended) => std::panic::resume_unwind(ended.into_panic()),
+            }
+        }
+    }
+}
+
 async fn read_frames(
     mut stream: OwnedReadHalf,
     shared: Arc<InboxShared>,
@@ -475,7 +493,7 @@ async fn read_frames(
                     return shared.end(ReaderEnd::Violation(Violation::OverBound(over)), &reader)
                 }
             };
-            let frame = match decode_child_frame(&raw.meta, raw.body) {
+            let frame = match decode_off_the_runtime(raw).await {
                 Ok(frame) => frame,
                 Err(ChildFrameRefusal::Malformed(malformed)) => {
                     return shared.end(

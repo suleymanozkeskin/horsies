@@ -157,9 +157,6 @@ export function program(mode: Mode): Program {
   const blockedRetry = Retry.fixed({ maxAttempts: 2, delay: BLOCKED_RETRY_DELAY, on: [Late] });
   const otherRetry = Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [Flaky] });
 
-  // `too_large` also names RESULT_TOO_LARGE: the worker must not retry a result over the size limit.
-  const tooLargeRetry = Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [Flaky, "RESULT_TOO_LARGE"] });
-
   const stepIn = h.object({ name: h.string() });
   const stepOut = h.object({ name: h.string() });
 
@@ -231,7 +228,7 @@ export function program(mode: Mode): Program {
     errors: [Flaky],
     execution,
     timeout: BODY_TIMEOUT,
-    retry: tooLargeRetry,
+    retry: otherRetry,
     retention: RETENTION,
   });
 

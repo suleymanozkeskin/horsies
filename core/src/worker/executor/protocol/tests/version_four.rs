@@ -401,7 +401,7 @@ fn each_malformed_run_cancelled_is_refused_with_its_field() {
             },
         ),
         (
-            with_key(&meta, "end", json!({"kind": "result"})),
+            with_key(&meta, "end", json!({"kind": "value"})),
             b"",
             MalformedFrame::UnknownField {
                 field: "end".to_owned(),

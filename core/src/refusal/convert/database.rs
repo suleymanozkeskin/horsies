@@ -156,6 +156,19 @@ fn connect_failure(cause: &ConnectFailure, site: &CallSite, detail: &str) -> Fai
             site,
             detail,
         ),
+        ConnectFailure::PasswordMissing(_) => {
+            deploy(DeployCode::DatabasePasswordMissing, site, detail)
+        }
+        ConnectFailure::AuthenticationFailedInClient(_) => deploy(
+            DeployCode::DatabaseAuthenticationFailedInClient,
+            site,
+            detail,
+        ),
+        ConnectFailure::SettingsRefusedByDriver(_) => deploy(
+            DeployCode::DatabaseConnectionSettingsUnreadable,
+            site,
+            detail,
+        ),
         ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {
             Some(server) => classified(
                 Reach::NothingWritten(Some(server.code().code())),

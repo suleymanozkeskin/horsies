@@ -41,6 +41,7 @@ from tests.e2e.generated.case import (
     JoinNode,
     Join,
     Mode,
+    NodeQueue,
     OnFail,
     OnFailContinue,
     OnFailReturnErr,
@@ -669,6 +670,7 @@ def _check_graph(run: Graph, mode: Mode, found: list[Violation]) -> None:
             _check_join(join, earlier, subject, found)
             depended.update(join_refs(join))
         if isinstance(node, TaskNode):
+            _check_node_queue(node.queue, subject, found)
             _check_work(node.work, 'queued', mode, False, found)
             _check_bindings(node, join, has_value, subject, found)
             depended.update(b.node for b in node.bind)
@@ -679,6 +681,14 @@ def _check_graph(run: Graph, mode: Mode, found: list[Violation]) -> None:
             _check_units(node.units, subject, found)
         earlier.add(node.id)
     _check_graph_end(run, by_id, has_value, depended, found)
+
+
+def _check_node_queue(queue: NodeQueue, subject: str, found: list[Violation]) -> None:
+    match queue:
+        case 'of_the_task':
+            pass
+        case 'not_in_definitions':
+            found.append(Violation('graph_shape', subject, 'the node names a queue that the definitions do not have'))
 
 
 def _check_join(join: Join, earlier: set[str], subject: str, found: list[Violation]) -> None:

@@ -40,7 +40,8 @@ The core is the reference: its tests check that it writes each vector text.
   - These marks are notes for a reader; no test reads them. The golden tests of
     each client list their own exceptions with a reason.
 - `refused_values`: values that every encoder refuses.
-- `refused_texts`: texts that every reader refuses. `core_refusal` names the
+- `refused_texts`: texts that every reader refuses. A text with two faults has
+  the refusal of the first one in the order of the text. `core_refusal` names the
   core's `StrictJsonError` variant. `refusal_text`, for a refusal that
   Python's reader words itself (a non-standard constant, a number outside
   finite binary64, a lone surrogate), is Python's text of the refusal; the
@@ -49,6 +50,10 @@ The core is the reference: its tests check that it writes each vector text.
   `envelope` (the shape is refused) or `ok value` (the decode of the `ok` slot
   is refused; the core's `read_task_result_text` keeps that slot as text, as
   Python's `validate_task_result_envelope` does).
+- `returned_outputs` (`result_envelope.json`): the text of the output that a body
+  returned, and `judged`: `stored` or `refused`. The core judges the output of
+  every client the same: of a task and an inline step, of a database step, and
+  of a workflow.
 - `stored_data`: the `data` that a writer stores in place of a value that it
   refuses (`{"data_refused": "<cause>"}`); the read gives it back.
 - `typed_refused_texts`: texts that read as JSON and do not decode under the
@@ -65,7 +70,7 @@ every writer stores as the characters, not as `\u` escapes:
 |---|---|
 | Task input | `str_unicode` |
 | Result envelope | `ok_str_unicode`, `err_user_code_with_data` |
-| Error data | `worker_serialization_error_non_ascii_task_name_and_message` (the message and the data) |
+| Error data | `task_run_record_unreadable_non_ascii_task_name_and_message` (the message and the data) |
 
 The task options hold no user text: an error code of `retry_for` is
 UPPER_SNAKE_CASE ASCII in both clients.
@@ -127,7 +132,7 @@ Encoders:
   (`clients/rust/macros/src/codegen.rs`, `input_struct`), encoded by
   `encode_send_input` (`clients/rust/horsies/src/task/body.rs`): `{}` for a task
   with no parameters (the input `()`), else `encode_read_back` through the
-  core's `to_json_bytes_strict` (`core/src/core/codec/strict.rs`);
+  core's `JsonText::of` (`core/src/core/codec/json_text.rs`);
   the send path is `clients/rust/horsies/src/send/function.rs` (`encoded_input`). A
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/horsies/src/config/scheduler_manifest.rs`).
@@ -227,8 +232,8 @@ the vector was made, and the core writer is the only writer.
 |---|---|---|---|
 | `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
 | `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/horsies/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
-| `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
-| `WORKER_SERIALIZATION_ERROR`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/horsies/core/worker/child_runner.py`, `over_bound_result`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
+| `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
+| `RESULT_TOO_LARGE`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/horsies/core/worker/child_runner.py`, `over_bound_result`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
 The core's tests call `refusal_end`; the generic test pins the encoding of each
 vector.

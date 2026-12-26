@@ -170,13 +170,17 @@ async def _end_then_a_later_run_completes[In, T, E: horsies.Error](
         pytest.param(6, 'lone UTF-16 surrogate', id='data-with-a-lone-surrogate-key'),
     ],
 )
-async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_as_return_type_mismatch_naming_the_cause_and_the_worker_goes_on(
+async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_with_the_code_of_its_fault_naming_the_cause_and_the_worker_goes_on(
     db_url: str, which: int, phrase: str
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         failure = await _end_then_a_later_run_completes(runtime, _data_error, Num(n=which))
-    assert failure.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    # A key of another type is a mismatch; the other faults are of values of the right type.
+    of_the_type = phrase != 'key'
+    assert failure.code is (
+        horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    )
     assert failure.detail.startswith('the data of the declared error cannot be encoded: '), failure.detail
     assert phrase in failure.detail, failure.detail
 
@@ -193,13 +197,17 @@ async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_as_re
         pytest.param(5, 'lone UTF-16 surrogate', id='model-value-that-holds-a-lone-surrogate'),
     ],
 )
-async def test_a_value_that_the_codec_refuses_ends_the_task_as_return_type_mismatch_naming_the_cause_and_the_worker_goes_on(
+async def test_a_value_that_the_codec_refuses_ends_the_task_with_the_code_of_its_fault_naming_the_cause_and_the_worker_goes_on(
     db_url: str, which: int, phrase: str
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         failure = await _end_then_a_later_run_completes(runtime, _value_result, Num(n=which))
-    assert failure.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    # A key of another type is a mismatch; the other faults are of values of the right type.
+    of_the_type = phrase != 'key'
+    assert failure.code is (
+        horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+    )
     assert failure.detail.startswith('the return value cannot be encoded: '), failure.detail
     assert phrase in failure.detail, failure.detail
 

@@ -50,6 +50,8 @@ mod feed_tap_tests;
 mod idle_transaction;
 mod leaf_statements;
 pub(crate) mod listener;
+#[cfg(test)]
+mod login_refusal_tests;
 mod notice;
 mod payload;
 mod pool;

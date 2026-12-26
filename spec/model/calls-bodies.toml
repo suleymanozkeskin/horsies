@@ -595,7 +595,7 @@ capability = ["GRA-1", "GRA-2", "DEF-29"]
 surfaces = ["graph_builder"]
 name = "task"
 family = "builder"
-inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
+inputs = [{ name = "node_id", type = "text", bound = "1..255 bytes, unique in the graph" }, { name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none (runs at once)" }, { name = "start_by", type = "StartBy", default = "none" }, { name = "queue", type = "Queue", default = "the task's" }, { name = "priority", type = "count", default = "the queue's" }, { name = "publish_as", type = "PublishedValue[T]", default = "none" }, { name = "end_hooks", type = "list of EndHook", default = "none", bound = "0..8" }, { name = "among", type = "list of Task[In, T, E]", default = "none" }]
 returns = "WorkNode[T, E]"
 
 [[call]]
@@ -605,7 +605,7 @@ surfaces = ["graph_builder"]
 name = "child"
 family = "builder"
 targets = ["durable", "graph"]
-inputs = [{ name = "node_id", type = "text" }, { name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
+inputs = [{ name = "node_id", type = "text" }, { name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "waits_for", type = "Join", default = "none" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "priority", type = "count", default = "the queue's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }, { name = "among", type = "list of DurableFunction or Graph", default = "none" }]
 returns = "WorkNode (a graph child adds EndJoinNotMet to the node outcome)"
 
 [[call]]

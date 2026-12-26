@@ -175,7 +175,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "step", type = "none", default = "none" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["state_read"]
+codes = ["end_hooks_read"]
 
 [[call]]
 id = "app.end_hooks.durable_step"
@@ -187,7 +187,7 @@ targets = ["durable"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["end_hooks_read"]
+codes = ["durable_step_end_hooks_read"]
 
 [[call]]
 id = "app.end_hooks.graph_node"
@@ -199,7 +199,7 @@ targets = ["graph"]
 blocking = true
 inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["end_hooks_read"]
+codes = ["graph_step_end_hooks_read"]
 
 [[call]]
 id = "app.history"

@@ -1294,8 +1294,7 @@ impl CorePool {
     }
 
     /// The connection plan that each new connection of the pool opens with.
-    #[cfg(test)]
-    pub(crate) fn connect_plan(&self) -> &ConnectPlan {
+    pub(crate) fn connect_plan(&self) -> &Arc<ConnectPlan> {
         &self.connect
     }
 

@@ -186,7 +186,7 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
             profile: PoolProfile::Worker,
             loops: WORKER_LOOPS,
             schema: SchemaStep::Install,
-            session: SessionUse::CheckedListener,
+            session: SessionUse::CheckedOnTheKeptListener,
         }
     );
     assert_eq!(
@@ -195,7 +195,7 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
             profile: PoolProfile::Producer,
             loops: LoopWork::NoLoops,
             schema: SchemaStep::NoInstall,
-            session: SessionUse::Listener,
+            session: SessionUse::CheckedOnItsOwnListener,
         }
     );
 }

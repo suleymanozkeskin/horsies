@@ -315,6 +315,8 @@ enum ListenerSource {
         socket: SocketSettings,
         purpose: ConnectPurpose,
     },
+    /// The plan of a pool whose URL is the session URL.
+    LoadedPlan(Arc<ConnectPlan>),
     /// A broker built from a pool with no session URL.
     NoSessionUrl,
 }
@@ -329,10 +331,10 @@ pub struct StartedListener {
 impl StartedListener {
     /// Starts the listener of `plan` ([`Listener::start`]). The connection
     /// opens at the first subscription.
-    fn start(plan: ConnectPlan) -> StartedListener {
+    fn start(plan: Arc<ConnectPlan>) -> StartedListener {
         let masked_url = plan.masked_url().clone();
         StartedListener {
-            listener: Listener::start(Arc::new(plan)),
+            listener: Listener::start(plan),
             masked_url,
         }
     }
@@ -407,6 +409,15 @@ impl ProcessListener {
         }
     }
 
+    /// A listener of its own on `plan`, which a pool loaded already: it reads no
+    /// file, and no other broker shares it.
+    pub(crate) fn on_loaded_plan(plan: Arc<ConnectPlan>) -> ProcessListener {
+        ProcessListener {
+            source: ListenerSource::LoadedPlan(plan),
+            started: OnceCell::new(),
+        }
+    }
+
     /// No listener: every subscription is refused with
     /// [`ListenError::NoSessionUrl`].
     pub(crate) fn without_session_url() -> ProcessListener {
@@ -423,6 +434,10 @@ impl ProcessListener {
     pub async fn start(&self) -> Result<&StartedListener, ListenError> {
         match &self.source {
             ListenerSource::NoSessionUrl => Err(ListenError::NoSessionUrl),
+            ListenerSource::LoadedPlan(plan) => Ok(self
+                .started
+                .get_or_init(|| async { Arc::new(StartedListener::start(Arc::clone(plan))) })
+                .await),
             ListenerSource::SessionUrl {
                 session_url,
                 socket,
@@ -530,7 +545,7 @@ async fn process_listener(key: ListenerKey) -> Result<Arc<StartedListener>, List
         Ok(_runtime) => shared_listener(key).await,
         Err(_refusal) => {
             let plan = load_plan(key).await.map_err(ListenError::PlanRefused)?;
-            Ok(Arc::new(StartedListener::start(plan)))
+            Ok(Arc::new(StartedListener::start(Arc::new(plan))))
         }
     }
 }
@@ -561,7 +576,7 @@ fn register(key: ListenerKey, plan: ConnectPlan) -> Arc<StartedListener> {
     if let Some(running) = find_running(&registered, &key) {
         return running;
     }
-    let started = Arc::new(StartedListener::start(plan));
+    let started = Arc::new(StartedListener::start(Arc::new(plan)));
     registered.push(RegisteredListener {
         key,
         listener: Arc::downgrade(&started),

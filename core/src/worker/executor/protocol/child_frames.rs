@@ -18,10 +18,12 @@ use super::notice_frames::NoticeBatch;
 use super::timing::END_WORK_PER_BYTE;
 use super::values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
-    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ResultEnvelopeText, RssReading,
-    StuckWork,
+    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult,
+    ReportedValue, RssReading, StuckWork,
 };
 use super::PROTOCOL_VERSION;
+use crate::core::codec::{check_json_bytes_with, TextRule};
+use crate::core::value_codec::PlainStoredValue;
 use crate::events::AttemptStart;
 
 pub use crate::core::boot_failure::ShortageErrno;
@@ -54,9 +56,8 @@ pub enum ReportedBootCause {
 /// How an already-begun run ended in its child (Protocol v11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEnd {
-    /// The task produced a result envelope: a value or a task error. It
-    /// travels in the body.
-    Result(ResultEnvelopeText),
+    /// The task produced a value or a task error. It travels in the body.
+    Result(ReportedResult),
     /// The worker code of the child failed, not the task.
     WorkerFailure(FailureDetail),
     /// The body returned at a worker drain: it saw the stop request of the
@@ -69,7 +70,7 @@ pub enum RunEnd {
 /// before running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BodyEnd {
-    Result(ResultEnvelopeText),
+    Result(ReportedResult),
     WorkerFailure(FailureDetail),
     /// The body returned at a worker drain, as [`RunEnd::StoppedAtDrain`].
     StoppedAtDrain,
@@ -78,7 +79,7 @@ pub enum BodyEnd {
 impl From<BodyEnd> for RunEnd {
     fn from(end: BodyEnd) -> Self {
         match end {
-            BodyEnd::Result(envelope) => Self::Result(envelope),
+            BodyEnd::Result(result) => Self::Result(result),
             BodyEnd::WorkerFailure(detail) => Self::WorkerFailure(detail),
             BodyEnd::StoppedAtDrain => Self::StoppedAtDrain,
         }
@@ -813,12 +814,15 @@ enum BootCauseWire {
     StartHookFailed,
 }
 
-/// The end of a run, a returned body or a seat. The result envelope travels
-/// in the body, so `result` has no field of its own.
+/// The end of a run, a returned body or a seat. A value and an error travel
+/// in the body, so they have no field of their own: the body of `value` is the
+/// plain stored form of the value, and the body of `error` is the result
+/// envelope of the error.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum EndWire<'a> {
-    Result,
+    Value,
+    Error,
     WorkerFailure { detail: &'a str },
     StoppedAtDrain,
     TimedOut,
@@ -885,10 +889,17 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
 /// The body of a frame that carries none.
 const NO_FRAME_BODY: FrameBody<'static> = FrameBody::Bytes(NO_BODY);
 
+fn result_wire(result: &ReportedResult) -> EndWire<'static> {
+    match result {
+        ReportedResult::Value(_) => EndWire::Value,
+        ReportedResult::Error(_) => EndWire::Error,
+    }
+}
+
 /// The metadata of a run end, and the body it carries.
 fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        RunEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
+        RunEnd::Result(result) => (result_wire(result), result.into()),
         RunEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
@@ -901,7 +912,7 @@ fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
 
 fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        BodyEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
+        BodyEnd::Result(result) => (result_wire(result), result.into()),
         BodyEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
@@ -1347,14 +1358,43 @@ fn decode_boot_failed(fields: &Fields<'_>, body: &[u8]) -> Result<BootFailedFram
     })
 }
 
-/// A run end; the body is the envelope of a `result` end and empty for
+/// The value whose plain stored form is `body`. Copies nothing.
+///
+/// The one check of the value in the parent: its text is a user value, by the
+/// rule that the child host judges the output of a body with. The child runs
+/// user code, so nothing that it says about the text replaces the check. A
+/// refused text is not the text that the child judged: the frame is malformed.
+fn decode_value(end: &Fields<'_>, body: Vec<u8>) -> Result<ReportedResult, MalformedFrame> {
+    let value = PlainStoredValue::of_stored(body).map_err(|_no_plain_header| {
+        end.broken_rule(
+            "kind",
+            "names a value, and the body is not the stored form of one",
+        )
+    })?;
+    check_json_bytes_with(value.plain(), TextRule::UserValue)
+        .map_err(MalformedFrame::ValueRefused)?;
+    Ok(ReportedResult::Value(ReportedValue::Owned(value)))
+}
+
+/// The error whose result envelope is `body`.
+fn decode_error(body: Vec<u8>) -> Result<ReportedResult, MalformedFrame> {
+    ReportedError::read(text_body(body)?)
+        .map(ReportedResult::Error)
+        .map_err(|detail| MalformedFrame::ErrorNotReadable { detail })
+}
+
+/// A run end; the body is the bytes of a `value` or an `error` end and empty for
 /// `worker_failure`. Protocol v11 rejects `stopped_before_running` as malformed
 /// because attempts are begun in the parent before hand-off.
 fn decode_run_end(end: &Fields<'_>, body: Vec<u8>) -> Result<RunEnd, MalformedFrame> {
     match end.kind()? {
-        "result" => {
+        "value" => {
             end.only(&["kind"])?;
-            Ok(RunEnd::Result(ResultEnvelopeText::new(text_body(body)?)))
+            Ok(RunEnd::Result(decode_value(end, body)?))
+        }
+        "error" => {
+            end.only(&["kind"])?;
+            Ok(RunEnd::Result(decode_error(body)?))
         }
         "worker_failure" => {
             end.only(&["kind", "detail"])?;
@@ -1372,9 +1412,13 @@ fn decode_run_end(end: &Fields<'_>, body: Vec<u8>) -> Result<RunEnd, MalformedFr
 
 fn decode_body_end(end: &Fields<'_>, body: Vec<u8>) -> Result<BodyEnd, MalformedFrame> {
     match end.kind()? {
-        "result" => {
+        "value" => {
             end.only(&["kind"])?;
-            Ok(BodyEnd::Result(ResultEnvelopeText::new(text_body(body)?)))
+            Ok(BodyEnd::Result(decode_value(end, body)?))
+        }
+        "error" => {
+            end.only(&["kind"])?;
+            Ok(BodyEnd::Result(decode_error(body)?))
         }
         "worker_failure" => {
             end.only(&["kind", "detail"])?;

@@ -40,7 +40,7 @@ use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, Connected, FaultSeam};
 use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::worker::cancel_router::PoolAttemptStopPoller;
-use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::worker::claim_pass::{BegunForChild, PreparedBegunAttempt};
 use crate::worker::executor::slots::child_exit::{trigger_of_loss, SlotOccupant};
 use crate::worker::executor::slots::in_process::{
     child_ended_by_signal, ChildNotStarted, InProcessAttempt,
@@ -66,12 +66,13 @@ static WORKFLOW_RUN_IS_ENDING: TypedStatement = TypedStatement::new(
 );
 
 impl Stepper<'_> {
-    /// Runs the begun attempt `attempt` to its end, and writes the end.
+    /// Runs the begun attempt `begun` to its end, and writes the end.
     ///
     /// Errors: [`StepError::Engine`] when no child started.
-    pub(super) async fn run_attempt(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
+    pub(super) async fn run_attempt(&self, begun: BegunForChild) -> Result<(), StepError> {
+        let BegunForChild { attempt, input } = begun;
         let task_run_id = attempt.task_run_id;
-        let claimed = match child_run_of(&attempt, input_of(&attempt), &self.worker.queue_names) {
+        let claimed = match child_run_of(&attempt, input, &self.worker.queue_names) {
             ChildRun::Ready(claimed) => *claimed,
             ChildRun::InputNotText => {
                 self.end_before_launch(&EndBeforeLaunch {
@@ -259,22 +260,6 @@ impl Stepper<'_> {
             self.attempt_faults(),
             AttemptApp::OfClient(self.app_facts.clone()),
         ))
-    }
-}
-
-/// The plain input of `attempt`. Pure.
-///
-/// # Panics
-///
-/// When the attempt has none: the claim pass gives only attempts with an input
-/// to dispatch.
-fn input_of(attempt: &PreparedBegunAttempt) -> &[u8] {
-    match attempt.decoded_input.as_deref() {
-        Some(input) => input,
-        None => panic!(
-            "the begun attempt of task run {} has no decoded input",
-            attempt.task_run_id
-        ),
     }
 }
 

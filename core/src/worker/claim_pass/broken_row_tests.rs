@@ -100,7 +100,7 @@ fn assert_only_the_broken_run_is_counted(pass: &ClaimPassOutcome, good: Uuid, br
     let begun: Vec<Uuid> = pass
         .ready_to_dispatch
         .iter()
-        .map(|attempt| attempt.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect();
     assert_eq!(
         (begun, &pass.unreadable_task_run_ids),
@@ -293,11 +293,7 @@ async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_s
     let [hook_run] = hook_pass.ready_to_dispatch.as_slice() else {
         panic!("the hook of the step begins: {:?}", hook_pass.end);
     };
-    let input = hook_run
-        .decoded_input
-        .clone()
-        .expect("the input of the hook");
-    let text = String::from_utf8(input).expect("the input is text");
+    let text = String::from_utf8(hook_run.input.clone()).expect("the input is text");
     assert!(text.contains("TASK_RUN_RECORD_UNREADABLE"), "{text}");
     h.teardown().await;
 }

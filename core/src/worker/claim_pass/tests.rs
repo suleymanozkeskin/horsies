@@ -148,11 +148,8 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     assert_eq!(out.missing_body_task_name_ids, vec![capped_task_name_id]);
     assert_eq!(out.released, vec![ClaimReleaseReason::NoBody]);
     assert_eq!(out.ready_to_dispatch.len(), 1);
-    assert_eq!(out.ready_to_dispatch[0].task_run_id, hosted_id);
-    assert_eq!(
-        out.ready_to_dispatch[0].decoded_input.as_deref(),
-        Some(br#"{"ok":true}"#.as_slice())
-    );
+    assert_eq!(out.ready_to_dispatch[0].attempt.task_run_id, hosted_id);
+    assert_eq!(out.ready_to_dispatch[0].input, br#"{"ok":true}"#.as_slice());
 
     // Unhosted task was released back to state = 1 with future due_at delay (5s).
     let row = client
@@ -298,7 +295,6 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     assert!(out_erased.ready_to_dispatch.is_empty());
     assert_eq!(out_erased.erased_input_begun.len(), 1);
     assert_eq!(out_erased.erased_input_begun[0].task_run_id, t_refused);
-    assert!(out_erased.erased_input_begun[0].decoded_input.is_none());
     let state_after_erased: i16 = client
         .query_one(
             "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
@@ -442,10 +438,10 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     .expect("claim pass");
     assert!(out.codec_refused_task_run_ids.is_empty());
     assert_eq!(out.ready_to_dispatch.len(), 1);
-    assert_eq!(out.ready_to_dispatch[0].task_run_id, task_run_id);
+    assert_eq!(out.ready_to_dispatch[0].attempt.task_run_id, task_run_id);
     assert_eq!(
-        out.ready_to_dispatch[0].decoded_input.as_deref(),
-        Some(plain.as_slice()),
+        out.ready_to_dispatch[0].input,
+        plain.as_slice(),
         "the input that the schedule's create encoded"
     );
 }

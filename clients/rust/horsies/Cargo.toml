@@ -24,12 +24,14 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# `float_roundtrip`: a program gets back each float that it gives, with every bit.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "signal"] }
 thiserror = "2"
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tracing = "0.1"
 # Databases of the e2e tests on the test server (a path crate of this repository; never published).
 horsies-test-support = { path = "../tests/support" }

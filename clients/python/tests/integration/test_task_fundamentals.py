@@ -387,7 +387,7 @@ async def test_a_return_value_of_the_wrong_type_fails_as_return_type_mismatch(db
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_return_value_that_cannot_be_encoded_fails_as_return_type_mismatch(db_url: str) -> None:
+async def test_a_return_value_with_no_wire_form_fails_as_return_type_mismatch(db_url: str) -> None:
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _unencodable, 'a')
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out

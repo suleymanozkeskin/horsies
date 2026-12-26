@@ -88,18 +88,18 @@ pub(crate) enum ChildRun {
 }
 
 /// The child run of `attempt`, whose decoded input is `input`, with the
-/// queue names `queues`. Pure.
+/// queue names `queues`. The run takes the bytes of the input. Pure.
 pub(crate) fn child_run_of(
     attempt: &PreparedBegunAttempt,
-    input: &[u8],
+    input: Vec<u8>,
     queues: &QueueNames,
 ) -> ChildRun {
-    let Ok(text) = std::str::from_utf8(input) else {
+    let Ok(text) = String::from_utf8(input) else {
         return ChildRun::InputNotText;
     };
     ChildRun::Ready(Box::new(Claimed {
         task: claimed_task_of(attempt, queues),
-        input: TaskInputText::new(text.to_owned()),
+        input: TaskInputText::new(text),
     }))
 }
 

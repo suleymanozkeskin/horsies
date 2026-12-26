@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use uuid::Uuid;
@@ -22,13 +23,16 @@ use crate::catalog::{BuiltInCode, RunEndKind};
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::events::{AttemptStart, RunTrace};
 use crate::feed::event::TaskRunEndCause;
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::test_support::partitions::covered_task_range;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::ResultEnvelopeText;
+use crate::worker::executor::protocol::ReportedResult;
+use crate::worker::held_ends::test_held_ends_with;
+use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::retry::read_stored_options;
 
 pub(super) async fn seed_codes(fx: &TaskSendFixture) {
@@ -129,6 +133,72 @@ pub(super) async fn make_claimed_task(
     }
 }
 
+/// A codec that raises for each value.
+struct RefusingCodec;
+
+impl ValueCodec for RefusingCodec {
+    fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        panic!("the codec refuses the value")
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// The body returned, and the value codec refuses its result for one half of
+/// the self-stop time. The run gets another attempt when its policy names
+/// `RESULT_REFUSED_BY_STORAGE`, and ends failed when it does not.
+#[tokio::test]
+async fn a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            6,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        test_held_ends_with(LockRegains::new(), Duration::from_secs(4)),
+    )
+    .with_codec_and_routes(Some(Arc::new(RefusingCodec)), HashMap::new());
+    let policy_of = |code: &str| {
+        format!(
+            r#"{{"retry_policy":{{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["{code}"]}}}}"#
+        )
+    };
+    let settle = async |named: &str| {
+        let task = make_claimed_task(&fx, 3, 3, Some(&policy_of(named))).await;
+        let end = AttemptEnd::Result {
+            result: ReportedResult::of_envelope_text(
+                r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#,
+            ),
+            start: AttemptStart::Reported {
+                started_at: task.begun_at,
+            },
+        };
+        writer.settle(&task, end).await
+    };
+
+    let retried = settle(BuiltInCode::ResultRefusedByStorage.as_str()).await;
+    let ended = settle("CUSTOM_ERR").await;
+
+    assert!(
+        matches!(
+            retried,
+            Settlement::Written(WrittenEnd::RetryScheduled { retry_count: 1, .. })
+        ),
+        "{retried:?}"
+    );
+    assert_eq!(
+        ended,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
+    );
+}
+
 #[tokio::test]
 async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_override() {
     let fx = TaskSendFixture::new().await;
@@ -180,8 +250,8 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .settle(
             &t_ok,
             AttemptEnd::Result {
-                envelope: ResultEnvelopeText::new(
-                    r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#.to_owned(),
+                result: ReportedResult::of_envelope_text(
+                    r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_ok.begun_at,
@@ -243,8 +313,8 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .settle(
             &t_cancel,
             AttemptEnd::Result {
-                envelope: ResultEnvelopeText::new(
-                    r#"{"__h_task_result__":true,"ok":99,"err":null}"#.to_owned(),
+                result: ReportedResult::of_envelope_text(
+                    r#"{"__h_task_result__":true,"ok":99,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_cancel.begun_at,
@@ -270,8 +340,8 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .settle(
             &t_stale,
             AttemptEnd::Result {
-                envelope: ResultEnvelopeText::new(
-                    r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+                result: ReportedResult::of_envelope_text(
+                    r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_stale.begun_at,
@@ -437,9 +507,8 @@ async fn an_error_with_no_message_is_stored_with_no_message() {
     );
     let task = make_claimed_task(&fx, 3, 1, None).await;
     let end = AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#
-                .to_owned(),
+        result: ReportedResult::of_envelope_text(
+            r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#,
         ),
         start: AttemptStart::Reported {
             started_at: task.begun_at,
@@ -689,8 +758,8 @@ async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_t
             .settle(
                 &task,
                 AttemptEnd::Result {
-                    envelope: ResultEnvelopeText::new(
-                        r#"{"__h_task_result__":true,"ok":{"n":1},"err":null}"#.to_owned(),
+                    result: ReportedResult::of_envelope_text(
+                        r#"{"__h_task_result__":true,"ok":{"n":1},"err":null}"#,
                     ),
                     start: AttemptStart::Reported {
                         started_at: task.begun_at,
@@ -945,7 +1014,7 @@ async fn an_oversized_result_warns_once_and_writes_completed() {
             .settle(
                 task,
                 AttemptEnd::Result {
-                    envelope: ResultEnvelopeText::new(envelope.clone()),
+                    result: ReportedResult::of_envelope_text(&envelope),
                     start: AttemptStart::Reported {
                         started_at: task.begun_at,
                     },
@@ -996,9 +1065,7 @@ async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() 
         crate::worker::held_ends::test_held_ends(),
     );
     let ok_end = |started_at| AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
-        ),
+        result: ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":1,"err":null}"#),
         start: AttemptStart::Reported { started_at },
     };
 
@@ -1093,8 +1160,8 @@ async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
     for (task, key) in [(plain, RunKey::NoKey), (keyed, RunKey::Digest(digest))] {
         let task = ClaimedTask { key, ..task };
         let end = AttemptEnd::Result {
-            envelope: ResultEnvelopeText::new(
-                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            result: ReportedResult::of_envelope_text(
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
             ),
             start: AttemptStart::Reported {
                 started_at: task.begun_at,
@@ -1294,8 +1361,8 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
         let w = Arc::clone(&writer);
         set.spawn(async move {
             let end = AttemptEnd::Result {
-                envelope: ResultEnvelopeText::new(
-                    r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned(),
+                result: ReportedResult::of_envelope_text(
+                    r#"{"__h_task_result__":true,"ok":42,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: task.begun_at,

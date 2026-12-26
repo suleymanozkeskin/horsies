@@ -397,7 +397,7 @@ async fn a_task_that_returns_a_number_that_json_cannot_write_does_not_complete_w
                 Ok(_) => panic!("the run is still open"),
                 Err(ended) => {
                     let text = format!("{ended:?}");
-                    assert!(text.contains("ReturnTypeMismatch"), "{text}");
+                    assert!(text.contains("ReturnValueNotStorable"), "{text}");
                 }
             }
             Ok(())

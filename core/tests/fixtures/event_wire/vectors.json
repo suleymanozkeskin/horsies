@@ -2667,6 +2667,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RESULT_REFUSED_BY_STORAGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_REFUSED_BY_STORAGE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RESULT_TOO_LARGE",
       "wire": [
         "FeedNotice",
@@ -2715,6 +2733,24 @@
             [
               "BuiltIn",
               "RETURN_TYPE_MISMATCH"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RETURN_VALUE_NOT_STORABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RETURN_VALUE_NOT_STORABLE"
             ]
           ]
         ]
@@ -2949,24 +2985,6 @@
             [
               "BuiltIn",
               "WORKER_RESOLUTION_ERROR"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_WORKER_SERIALIZATION_ERROR",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "WORKER_SERIALIZATION_ERROR"
             ]
           ]
         ]
@@ -3731,6 +3749,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_DATABASE_AUTHENTICATION_REFUSED",
       "wire": [
         "FeedNotice",
@@ -4085,6 +4133,36 @@
           [
             "Deploy",
             "DATABASE_OF_OTHER_CLIENT_FAMILY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_PASSWORD_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_PASSWORD_MISSING"
           ],
           1700000000123456789
         ]
@@ -7245,6 +7323,70 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RESULT_REFUSED_BY_STORAGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESULT_REFUSED_BY_STORAGE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_NOT_A_TASK_RESULT",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_NOT_A_TASK_RESULT",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_TYPE_MISMATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_TYPE_MISMATCH",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RETURN_VALUE_NOT_STORABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RETURN_VALUE_NOT_STORABLE",
             1700000000123456789
           ]
         ]

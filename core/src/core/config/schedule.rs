@@ -6,7 +6,7 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::no_member_after_the_tag;
-use crate::core::codec::{JsonText, JsonTextRefused};
+use crate::core::codec::{JsonText, JsonTextRefused, TextRule};
 use crate::manifest_schema::IntBound;
 
 // The bounds of the pattern fields. The rules of each pattern (`validate`)
@@ -1274,7 +1274,7 @@ impl TaskSchedule {
     /// more than [`crate::core::codec::MAX_INT_DIGITS`] digits, a repeated
     /// key). The schedule is dropped with the error.
     pub fn input<T: Serialize>(mut self, input: &T) -> Result<Self, JsonTextRefused> {
-        self.input = Some(JsonText::of(input)?);
+        self.input = Some(JsonText::of(input, TextRule::UserValue)?);
         Ok(self)
     }
 
@@ -2366,12 +2366,15 @@ mod tests {
             ratio: f64,
             dry_run: bool,
         }
-        let built = JsonText::of(&ReportInput {
-            region: "eu",
-            limit: i64::MIN,
-            ratio: 1e-5,
-            dry_run: false,
-        })
+        let built = JsonText::of(
+            &ReportInput {
+                region: "eu",
+                limit: i64::MIN,
+                ratio: 1e-5,
+                dry_run: false,
+            },
+            TextRule::UserValue,
+        )
         .expect("the same value writes as JSON");
         assert_eq!(built.get(), expected);
     }

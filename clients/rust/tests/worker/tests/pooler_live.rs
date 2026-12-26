@@ -1,19 +1,21 @@
 //! A Rust worker behind a PgBouncer transaction pooler with a direct session URL runs a task and a graph to their
-//! results, and a worker whose LISTEN goes through the pooler refuses its start. The tests require
+//! results. A worker whose LISTEN goes through the pooler refuses its start, and an app refuses its calls. The tests require
 //! `HORSIES_TEST_DATABASE_URL_TRANSACTION`; the PgBouncer fixture sets it.
 
 use std::collections::BTreeSet;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use horsies::{Graph, Task};
+use horsies::{Graph, SendDeploy, SendOutcome, SendReason, Task};
 use horsies_test_support::database::{
     TRANSACTION_POOL_URL_VARIABLE, TestDatabase, Topology, connect, url_with_query_parameter,
 };
 use horsies_test_support::tokio_postgres::SimpleQueryMessage;
+use horsies_test_worker::build_sender_client;
 use horsies_test_worker::harness::{Must, READY_LIMIT, Suite, succeeded};
 use horsies_test_worker::instance::{
-    APP_DATABASE_URL_ENV, APP_SESSION_DATABASE_URL_ENV, Instance, Profile, SESSION_DATABASE_URL_ENV,
+    APP_DATABASE_URL_ENV, APP_SESSION_DATABASE_URL_ENV, Connection, Instance, Profile,
+    SESSION_DATABASE_URL_ENV,
 };
 use horsies_test_worker::tasks::topology::{DoubleGraph, DoubleTask};
 use serial_test::serial;
@@ -137,6 +139,43 @@ async fn a_worker_whose_listen_goes_through_a_transaction_pooler_refuses_its_sta
     let _worker = suite
         .worker_with_env(Profile::Isolated1, &[relayed, direct])
         .await;
+}
+
+/// An app that runs no worker checks its session URL at its first call. Without the check, a wait of the app would listen
+/// on a session that the pooler takes away, and no notice would wake it. The check reads and writes no row, so the same
+/// call with a direct session URL sends the one run.
+#[tokio::test]
+#[serial]
+async fn an_app_whose_listen_goes_through_a_transaction_pooler_refuses_its_calls() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let listens_through_the_pooler = Connection {
+        database_url: suite.connection().database_url.clone(),
+        session_database_url: Some(url_with_query_parameter(
+            through_the_pooler(&suite.db),
+            "application_name",
+            "horsies_listen",
+        )),
+    };
+    let app = build_sender_client(Instance::Default, &listens_through_the_pooler)
+        .expect("the two URLs differ, so `create` takes them");
+    for call in 1..=2 {
+        let outcome = app.send(DoubleTask::call(21)).await;
+        // guarantee: O20p
+        assert!(
+            matches!(&outcome, SendOutcome::NotSent(SendReason::DeployError(error))
+                if error.code == SendDeploy::SessionUrlKeepsNoSessionState),
+            "call {call}: {outcome:?}"
+        );
+    }
+    app.close().await;
+
+    let sent = suite
+        .app
+        .send(DoubleTask::call(21))
+        .await
+        .must("send e2e_pooler_double");
+    assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
 }
 
 /// Leaves a prepared statement under each name `s0`, `s1`, .. on every server connection of the pool, as an earlier

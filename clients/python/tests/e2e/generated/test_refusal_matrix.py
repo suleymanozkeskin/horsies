@@ -428,7 +428,7 @@ async def test_a_misfit_outbox_call_is_refused_and_writes_nothing(database_url: 
 
 
 @pytest.mark.asyncio
-async def test_every_misfit_or_unencodable_return_ends_with_return_type_mismatch_and_stores_nothing(
+async def test_every_misfit_or_unencodable_return_ends_with_the_code_of_its_fault_and_stores_nothing(
     database_url: str,
 ) -> None:
     tasks: list[MatrixTask] = []
@@ -451,7 +451,12 @@ async def test_every_misfit_or_unencodable_return_ends_with_return_type_mismatch
             ended = await runtime.app.wait(run, max_wait=10 * SECONDS)
             assert isinstance(ended, horsies.NotCompleted), (name, label, ended)
             assert isinstance(ended.reason, horsies.BuiltInFailure), (name, label, ended.reason)
-            assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, (name, label, ended.reason)
+            expected = (
+                horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE
+                if label in rm.OF_THE_TYPE_WITH_NO_STORED_FORM
+                else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+            )
+            assert ended.reason.code is expected, (name, label, ended.reason)
         ids = [uuid_of(run) for _, _, run in runs]
         async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
             cursor = await conn.execute(

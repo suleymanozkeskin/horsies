@@ -9,70 +9,9 @@
 //! - floats in the `repr` form of Python (`1e-05`, `1e+16`, `123.0`),
 //!   written by the float formatter of the core.
 
+use horsies_core::values::{format_stored_float, FloatNotFinite, STORED_FLOAT_TEXT_MAXIMUM};
+
 use super::blocks::{OutputBlocks, OverBound};
-
-/// The decimal exponents that Python writes in fixed notation (`Python/pystrtod.c`).
-const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
-
-/// Python's `repr` text of a finite float from Rust's `{:e}` text. Pure.
-fn python_float_text(scientific: &str) -> String {
-    let (negative, unsigned) = match scientific.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, scientific),
-    };
-    let (mantissa, exponent) = unsigned
-        .split_once('e')
-        .expect("Rust {:e} float text has an exponent");
-    let exponent: i32 = exponent
-        .parse()
-        .expect("Rust {:e} float text has a decimal exponent");
-    let digits: String = mantissa.chars().filter(|&ch| ch != '.').collect();
-    let mut text = String::with_capacity(digits.len() + 8);
-    if negative {
-        text.push('-');
-    }
-    match PYTHON_FIXED_EXPONENTS.contains(&exponent) {
-        true => push_fixed(&mut text, &digits, exponent),
-        false => push_scientific(&mut text, &digits, exponent),
-    }
-    text
-}
-
-fn push_fixed(text: &mut String, digits: &str, exponent: i32) {
-    match usize::try_from(exponent) {
-        Ok(power) => {
-            let integer_digits = power + 1;
-            if digits.len() <= integer_digits {
-                text.push_str(digits);
-                text.extend(std::iter::repeat_n('0', integer_digits - digits.len()));
-                text.push_str(".0");
-            } else {
-                let (integer, fraction) = digits.split_at(integer_digits);
-                text.push_str(integer);
-                text.push('.');
-                text.push_str(fraction);
-            }
-        }
-        Err(_) => {
-            let leading_zeros =
-                usize::try_from(exponent.unsigned_abs() - 1).expect("u32 fits usize");
-            text.push_str("0.");
-            text.extend(std::iter::repeat_n('0', leading_zeros));
-            text.push_str(digits);
-        }
-    }
-}
-
-fn push_scientific(text: &mut String, digits: &str, exponent: i32) {
-    let (first, rest) = digits.split_at(1);
-    text.push_str(first);
-    if !rest.is_empty() {
-        text.push('.');
-        text.push_str(rest);
-    }
-    let sign = if exponent < 0 { '-' } else { '+' };
-    text.push_str(&format!("e{sign}{:02}", exponent.unsigned_abs()));
-}
 
 /// A byte that JSON escapes in a string, and its escape.
 fn escape_of(byte: u8) -> Option<[u8; 6]> {
@@ -157,23 +96,17 @@ fn push_digits(
     out.push(&buffer[start..])
 }
 
-/// A float that JSON cannot write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct NotFinite;
-
 /// What stopped a float write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FloatStop {
-    NotFinite(NotFinite),
+    NotFinite(FloatNotFinite),
     OverBound(OverBound),
 }
 
 /// Write a finite float in the `repr` form of Python.
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
-    if !value.is_finite() {
-        return Err(FloatStop::NotFinite(NotFinite));
-    }
-    let text = python_float_text(&format!("{value:e}"));
+    let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+    let text = format_stored_float(value, &mut buffer).map_err(FloatStop::NotFinite)?;
     out.push(text.as_bytes()).map_err(FloatStop::OverBound)
 }
 
@@ -237,6 +170,10 @@ mod tests {
             (5e-324, "5e-324"),
             (f64::MAX, "1.7976931348623157e+308"),
             (123.0, "123.0"),
+            (-2.225_073_858_507_201_4e-308, "-2.2250738585072014e-308"),
+            // In the middle of two shortest texts: Python takes the even digit.
+            (2.0_f64.powi(-25), "2.9802322387695312e-08"),
+            (2.0_f64.powi(-24), "5.960464477539063e-08"),
         ] {
             let mut out = OutputBlocks::new(usize::MAX);
             push_float(&mut out, value).expect("finite and under the bound");
@@ -253,7 +190,7 @@ mod tests {
             let mut out = OutputBlocks::new(usize::MAX);
             assert_eq!(
                 push_float(&mut out, value),
-                Err(FloatStop::NotFinite(NotFinite))
+                Err(FloatStop::NotFinite(FloatNotFinite))
             );
             assert!(out.into_bytes().is_empty());
         }

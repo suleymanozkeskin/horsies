@@ -17,7 +17,7 @@ use super::*;
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, ChildAfterFrame, ChildFrame, IsolatedWork,
     LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverName, LoopHoldsTasks, NoLeftWork,
-    ParentFrame, ResultEnvelopeText, ResultFrame, RssReading, RunEnd, TaskInputText,
+    ParentFrame, ReportedResult, ResultFrame, RssReading, RunEnd, TaskInputText,
     CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::Spawner;
@@ -278,8 +278,8 @@ async fn tasks_run_in_submit_order_on_one_slot() {
 }
 
 /// The envelope of a value that is one JSON string of `bytes` bytes.
-fn large_envelope(bytes: usize) -> ResultEnvelopeText {
-    ResultEnvelopeText::new(format!(
+fn large_envelope(bytes: usize) -> ReportedResult {
+    ReportedResult::of_envelope_text(format!(
         r#"{{"__h_task_result__":true,"ok":"{}","err":null}}"#,
         "é".repeat(bytes / 2)
     ))
@@ -287,7 +287,7 @@ fn large_envelope(bytes: usize) -> ResultEnvelopeText {
 
 /// Write the result frame of `task` with `envelope` to `path`, for a child
 /// to send with `cat`: its octal text would not fit in the arguments.
-fn write_result_file(path: &std::path::Path, task: &ClaimedTask, envelope: &ResultEnvelopeText) {
+fn write_result_file(path: &std::path::Path, task: &ClaimedTask, envelope: &ReportedResult) {
     let frame = ChildFrame::Result(ResultFrame {
         task_id: task.task_id,
         end: RunEnd::Result(envelope.clone()),
@@ -337,7 +337,7 @@ async fn a_large_input_and_a_large_result_cross_whole() {
 
     let answer = answer_of(receiver).await;
     let expected = AttemptEnd::Result {
-        envelope,
+        result: envelope,
         start: crate::events::AttemptStart::Reported {
             started_at: started_at(),
         },
@@ -383,7 +383,7 @@ async fn the_runtime_stays_free_during_a_large_result() {
     };
 
     let expected = AttemptEnd::Result {
-        envelope,
+        result: envelope,
         start: crate::events::AttemptStart::Reported {
             started_at: started_at(),
         },

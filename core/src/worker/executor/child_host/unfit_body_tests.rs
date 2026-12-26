@@ -92,7 +92,7 @@ fn assert_ends_the_attempt(frame: ChildFrame, seat: &str) {
     assert_eq!(result.child, ChildAfterFrame::ServesOn);
     match result.end {
         SeatEnd::Finished(RunEnd::Result(envelope)) => {
-            let text = envelope.into_string();
+            let text = envelope.to_envelope_text();
             assert!(text.contains("WORKER_RESOLUTION_ERROR"), "{text}");
             assert!(text.contains(seat), "{text}");
         }

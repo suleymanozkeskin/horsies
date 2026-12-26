@@ -15,6 +15,7 @@ import type {
   ChildState,
   ExecutionMode,
   FeedEventKind,
+  FireRefusal,
   GraphBuildStage,
   HookNotStartedCause,
   ApiCode,
@@ -792,16 +793,6 @@ export interface DataSchedule {
   fire_count: number;
   skipped_since_fire: number;
 }
-
-/** Why a fire time made no run. */
-export type FireRefusal =
-  | 'ID_RANGE_CLOSED'
-  | 'RUN_LIMIT_FULL'
-  | 'QUEUE_NOT_SERVED_FOR_TASK_MODE'
-  | 'VALUE_OVER_REGISTERED_LIMIT'
-  | 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN'
-  | 'LIMIT_KEY_INVALID'
-  | 'STORED_INPUT_UNREADABLE';
 
 export type FiredRun =
   | { kind: 'OPEN'; state: TaskRunState | WorkflowRunStateCode }

@@ -13,6 +13,8 @@ import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
 import type { LostRunsFacts } from "./results.ts";
+import { ARRIVAL_KEYS, CLUSTER_KEYS, DAILY_KEYS, DATABASE_STEP_TASK_KEYS, DEFINITIONS_KEYS, DURABLE_FUNCTION_KEYS, END_HOOK_KEYS, GRAPH_BODY_KEYS, GRAPH_KEYS, HOURLY_KEYS, MONTHLY_KEYS, ONCE_KEYS, PER_KEY_KEYS, PUBLISHED_VALUE_KEYS, QUEUE_KEYS, RETRY_EXPONENTIAL_KEYS, RETRY_FIXED_KEYS, RUN_LIMIT_KEYS, SCHEDULE_KEYS, SCHEDULE_SET_KEYS, SIGNAL_DECLARATION_KEYS, TASK_KEYS, WEEKLY_KEYS } from "./definition_keys.ts";
+import { FIRE_TIMES_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
@@ -357,6 +359,8 @@ export function Queue(
   name: string,
   options: { readonly priority: number; readonly cap?: CapType | undefined },
 ): QueueType {
+  requireKnownOptions(`Queue ${JSON.stringify(name)}`, options, QUEUE_KEYS);
+
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const cap = (options.cap ?? UNLIMITED_CAP) as unknown as CapInternal;
 
@@ -496,6 +500,8 @@ function retryFixed<X extends AnyErrorDefinition = never>(options: {
   readonly on: readonly (X | RetryableBuiltInCode)[];
   readonly jitterPct?: number | undefined;
 }): RetryType<X> {
+  requireKnownOptions("Retry.fixed", options, RETRY_FIXED_KEYS);
+
   const r: RetryInternal<X> = {
     [brand]: "Retry",
     _kind: "FIXED",
@@ -529,6 +535,8 @@ function retryExponential<X extends AnyErrorDefinition = never>(options: {
   readonly jitterPct: number;
   readonly on: readonly (X | RetryableBuiltInCode)[];
 }): RetryType<X> {
+  requireKnownOptions("Retry.exponential", options, RETRY_EXPONENTIAL_KEYS);
+
   const r: RetryInternal<X> = {
     [brand]: "Retry",
     _kind: "EXPONENTIAL",
@@ -575,6 +583,8 @@ export function EveryAttempt(time: Duration | Date | Instant): EveryAttemptType 
 }
 
 function onceFn(key: string, options: { readonly keep: Duration }): OnceType {
+  requireKnownOptions(`Once ${JSON.stringify(key)}`, options, ONCE_KEYS);
+
   const o: OnceInternal = {
     [brand]: "Once",
     _key: key,
@@ -727,6 +737,8 @@ export function definePublishedValue<V>(declaration: {
   readonly name: string;
   readonly value: Schema<V>;
 }): PublishedValue<V> {
+  requireKnownOptions(`definePublishedValue ${JSON.stringify(declaration.name)}`, declaration, PUBLISHED_VALUE_KEYS);
+
   const pv: PublishedValueInternal<V> = {
     name: declaration.name,
     _schema: declaration.value,
@@ -765,6 +777,8 @@ function makeRunLimitObject(
     _keyField: keyField,
     _site: callerSite(),
     perKey<const F extends string>(options: { readonly field: F }): KeyedRunLimit<{ readonly [K in F]: string | number | bigint }> {
+      requireKnownOptions(`perKey of the run limit ${JSON.stringify(name)}`, options, PER_KEY_KEYS);
+
       const keyed = {
         limit: base,
         name,
@@ -804,6 +818,8 @@ export function RunLimit(
     readonly placeReuseDelay?: PlaceReuseDelayType | undefined;
   },
 ): RunLimitType {
+  requireKnownOptions(`RunLimit ${JSON.stringify(name)}`, options, RUN_LIMIT_KEYS);
+
   return makeRunLimitObject(
     name,
     options.initialMaxOpen,
@@ -829,6 +845,8 @@ export function defineSignal<const N extends string, P, R = never, const M exten
   readonly bufferLimit: number;
   readonly matchKey?: M | undefined;
 }): SignalDefinition<N, P, R, M> {
+  requireKnownOptions(`defineSignal ${JSON.stringify(declaration.name)}`, declaration, SIGNAL_DECLARATION_KEYS);
+
   const sig: SignalDefinitionInternal<N, P, R, M> = {
     name: declaration.name,
     // SAFETY: with no `matchKey` in the declaration, `M` is its default `"NOT_TAKEN"`.
@@ -838,6 +856,8 @@ export function defineSignal<const N extends string, P, R = never, const M exten
     _bufferLimit: declaration.bufferLimit,
     _site: callerSite(),
     arrival(...[options]: readonly [{ readonly matchKey?: string | undefined }?]) {
+      requireKnownOptions(`arrival of the signal ${JSON.stringify(declaration.name)}`, options, ARRIVAL_KEYS);
+
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
         [brand]: "SignalArrival" as const,
@@ -870,6 +890,8 @@ export const EndHook: EndHookApi = Object.freeze({
     task: TaskDefinition<H, unknown, unknown>,
     options?: { readonly startWithin?: Duration | null | undefined },
   ): EndHookType<H> {
+    requireKnownOptions(`EndHook.task ${JSON.stringify(task.name)}`, options, END_HOOK_KEYS);
+
     const hook: EndHookInternal<H> = {
       [brand]: "EndHook",
       _kind: "TASK",
@@ -1056,6 +1078,8 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
   readonly onStopRequest?: OnStopRequest | undefined;
   readonly outputLimit?: OutputLimitType | undefined;
 }): TaskDefinition<I, O, ErrorOf<X>> {
+  requireKnownOptions(`defineTask ${JSON.stringify(declaration.name)}`, declaration, TASK_KEYS);
+
   // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`; absent means no retry.
   const retry = (declaration.retry ?? Retry.none()) as unknown as RetryInternal<AnyErrorDefinition>;
   // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
@@ -1111,6 +1135,8 @@ export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function define
   readonly timeout: Duration;
   readonly retry?: RetryType<NoInfer<X>> | undefined;
 }): DatabaseStepTaskDefinition<I, O, ErrorOf<X>> {
+  requireKnownOptions(`defineDatabaseStepTask ${JSON.stringify(declaration.name)}`, declaration, DATABASE_STEP_TASK_KEYS);
+
   const def: DatabaseStepTaskDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "DATABASE_STEP_TASK",
     name: declaration.name,
@@ -1131,6 +1157,8 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
   O,
   X extends AnyErrorDefinition = never,
 >(declaration: Parameters<defineDurableFunctionApi>[0] & { readonly input: Schema<I>; readonly output: Schema<O>; readonly errors?: readonly X[] | undefined }): DurableFunctionDefinition<I, O, ErrorOf<X>> {
+  requireKnownOptions(`defineDurableFunction ${JSON.stringify(declaration.name)}`, declaration, DURABLE_FUNCTION_KEYS);
+
   // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
@@ -1170,6 +1198,8 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
 export const defineGraph: defineGraphApi = function defineGraph<I, O>(
   declaration: Parameters<defineGraphApi>[0] & { readonly input: Schema<I>; readonly output: Schema<O> },
 ): GraphDefinition<I, O> {
+  requireKnownOptions(`defineGraph ${JSON.stringify(declaration.name)}`, declaration, GRAPH_KEYS);
+
   // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
@@ -1241,6 +1271,9 @@ function implementImpl(
 
     return Object.freeze(impl);
   }
+
+  // SAFETY: the body of a graph is an object, and only its keys are read.
+  requireKnownOptions(`implement ${definition.name}`, body as object, GRAPH_BODY_KEYS);
 
   const impl: WorkflowImplementationInternal = {
     [brand]: "WorkflowImplementation",
@@ -1348,6 +1381,7 @@ function fieldOfFireTimesCode(
     case "TEXT_FROM_NEWER_FORMAT":
     case "DURATION_OVER_MAXIMUM":
     case "DURATION_NOT_WHOLE_MICROSECONDS":
+    case "OPTION_KEY_UNKNOWN":
     default:
       throw new HorsiesDefect("SchedulePattern.fireTimes", `the core refused the arguments with ${code}, a code that none of its checks gives`);
   }
@@ -1381,6 +1415,12 @@ function makeSchedulePattern(
       readonly end: Date | Instant;
       readonly limit: number;
     }): Ok<readonly Instant[]> | Err<InvalidCall<FireTimesInvalid>> {
+      const unknown = unknownOption(options, FIRE_TIMES_KEYS);
+
+      if (unknown !== undefined) {
+        return refusedFireTimes(unknown.code, unknown.field, unknown.message);
+      }
+
       if (!Number.isInteger(options.limit) || options.limit < 0 || options.limit > LARGEST_BRIDGE_COUNT) {
         return refusedFireTimes("COUNT_OUT_OF_RANGE", "limit", `limit ${String(options.limit)} is not a whole number from 0 to ${LARGEST_BRIDGE_COUNT}`);
       }
@@ -1429,6 +1469,8 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
     return makeSchedulePattern({ kind: "interval", every: every.microseconds < 0 ? `-${text}` : text });
   },
   hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
+    requireKnownOptions("SchedulePattern.hourly", options, HOURLY_KEYS);
+
     return makeSchedulePattern({
       kind: "hourly",
       minute: options.minute,
@@ -1436,6 +1478,8 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
     });
   },
   daily(options: { readonly hour: number; readonly minute: number }): SchedulePatternType {
+    requireKnownOptions("SchedulePattern.daily", options, DAILY_KEYS);
+
     return makeSchedulePattern({
       kind: "daily",
       time: formatHms(options.hour, options.minute, 0),
@@ -1446,6 +1490,8 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
     readonly hour: number;
     readonly minute: number;
   }): SchedulePatternType {
+    requireKnownOptions("SchedulePattern.weekly", options, WEEKLY_KEYS);
+
     return makeSchedulePattern({
       kind: "weekly",
       weekdays: options.days.map((d) => d.toLowerCase()),
@@ -1457,6 +1503,8 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
     readonly hour: number;
     readonly minute: number;
   }): SchedulePatternType {
+    requireKnownOptions("SchedulePattern.monthly", options, MONTHLY_KEYS);
+
     return makeSchedulePattern({
       kind: "monthly",
       day_of_month: options.day,
@@ -1471,6 +1519,8 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
 export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
   declaration: ScheduleDeclaration<T>,
 ): ScheduleType {
+  requireKnownOptions(`Schedule ${JSON.stringify(declaration.name)}`, declaration, SCHEDULE_KEYS);
+
   const sched: ScheduleInternal = {
     [brand]: "Schedule",
     name: declaration.name,
@@ -1492,6 +1542,8 @@ export function ScheduleSet(declaration: {
   readonly name: string;
   readonly schedules: readonly ScheduleType[];
 }): ScheduleSetType {
+  requireKnownOptions(`ScheduleSet ${JSON.stringify(declaration.name)}`, declaration, SCHEDULE_SET_KEYS);
+
   const set: ScheduleSetInternal = {
     [brand]: "ScheduleSet",
     name: declaration.name,
@@ -1533,6 +1585,9 @@ export function Definitions(bundle: {
   readonly defaultRetention?: RetentionType | undefined;
   readonly cluster?: Cluster | undefined;
 }): DefinitionsType {
+  requireKnownOptions("Definitions", bundle, DEFINITIONS_KEYS);
+  requireKnownOptions("Definitions, cluster", bundle.cluster, CLUSTER_KEYS);
+
   const defs: DefinitionsInternal = {
     [brand]: "Definitions",
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.

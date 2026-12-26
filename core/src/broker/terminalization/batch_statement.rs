@@ -137,7 +137,7 @@ pub(super) struct EndColumns<'a> {
 }
 
 impl<'a> EndColumns<'a> {
-    pub(super) fn of(items: &'a [PreparedEndItem]) -> Self {
+    pub(super) fn of(items: &'a [PreparedEndItem<'a>]) -> Self {
         Self {
             task_run_ids: items.iter().map(|item| item.task_run_id).collect(),
             retention_class_ids: items.iter().map(|item| item.retention_class_id).collect(),
@@ -208,7 +208,7 @@ impl<'a> EndColumns<'a> {
 /// the answer; a contract breach when the rows are not one for each item.
 pub(super) fn answer_of_rows(
     rows: &[tokio_postgres::Row],
-    items: &[PreparedEndItem],
+    items: &[PreparedEndItem<'_>],
 ) -> Result<BatchAnswer, TerminalizationError> {
     if let Some(first) = rows.first() {
         let status: &str = column(first, &CALL_END_TASK_RUN_BATCH, "write_status")?;
@@ -216,7 +216,7 @@ pub(super) fn answer_of_rows(
             return Ok(BatchAnswer::NeedsTransaction);
         }
     }
-    let by_id: HashMap<Uuid, &PreparedEndItem> =
+    let by_id: HashMap<Uuid, &PreparedEndItem<'_>> =
         items.iter().map(|item| (item.task_run_id, item)).collect();
     let mut outcomes: BTreeMap<usize, (Uuid, RowAnswer)> = BTreeMap::new();
     for row in rows {
@@ -275,7 +275,7 @@ pub(super) fn broken_answer(reason: String) -> TerminalizationError {
 
 fn outcome_of_row(
     row: &tokio_postgres::Row,
-    item: &PreparedEndItem,
+    item: &PreparedEndItem<'_>,
 ) -> Result<RowAnswer, TerminalizationError> {
     let status: String = column(row, &CALL_END_TASK_RUN_BATCH, "write_status")?;
     if status == LOCK_HELD {

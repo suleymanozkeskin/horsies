@@ -305,7 +305,7 @@ pub enum StartHookLimit {
 }
 
 /// Stored options of a claimed row that the worker cannot use. The child
-/// sets the row RUNNING and fails the task with `WORKER_SERIALIZATION_ERROR`
+/// sets the row RUNNING and fails the task with `TASK_RUN_RECORD_UNREADABLE`
 /// before it resolves the task. No task code runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredOptionsRefusal {

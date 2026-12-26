@@ -772,7 +772,7 @@ pub(crate) async fn run_signal(
             .as_ref()
             .map(|name| name.as_str().to_owned()),
         signal_name: request.call.signal.name.0,
-        payload: request.call.signal.payload.0,
+        payload: request.call.signal.payload.into_bytes(),
         match_key,
         dedup,
         request_id,
@@ -845,7 +845,7 @@ pub(crate) async fn run_signal_or_start(
     let call = SignalOrStartRequest {
         start,
         signal_name: request.call.signal.name.0,
-        payload: request.call.signal.payload.0,
+        payload: request.call.signal.payload.into_bytes(),
         match_key,
         dedup,
     };

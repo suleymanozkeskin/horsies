@@ -388,7 +388,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
         },
         trace: None,
         item: TaskItem {
-            input: UserJson(b"{}".to_vec()),
+            input: UserJson(b"{}".to_vec().into()),
             priority: Some(Int(priority)),
             queue: None,
             retention: Some(RetentionWire::Days(SmallInt(14))),

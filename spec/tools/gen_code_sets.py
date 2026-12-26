@@ -268,17 +268,45 @@ def render_code_sets(model: model_module.Model) -> str:
     return "\n".join(lines)
 
 
+def _is_its_parent_in_python(profile: str, model: model_module.Model) -> bool:
+    """Whether `profile` adds to its `from` parent only codes that the Python client cannot give. Python then has the
+    aliases of the parent alone: one code set has one name."""
+    parent = model_module._read("catalog.toml")["profile"].get(profile, {}).get("from")
+    if not isinstance(parent, str):
+        return False
+    own, inherited = model.profiles[profile], model.profiles[parent]
+    added = {
+        (key, code) for key in model_module.PROFILE_KEYS for code in set(own.get(key, ())) - set(inherited.get(key, ()))
+    }
+    python_can_give = [
+        (key, code)
+        for key, code in added
+        for catalog, _ in ordered(model, key, [code])
+        if "python" in model.client_only.get(catalog, {}).get(code, model_module.LANGUAGES)
+    ]
+    return bool(added) and not python_can_give
+
+
 def render_python_types(model: model_module.Model, profiles: list[str]) -> list[str]:
     """One Literal alias for each coded reason class of each profile."""
     lines: list[str] = []
     for profile_name in profiles:
         profile = model.profiles[profile_name]
+        if _is_its_parent_in_python(profile_name, model):
+            continue
         for key in model_module.PROFILE_KEYS:
             codes = profile.get(key)
             if not codes:
                 continue
             kind, _ = ALIAS_KIND[key]
-            members = ", ".join(f"{catalog}.{code}" for catalog, code in ordered(model, key, codes))
+            # A code that the Python client cannot give (model `catalog_client_only`) is in no Python alias.
+            members = ", ".join(
+                f"{catalog}.{code}"
+                for catalog, code in ordered(model, key, codes)
+                if "python" in model.client_only.get(catalog, {}).get(code, model_module.LANGUAGES)
+            )
+            if not members:
+                continue
             lines.append(f"type {camel(profile_name)}{kind} = Literal[{members}]")
     return lines
 

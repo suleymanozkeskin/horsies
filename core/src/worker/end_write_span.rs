@@ -95,9 +95,11 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::error::BrokerError;
-use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome};
+use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry};
 use crate::core::config::ByteSize;
 use crate::events::SpanEndState;
+use crate::worker::executor::slots::outcome::retry_after_refused_result;
+use crate::worker::executor::slots::ClaimedTask;
 use crate::worker::finalize_batch::{
     EndBatchWriteError, EndBatchWriter, FinalizeBatcher, LastAnswer, RowBatching, RowFault,
     SubmitOutcome,
@@ -402,25 +404,59 @@ enum AfterSend {
     AtOnce(NextSend),
 }
 
+/// Who decides whether an attempt follows a failed end that took the place of an
+/// end that cannot be stored.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RetryOfReplacedEnd<'task> {
+    /// No attempt follows: the end is not the end of a body.
+    NoRetry,
+    /// The retry policy of this task, for the code `RESULT_REFUSED_BY_STORAGE`. It
+    /// is read only when an end is replaced.
+    ByPolicyOf(&'task ClaimedTask),
+}
+
+impl RetryOfReplacedEnd<'_> {
+    /// The retry of the end that takes the place. Pure but for the jitter of the
+    /// policy.
+    fn retry(self) -> Option<EndTaskRunRetry> {
+        match self {
+            Self::NoRetry => None,
+            Self::ByPolicyOf(task) => retry_after_refused_result(task),
+        }
+    }
+}
+
+/// [`write_held_end_with`] for an end that no attempt follows when it is replaced.
+pub async fn write_held_end<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    ends: &HeldEnds,
+    item: EndTaskRunItem,
+) -> HeldEndWrite {
+    write_held_end_with(batcher, ends, item, RetryOfReplacedEnd::NoRetry).await
+}
+
 /// Hold `item` in `ends` and send it through `batcher` by the resend rule
 /// (module doc) until a send applies, a send is refused for good, the end is
 /// held for `T_self`, the store cannot keep it for a resend, or the batcher
-/// closes.
+/// closes. `retry` decides the retry of a failed end that takes the place of
+/// `item`.
 ///
 /// Effects: the end is held in `ends` while the sends run; at
 /// [`HeldEndWrite::ReachedSelfStop`] and [`HeldEndWrite::StoreAtBound`] the
 /// worker was asked to stop by the liveness rule. Writes only through
 /// `batcher`; does not log the final outcome (the caller does, with its
 /// subject).
-pub async fn write_held_end<W: EndBatchWriter>(
+pub(crate) async fn write_held_end_with<W: EndBatchWriter>(
     batcher: &FinalizeBatcher<W>,
     ends: &HeldEnds,
     item: EndTaskRunItem,
+    retry: RetryOfReplacedEnd<'_>,
 ) -> HeldEndWrite {
     let held = ends.hold(EndSubject::TaskRun(item.task_run_id), held_bytes_of(&item));
     let refused_part = ends.self_stop_after() / REFUSED_PART_OF_SELF_STOP;
     let mut sends = HeldSends {
         held: &held,
+        retry,
         place: ResendPlace::NotTaken,
         refused_until: held.self_stop_at() - refused_part,
         so_far: SendsSoFar {
@@ -436,6 +472,7 @@ pub async fn write_held_end<W: EndBatchWriter>(
 /// that wait for a resend, and what the sends gave so far.
 struct HeldSends<'held> {
     held: &'held HeldEnd,
+    retry: RetryOfReplacedEnd<'held>,
     place: ResendPlace<'held>,
     /// From this instant a refused end is not sent again as it is.
     refused_until: Instant,
@@ -599,7 +636,7 @@ impl HeldSends<'_> {
     /// The end that takes the place of `item`, which cannot be stored for
     /// `fault` (`detail`); the end of the sends when no other end can.
     fn replaced(&mut self, item: EndTaskRunItem, fault: RowFault, detail: String) -> AfterSend {
-        let Some(replacement) = storable_end(item, fault, &detail) else {
+        let Some(replacement) = storable_end(item, fault, &detail, self.retry.retry()) else {
             return self.refused(EndBatchWriteError::RowUnstorable { fault, detail });
         };
         self.so_far.sends = self.so_far.sends.saturating_add(1);

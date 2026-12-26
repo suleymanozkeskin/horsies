@@ -79,6 +79,11 @@ pub enum MalformedFrame {
         kind: &'static str,
         body_bytes: usize,
     },
+    /// The body of a value is not the text of a user value.
+    #[error("the value in the frame body is refused: {0}")]
+    ValueRefused(StrictJsonError),
+    #[error("the error in the frame body does not read: {detail}")]
+    ErrorNotReadable { detail: String },
     #[error("field '{field}': {rule}")]
     BrokenRule { field: String, rule: &'static str },
     #[error("the body of an events frame is not strict JSON: {0}")]

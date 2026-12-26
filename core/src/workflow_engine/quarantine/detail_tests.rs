@@ -54,11 +54,26 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::SentRunNotInDefinitions
         | QuarantineReason::DatabaseStatementRefused
         | QuarantineReason::NewSegmentDropsBufferedSignal
-        | QuarantineReason::NewSegmentChangesRunLimit => later_sample_detail(reason),
+        | QuarantineReason::NewSegmentChangesRunLimit
+        | QuarantineReason::ReturnTypeMismatch
+        | QuarantineReason::ReturnNotATaskResult
+        | QuarantineReason::ReturnValueNotStorable
+        | QuarantineReason::ResultRefusedByStorage => later_sample_detail(reason),
     }
 }
 
-/// A detail of each of the reasons 11 to 19.
+/// A detail of a refused return with the fault `fault`.
+fn refused_return(fault: ReturnFault) -> QuarantineDetail {
+    let message = match fault {
+        ReturnFault::TypeMismatch => "expected int, got str",
+        ReturnFault::NotAResult => "the body returned int",
+        ReturnFault::ValueNotStorable => "price is not finite",
+        ReturnFault::RefusedByStorage => "the text is no JSON",
+    };
+    QuarantineDetail::return_refused(fault, message)
+}
+
+/// A detail of each of the reasons 11 to 23.
 ///
 /// Panics (a defect of the test): a reason 1 to 10.
 fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -114,6 +129,10 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
                 requested_version: 9,
             }
         }
+        QuarantineReason::ReturnTypeMismatch => refused_return(ReturnFault::TypeMismatch),
+        QuarantineReason::ReturnNotATaskResult => refused_return(ReturnFault::NotAResult),
+        QuarantineReason::ReturnValueNotStorable => refused_return(ReturnFault::ValueNotStorable),
+        QuarantineReason::ResultRefusedByStorage => refused_return(ReturnFault::RefusedByStorage),
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
@@ -336,6 +355,30 @@ fn reasons_18_and_19_store_the_requested_version_and_their_events_hold_it() {
         &[0, 9],
         "a new segment names version 9, which has another run limit than the version of the run",
     );
+}
+
+#[test]
+fn reasons_20_to_23_store_the_text_of_the_return_and_their_events_hold_none() {
+    for (reason, text) in [
+        (
+            QuarantineReason::ReturnTypeMismatch,
+            "expected int, got str",
+        ),
+        (
+            QuarantineReason::ReturnNotATaskResult,
+            "the body returned int",
+        ),
+        (
+            QuarantineReason::ReturnValueNotStorable,
+            "price is not finite",
+        ),
+        (
+            QuarantineReason::ResultRefusedByStorage,
+            "the text is no JSON",
+        ),
+    ] {
+        assert_three_forms(&sample_detail(reason), &[], text);
+    }
 }
 
 #[test]

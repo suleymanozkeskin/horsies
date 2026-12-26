@@ -141,18 +141,18 @@ describe("how a task body ends when a value does not fit", () => {
     assert.equal(ended.code, "RETURN_TYPE_MISMATCH", ended.text);
   });
 
-  test("a return value that cannot be encoded ends RETURN_TYPE_MISMATCH", async () => {
+  test("a return value of another kind that has no text ends RETURN_TYPE_MISMATCH", async () => {
     const ended = await endOf("unencodable", Definitions({ tasks: [UNENCODABLE] }), (rt) => rt.app.send(DateOut, { n: 1 }));
 
     assert.equal(ended.kind, "NOT_COMPLETED", ended.text);
     assert.equal(ended.code, "RETURN_TYPE_MISMATCH", ended.text);
   });
 
-  test("a text that UTF-8 cannot encode ends RETURN_TYPE_MISMATCH, so no run completes with a value that nobody can read", async () => {
+  test("a text that UTF-8 cannot encode ends RETURN_VALUE_NOT_STORABLE, so no run completes with a value that nobody can read", async () => {
     const ended = await endOf("not_utf8", Definitions({ tasks: [NOT_UTF8] }), (rt) => rt.app.send(TextOut, { n: 1 }));
 
     assert.equal(ended.kind, "NOT_COMPLETED", ended.text);
-    assert.equal(ended.code, "RETURN_TYPE_MISMATCH", ended.text);
+    assert.equal(ended.code, "RETURN_VALUE_NOT_STORABLE", ended.text);
   });
 
   test("a body that returns no result ends RETURN_NOT_A_TASK_RESULT", async () => {

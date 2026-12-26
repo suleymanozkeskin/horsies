@@ -225,6 +225,8 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseDropped
             | DeployCode::DatabaseConnectionSettingsUnreadable
             | DeployCode::DatabaseConnectionVariableRefused
+            | DeployCode::DatabasePasswordMissing
+            | DeployCode::DatabaseAuthenticationFailedInClient
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::AppDatabaseRelayListenNotDelivered
             | DeployCode::DatabaseDataCorrupted

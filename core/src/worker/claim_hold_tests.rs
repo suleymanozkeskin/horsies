@@ -250,7 +250,7 @@ async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again(
     );
 
     let again = coordinator
-        .begin_claimed_ahead(&turn.begin_unanswered, &CancellationToken::new())
+        .begin_claimed_ahead(turn.begin_unanswered, &CancellationToken::new())
         .await;
     assert_eq!(dispatched(&again), vec![run]);
     assert!(again.begin_unanswered.is_empty());
@@ -528,7 +528,7 @@ async fn a_step_whose_begin_loses_its_reply_after_the_other_tasks_began_is_begun
                 pool,
                 StatementLog::Off,
                 worker_id,
-                &attempts,
+                attempts,
                 NoticeDrain::LeaveInOutbox,
                 &CancellationToken::new(),
             )
@@ -542,7 +542,7 @@ async fn a_step_whose_begin_loses_its_reply_after_the_other_tasks_began_is_begun
     let begun: Vec<Uuid> = first
         .ready_to_dispatch
         .iter()
-        .map(|a| a.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect();
     assert_eq!(begun, vec![plain]);
     assert_eq!(runs_of(&first.begin_unanswered), vec![step]);
@@ -551,7 +551,7 @@ async fn a_step_whose_begin_loses_its_reply_after_the_other_tasks_began_is_begun
     let begun: Vec<Uuid> = again
         .ready_to_dispatch
         .iter()
-        .map(|a| a.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect();
     assert_eq!(begun, vec![step]);
     drop(proxy);
@@ -636,7 +636,7 @@ async fn a_locked_workflow_run_holds_back_only_its_own_steps() {
         &pool,
         StatementLog::Off,
         h.ids.worker_id,
-        &claimed,
+        claimed,
         NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
@@ -646,7 +646,7 @@ async fn a_locked_workflow_run_holds_back_only_its_own_steps() {
     let begun: Vec<Uuid> = pass
         .ready_to_dispatch
         .iter()
-        .map(|a| a.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect();
     assert_eq!(begun, steps_of_free);
     assert_eq!(given_back(&pass.unbegun), steps_of_locked);
@@ -693,7 +693,7 @@ async fn a_confirmation_whose_begin_is_refused_is_not_sent_again() {
 
     let begun = tokio::time::timeout(
         FIRST_REFUSAL_BOUND,
-        coordinator.begin_attempt_confirmation(&confirmation),
+        coordinator.begin_attempt_confirmation(&confirmation.read),
     )
     .await
     .expect("the begin ends at its first refusal");
@@ -718,7 +718,9 @@ async fn a_confirmation_whose_begin_loses_its_reply_begins_on_its_fresh_child() 
     let confirmation = claimed_confirmation(&coordinator, run).await;
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(ONE_BEGUN));
 
-    let begun = coordinator.begin_attempt_confirmation(&confirmation).await;
+    let begun = coordinator
+        .begin_attempt_confirmation(&confirmation.read)
+        .await;
 
     assert_eq!(proxy.fired().0, 1, "the begin lost its reply");
     assert_eq!(entry_state(&client, run).await, BEGUN);

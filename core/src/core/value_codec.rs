@@ -14,9 +14,11 @@
 //! digests are computed on plain canonical bytes via [`digest_plain_bytes`]
 //! before codec wrapping.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -484,6 +486,115 @@ impl ValueCodecError {
     }
 }
 
+/// The plain bytes of one value in their plain stored form: the header byte
+/// [`CODEC_HEADER_PLAIN`], then the value, in one buffer. Without a custom
+/// codec the stored form is these bytes, so a write borrows them and copies
+/// nothing. A clone shares the buffer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlainStoredValue(Bytes);
+
+/// The bytes are not a plain stored form: they are empty, or their first byte
+/// is not [`CODEC_HEADER_PLAIN`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the bytes of a plain stored value start with {header:?}, not with the plain header byte")]
+pub struct NotAPlainStoredValue {
+    pub header: Option<u8>,
+}
+
+impl PlainStoredValue {
+    /// The plain stored form of `plain`. Copies `plain` once.
+    pub fn of_plain(plain: &[u8]) -> Self {
+        let mut stored = Vec::with_capacity(VALUE_CODEC_HEADER_LENGTH.saturating_add(plain.len()));
+        stored.push(CODEC_HEADER_PLAIN);
+        stored.extend_from_slice(plain);
+        Self(Bytes::from(stored))
+    }
+
+    /// The value whose plain stored form is `stored`. Copies nothing.
+    ///
+    /// Errors: [`NotAPlainStoredValue`] when `stored` has no plain header byte.
+    pub fn of_stored(stored: Vec<u8>) -> Result<Self, NotAPlainStoredValue> {
+        match stored.first() {
+            Some(&CODEC_HEADER_PLAIN) => Ok(Self(Bytes::from(stored))),
+            other => Err(NotAPlainStoredValue {
+                header: other.copied(),
+            }),
+        }
+    }
+
+    /// The value, without the header byte.
+    pub fn plain(&self) -> &[u8] {
+        &self.0[VALUE_CODEC_HEADER_LENGTH..]
+    }
+
+    /// The header byte and the value.
+    pub fn stored(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PlainStoredValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PlainStoredValue")
+            .field(&self.plain())
+            .finish()
+    }
+}
+
+/// The stored form of `value` for `context`: borrowed from `value` without a
+/// custom codec, else the new bytes of the codec.
+///
+/// Errors: those of [`encode_stored_bytes`].
+pub(crate) fn encode_plain_stored<'value>(
+    codec: Option<&dyn ValueCodec>,
+    value: &'value PlainStoredValue,
+    context: &CodecContext,
+    stored_limit: Option<usize>,
+) -> Result<Cow<'value, [u8]>, ValueCodecError> {
+    match codec.filter(|codec| !codec.is_plain_noop()) {
+        Some(custom) => {
+            encode_stored_bytes(Some(custom), value.plain(), context, stored_limit).map(Cow::Owned)
+        }
+        None => {
+            check_plain_len(context.role, value.plain().len())?;
+            check_stored_len(context.role, value.stored().len(), stored_limit)?;
+            Ok(Cow::Borrowed(value.stored()))
+        }
+    }
+}
+
+/// Check the plain-size bound of `role`, if it has one. Pure.
+fn check_plain_len(role: CodecRole, actual: usize) -> Result<(), ValueCodecError> {
+    if let Some(plain_limit) = role.max_plain_bytes() {
+        if actual > plain_limit {
+            return Err(match role {
+                CodecRole::KeyText | CodecRole::MatchKeyText => ValueCodecError::KeyTextTooLong {
+                    role,
+                    actual,
+                    limit: plain_limit,
+                },
+                CodecRole::RecordedValue => ValueCodecError::RecordedValueTooLarge {
+                    actual,
+                    limit: plain_limit,
+                },
+                CodecRole::Input
+                | CodecRole::Output
+                | CodecRole::ErrorData
+                | CodecRole::SignalPayload
+                | CodecRole::Reply
+                | CodecRole::PublishedValue
+                | CodecRole::OutputChunk
+                | CodecRole::StoredScheduleInput => ValueCodecError::StoredSizeExceeded {
+                    role,
+                    actual,
+                    limit: plain_limit,
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Check stored-size bounds for `role` against an optional cluster/caller
 /// `stored_limit` override (clamped to `role.max_stored_bytes()`).
 fn check_stored_len(
@@ -580,33 +691,7 @@ pub fn encode_stored_bytes(
     context: &CodecContext,
     stored_limit: Option<usize>,
 ) -> Result<Vec<u8>, ValueCodecError> {
-    if let Some(plain_limit) = context.role.max_plain_bytes() {
-        if plain.len() > plain_limit {
-            return Err(match context.role {
-                CodecRole::KeyText | CodecRole::MatchKeyText => ValueCodecError::KeyTextTooLong {
-                    role: context.role,
-                    actual: plain.len(),
-                    limit: plain_limit,
-                },
-                CodecRole::RecordedValue => ValueCodecError::RecordedValueTooLarge {
-                    actual: plain.len(),
-                    limit: plain_limit,
-                },
-                CodecRole::Input
-                | CodecRole::Output
-                | CodecRole::ErrorData
-                | CodecRole::SignalPayload
-                | CodecRole::Reply
-                | CodecRole::PublishedValue
-                | CodecRole::OutputChunk
-                | CodecRole::StoredScheduleInput => ValueCodecError::StoredSizeExceeded {
-                    role: context.role,
-                    actual: plain.len(),
-                    limit: plain_limit,
-                },
-            });
-        }
-    }
+    check_plain_len(context.role, plain.len())?;
 
     let custom_codec = codec.filter(|c| !c.is_plain_noop());
     let (header, payload) = match custom_codec {

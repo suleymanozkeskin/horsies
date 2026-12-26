@@ -17,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use bytes::Bytes;
 use serde_json::Value;
 
 use crate::catalog::InvalidCallCode;
@@ -144,12 +145,21 @@ impl ReadFailure {
 #[derive(Debug, Clone, Copy)]
 pub struct ValueArea<'a> {
     bytes: &'a [u8],
+    /// The checked user values of a request that is read back in the process
+    /// that wrote it. A call that came over a wire has none.
+    kept: &'a [Bytes],
 }
 
 impl<'a> ValueArea<'a> {
     /// The area of `bytes`.
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
+        Self { bytes, kept: &[] }
+    }
+
+    /// The area of a request that this process wrote: `bytes`, and the
+    /// checked user values `kept` ([`super::write::WireOut::into_kept`]).
+    pub(crate) const fn of_kept(bytes: &'a [u8], kept: &'a [Bytes]) -> Self {
+        Self { bytes, kept }
     }
 
     /// The bytes `offset..offset + length`, when they lie inside the area.
@@ -369,6 +379,14 @@ impl<'a> Reader<'a> {
     /// (`ByteSizeOutOfRange`) when the bytes are above `max_bytes`.
     pub fn slot(&self, max_bytes: usize) -> Result<&'a [u8], ReadFailure> {
         self.slot_within(max_bytes, InvalidCallCode::ByteSizeOutOfRange)
+    }
+
+    /// The checked user value that the writer of this process kept for this
+    /// position. `None` for a slot of the value area, and for every position
+    /// of a call that came over a wire.
+    pub(crate) fn kept_value(&self) -> Option<&'a Bytes> {
+        let index = self.value.get("kept")?.as_u64()?;
+        self.area.kept.get(usize::try_from(index).ok()?)
     }
 
     /// The bytes of a user value that this slot names, at most `max_bytes` of

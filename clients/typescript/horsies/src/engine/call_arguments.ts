@@ -4,12 +4,15 @@
 
 import type { WireCall } from "../_catalog/wire_common.ts";
 import type { NativeWireReply } from "./bridge.ts";
+import { unknownOption } from "./option_keys.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import type { CallName } from "./types.ts";
 
 /** The texts, the counts and the times of a call that a check reads, by the field that a refusal of each has. An absent argument
  * has nothing to check. */
 export interface CheckedArguments {
+  /** The options object that the program gave, with the keys that the call takes. */
+  readonly options?: { readonly given: object | undefined; readonly known: Readonly<Record<string, true>> } | undefined;
   readonly texts?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly counts?: Readonly<Record<string, number | null | undefined>> | undefined;
   /** Each time as its microseconds since the Unix epoch (`timeToMicros`). An invalid `Date` has none: `NaN`. */
@@ -18,7 +21,7 @@ export interface CheckedArguments {
 
 /** The first argument of a call that the wire cannot carry. */
 export interface RefusedArgument {
-  readonly code: "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
+  readonly code: "OPTION_KEY_UNKNOWN" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
   readonly field: string;
   readonly message: string;
 }
@@ -26,6 +29,12 @@ export interface RefusedArgument {
 /** The first text that UTF-8 cannot encode, else the first count that is no whole number of the safe range, else the first
  * time that is no safe number of microseconds, else `undefined`. Pure. */
 export function firstRefusedArgument(args: CheckedArguments): RefusedArgument | undefined {
+  const unknown = args.options === undefined ? undefined : unknownOption(args.options.given, args.options.known);
+
+  if (unknown !== undefined) {
+    return unknown;
+  }
+
   const notUtf8 = firstTextNotUtf8(args.texts ?? {});
 
   if (notUtf8 !== undefined) {

@@ -301,8 +301,8 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - The same applies when the codec raises on the input of a durable run or on the value that its body returned, or when the worker has no `value_codec` and a stored value needs one. The next wake-up replays the body to its end.
 - A graph follows the same rule: when the codec raises on the input of the run, on the input of a node, or on a value that a node or the output of the run needs, the run is due again after 5 seconds. The nodes that started go on.
 - The worker writes a warning that names the `value_codec` setting.
-- A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
-- A codec that raises for the output of an inline step ends the step failed with the code `WORKER_SERIALIZATION_ERROR`. No other attempt starts, whatever the retry policy names, because the body ran already. The function gets the failure and decides what follows.
+- A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the attempt fails with the code `RESULT_REFUSED_BY_STORAGE`, and the result is not stored. Another attempt follows when the retry policy names this code. Error data that the codec refuses is left out, and the failure keeps its code and its message.
+- A codec that raises for the output of an inline step ends the step failed with the code `RESULT_REFUSED_BY_STORAGE`. Another attempt starts only when the retry policy names this code. Without one, the function gets the failure and decides what follows.
 - The codec does not see the text of an error. So the text about a refused value holds no part of the value: it names the place by declared names and by positions, as `prices[entry 2]`, what the type wants, and the kind that was found. The words of your own validator, reader or exception are stored as you write them.
 - Every process of a deployment must configure the same codec.
 
@@ -324,6 +324,10 @@ A value that user code builds has two more rules:
 
 - At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value. The data of a declared error has at most 199 levels, because the error object around it is one level.
 - No key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the key `__builtin_task_code__`.
+
+The value that a body returns has these rules in every client. A task run or a step that returns another value fails with `RETURN_VALUE_NOT_STORABLE`. A workflow run is quarantined with that reason and keeps its recorded steps, so a corrected build and an unblock complete it.
+
+A text that is not UTF-8 is refused for that fault first. A value or a text with several other faults is refused for the first one in the order of its text. For example, `{"a": {"k": 1, "k": 2}, "b": NaN}` is refused for the repeated key.
 
 An error text never names a value of the text, because the text can be task input.
 

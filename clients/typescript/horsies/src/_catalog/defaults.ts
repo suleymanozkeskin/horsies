@@ -128,4 +128,4 @@ export const RUN_UNTIL_IDLE_ITEMS_MAXIMUM = 1_000_000;
 
 export const EVENT_CONTRACT_VERSION = 27;
 
-export const PROTOCOL_VERSION = 23;
+export const PROTOCOL_VERSION = 24;

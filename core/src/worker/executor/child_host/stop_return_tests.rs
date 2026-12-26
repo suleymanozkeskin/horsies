@@ -280,7 +280,7 @@ async fn an_isolated_body_that_returns_a_stop_request_with_no_stop_ends_unhandle
     match frame {
         ChildFrame::Result(result) => match result.end {
             RunEnd::Result(envelope) => {
-                let text = envelope.into_string();
+                let text = envelope.to_envelope_text();
                 assert!(text.contains("UNHANDLED_EXCEPTION"), "{text}");
                 assert!(text.contains("no stop request reached its run"), "{text}");
             }

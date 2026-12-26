@@ -22,6 +22,13 @@ use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher, RowFaul
 use crate::worker::held_ends::{test_held_ends_with, HeldEnds};
 use crate::worker::reconnect_flush::LockRegains;
 
+/// A retry of an end.
+const RETRY: EndTaskRunRetry = EndTaskRunRetry {
+    delay: Duration::from_secs(3),
+    retry_route_id: None,
+    next_suspect_count: None,
+};
+
 /// The text of a refusal, as the batch write gives it.
 const DETAIL: &str = "the row is refused";
 
@@ -42,11 +49,7 @@ fn failed(code: &str, message: Option<&str>, data: Option<&[u8]>) -> EndTaskRunI
         code,
         message.map(str::to_owned),
         data.map(<[u8]>::to_vec),
-        Some(EndTaskRunRetry {
-            delay: Duration::from_secs(3),
-            retry_route_id: None,
-            next_suspect_count: None,
-        }),
+        Some(RETRY),
     )
 }
 
@@ -71,20 +74,25 @@ fn a_value_that_the_codec_refuses_is_left_out() {
     let fault = RowFault::ValueRefusedByCodec;
 
     assert_eq!(
-        storable_end(completed(Some(b"13")), fault, DETAIL),
+        storable_end(completed(Some(b"13")), fault, DETAIL, None),
         Some(with_failure(
             &completed(None),
-            BuiltInCode::WorkerSerializationError,
-            "the result cannot be stored: the row is refused",
+            BuiltInCode::ResultRefusedByStorage,
+            "the result is not stored: the value codec refused it: the row is refused",
         ))
     );
     assert_eq!(
-        storable_end(failed("DECLINED", Some("no"), Some(b"{}")), fault, DETAIL),
+        storable_end(
+            failed("DECLINED", Some("no"), Some(b"{}")),
+            fault,
+            DETAIL,
+            None
+        ),
         Some(failed("DECLINED", Some("no"), None))
     );
-    assert_eq!(storable_end(completed(None), fault, DETAIL), None);
+    assert_eq!(storable_end(completed(None), fault, DETAIL, None), None);
     assert_eq!(
-        storable_end(failed("DECLINED", None, None), fault, DETAIL),
+        storable_end(failed("DECLINED", None, None), fault, DETAIL, None),
         None
     );
 }
@@ -98,7 +106,12 @@ fn a_failure_with_an_unregistered_code_names_it_in_its_message() {
     let mismatch = BuiltInCode::ReturnTypeMismatch.as_str();
 
     assert_eq!(
-        storable_end(failed("DECLINED", Some("no"), Some(b"{}")), fault, DETAIL),
+        storable_end(
+            failed("DECLINED", Some("no"), Some(b"{}")),
+            fault,
+            DETAIL,
+            None
+        ),
         Some(failed(
             mismatch,
             Some(
@@ -109,7 +122,7 @@ fn a_failure_with_an_unregistered_code_names_it_in_its_message() {
         ))
     );
     assert_eq!(
-        storable_end(failed("DECLINED", None, None), fault, DETAIL),
+        storable_end(failed("DECLINED", None, None), fault, DETAIL, None),
         Some(failed(
             mismatch,
             Some(
@@ -119,15 +132,18 @@ fn a_failure_with_an_unregistered_code_names_it_in_its_message() {
             None,
         ))
     );
-    let own_code = BuiltInCode::WorkerSerializationError.as_str();
+    let own_code = BuiltInCode::ResultRefusedByStorage.as_str();
     for code in [mismatch, own_code] {
         assert_eq!(
-            storable_end(failed(code, None, None), fault, DETAIL),
+            storable_end(failed(code, None, None), fault, DETAIL, None),
             None,
             "{code}"
         );
     }
-    assert_eq!(storable_end(completed(Some(b"13")), fault, DETAIL), None);
+    assert_eq!(
+        storable_end(completed(Some(b"13")), fault, DETAIL, None),
+        None
+    );
 }
 
 /// Any other refused content leaves only that the attempt ended and why its
@@ -140,20 +156,54 @@ fn an_end_with_other_refused_content_keeps_only_the_cause() {
     stopped.seat_end = Some(SeatEndCode::StoppedAtStopRequest);
     let least = with_failure(
         &completed(None),
-        BuiltInCode::WorkerSerializationError,
-        "the end of the attempt cannot be stored: the row is refused",
+        BuiltInCode::ResultRefusedByStorage,
+        "the end of the attempt is not stored: the database refused it: the row is refused",
     );
 
     assert_eq!(
-        storable_end(stopped, fault, DETAIL),
+        storable_end(stopped, fault, DETAIL, None),
         Some(least.clone()),
         "the seat end, the error data and the retry are left out"
     );
-    assert_eq!(storable_end(least, fault, DETAIL), None);
+    assert_eq!(storable_end(least, fault, DETAIL, None), None);
 
     let mut recovered = failed("ATTEMPT_LOST_WITH_WORKER", None, None);
     recovered.ended_by = AttemptEndedBy::Recovery;
-    assert_eq!(storable_end(recovered, fault, DETAIL), None);
+    assert_eq!(storable_end(recovered, fault, DETAIL, None), None);
+}
+
+/// The end that takes the place of a refused result or of a refused end has the
+/// retry that the policy admits. When that end is refused too, its retry is
+/// left out, and after that nothing is left out.
+#[test]
+fn an_end_that_takes_the_place_has_the_retry_of_the_policy_until_it_is_refused_too() {
+    let retry_of = |end: &EndTaskRunItem| match &end.kind {
+        EndTaskRunKind::Failed {
+            error_code, retry, ..
+        } if error_code == BuiltInCode::ResultRefusedByStorage.as_str() => *retry,
+        EndTaskRunKind::Failed { .. }
+        | EndTaskRunKind::Completed { .. }
+        | EndTaskRunKind::Cancelled { .. }
+        | EndTaskRunKind::DeadlinePassed { .. } => {
+            panic!("a failure that names the storage: {end:?}")
+        }
+    };
+    for (reported, fault) in [
+        (completed(Some(b"13")), RowFault::ValueRefusedByCodec),
+        (completed(Some(b"13")), RowFault::ContentRefused),
+        (
+            failed("DECLINED", None, Some(b"{}")),
+            RowFault::ContentRefused,
+        ),
+    ] {
+        let first = storable_end(reported, fault, DETAIL, Some(RETRY)).expect("an end");
+        assert_eq!(retry_of(&first), Some(RETRY), "{fault:?}");
+
+        let again = RowFault::ContentRefused;
+        let second = storable_end(first, again, DETAIL, Some(RETRY)).expect("an end");
+        assert_eq!(retry_of(&second), None, "{fault:?}");
+        assert_eq!(storable_end(second, again, DETAIL, Some(RETRY)), None);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -284,10 +334,7 @@ async fn an_end_that_breaks_a_constraint_of_the_end_table_ends_its_run_with_the_
 
     let written = write_held_end(&batcher, &ends, end).await;
 
-    let texts = [
-        "cannot be stored",
-        "horsies_task_run_ends_stop_ends_cancelled",
-    ];
-    let code = BuiltInCode::WorkerSerializationError;
+    let texts = ["is not stored", "horsies_task_run_ends_stop_ends_cancelled"];
+    let code = BuiltInCode::ResultRefusedByStorage;
     assert_replaced(&fx, &written, stopped, code, texts).await;
 }

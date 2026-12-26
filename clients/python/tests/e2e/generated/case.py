@@ -32,6 +32,7 @@ PaletteTaskName = Literal[
     'gen_hook_task',
 ]
 StepKindName = Literal['queued', 'inline', 'database']
+NodeQueue = Literal['of_the_task', 'not_in_definitions']
 SignalNameText = Literal['GenNote', 'GenTight', 'GenAsk']
 ListLimit = Literal['per_creating_run', 'none']
 AtParentEnd = Literal['CANCEL', 'KEEP_RUNNING']
@@ -358,12 +359,19 @@ class OutcomeOf:
 Bound: TypeAlias = ValueOf | OutcomeOf
 
 
+OMITTED_WHEN_DEFAULT: Final = 'omitted_when_default'
+"""Field metadata: the case text leaves the key out when the field holds its default, and never states the default."""
+
+
 @dataclass(frozen=True, slots=True)
 class TaskNode:
     id: str
     work: Work
     waits_for: Join | None
     bind: tuple[Bound, ...]
+    queue: NodeQueue = dataclasses.field(default='of_the_task', metadata={OMITTED_WHEN_DEFAULT: True})
+    """The queue that the node names. `of_the_task`: the node call names none. `not_in_definitions`: it names a queue that
+    no task and no workflow of the definitions names (an invalid program only)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,8 +622,8 @@ def fields_of(value: object) -> tuple[tuple[str, object], ...]:  # SAFETY: the v
             return (('node', node),)
         case OutcomeOf(node=node):
             return (('node', node),)
-        case TaskNode(id=id, work=work, waits_for=waits_for, bind=bind):
-            return (('id', id), ('work', work), ('waits_for', waits_for), ('bind', bind),)
+        case TaskNode(id=id, work=work, waits_for=waits_for, bind=bind, queue=queue):
+            return (('id', id), ('work', work), ('waits_for', waits_for), ('bind', bind), ('queue', queue),)
         case ChildNode(id=id, child=child, waits_for=waits_for):
             return (('id', id), ('child', child), ('waits_for', waits_for),)
         case SignalWaitNode(id=id, signal=signal, match_key=match_key, until=until, waits_for=waits_for):
@@ -665,10 +673,18 @@ def encode_value(value: object) -> JsonValue:  # SAFETY: the value is a case val
         return [encode_value(item) for item in items]
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         out: dict[str, JsonValue] = {'t': type(value).__name__}
+        omitted = _omitted_defaults(dataclasses.fields(value))
         for name, item in fields_of(value):
+            if name in omitted and item == omitted[name]:
+                continue
             out[name] = encode_value(item)
         return out
     raise CaseTextError(f'cannot encode a {type(value).__name__}: only int, str, bool, None, tuple and case types')
+
+
+def _omitted_defaults(fields: tuple[dataclasses.Field[object], ...]) -> dict[str, object]:  # SAFETY: a field of a case dataclass holds a case value of any type; the caller only compares the default
+    """The default of each field that the case text leaves out when the field holds it, by field name."""
+    return {field.name: field.default for field in fields if field.metadata.get(OMITTED_WHEN_DEFAULT, False)}
 
 
 def canonical_json(value: object) -> str:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
@@ -744,10 +760,18 @@ def _decode_dataclass(cls: type, data: object, where: str) -> object:  # SAFETY:
         raise CaseTextError(f'{where}: expected type {cls.__name__}, found {record.get("t")!r}')
     hints = get_type_hints(cls, globalns=globals())
     fields = dataclasses.fields(cls)
+    omitted = _omitted_defaults(fields)
     expected = {field.name for field in fields} | {'t'}
-    if set(record) != expected:
+    if not expected - set(omitted) <= set(record) <= expected:
         raise CaseTextError(f'{where}: keys {sorted(record)} differ from {sorted(expected)}')
-    values = {field.name: decode_value(hints[field.name], record[field.name], f'{where}.{field.name}') for field in fields}
+    values = {
+        field.name: decode_value(hints[field.name], record[field.name], f'{where}.{field.name}')
+        for field in fields
+        if field.name in record
+    }
+    for name, default in omitted.items():
+        if name in values and values[name] == default:
+            raise CaseTextError(f'{where}.{name}: the text states the default {default!r}; the key is left out for it')
     return cls(**values)
 
 

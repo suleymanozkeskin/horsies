@@ -39,7 +39,8 @@ const EXPRESSIBLE_TYPE_STEPS: [&str; 3] = ["wrong_type", "unencodable", "too_lar
 fn expected_end(name: &str, mode: Mode) -> String {
     let end = match name {
         "raises" => "UNHANDLED_EXCEPTION",
-        "wrong_type" | "unencodable" => "RETURN_TYPE_MISMATCH",
+        // The types of this client rule out a value of another type: both steps return a value that does not encode.
+        "wrong_type" | "unencodable" => "RETURN_VALUE_NOT_STORABLE",
         "returns_none" => "RETURN_NOT_A_TASK_RESULT",
         "times_out" => {
             if mode == Mode::SharedThread {
@@ -285,7 +286,7 @@ async fn expressible_types(mode: Mode) {
             Err(failure) => panic!("{name}: {failure}"),
         }
         if name == "too_large" {
-            // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+            // No retry policy can name RESULT_TOO_LARGE, so the step has one attempt.
             let starts = check_steps(&app, &run, &[name], mode).await;
             // guarantee: T04p
             assert_eq!(

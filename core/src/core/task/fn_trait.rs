@@ -10,7 +10,7 @@ use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 /// - `Ok`: the serialized value, as result blocks.
 /// - `OverBound`: the serialized value passed the bound of its result blocks,
 ///   and the encode stopped there. The child host writes the run's
-///   `WORKER_SERIALIZATION_ERROR` with its own bound
+///   `RESULT_TOO_LARGE` with its own bound
 ///   ([`crate::core::task::MAX_RESULT_VALUE_BYTES`]); a client does not build
 ///   that error.
 /// - `Err`: the task's own error.

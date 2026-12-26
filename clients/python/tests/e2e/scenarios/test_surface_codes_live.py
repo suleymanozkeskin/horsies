@@ -412,7 +412,7 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(end, horsies.NotCompleted), end
         assert isinstance(end.reason, horsies.BuiltInFailure), end
         # guarantee: X4
-        assert end.reason.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, f'cause of the damaged stored options: {end}'
+        assert end.reason.code is horsies.BuiltInCode.TASK_RUN_RECORD_UNREADABLE, f'cause of the damaged stored options: {end}'
 
         paused = await app.queues.pause(sc.PAUSED_QUEUE.name, reason='hold the wake-up')
         assert isinstance(paused, horsies.Applied), paused

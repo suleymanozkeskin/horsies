@@ -19,9 +19,9 @@ use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMicros,
     ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
     ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
-    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, RssReading, RunEnd,
-    RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
-    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
+    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult, RssReading, RunEnd, RunRef,
+    RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame, SharedThreadChild,
+    SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
 };
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
@@ -383,8 +383,8 @@ async fn run_one(
     end
 }
 
-fn ok_envelope() -> ResultEnvelopeText {
-    ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":7,"err":null}"#.to_owned())
+fn ok_envelope() -> ReportedResult {
+    ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":7,"err":null}"#)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -407,7 +407,7 @@ async fn a_shared_seat_reports_the_result_of_its_run() {
         )
         .await,
         AttemptEnd::Result {
-            envelope: ok_envelope(),
+            result: ok_envelope(),
             start: crate::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             },

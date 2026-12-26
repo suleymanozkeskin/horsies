@@ -334,7 +334,6 @@ async def wrong_values(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.
         ('publish', 'ctx.publish', 'the value cannot be encoded'),
         ('reply', 'ctx.reply', 'the reply value cannot be encoded'),
         ('new_segment', 'ctx.new_segment', 'the carried input cannot be encoded'),
-        ('return', 'durable body', 'the return value cannot be encoded'),
     ],
 )
 async def test_a_value_of_a_durable_body_that_does_not_fit_its_declared_type_is_a_defect_before_it_is_stored(
@@ -355,6 +354,18 @@ async def test_a_value_of_a_durable_body_that_does_not_fit_its_declared_type_is_
     assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state
     assert subject in state.quarantine.detail and what in state.quarantine.detail, state
     assert sent_tasks == 0
+
+
+async def test_a_returned_value_of_another_type_holds_the_run_with_the_reason_of_the_return(db_url: str) -> None:
+    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, workflows=(target, wrong_values)), db_url)
+    async with runtime:
+        started = await runtime.app.start(wrong_values, 'return')
+        assert isinstance(started, horsies.Started), started
+        await run_idle(runtime)
+        state = await run_state_of(runtime, started.run)
+    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is horsies.QuarantineReason.RETURN_TYPE_MISMATCH, state
+    assert state.quarantine.detail.startswith('the return value cannot be stored: '), state
 
 
 # --- a refusal that the body never looks at

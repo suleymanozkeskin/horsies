@@ -545,7 +545,7 @@ async fn an_inline_step_with_a_result_above_the_bound_is_recorded_with_the_seria
             else {
                 panic!("the step fails: {outcome:?}")
             };
-            assert_eq!(error_code, "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error_code, "RESULT_TOO_LARGE");
             let data: serde_json::Value =
                 serde_json::from_slice(&error_data.expect("the error names the bound"))
                     .expect("the data is JSON");
@@ -1118,9 +1118,10 @@ fn caller_signal_request(
             ),
             signal: SignalWire {
                 name: Text(signal_name.to_owned()),
-                payload: crate::operations::wire::families::sends::values::PayloadWire(
-                    payload.as_bytes().to_vec(),
-                ),
+                payload: crate::operations::wire::families::sends::values::PayloadWire::new(
+                    payload.to_owned(),
+                )
+                .expect("a user value"),
                 match_key: crate::operations::wire::match_key::MatchKeyWire::NoKey {},
                 dedup_key: None,
             },

@@ -55,14 +55,14 @@ pub const INT4_MAXIMUM: i64 = i32::MAX as i64;
 pub const INT8_MAXIMUM: i64 = i64::MAX;
 
 /// States a catalog enum with `ALL` and a `const fn as_str` as a closed
-/// choice of its texts: the texts come from the catalog, so they cannot
-/// drift from it.
+/// choice of its texts: the texts and their count come from the catalog, so
+/// they cannot drift from it.
 macro_rules! wire_catalog_choice {
-    ($ty:ty, $texts:ident, $count:expr) => {
-        const $texts: [&str; $count] = {
-            let mut texts = [""; $count];
+    ($ty:ty, $texts:ident) => {
+        const $texts: [&str; <$ty>::ALL.len()] = {
+            let mut texts = [""; <$ty>::ALL.len()];
             let mut index = 0;
-            while index < $count {
+            while index < texts.len() {
                 texts[index] = <$ty>::ALL[index].as_str();
                 index += 1;
             }
@@ -92,11 +92,11 @@ macro_rules! wire_catalog_choice {
     };
 }
 
-wire_catalog_choice!(RunEndKind, RUN_END_TEXTS, 4);
-wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS, 6);
-wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS, 7);
-wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS, 16);
-wire_catalog_choice!(PauseReason, PAUSE_REASON_TEXTS, 3);
+wire_catalog_choice!(RunEndKind, RUN_END_TEXTS);
+wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS);
+wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS);
+wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS);
+wire_catalog_choice!(PauseReason, PAUSE_REASON_TEXTS);
 
 wire_choice!(RunForm {
     RunForm::Task => "TASK",
@@ -264,5 +264,44 @@ pub(crate) fn count_of_text(count: Decimal<0, INT8_MAXIMUM>) -> u64 {
     match u64::try_from(count.0) {
         Ok(count) => count,
         Err(_) => raise_unreadable(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The texts that a client accepts for `T`.
+    fn accepted<T: WireShape>() -> &'static [&'static str] {
+        let WireType::Choice(texts) = T::SHAPE else {
+            panic!("a catalog enum is a closed choice");
+        };
+        texts
+    }
+
+    /// A client refuses an answer with a text outside its choice, so a run in a
+    /// state that the choice lacks could not be read at all.
+    #[test]
+    fn a_client_accepts_every_code_that_an_answer_can_hold() {
+        assert_eq!(
+            accepted::<RunEndKind>(),
+            RunEndKind::ALL.map(|code| code.as_str())
+        );
+        assert_eq!(
+            accepted::<TaskRunStateCode>(),
+            TaskRunStateCode::ALL.map(|code| code.as_str())
+        );
+        assert_eq!(
+            accepted::<WorkflowRunStateCode>(),
+            WorkflowRunStateCode::ALL.map(|code| code.as_str())
+        );
+        assert_eq!(
+            accepted::<QuarantineReason>(),
+            QuarantineReason::ALL.map(|code| code.as_str())
+        );
+        assert_eq!(
+            accepted::<PauseReason>(),
+            PauseReason::ALL.map(|code| code.as_str())
+        );
     }
 }

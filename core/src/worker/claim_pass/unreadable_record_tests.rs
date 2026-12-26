@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    run_claim_and_begin_pass, BeginRoom, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
-    RegisteredTaskBodies,
+    run_claim_and_begin_pass, BeginRoom, BegunForChild, ClaimPassEnd, ClaimPassOutcome,
+    ClaimPassScope, RegisteredTaskBodies,
 };
 use crate::broker::claims::{
     ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, SkippedTaskNameIds,
@@ -176,7 +176,7 @@ async fn assert_ended_unreadable(client: &Client, run: Uuid, part: &str) {
 fn begun(pass: &ClaimPassOutcome) -> Vec<Uuid> {
     pass.ready_to_dispatch
         .iter()
-        .map(|attempt| attempt.task_run_id)
+        .map(|begun| begun.attempt.task_run_id)
         .collect()
 }
 
@@ -328,7 +328,7 @@ async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
 
     let pass = pass_of(&fx, None).await;
 
-    let [attempt] = pass.ready_to_dispatch.as_slice() else {
+    let [BegunForChild { attempt, .. }] = pass.ready_to_dispatch.as_slice() else {
         panic!("the run begins: {:?}", pass.end);
     };
     assert_eq!(entry_of(&client, run).await, Some((3, 1, 1)));

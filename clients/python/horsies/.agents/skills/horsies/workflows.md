@@ -93,7 +93,7 @@ Rules of a graph:
   `horsies check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
-- Nodes: `g.task(id, task, input, waits_for=, start_by=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ...)`,
+- Nodes: `g.task(id, task, input, waits_for=, start_by=, queue=, priority=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ..., priority=)`,
   `g.signal_wait(id, SignalClass, until=, match_key=)`, `g.sleep(id, until, waits_for=)`, `g.join(id, join)`.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.

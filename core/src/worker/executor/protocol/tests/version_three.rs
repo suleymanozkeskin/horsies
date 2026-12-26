@@ -605,13 +605,13 @@ fn a_start_that_does_not_fit_the_end_is_refused() {
         rule: "a run that ended with a result envelope reports its start",
     };
     let not_reported = json!({"kind": "not_reported"});
-    let result_end = json!({"kind": "result"});
+    let result_end = json!({"kind": "value"});
     assert_eq!(
-        malformed_child_meta(&result_meta(&result_end, &not_reported), b"{}"),
+        malformed_child_meta(&result_meta(&result_end, &not_reported), b"\0{}"),
         start_owed
     );
     assert_eq!(
-        malformed_child_meta(&shared_result_meta(&result_end, &not_reported), b"{}"),
+        malformed_child_meta(&shared_result_meta(&result_end, &not_reported), b"\0{}"),
         start_owed
     );
 }
@@ -637,7 +637,7 @@ fn a_worker_failure_and_a_timeout_take_either_start() {
 
 #[test]
 fn each_malformed_start_is_refused_with_its_field() {
-    let result = result_meta(&json!({"kind": "result"}), &reported_start());
+    let result = result_meta(&json!({"kind": "value"}), &reported_start());
     let cases: Vec<(Option<Value>, MalformedFrame)> = vec![
         (
             None,
@@ -682,7 +682,7 @@ fn each_malformed_start_is_refused_with_its_field() {
     for (started_at, expected) in cases {
         let meta = with_field(&result, "started_at", started_at.clone());
         assert_eq!(
-            malformed_child_meta(&meta, b"{}"),
+            malformed_child_meta(&meta, b"\0{}"),
             expected,
             "{started_at:?}"
         );
@@ -696,16 +696,16 @@ fn a_body_that_ran_carries_the_time_of_its_start() {
     let returned = json!({
         "kind": "body_returned",
         "task_id": T1,
-        "returned": {"kind": "result"},
+        "returned": {"kind": "value"},
         "started_at": "2026-11-16T09:30:01.250Z",
         "left": {"count": 1, "names": ["poll"]},
     });
-    match decode_child_bytes(&framed(&returned.to_string(), b"{}")) {
+    match decode_child_bytes(&framed(&returned.to_string(), b"\0{}")) {
         Ok(ChildFrame::BodyReturned(frame)) => assert_eq!(frame.started_at, start_time()),
         other => panic!("expected a body_returned frame, got {other:?}"),
     }
     assert_eq!(
-        malformed_child_meta(&with_field(&returned, "started_at", None), b"{}"),
+        malformed_child_meta(&with_field(&returned, "started_at", None), b"\0{}"),
         MalformedFrame::MissingField {
             field: "started_at".to_owned(),
         },
@@ -713,7 +713,7 @@ fn a_body_that_ran_carries_the_time_of_its_start() {
     assert_eq!(
         malformed_child_meta(
             &with_field(&returned, "started_at", Some(json!("yesterday"))),
-            b"{}"
+            b"\0{}"
         ),
         MalformedFrame::WrongType {
             field: "started_at".to_owned(),
@@ -729,7 +729,7 @@ fn a_reported_start_round_trips_exactly() {
     let started_at = start_time() + chrono::Duration::nanoseconds(789);
     let frame = ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("1")),
+        end: RunEnd::Result(value("1")),
         started_at: AttemptStart::Reported { started_at },
         rss: RssReading::Unreadable,
         task_loop: NoLeftWork::NoTaskLoop,

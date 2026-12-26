@@ -19,7 +19,7 @@ use serde_json::value::RawValue;
 
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError};
-use crate::json_values::{boxed_value_of_json, json_text_of, present, value_of_json};
+use crate::json_values::{boxed_value_of_json, present, record_text_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
 use crate::runs::WorkflowRunId;
@@ -1087,7 +1087,7 @@ fn hook_fields_of_end(
 }
 
 fn raw_json_of<T: Serialize>(value: &T) -> Result<Box<RawValue>, String> {
-    let text = json_text_of(value)?;
+    let text = record_text_of(value)?;
     RawValue::from_string(text.get().to_owned()).map_err(|cause| cause.to_string())
 }
 

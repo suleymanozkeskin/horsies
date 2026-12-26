@@ -899,6 +899,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "include_dir",
+ "itoa",
  "libc",
  "log",
  "miette",
@@ -927,6 +928,7 @@ dependencies = [
  "tracing",
  "uuid",
  "whoami",
+ "zmij",
 ]
 
 [[package]]

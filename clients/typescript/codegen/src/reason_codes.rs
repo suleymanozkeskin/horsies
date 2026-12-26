@@ -231,11 +231,12 @@ mod tests {
         );
     }
 
-    /// The model lists three `InvalidCallCode` members that only the Python and TypeScript clients give; the core holds none.
-    const INVALID_CALL_CODES_OUTSIDE_THE_CORE: [&str; 3] = [
+    /// The model lists four `InvalidCallCode` members that only the Python or TypeScript client gives; the core holds none.
+    const INVALID_CALL_CODES_OUTSIDE_THE_CORE: [&str; 4] = [
         "WORKER_ENTRY_NOT_RERUNNABLE",
         "TEXT_NOT_UTF8",
         "CALLER_TRANSACTION_NOT_OPEN",
+        "OPTION_KEY_UNKNOWN",
     ];
 
     #[test]

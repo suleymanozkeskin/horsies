@@ -395,7 +395,9 @@ pub trait EndBatchWriter: Send + Sync + 'static {
 pub fn estimated_item_bytes(item: &EndTaskRunItem) -> usize {
     const BASE_OVERHEAD: usize = 256;
     match &item.kind {
-        EndTaskRunKind::Completed { result } => BASE_OVERHEAD + result.as_ref().map_or(0, Vec::len),
+        EndTaskRunKind::Completed { result } => {
+            BASE_OVERHEAD + result.as_ref().map_or(0, |value| value.plain().len())
+        }
         EndTaskRunKind::Failed {
             error_code,
             error_message,

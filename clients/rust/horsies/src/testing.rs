@@ -522,7 +522,7 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
         Ok(output) => match json_bytes_of(&output) {
             Ok(bytes) => StandInResult::Completed(bytes),
             Err(cause) => stand_in_failure(
-                "RETURN_TYPE_MISMATCH",
+                "RETURN_VALUE_NOT_STORABLE",
                 format!("the output does not encode as JSON: {cause}"),
                 None,
             ),
@@ -537,7 +537,7 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
                 Some(data),
             ),
             Err(cause) => stand_in_failure(
-                "RETURN_TYPE_MISMATCH",
+                "RETURN_VALUE_NOT_STORABLE",
                 format!(
                     "the declared error {} does not encode: {cause}",
                     error.code()
@@ -1067,7 +1067,7 @@ mod stand_in_mapping_tests {
     }
 
     #[test]
-    fn a_stand_in_output_that_does_not_encode_is_a_return_type_mismatch() {
+    fn a_stand_in_output_that_does_not_encode_is_not_storable() {
         struct Unencodable;
         impl serde::Serialize for Unencodable {
             fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
@@ -1075,7 +1075,9 @@ mod stand_in_mapping_tests {
             }
         }
         match stand_in_result_of::<Unencodable, NoError>(Ok(Unencodable)) {
-            StandInResult::Failed(failed) => assert_eq!(failed.error_code, "RETURN_TYPE_MISMATCH"),
+            StandInResult::Failed(failed) => {
+                assert_eq!(failed.error_code, "RETURN_VALUE_NOT_STORABLE");
+            }
             other => panic!("not a failure: {other:?}"),
         }
     }

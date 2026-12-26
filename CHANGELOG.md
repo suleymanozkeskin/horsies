@@ -607,11 +607,25 @@ before you upgrade a 0.8 deployment.
 - **`horsies --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
+- **`RETURN_VALUE_NOT_STORABLE`.** A returned value of the declared type that
+  breaks a rule of a stored value, such as `NaN` in a float field, ends a task
+  run or a step with this code. A value of another type keeps
+  `RETURN_TYPE_MISMATCH`. The retry policy treats both codes the same.
+- **A workflow with a bad return is quarantined with a precise reason.** The
+  reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH`,
+  `RETURN_NOT_A_TASK_RESULT` and `RESULT_REFUSED_BY_STORAGE`. The last one is
+  for a text that is no JSON. The run keeps its recorded steps, so a corrected
+  build and an unblock complete it.
 
 ### Changed
 - **TypeScript logs.** A worker process writes INFO and above, as its children
   do. `configureLogging` sets other thresholds. `record.time` of a sink is an
   `Instant` (it was a `Temporal.Instant`).
+- **One rule for the output of every body.** The output of a task, a step and
+  a workflow follows the rules of a stored user value in every client: at most
+  200 levels, and no object key that horsies keeps for itself.
+- **The first fault names the refusal.** A value with two faults gets the
+  refusal of the fault that comes first in its text, in all three clients.
 
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under
@@ -622,6 +636,10 @@ before you upgrade a 0.8 deployment.
   body returned before the time limit, the result is kept, also when its
   encode takes longer than the time that was left. Before, a time limit that
   passed before the worker read the result ended the run.
+- **Rust: a stored float reads back as the same float.** 0.8.2 and older
+  versions of the Rust client read some floats as the next float:
+  `4.765420593485791e+108` came back as `4.765420593485792e+108`. The stored
+  text was right; only the read changed it.
 - **Rust: numbers of a `serde_json::Value` under `arbitrary_precision`.** When
   a crate of the build turns on this feature, a float is stored as every
   other float (`1e-05`, not `0.00001`), and an integer of 64 bits as an

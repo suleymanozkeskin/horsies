@@ -1,15 +1,17 @@
 //! A JSON value kept as the text that it was read or written with.
 
+use std::sync::Arc;
+
+use bytes::Bytes;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::strict_read::{check_json_text, StrictJsonError};
-
-/// The struct name and field name that `serde_json` writes as the raw text of
-/// one JSON value (`serde_json::raw::TOKEN`).
-const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+use super::strict::{
+    strict_text_of, strict_text_within, BoundedTextRefused, WriteBound, RAW_VALUE_TOKEN,
+};
+use super::strict_read::{text_shape, StrictJsonError, TextRule, TextShape};
 
 /// A JSON value as the text that it was read or written with: a value that
 /// user code built, such as the output of a child workflow.
@@ -23,8 +25,15 @@ const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 /// ([`super::check_json_text`]): at most [`super::MAX_JSON_DEPTH`] levels,
 /// no repeated key, no non-finite number. Two values are equal when they are
 /// the same text.
+///
+/// It keeps its shape (its depth, and the first key that only the engine
+/// writes), so the rules of a user value read no byte of it
+/// ([`super::check_user_value_text`]). A clone shares the text.
 #[derive(Debug, Clone)]
-pub struct JsonText(Box<str>);
+pub struct JsonText {
+    text: Arc<String>,
+    shape: TextShape,
+}
 
 impl JsonText {
     /// The value of the JSON text `text`, without the whitespace around it.
@@ -35,18 +44,56 @@ impl JsonText {
     ///
     /// Errors: the refusal of the strict read rule. Pure.
     pub fn parse(text: &str) -> Result<Self, StrictJsonError> {
-        check_json_text(text)?;
-        Ok(Self(trimmed(text).into()))
+        let shape = text_shape(text)?;
+        Ok(Self {
+            text: Arc::new(trimmed(text).to_owned()),
+            shape,
+        })
+    }
+
+    /// [`Self::parse`] of a text that the caller gives away: it keeps the
+    /// buffer, and copies no byte of a text without whitespace before it.
+    ///
+    /// Errors: the refusal of the strict read rule. Pure.
+    pub fn parse_owned(text: String) -> Result<Self, StrictJsonError> {
+        let shape = text_shape(&text)?;
+        Ok(Self {
+            text: Arc::new(into_trimmed(text)),
+            shape,
+        })
     }
 
     /// The text of `value`, written by the core's strict writer
     /// ([`super::to_json_string`]): compact, each float as Python writes it,
     /// an integer of any width with all its digits.
     ///
+    /// `rule`: what the text is, a value that user code built or a text of the
+    /// engine. The writer keeps the rule while it writes, so the text is not
+    /// read again.
+    ///
     /// Errors: [`JsonTextRefused`]. Pure.
-    pub fn of<T: Serialize>(value: &T) -> Result<Self, JsonTextRefused> {
-        let text = super::to_json_string(value).map_err(JsonTextRefused::NotJsonNative)?;
-        Self::parse(&text).map_err(JsonTextRefused::NotStrictJson)
+    pub fn of<T: Serialize>(value: &T, rule: TextRule) -> Result<Self, JsonTextRefused> {
+        let (text, shape) = strict_text_of(value, rule)?;
+        Ok(Self {
+            text: Arc::new(into_trimmed(text)),
+            shape,
+        })
+    }
+
+    /// [`Self::of`] within `bound`: the writer stops at the limit, and tells
+    /// how far it is.
+    ///
+    /// Errors: [`BoundedTextRefused`].
+    pub fn of_bounded<T: Serialize>(
+        value: &T,
+        rule: TextRule,
+        bound: WriteBound,
+    ) -> Result<Self, BoundedTextRefused> {
+        let (text, shape) = strict_text_within(value, rule, bound)?;
+        Ok(Self {
+            text: Arc::new(into_trimmed(text)),
+            shape,
+        })
     }
 
     /// The text of a value that the engine builds with `serde_json::json!`
@@ -56,18 +103,36 @@ impl JsonText {
     /// Panics: when the value does not write as strict JSON, a defect of the
     /// engine code that built it. Pure.
     pub(crate) fn of_engine_value(value: &serde_json::Value) -> Self {
-        Self::of(value).expect("a value that the engine builds writes as strict JSON")
+        Self::of(value, TextRule::Stored)
+            .expect("a value that the engine builds writes as strict JSON")
     }
 
     /// A member or an element of a text that passed the strict read rule:
-    /// the part passes the rule too. Pure.
+    /// the part passes the rule too. Reads the part for its shape. Pure.
     pub(crate) fn of_checked_part(part: &str) -> Self {
-        Self(part.into())
+        Self::parse(part).expect("a part of a text that passed the strict read rule passes it")
     }
 
     /// The text of the value.
     pub fn get(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// The bytes of the text. Copies them only when another clone of this
+    /// text is alive.
+    pub fn into_bytes(self) -> Vec<u8> {
+        Arc::unwrap_or_clone(self.text).into_bytes()
+    }
+
+    /// The bytes of the text, shared with this text: no copy.
+    pub(crate) fn shared_bytes(&self) -> Bytes {
+        Bytes::from_owner(SharedText(Arc::clone(&self.text)))
+    }
+
+    /// The depth of the text, and the first key of it that only the engine
+    /// writes.
+    pub(super) fn shape(&self) -> &TextShape {
+        &self.shape
     }
 
     /// Decode the value as `T` from its text. The strict read rule bounds the
@@ -78,6 +143,15 @@ impl JsonText {
     /// Pure.
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         super::decode_checked(serde_json::Deserializer::from_str(self.get()))
+    }
+}
+
+/// The owner of the bytes of [`JsonText::shared_bytes`].
+struct SharedText(Arc<String>);
+
+impl AsRef<[u8]> for SharedText {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 }
 
@@ -113,7 +187,7 @@ impl std::fmt::Display for JsonText {
 impl Serialize for JsonText {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut raw = serializer.serialize_struct(RAW_VALUE_TOKEN, 1)?;
-        raw.serialize_field(RAW_VALUE_TOKEN, &self.0)?;
+        raw.serialize_field(RAW_VALUE_TOKEN, self.get())?;
         raw.end()
     }
 }
@@ -126,9 +200,19 @@ impl Serialize for JsonText {
 impl<'de> Deserialize<'de> for JsonText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = Box::<RawValue>::deserialize(deserializer)?;
-        check_json_text(raw.get()).map_err(D::Error::custom)?;
-        Ok(Self(trimmed(raw.get()).into()))
+        Self::parse_owned(String::from(Box::<str>::from(raw))).map_err(D::Error::custom)
     }
+}
+
+/// `text` without the JSON whitespace around it, in the same buffer. Pure.
+fn into_trimmed(mut text: String) -> String {
+    let length = trimmed(&text).len();
+    if length < text.len() {
+        let start = text.len() - text.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        text.truncate(start + length);
+        text.drain(..start);
+    }
+    text
 }
 
 /// `text` without the JSON whitespace around it. Pure.
@@ -138,7 +222,7 @@ fn trimmed(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{JsonText, JsonTextRefused};
+    use super::{JsonText, JsonTextRefused, TextRule};
 
     const U128_MAX_TEXT: &str = "340282366920938463463374607431768211455";
     const BELOW_I64_MIN_TEXT: &str = "-9223372036854775809";
@@ -170,13 +254,17 @@ mod tests {
 
     #[test]
     fn a_value_writes_with_every_digit_of_a_wide_integer() {
-        let written = JsonText::of(&(u128::MAX, i128::from(i64::MIN) - 1, 1e-5)).unwrap();
+        let written = JsonText::of(
+            &(u128::MAX, i128::from(i64::MIN) - 1, 1e-5),
+            TextRule::Stored,
+        )
+        .unwrap();
         assert_eq!(
             written.get(),
             format!("[{U128_MAX_TEXT},{BELOW_I64_MIN_TEXT},1e-05]")
         );
         assert!(matches!(
-            JsonText::of(&f64::NAN),
+            JsonText::of(&f64::NAN, TextRule::Stored),
             Err(JsonTextRefused::NotJsonNative(_))
         ));
         let mut deep = serde_json::json!(1);
@@ -184,7 +272,7 @@ mod tests {
             deep = serde_json::Value::Array(vec![deep]);
         }
         assert!(matches!(
-            JsonText::of(&deep),
+            JsonText::of(&deep, TextRule::Stored),
             Err(JsonTextRefused::NotStrictJson(_))
         ));
     }

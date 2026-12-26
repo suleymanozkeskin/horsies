@@ -1217,7 +1217,7 @@ fn build_check_inputs(
             break;
         };
         let plain = match input {
-            Ok(plain) => plain,
+            Ok(text) => text.get().as_bytes(),
             Err(cause) => {
                 out.client_problems.push(check_input_problem(
                     entry,
@@ -1702,7 +1702,7 @@ fn compile_code_schedule(
         pattern_text,
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
-        input,
+        input: input.into_bytes(),
         site: entry.site.clone(),
     })
 }

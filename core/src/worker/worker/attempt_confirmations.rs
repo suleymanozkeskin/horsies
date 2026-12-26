@@ -22,8 +22,8 @@ use crate::broker::claims::BeginAttemptOutcome;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::worker::claim_pass::{
-    begin_attempt_confirmation, AttemptConfirmation, AttemptConfirmationBegun, BeginFailure,
-    DroppedClaim, DroppedClaimCause, PreparedBegunAttempt,
+    begin_attempt_confirmation, AttemptConfirmationBegun, BeginFailure, DroppedClaim,
+    DroppedClaimCause, PreparedBegunAttempt, ReadAttempt,
 };
 use crate::worker::end_write_span::{write_held_statement, HeldEndWrite, HeldStatementWrite};
 use crate::worker::held_ends::EndSubject;
@@ -72,7 +72,7 @@ pub enum ConfirmationBeginError {
 }
 
 impl WorkerCoordinator {
-    /// Begins the claimed task confirmation `confirmation` once its fresh
+    /// Begins the claimed attempt `read`, a fresh-process confirmation, once its fresh
     /// isolated child is ready, held and sent by the resend rule of the end
     /// path while no reply comes: after a begin that committed with a lost
     /// reply, the next send answers with the begun attempt. An attempt that a
@@ -82,10 +82,10 @@ impl WorkerCoordinator {
     /// Errors: [`ConfirmationBeginError`].
     pub async fn begin_attempt_confirmation(
         &self,
-        confirmation: &AttemptConfirmation,
+        read: &ReadAttempt,
     ) -> Result<AttemptConfirmationBegin, ConfirmationBeginError> {
-        let begun = self.send_confirmation_begin(confirmation).await?;
-        confirmation.read.hold.stop_renewing();
+        let begun = self.send_confirmation_begin(read).await?;
+        read.hold.stop_renewing();
         Ok(match begun {
             AttemptConfirmationBegun::Begun(attempt) => {
                 AttemptConfirmationBegin::Begun(Box::new(attempt))
@@ -103,8 +103,8 @@ impl WorkerCoordinator {
             AttemptConfirmationBegun::NotBegun(outcome) => {
                 if let Some(cause) = DroppedClaimCause::of(&outcome) {
                     self.note_dropped_claim(&DroppedClaim {
-                        task_run_id: confirmation.read.claimed.task_run_id,
-                        log: confirmation.read.log(),
+                        task_run_id: read.claimed.task_run_id,
+                        log: read.log(),
                         cause,
                     });
                 }
@@ -113,19 +113,19 @@ impl WorkerCoordinator {
         })
     }
 
-    /// Sends the begin of `confirmation` until a send is answered, by the begin
+    /// Sends the begin of `read` until a send is answered, by the begin
     /// or by its refusal, or the begin was held for `T_self`.
     async fn send_confirmation_begin(
         &self,
-        confirmation: &AttemptConfirmation,
+        read: &ReadAttempt,
     ) -> Result<AttemptConfirmationBegun, ConfirmationBeginError> {
         let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
         let notice_pump = &self.notice_pump;
-        let subject = EndSubject::TaskRun(confirmation.read.claimed.task_run_id);
+        let subject = EndSubject::TaskRun(read.claimed.task_run_id);
         let first_send = Instant::now();
         let sent = write_held_statement(&self.held_ends, subject, move || async move {
             let drain = NoticeDrain::Pump(notice_pump);
-            match begin_attempt_confirmation(pool, log, worker_id, confirmation, drain).await {
+            match begin_attempt_confirmation(pool, log, worker_id, read, drain).await {
                 Ok(begun) => Ok(Ok(begun)),
                 Err(error) => match BeginFailure::of(&error) {
                     BeginFailure::NoReply => Err(error),

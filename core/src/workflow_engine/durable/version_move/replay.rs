@@ -139,6 +139,10 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::NewSegmentVersionNotRegistered
         | QuarantineReason::NewSegmentDropsBufferedSignal
         | QuarantineReason::NewSegmentChangesRunLimit
+        | QuarantineReason::ReturnTypeMismatch
+        | QuarantineReason::ReturnNotATaskResult
+        | QuarantineReason::ReturnValueNotStorable
+        | QuarantineReason::ResultRefusedByStorage
         | QuarantineReason::GraphBuildRefused
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::EndHookTargetNotInDefinitions

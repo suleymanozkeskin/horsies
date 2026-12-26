@@ -8,7 +8,7 @@
 
 use super::json_text::JsonText;
 use super::object_members::object_members;
-use super::strict_read::{text_shape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
+use super::strict_read::{text_shape, TextShape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
 
 /// Key prefixes that only the engine writes (Python `_RESERVED_KEY_PREFIXES`, `core/codec/typed.py:152`).
 pub const ENGINE_KEY_PREFIXES: [&str; 2] = ["__h_", "__horsies_"];
@@ -126,24 +126,40 @@ pub fn check_user_value(
 }
 
 /// Check a user value from its text, with the rules of [`check_user_value`]: no engine key at any depth, and at
-/// most `depth_limit` levels of arrays and objects. An engine key is reported before a depth past
-/// `depth_limit`; of two engine keys, the first in text order. A [`JsonText`] passed the strict read rule, so it
+/// most `depth_limit` levels of arrays and objects. Of several faults, the first in the order of the text is
+/// the refusal. A [`JsonText`] passed the strict read rule, so it
 /// is never deeper than [`MAX_JSON_DEPTH`] levels and holds no integer of more than [`MAX_INT_DIGITS`] digits.
 ///
-/// Pure. The text is read once and no value is built, so an integer outside the `i64` and `u64` range is
-/// checked as it is stored.
+/// Pure. Reads no byte of the text: a [`JsonText`] knows its shape.
 pub fn check_user_value_text(value: &JsonText, depth_limit: usize) -> Result<(), UserValueRefused> {
-    check_checked_text(value.get(), depth_limit)
+    check_shape(value.shape(), depth_limit)
 }
 
 /// [`check_user_value_text`] on a text that passed the strict read rule, or on a member or an element of one:
 /// such a text is read in place, with no copy. Pure.
 pub(crate) fn check_checked_text(text: &str, depth_limit: usize) -> Result<(), UserValueRefused> {
     let shape = text_shape(text).expect("a text that passed the strict read rule reads again");
-    match (shape.engine_key, shape.deepest > depth_limit) {
-        (Some(key), _) => Err(UserValueRefused::EngineKey { key }),
-        (None, true) => Err(UserValueRefused::DeeperThanValueBound { limit: depth_limit }),
-        (None, false) => Ok(()),
+    check_shape(&shape, depth_limit)
+}
+
+/// Whether each value inside a text of the shape `shape` fits the rules of a user
+/// value with `depth_limit` levels, whatever the text is: no key of it is one
+/// that only the engine writes, and the whole text has no more levels. `false`
+/// says nothing about a single value. Pure.
+pub(crate) fn every_value_fits(shape: &TextShape, depth_limit: usize) -> bool {
+    shape.engine_key.is_none() && shape.deepest <= depth_limit
+}
+
+/// The rules of a user value for a text of the shape `shape`. Pure.
+fn check_shape(shape: &TextShape, depth_limit: usize) -> Result<(), UserValueRefused> {
+    match &shape.engine_key {
+        Some(found) if found.deepest_before <= depth_limit => Err(UserValueRefused::EngineKey {
+            key: found.key.clone(),
+        }),
+        Some(_) | None if shape.deepest > depth_limit => {
+            Err(UserValueRefused::DeeperThanValueBound { limit: depth_limit })
+        }
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -415,8 +431,18 @@ mod tests {
         for _ in 0..MAX_VALUE_JSON_DEPTH {
             deep_engine_key = serde_json::Value::Array(vec![deep_engine_key]);
         }
+        // The text reaches the level past the bound before it names the key.
         assert_eq!(
             check_user_value_text(&text(&deep_engine_key), MAX_VALUE_JSON_DEPTH),
+            Err(UserValueRefused::DeeperThanValueBound {
+                limit: MAX_VALUE_JSON_DEPTH
+            })
+        );
+        assert_eq!(
+            check_user_value_text(
+                &text(&json!([{"__h_x": 1}, deep_engine_key])),
+                MAX_VALUE_JSON_DEPTH
+            ),
             Err(UserValueRefused::EngineKey {
                 key: "__h_x".to_owned()
             })
@@ -520,6 +546,41 @@ mod tests {
         let engine: std::collections::HashSet<String> = ["dep".to_owned()].into_iter().collect();
         assert_eq!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &engine), Ok(()));
         assert!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &no_engine).is_err());
+    }
+
+    /// The look at the whole text clears no input that the check of each value
+    /// refuses: over nested arrays and objects at and around the depth bound,
+    /// in each kind of input, with and without a reserved key at each depth.
+    #[test]
+    fn a_text_whose_values_all_fit_passes_the_check_of_each_value() {
+        let no_engine = std::collections::HashSet::new();
+        let limit = 6;
+        let mut texts = vec!["null".to_owned(), "1".to_owned(), "\"__h_x\"".to_owned()];
+        for depth in 0..=limit + 2 {
+            for core in ["1", r#"{"__h_x":1}"#, r#"{"plain":1}"#] {
+                let arrays = format!("{}{core}{}", "[".repeat(depth), "]".repeat(depth));
+                let objects = format!("{}{core}{}", r#"{"k":"#.repeat(depth), "}".repeat(depth));
+                texts.push(format!(r#"{{"a":1,"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"a":{objects},"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"__h_x":{arrays}}}"#));
+                texts.push(arrays);
+                texts.push(objects);
+            }
+        }
+        let mut cleared = 0;
+        let mut left_to_the_check = 0;
+        for text in &texts {
+            let shape = text_shape(text).expect("a strict JSON text");
+            let checked = check_input_text(text, limit, &no_engine);
+            match every_value_fits(&shape, limit) {
+                true => {
+                    assert_eq!(checked, Ok(()), "{text}");
+                    cleared += 1;
+                }
+                false => left_to_the_check += 1,
+            }
+        }
+        assert!(cleared > 0 && left_to_the_check > 0, "both ways are taken");
     }
 
     #[test]

@@ -119,7 +119,7 @@ pub(crate) fn task_send_item(
         max_attempts: defaults.max_attempts,
         retention_class_id,
         retention_source: OptionSource::of(item.retention.is_some()),
-        plain_input: item.input.0,
+        plain_input: item.input.into_bytes(),
         due: item.due.0,
         deadline: item.deadline.map(|deadline| deadline.0),
         once: item.key.map(|key| key.0),
@@ -145,7 +145,7 @@ pub(crate) fn workflow_start_item(
         priority_override: item.priority.map(|priority| narrow(priority.0)),
         retention_class_id,
         retention_source: OptionSource::of(item.retention.is_some()),
-        plain_input: item.input.0,
+        plain_input: item.input.into_bytes(),
         due: item.due.of_workflow(),
         deadline: item.deadline.0,
         once: item.key.map(|key| key.0),
@@ -575,7 +575,7 @@ pub(crate) async fn signal(
             .as_ref()
             .map(|name| name.as_str().to_owned()),
         signal_name: request.signal.name.0,
-        payload: request.signal.payload.0,
+        payload: request.signal.payload.into_bytes(),
         match_key,
         dedup,
         request_id,
@@ -634,7 +634,7 @@ pub(crate) async fn signal_in_caller(
             .as_ref()
             .map(|name| name.as_str().to_owned()),
         signal_name: request.signal.name.0,
-        payload: request.signal.payload.0,
+        payload: request.signal.payload.into_bytes(),
         match_key,
         dedup,
         request_id,
@@ -664,7 +664,7 @@ pub(crate) async fn signal_or_start(
     Ok(SignalOrStartRequest {
         start,
         signal_name: request.signal.name.0,
-        payload: request.signal.payload.0,
+        payload: request.signal.payload.into_bytes(),
         match_key,
         dedup,
     })

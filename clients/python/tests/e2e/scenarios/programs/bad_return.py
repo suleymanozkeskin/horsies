@@ -1,0 +1,105 @@
+"""Scenario VER-05: a durable function whose build returns something that the run cannot end with.
+
+The function `ver05_quote` runs the step `ver05_price` one time and returns the price. The build that the variable
+`HORSIES_E2E_BAD_RETURN` names returns NaN, a text, or no result; a worker with no variable is the corrected build.
+"""
+
+from __future__ import annotations
+
+import enum
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final, cast
+
+import horsies
+from tests import environment
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BEAT_INTERVAL,
+    CLAIM_LEASE,
+    LIVENESS_MARGIN,
+    MAX_DRAIN_TIME,
+    SELF_STOP_AFTER,
+    SHUTDOWN_WAIT_LIMIT,
+    WAKE_UP_CRASH_LIMIT,
+    Mode,
+    facts_of,
+    worker_app,
+)
+
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+STEP_TIMEOUT: Final = timedelta(seconds=45)
+RETURN_VARIABLE: Final = 'HORSIES_E2E_BAD_RETURN'
+PRICE: Final = 12.5
+
+
+class BadReturn(enum.StrEnum):
+    """What a build with the defect returns."""
+
+    NOT_FINITE = 'not_finite'
+    ANOTHER_TYPE = 'another_type'
+    NO_RESULT = 'no_result'
+
+
+@dataclass(frozen=True)
+class Item:
+    sku: str
+
+
+@dataclass(frozen=True)
+class Program:
+    definitions: horsies.Definitions
+    quote: horsies.DurableFunction[Item, float, Any]
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    execution = mode.execution
+
+    @horsies.task('ver05_price', execution=execution, timeout=STEP_TIMEOUT)
+    async def price(attempt: horsies.AsyncAttempt, value: Item) -> horsies.TaskResult[float]:
+        await ledger.record_start_async('ver05_price', value.sku, facts_of(attempt))
+        return horsies.Ok(PRICE)
+
+    @horsies.durable_function('ver05_quote', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def quote(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[float]:
+        match await ctx.run_step(price, value):
+            case horsies.Completed(found):
+                pass
+            case horsies.NotCompleted() as failure:
+                return failure
+        match environment.optional_variable(RETURN_VARIABLE):
+            case BadReturn.NOT_FINITE:
+                return horsies.Ok(float('nan'))
+            case BadReturn.ANOTHER_TYPE:
+                # SAFETY: the build has the wrong type on purpose: the scenario checks how the run is held.
+                return horsies.Ok(cast('float', 'twelve'))
+            case BadReturn.NO_RESULT:
+                # SAFETY: the build returns no result on purpose: the scenario checks how the run is held.
+                return cast('horsies.WorkflowResult[float]', found)
+            case _:
+                return horsies.Ok(found)
+
+    return Program(definitions=horsies.Definitions(tasks=(price,), workflows=(quote,)), quote=quote)
+
+
+def _worker(mode: Mode) -> horsies.Worker:
+    return horsies.Worker(
+        f'bad-return-{mode.value}',
+        isolated=horsies.IsolatedProcesses(count=1),
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        claim_lease=CLAIM_LEASE,
+        beat_interval=BEAT_INTERVAL,
+        self_stop_after=SELF_STOP_AFTER,
+        liveness_margin=LIVENESS_MARGIN,
+        shutdown_wait_limit=SHUTDOWN_WAIT_LIMIT,
+    )
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        if name == f'app_{mode.value}':
+            return worker_app(program(mode).definitions, _worker(mode))
+    raise AttributeError(name)

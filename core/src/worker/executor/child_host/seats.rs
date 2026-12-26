@@ -448,7 +448,7 @@ enum PostBodyCheck {
 /// What the body of a run returned.
 fn body_end_of(end: &RunEnd) -> BodyEnd {
     match end {
-        RunEnd::Result(envelope) => BodyEnd::Result(envelope.clone()),
+        RunEnd::Result(result) => BodyEnd::Result(result.clone()),
         RunEnd::WorkerFailure(detail) => BodyEnd::WorkerFailure(detail.clone()),
         RunEnd::StoppedAtDrain => BodyEnd::StoppedAtDrain,
     }
@@ -558,7 +558,7 @@ pub(super) async fn run_isolated(
             cancel_grace_micros,
         } => {
             let grace = Duration::from_micros(cancel_grace_micros.get());
-            match prepare(&context.code, &facts.task_name, &input) {
+            match prepare(&context.code, &facts.task_name, input) {
                 Prepared::Ended(end) => (end, Some(grace)),
                 Prepared::Body { task, input } => {
                     let body = context.body_scope.open(
@@ -1256,7 +1256,7 @@ async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
             },
             RunAfter::EndsItself(stop),
         ),
-        RunAfter::ServesOn => async_seat_run(&context, &watch, &run, &facts, work, signal).await,
+        RunAfter::ServesOn => async_seat_run(&context, &watch, run, &facts, work, signal).await,
     };
     let frame = SharedResultFrame {
         run: run_ref,
@@ -1274,12 +1274,12 @@ async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
 pub(super) async fn async_seat_run(
     context: &HostContext,
     watch: &PollWatch,
-    run: &SharedRunFrame,
+    run: SharedRunFrame,
     facts: &RunFacts,
     work: AsyncSeatWork,
     signal: RunCancelSignal,
 ) -> (SeatEnd, AttemptStart, RunAfter) {
-    let run_ref = run_ref_of(run);
+    let run_ref = run_ref_of(&run);
     let started_at = facts.begun_at;
     let workflow = run.workflow;
     let (end, post) = match (signal.state(), work) {
@@ -1323,7 +1323,7 @@ pub(super) async fn async_seat_run(
             let body = SeatBody {
                 run_ref,
                 facts,
-                input: &run.input,
+                input: run.input,
                 span: SpanSource {
                     trace: &run.trace,
                     workflow,
@@ -1366,7 +1366,7 @@ fn joined_result(
 struct SeatBody<'a> {
     run_ref: RunRef,
     facts: &'a RunFacts,
-    input: &'a TaskInputText,
+    input: TaskInputText,
     span: SpanSource<'a>,
     started_at: DateTime<Utc>,
 }
@@ -2054,7 +2054,7 @@ pub(super) async fn serve_shared_thread(
             cancel: seat_cancel,
             core_stop: core_stop.clone(),
         };
-        let job: SeatJob = Box::new(move || thread_seat_or_panic(&seat, &run, work));
+        let job: SeatJob = Box::new(move || thread_seat_or_panic(&seat, run, work));
         if let Err(refused) = threads.run(job) {
             // No start was written: the row is still CLAIMED.
             let frame = SharedResultFrame {
@@ -2134,16 +2134,17 @@ struct ThreadSeat {
 
 /// Runs [`thread_seat`] on the thread of the seat. A panic of it, outside the
 /// body of the run, ends the child, as in [`async_seat_or_panic`].
-fn thread_seat_or_panic(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
+fn thread_seat_or_panic(seat: &ThreadSeat, run: SharedRunFrame, work: ThreadSeatWork) {
+    let task_id = run.task_id;
     match catch_body_panic(|| thread_seat(seat, run, work)) {
         Ok(()) => {}
-        Err(panic) => seat.core_stop.note_seat_panic(run.task_id, panic),
+        Err(panic) => seat.core_stop.note_seat_panic(task_id, panic),
     }
 }
 
-fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
-    let run_ref = run_ref_of(run);
-    let facts = facts_of(run);
+fn thread_seat(seat: &ThreadSeat, run: SharedRunFrame, work: ThreadSeatWork) {
+    let run_ref = run_ref_of(&run);
+    let facts = facts_of(&run);
     let (end, started, after) = match before_start(&seat.context, facts.task_id) {
         RunAfter::EndsItself(stop) => (
             SeatEnd::Finished(core_stopped_before_body(&stop.stop)),
@@ -2169,12 +2170,12 @@ fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
 /// the start that its frame reports, and what the child does after it.
 fn thread_seat_run(
     seat: &ThreadSeat,
-    run: &SharedRunFrame,
+    run: SharedRunFrame,
     facts: &RunFacts,
     work: ThreadSeatWork,
 ) -> (SeatEnd, AttemptStart, RunAfter) {
     let ThreadSeat { context, .. } = seat;
-    let run_ref = run_ref_of(run);
+    let run_ref = run_ref_of(&run);
     let started_at = facts.begun_at;
     let span = SpanSource {
         trace: &run.trace,
@@ -2189,11 +2190,11 @@ fn thread_seat_run(
             let body = ThreadBody {
                 run_ref,
                 facts,
-                input: &run.input,
+                input: run.input,
                 span,
                 timeout,
             };
-            thread_body(seat, &body)
+            thread_body(seat, body)
         }
     };
     let after = match post {
@@ -2603,7 +2604,7 @@ async fn report_deadline(
 struct ThreadBody<'a> {
     run_ref: RunRef,
     facts: &'a RunFacts,
-    input: &'a TaskInputText,
+    input: TaskInputText,
     span: SpanSource<'a>,
     timeout: TaskTimeoutMicros,
 }
@@ -2616,7 +2617,7 @@ struct ThreadBody<'a> {
 /// run's cancel signal with the deadline cause, so the body reads it in
 /// its cancel state. After a stop the cause of the stop stays, and the
 /// deadline is only reported ([`report_deadline`]).
-fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCheck) {
+fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyCheck) {
     let ThreadSeat {
         context,
         runtime,
@@ -2629,7 +2630,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         input,
         span,
         timeout,
-    } = *body;
+    } = body;
     let (task, module, input) = match prepare(&context.code, &facts.task_name, input) {
         Prepared::Ended(end) => return end_without_body(context, run_ref, &cancel.gate, end),
         Prepared::Body { task, input } => match *task {

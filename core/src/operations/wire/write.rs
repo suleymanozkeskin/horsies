@@ -9,6 +9,7 @@
     clippy::unused_result_ok
 )]
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 
 use crate::operations::wire::shape::{Presence, WireShape};
@@ -18,6 +19,18 @@ use crate::operations::wire::shape::{Presence, WireShape};
 #[derive(Debug, Default)]
 pub struct WireOut {
     values: Vec<u8>,
+    user_values: UserValues,
+}
+
+/// Where a user value of a record goes.
+#[derive(Debug, Default)]
+enum UserValues {
+    /// Into the value area, as every other slot.
+    #[default]
+    InTheArea,
+    /// Beside the area, as they are: the record is read back in this process,
+    /// so a checked value is neither copied nor checked again.
+    Kept(Vec<Bytes>),
 }
 
 impl WireOut {
@@ -31,6 +44,34 @@ impl WireOut {
         let offset = self.values.len();
         self.values.extend_from_slice(bytes);
         json!({ "offset": offset, "length": bytes.len() })
+    }
+
+    /// An empty value area of a record that is read back in this process
+    /// ([`Self::into_kept`]).
+    pub(crate) fn read_back() -> Self {
+        Self {
+            values: Vec::new(),
+            user_values: UserValues::Kept(Vec::new()),
+        }
+    }
+
+    /// The slot of the checked user value `value`.
+    pub(crate) fn user_value(&mut self, value: &Bytes) -> Value {
+        match &mut self.user_values {
+            UserValues::InTheArea => self.slot(value),
+            UserValues::Kept(kept) => {
+                kept.push(value.clone());
+                json!({ "kept": kept.len() - 1 })
+            }
+        }
+    }
+
+    /// The value area and the user values that were kept beside it.
+    pub(crate) fn into_kept(self) -> (Vec<u8>, Vec<Bytes>) {
+        match self.user_values {
+            UserValues::InTheArea => (self.values, Vec::new()),
+            UserValues::Kept(kept) => (self.values, kept),
+        }
     }
 
     /// The value area, whole.

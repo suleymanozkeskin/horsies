@@ -22,7 +22,7 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, IsolatedWork, ResultEnvelopeText, SharedWork, StoredOptionsRefusal,
+    CancelGraceMicros, IsolatedWork, ReportedResult, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::retry::read_stored_options;
 
@@ -334,9 +334,9 @@ async fn superseded(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Vec<(i16, Stri
     .expect("read the superseded attempts")
 }
 
-fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
+fn reported(envelope: ReportedResult) -> AttemptEnd {
     AttemptEnd::Result {
-        envelope,
+        result: envelope,
         start: AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -515,7 +515,7 @@ async fn a_run_that_returned_an_error_writes_what_it_returned() {
     seed_codes(&fx).await;
     let error = TaskError::custom("CUSTOM_ERR", "upstream down").expect("a code of the task's own");
     let returned = || {
-        reported(ResultEnvelopeText::new(
+        reported(ReportedResult::of_envelope_text(
             serde_json::to_string(&TaskResult::<serde_json::Value>::Err(error.clone()))
                 .expect("the error envelope encodes"),
         ))

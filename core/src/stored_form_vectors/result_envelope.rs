@@ -15,6 +15,7 @@ use crate::core::TaskResult;
 #[derive(Deserialize)]
 pub(crate) struct ResultEnvelopeForm {
     pub(crate) vectors: Vec<ResultVector>,
+    returned_outputs: Vec<ReturnedOutput>,
     refused_texts: Vec<RefusedText>,
 }
 
@@ -31,6 +32,30 @@ struct RefusedText {
     name: String,
     text: String,
     refusal: String,
+}
+
+/// The text of an output that a body returned, and what the core does with it.
+#[derive(Deserialize)]
+struct ReturnedOutput {
+    name: String,
+    text: String,
+    judged: Judged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Judged {
+    Stored,
+    Refused,
+}
+
+impl Judged {
+    fn of<T, E>(verdict: &Result<T, E>) -> Self {
+        match verdict {
+            Ok(_) => Self::Stored,
+            Err(_) => Self::Refused,
+        }
+    }
 }
 
 pub(crate) fn form() -> ResultEnvelopeForm {
@@ -112,5 +137,39 @@ fn each_refused_text_is_refused_by_the_reads() {
             ),
             other => panic!("{name}: unknown refusal {other}"),
         }
+    }
+}
+
+/// A task, an inline step, a database step and a workflow have one judge of their outputs, whatever client wrote them.
+#[test]
+fn each_returned_output_is_judged_the_same_for_every_kind_of_body() {
+    use crate::core::task::ResultBlocks;
+    use crate::host::{returned_step_output, returned_workflow_output, HostBodyEnd};
+
+    for output in form().returned_outputs {
+        let name = output.name.as_str();
+        let bytes = || output.text.clone().into_bytes();
+        let task = ResultBlocks::from_vec(bytes()).check_output();
+        assert_eq!(Judged::of(&task), output.judged, "{name}: {task:?}");
+        let mut in_blocks = ResultBlocks::new();
+        for part in output.text.as_bytes().chunks(7) {
+            in_blocks.append(part).expect("under the bound");
+        }
+        assert_eq!(
+            Judged::of(&in_blocks.check_output()),
+            output.judged,
+            "{name}"
+        );
+        assert_eq!(
+            Judged::of(&returned_step_output(bytes())),
+            output.judged,
+            "{name}"
+        );
+        let workflow = match returned_workflow_output(bytes()) {
+            HostBodyEnd::Returned(_) => Judged::Stored,
+            HostBodyEnd::ReturnRefused { .. } => Judged::Refused,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(workflow, output.judged, "{name}");
     }
 }

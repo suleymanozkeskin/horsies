@@ -18,7 +18,7 @@ use crate::events::{
 use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
-    BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
+    BodyEnd, CancelledBody, FailureDetail, ProcessId, ReportedResult, RunEnd, TaskInputText,
     TaskTimeoutMicros,
 };
 use crate::worker::retry::StoredOptions;
@@ -320,9 +320,9 @@ pub struct BodyReturn {
 pub enum AttemptEnd {
     /// The task never reached a child; the row goes back to the queue.
     NotDispatched(NotRunCause),
-    /// The task produced a result envelope: a value or a task error.
+    /// The task produced a value or a task error.
     Result {
-        envelope: ResultEnvelopeText,
+        result: ReportedResult,
         start: AttemptStart,
     },
     /// The deadline decided. A result that came later was dropped. `seen`
@@ -432,7 +432,7 @@ impl AttemptEnd {
     /// of the frame. Pure.
     pub fn reported(end: RunEnd, start: AttemptStart) -> ReportedEnd {
         match end {
-            RunEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
+            RunEnd::Result(result) => ReportedEnd::Attempt(Self::Result { result, start }),
             RunEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
             RunEnd::StoppedAtDrain => ReportedEnd::Attempt(Self::ReleasedAtDrain { start }),
         }
@@ -445,7 +445,7 @@ impl AttemptEnd {
             started_at: returned.started_at,
         };
         match returned.end {
-            BodyEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
+            BodyEnd::Result(result) => ReportedEnd::Attempt(Self::Result { result, start }),
             BodyEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
             BodyEnd::StoppedAtDrain => ReportedEnd::Attempt(Self::ReleasedAtDrain { start }),
         }

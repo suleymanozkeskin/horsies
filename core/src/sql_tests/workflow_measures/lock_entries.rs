@@ -207,7 +207,7 @@ async fn end_batch(h: &GraphTestHarness, size: usize) {
             key: crate::broker::terminalization::RunKey::NoKey,
             codec_root: Some(running.ctx.tree_root),
             kind: EndTaskRunKind::Completed {
-                result: Some(b"1".to_vec()),
+                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"1")),
             },
         });
     }

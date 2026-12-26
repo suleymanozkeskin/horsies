@@ -29,16 +29,17 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, current_run, run_cancel_signal, run_task_attempt, with_host_callback_mark,
-    AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
-    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
-    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
-    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
-    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork,
-    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
-    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
-    TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
+    run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
+    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
+    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
+    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
+    EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
+    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
+    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork, HostWorkRefused,
+    NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
+    ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
     UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
@@ -1654,7 +1655,7 @@ fn decode_db_step_result(
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
             Some(val) => match val.cast::<PyBytes>() {
-                Ok(b) => Ok(b.as_bytes().to_vec()),
+                Ok(b) => returned_step_output(b.as_bytes().to_vec()),
                 Err(_) => Err(DatabaseStepBodyError::Unhandled(
                     "database step OK output must be bytes".to_owned(),
                 )),
@@ -1698,11 +1699,9 @@ fn decode_db_step_result(
 
 fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
     match kind {
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(required_bytes(
-            d,
-            "output",
-            "durable body result COMPLETED",
-        ))),
+        "COMPLETED" => {
+            returned_workflow_output(required_bytes(d, "output", "durable body result COMPLETED"))
+        }
         "FAILED" => {
             let subject = "durable body result FAILED";
             let error_code = required_text(d, "error_code", subject);
@@ -1791,6 +1790,13 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
             )),
             message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
+        "RETURN_REFUSED" => {
+            let subject = "durable body result RETURN_REFUSED";
+            refused_return(
+                &required_text(d, "error_code", subject),
+                &required_text(d, "message", subject),
+            )
+        }
         "RECORD_UNREADABLE" => {
             let record_text = required_text(d, "record", "durable body result RECORD_UNREADABLE");
             let Some(record) = UnreadableRecord::from_name(&record_text) else {

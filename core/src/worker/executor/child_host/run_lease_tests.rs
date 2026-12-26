@@ -1244,7 +1244,7 @@ fn a_plain_task_child_executes_begun_attempt_with_zero_database_connection() {
             match result.end {
                 RunEnd::Result(envelope) => {
                     assert_eq!(
-                        envelope.to_text(),
+                        envelope.to_envelope_text(),
                         r#"{"__h_task_result__":true,"ok":1,"err":null}"#
                     );
                 }

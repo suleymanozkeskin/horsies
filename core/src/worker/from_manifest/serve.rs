@@ -83,7 +83,7 @@ use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationSe
 use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
-use super::claimed_ahead::{ClaimedAhead, NotBegunAhead, TakenAhead};
+use super::claimed_ahead::{ClaimedAhead, NotBegunAhead, TakenAhead, WaitsOfABegin};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftEntry, LeftOfRun};
 use super::notices::{
@@ -114,7 +114,7 @@ use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEven
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
-use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, ClaimedAheadAttempt, UnbegunClaim};
+use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, UnbegunClaim};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
 use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans};
@@ -1078,29 +1078,19 @@ pub(super) async fn begin_taken(
             unanswered: 0,
         };
     }
-    let attempts: Vec<ClaimedAheadAttempt> = taken
-        .to_begin
-        .iter()
-        .map(|entry| entry.attempt.clone())
-        .collect();
+    let sent = taken.to_begin.len();
+    let (attempts, waits) = WaitsOfABegin::of(taken.to_begin);
     let mut turn = serving
         .coordinator
-        .begin_claimed_ahead(&attempts, stop)
+        .begin_claimed_ahead(attempts, stop)
         .await;
-    let unanswered: HashSet<Uuid> = std::mem::take(&mut turn.begin_unanswered)
-        .into_iter()
-        .map(|attempt| attempt.read.claimed.task_run_id)
-        .collect();
-    let (wait_again, answered): (Vec<_>, Vec<_>) = taken
-        .to_begin
-        .into_iter()
-        .partition(|entry| unanswered.contains(&entry.attempt.read.claimed.task_run_id));
+    let wait_again = waits.waiting_again(std::mem::take(&mut turn.begin_unanswered));
     let unanswered = wait_again.len();
     serving.ahead.put_back(wait_again);
     let _dispatched: usize = dispatch_turn(serving, turn);
     drop(places);
     BegunAhead {
-        left_buffer: released.saturating_add(answered.len()),
+        left_buffer: released.saturating_add(sent - unanswered),
         unanswered,
     }
 }
@@ -1586,20 +1576,13 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
 /// Sends one begun attempt to the pool of its class, and starts the task
 /// that writes its end. An attempt whose input is not text is ended at once
 /// as `STORED_INPUT_UNREADABLE`.
-///
-/// # Panics
-///
-/// When a dispatchable attempt has no decoded input: the claim pass gives
-/// only attempts with an input to dispatch.
 fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
-    let attempt = &dispatchable.attempt;
-    let Some(input) = attempt.decoded_input.as_deref() else {
-        panic!(
-            "the dispatchable attempt of task run {} has no decoded input",
-            attempt.task_run_id
-        );
-    };
-    match child_run_of(attempt, input, &serving.queue_names) {
+    let DispatchableAttempt {
+        attempt,
+        input,
+        requires_fresh_isolated_process,
+    } = dispatchable;
+    match child_run_of(&attempt, input, &serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
             serving.telemetry.telemetry.claimed(&QueueWaitFacts {
@@ -1609,13 +1592,13 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
                 claimed_at: attempt.claimed_at,
             });
             serving.dispatched.attempts.keep(DispatchedAttempt {
-                attempt: dispatchable.attempt.clone(),
+                attempt,
                 task: task.clone(),
             });
             let claim_read = ClaimRead::now();
-            let subject = EndSubject::TaskRun(attempt.task_run_id);
+            let subject = EndSubject::TaskRun(task.task_id);
             let (watch, receipt) = watched_placement(&serving.held_ends, subject);
-            let child = match dispatchable.requires_fresh_isolated_process {
+            let child = match requires_fresh_isolated_process {
                 true => ChildOfRun::FreshChild,
                 false => ChildOfRun::AnyChild,
             };
@@ -1636,7 +1619,7 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
         ChildRun::InputNotText => settle_before_launch(
             serving,
             EndBeforeLaunch {
-                attempt: dispatchable.attempt,
+                attempt,
                 cause: NoLaunchCause::InputNotText,
             },
         ),
