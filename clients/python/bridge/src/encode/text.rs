@@ -5,19 +5,17 @@
 //! - compact separators;
 //! - escapes only `"`, `\` and U+0000..=U+001F (`\b \f \n \r \t`, else `\u00xx`
 //!   lowercase); U+007F, U+2028 and U+2029 stay raw;
-//! - floats in Python's exact `repr` form (`1e-05`, `1e+16`, `123.0`, `-0.0`)
-//!   formatted on the stack via `zmij` (exact Python midpoint tie-breaking);
+//! - floats formatted on the stack via `horsies_core::values::format_stored_float`
+//!   (single shared float writer across all clients, 0 heap allocations);
 //! - integers via `itoa` (2-digit lookup table);
 //! - RFC 4648 standard base64 encode/decode matching Python
 //!   `base64.b64encode` / `base64.b64decode(..., validate=True)`.
 
+use horsies_core::values::{format_stored_float, STORED_FLOAT_TEXT_MAXIMUM};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use super::blocks::{OutputBlocks, OverBound};
-
-/// The decimal exponents that Python writes in fixed notation (`Python/pystrtod.c`).
-const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
 
 /// Fixed lookup table: non-zero if a byte must be escaped in a JSON string.
 const NEEDS_ESCAPE: [u8; 256] = {
@@ -132,178 +130,13 @@ pub(super) enum FloatStop {
 }
 
 /// Write a finite float in the exact `repr` form of Python with zero heap
-/// allocations, using `zmij` for shortest-roundtrip decimal digits matching
-/// Python's midpoint tie-breaking.
+/// allocations via the shared core writer (`horsies_core::values::format_stored_float`).
 #[inline]
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
-    if !value.is_finite() {
-        return Err(FloatStop::NotFinite(NotFinite));
-    }
-    if value == 0.0 {
-        let bytes: &[u8] = if value.is_sign_negative() {
-            b"-0.0"
-        } else {
-            b"0.0"
-        };
-        return out.push(bytes).map_err(FloatStop::OverBound);
-    }
-    let mut zmij_buf = zmij::Buffer::new();
-    let raw = zmij_buf.format_finite(value).as_bytes();
-    if (1e-4..1e16).contains(&value.abs()) && !raw.contains(&b'e') {
-        return out.push(raw).map_err(FloatStop::OverBound);
-    }
-    let mut stack = [0u8; 40];
-    let len = format_python_float_from_zmij(raw, &mut stack);
-    out.push(&stack[..len]).map_err(FloatStop::OverBound)
-}
-
-/// Reformat `zmij::Buffer::format_finite(value)` (non-zero finite f64) into
-/// Python's exact `repr(float)` notation inside `dst` (at most 32 bytes).
-///
-/// `zmij` emits either:
-/// - decimal with `.` (e.g. `123.0`, `0.0001`, `123456789012345.0`, `-0.00001`)
-/// - scientific with `e` (e.g. `1e16`, `1.23e-5`, `5e-324`, `1.7976931348623157e308`)
-///
-/// We parse the significant digits and decimal exponent directly from `raw`
-/// onto the stack, then format using Python's exact exponent rule (`-4..=15`
-/// fixed, else scientific with explicit `e+XX`/`e-XX` and at least 2 exponent
-/// digits). Zero heap allocations.
-fn format_python_float_from_zmij(raw: &[u8], dst: &mut [u8; 40]) -> usize {
-    let mut pos = 0usize;
-    let negative = raw.first() == Some(&b'-');
-    if negative {
-        pos = 1;
-    }
-
-    // Extract significant digits (stripping leading zeros and trailing zeros)
-    // and compute the base-10 exponent `exp` where value = d[0].d[1..] * 10^exp.
-    let mut digits = [0u8; 24];
-    let mut dlen = 0usize;
-    let mut seen_dot = false;
-    let mut seen_nonzero = false;
-    let mut exp: i32 = -1;
-    let mut raw_exp: i32 = 0;
-
-    while pos < raw.len() {
-        let b = raw[pos];
-        pos += 1;
-        match b {
-            b'0'..=b'9' => {
-                if !seen_nonzero {
-                    if b == b'0' {
-                        if seen_dot {
-                            exp -= 1;
-                        }
-                        continue;
-                    }
-                    seen_nonzero = true;
-                    if !seen_dot {
-                        exp = 0;
-                    }
-                } else if !seen_dot {
-                    exp += 1;
-                }
-                digits[dlen] = b;
-                dlen += 1;
-            }
-            b'.' => {
-                seen_dot = true;
-            }
-            b'e' | b'E' => {
-                let mut exp_neg = false;
-                if pos < raw.len() {
-                    if raw[pos] == b'-' {
-                        exp_neg = true;
-                        pos += 1;
-                    } else if raw[pos] == b'+' {
-                        pos += 1;
-                    }
-                }
-                let mut mag: i32 = 0;
-                while pos < raw.len() {
-                    mag = mag * 10 + i32::from(raw[pos] - b'0');
-                    pos += 1;
-                }
-                raw_exp = if exp_neg { -mag } else { mag };
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    // Strip trailing zeros from significant digits.
-    while dlen > 1 && digits[dlen - 1] == b'0' {
-        dlen -= 1;
-    }
-    exp += raw_exp;
-
-    let mut out = 0usize;
-    if negative {
-        dst[out] = b'-';
-        out += 1;
-    }
-
-    if PYTHON_FIXED_EXPONENTS.contains(&exp) {
-        if exp >= 0 {
-            let integer_digits = usize::try_from(exp).unwrap_or(0) + 1;
-            if dlen <= integer_digits {
-                dst[out..out + dlen].copy_from_slice(&digits[..dlen]);
-                out += dlen;
-                let zeros = integer_digits - dlen;
-                for z in &mut dst[out..out + zeros] {
-                    *z = b'0';
-                }
-                out += zeros;
-                dst[out] = b'.';
-                dst[out + 1] = b'0';
-                out += 2;
-            } else {
-                dst[out..out + integer_digits].copy_from_slice(&digits[..integer_digits]);
-                out += integer_digits;
-                dst[out] = b'.';
-                out += 1;
-                let frac = dlen - integer_digits;
-                dst[out..out + frac].copy_from_slice(&digits[integer_digits..dlen]);
-                out += frac;
-            }
-        } else {
-            let leading_zeros = usize::try_from(exp.unsigned_abs() - 1).unwrap_or(0);
-            dst[out] = b'0';
-            dst[out + 1] = b'.';
-            out += 2;
-            for z in &mut dst[out..out + leading_zeros] {
-                *z = b'0';
-            }
-            out += leading_zeros;
-            dst[out..out + dlen].copy_from_slice(&digits[..dlen]);
-            out += dlen;
-        }
-    } else {
-        dst[out] = digits[0];
-        out += 1;
-        if dlen > 1 {
-            dst[out] = b'.';
-            out += 1;
-            let rest = dlen - 1;
-            dst[out..out + rest].copy_from_slice(&digits[1..dlen]);
-            out += rest;
-        }
-        dst[out] = b'e';
-        dst[out + 1] = if exp < 0 { b'-' } else { b'+' };
-        out += 2;
-        let mag = exp.unsigned_abs();
-        if mag < 100 {
-            dst[out] = b'0' + u8::try_from(mag / 10).unwrap_or(0);
-            dst[out + 1] = b'0' + u8::try_from(mag % 10).unwrap_or(0);
-            out += 2;
-        } else {
-            dst[out] = b'0' + u8::try_from(mag / 100).unwrap_or(0);
-            dst[out + 1] = b'0' + u8::try_from((mag / 10) % 10).unwrap_or(0);
-            dst[out + 2] = b'0' + u8::try_from(mag % 10).unwrap_or(0);
-            out += 3;
-        }
-    }
-    out
+    let mut stack = [0u8; STORED_FLOAT_TEXT_MAXIMUM];
+    let text =
+        format_stored_float(value, &mut stack).map_err(|_| FloatStop::NotFinite(NotFinite))?;
+    out.push(text.as_bytes()).map_err(FloatStop::OverBound)
 }
 
 /// Write a JSON `true` or `false`.

@@ -1016,13 +1016,70 @@ const MOST_FLOAT_DIGITS: usize = 17;
 /// 16).
 const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
 
+/// A float that is NaN or an infinity: it has no JSON text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a float that is not finite has no JSON text")]
+pub struct FloatNotFinite;
+
+/// The most bytes of the text of a stored float: a sign, 17 digits, a point, `e`, a sign and three digits of the exponent, as
+/// in `-2.2250738585072014e-308`. A text without an exponent has at most 23 bytes: a sign, `0.000` and 17 digits.
+pub const STORED_FLOAT_TEXT_MAXIMUM: usize = 24;
+
+/// The text of `value` as every stored text writes a float, in `buffer`: the shortest digits that read back to it, in the
+/// notation of Python's `repr`. It takes no heap.
+///
+/// Errors: [`FloatNotFinite`]. Pure apart from `buffer`.
+pub fn format_stored_float(
+    value: f64,
+    buffer: &mut [u8; STORED_FLOAT_TEXT_MAXIMUM],
+) -> Result<&str, FloatNotFinite> {
+    if !value.is_finite() {
+        return Err(FloatNotFinite);
+    }
+    let mut text = FloatBuffer {
+        bytes: buffer,
+        length: 0,
+    };
+    push_float(&mut text, value);
+    let FloatBuffer { bytes, length } = text;
+    Ok(std::str::from_utf8(&bytes[..length]).expect("the text of a float is ASCII"))
+}
+
+/// Takes the parts of the text of a float.
+trait FloatTarget {
+    fn push_part(&mut self, part: &str);
+}
+
+impl FloatTarget for String {
+    fn push_part(&mut self, part: &str) {
+        self.push_str(part);
+    }
+}
+
+/// The text of one float on the stack: the first `length` of `bytes`.
+struct FloatBuffer<'bytes> {
+    bytes: &'bytes mut [u8; STORED_FLOAT_TEXT_MAXIMUM],
+    length: usize,
+}
+
+impl FloatTarget for FloatBuffer<'_> {
+    fn push_part(&mut self, part: &str) {
+        let end = self.length + part.len();
+        self.bytes[self.length..end].copy_from_slice(part.as_bytes());
+        self.length = end;
+    }
+}
+
+/// The zeros that a text without an exponent has beside its digits: at most 15, after the one digit of `1e15`.
+const ZEROS: &str = "000000000000000";
+
 /// Appends a finite float as Python's `repr` writes it. The shortest digits that read back to the float are the same in
 /// both notations.
-fn push_float(text: &mut String, value: impl FloatText) {
+fn push_float(text: &mut impl FloatTarget, value: impl FloatText) {
     let mut buffer = zmij::Buffer::new();
     let float = buffer.format_finite(value);
     match value.is_written_fixed() && !float.contains('e') {
-        true => text.push_str(float),
+        true => text.push_part(float),
         false => push_in_python_notation(text, float),
     }
 }
@@ -1030,10 +1087,10 @@ fn push_float(text: &mut String, value: impl FloatText) {
 /// Appends the float with the text `float` (`-1.5e-7`, `1e16`, `0.00001`) in the notation of Python: an exponent in
 /// [`PYTHON_FIXED_EXPONENTS`] in fixed notation, with `.0` after an integral value; any other one as `d.ddde±XX`, with a
 /// sign and at least two exponent digits, and no `.` after a single digit.
-fn push_in_python_notation(text: &mut String, float: &str) {
+fn push_in_python_notation(text: &mut impl FloatTarget, float: &str) {
     let unsigned = float.strip_prefix('-').unwrap_or(float);
     if unsigned.len() < float.len() {
-        text.push('-');
+        text.push_part("-");
     }
     let (mantissa, written_exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
     let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
@@ -1065,21 +1122,21 @@ fn push_in_python_notation(text: &mut String, float: &str) {
 
 /// `digits` times ten to `exponent` (counted from the first digit) in fixed
 /// notation, with at least one digit after the point.
-fn push_fixed(text: &mut String, digits: &str, exponent: i32) {
+fn push_fixed(text: &mut impl FloatTarget, digits: &str, exponent: i32) {
     match usize::try_from(exponent) {
         Ok(power) => {
             let integer_digits = power + 1;
             match digits.len() <= integer_digits {
                 true => {
-                    text.push_str(digits);
-                    text.extend(std::iter::repeat_n('0', integer_digits - digits.len()));
-                    text.push_str(".0");
+                    text.push_part(digits);
+                    text.push_part(&ZEROS[..integer_digits - digits.len()]);
+                    text.push_part(".0");
                 }
                 false => {
                     let (integer, fraction) = digits.split_at(integer_digits);
-                    text.push_str(integer);
-                    text.push('.');
-                    text.push_str(fraction);
+                    text.push_part(integer);
+                    text.push_part(".");
+                    text.push_part(fraction);
                 }
             }
         }
@@ -1087,26 +1144,29 @@ fn push_fixed(text: &mut String, digits: &str, exponent: i32) {
             // A negative exponent here is -4 to -1: 3 to 0 zeros after the point.
             let leading_zeros =
                 usize::try_from(exponent.unsigned_abs() - 1).expect("a u32 fits a usize");
-            text.push_str("0.");
-            text.extend(std::iter::repeat_n('0', leading_zeros));
-            text.push_str(digits);
+            text.push_part("0.");
+            text.push_part(&ZEROS[..leading_zeros]);
+            text.push_part(digits);
         }
     }
 }
 
 /// `digits` times ten to `exponent` as `d.ddde±XX`.
-fn push_scientific(text: &mut String, digits: &str, exponent: i32) {
+fn push_scientific(text: &mut impl FloatTarget, digits: &str, exponent: i32) {
     let (first, rest) = digits.split_at(1);
-    text.push_str(first);
+    text.push_part(first);
     if !rest.is_empty() {
-        text.push('.');
-        text.push_str(rest);
+        text.push_part(".");
+        text.push_part(rest);
     }
-    let sign = match exponent < 0 {
-        true => '-',
-        false => '+',
-    };
-    write!(text, "e{sign}{:02}", exponent.unsigned_abs()).expect("a String takes each text");
+    let magnitude = exponent.unsigned_abs();
+    text.push_part(match (exponent < 0, magnitude < 10) {
+        (true, true) => "e-0",
+        (true, false) => "e-",
+        (false, true) => "e+0",
+        (false, false) => "e+",
+    });
+    text.push_part(itoa::Buffer::new().format(magnitude));
 }
 
 /// The name that `serde_json` gives the struct and the one field of a

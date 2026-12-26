@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::oracle::{checked_text_of, python_float_text};
+use super::oracle::{checked_text_of, python_float_text, shortest_text};
 use super::*;
 use crate::core::codec::{to_json_bytes, to_json_string, JsonText, MAX_JSON_DEPTH};
 
@@ -276,38 +276,58 @@ impl Dice {
     }
 }
 
-/// Asserts that two texts of one float have the same form. Their last digit can differ: where a float lies in the middle of
-/// two shortest texts, Rust's formatter takes the upper one, and Python takes the even one
-/// ([`a_float_in_the_middle_of_two_texts_has_the_text_of_python`]).
-#[track_caller]
-fn assert_same_digits(text: &str, of_rust: &str) {
-    if text == of_rust {
-        return;
-    }
-    assert_eq!(text.len(), of_rust.len(), "{text} and {of_rust}");
-    let differing = text
-        .bytes()
-        .zip(of_rust.bytes())
-        .filter(|(ours, theirs)| ours != theirs);
-    assert_eq!(differing.count(), 1, "{text} and {of_rust}");
-}
-
-/// Python's `repr` of floats that lie in the middle of two shortest texts: the text with the even last digit.
+/// Floats that lie in the middle of two shortest texts. The texts are the ones that Python's `repr` and JavaScript's `String`
+/// give: the shortest digits that read back, and of two such texts the one with the even last digit.
+///
+/// `5.960464477539063e-08` (2^-24) is no exception: the even text `5.960464477539062e-08` does not read back, because below a
+/// power of two the floats lie closer.
 #[test]
 fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
-    let table: [(f64, &str); 8] = [
+    let table: [(f64, &str); 9] = [
         (2.0_f64.powi(-25), "2.9802322387695312e-08"),
         (5.0 * 2.0_f64.powi(-23), "5.960464477539062e-07"),
         (9.0 * 2.0_f64.powi(-23), "1.0728836059570312e-06"),
         (2.0_f64.powi(-24), "5.960464477539063e-08"),
         (3.0 * 2.0_f64.powi(-24), "1.7881393432617188e-07"),
-        (1_281_733_275_774_077.25, "1281733275774077.2"),
-        (2_128_560_656_839_984.25, "2128560656839984.2"),
-        (28_449_252_590_942.6875, "28449252590942.688"),
+        (-4_276_988_522_146_825.0 / 4.0, "-1069247130536706.2"),
+        (5_126_933_103_096_309.0 / 4.0, "1281733275774077.2"),
+        (8_514_242_627_359_937.0 / 4.0, "2128560656839984.2"),
+        (455_188_041_455_083.0 / 16.0, "28449252590942.688"),
     ];
     for (float, python) in table {
         assert_eq!(to_json_string(&float).expect("finite"), python);
+        assert_eq!(
+            python_float_text(&shortest_text(float)),
+            python,
+            "the oracle"
+        );
+        let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+        assert_eq!(format_stored_float(float, &mut buffer), Ok(python));
         assert_eq!(serde_json::from_str::<f64>(python).expect("reads"), float);
+    }
+}
+
+/// The longest text of each notation fits the buffer.
+#[test]
+fn the_longest_text_of_a_float_fits_its_bound() {
+    for (float, text) in [
+        (-2.225_073_858_507_201_4e-308, "-2.2250738585072014e-308"),
+        (-1.407_470_518_826_136_4e113, "-1.4074705188261364e+113"),
+        (-0.000_123_456_789_012_345_67, "-0.00012345678901234567"),
+        (-1e15, "-1000000000000000.0"),
+        (-0.0, "-0.0"),
+        (0.0, "0.0"),
+    ] {
+        let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+        assert_eq!(format_stored_float(float, &mut buffer), Ok(text));
+    }
+}
+
+#[test]
+fn a_float_that_is_not_finite_has_no_stored_text() {
+    for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+        assert_eq!(format_stored_float(float, &mut buffer), Err(FloatNotFinite));
     }
 }
 
@@ -355,13 +375,15 @@ fn a_random_float_has_the_text_of_python() {
         .filter(|float| float.is_finite())
     {
         let text = written(&|text| push_float(text, float));
-        assert_same_digits(&text, &python_float_text(&format!("{float:e}")));
+        let mut buffer = [0; STORED_FLOAT_TEXT_MAXIMUM];
+        assert_eq!(format_stored_float(float, &mut buffer), Ok(text.as_str()));
+        assert_eq!(text, python_float_text(&shortest_text(float)));
         let back: f64 = serde_json::from_str(&text).expect("the text of a float reads");
         assert_eq!(back.to_bits(), float.to_bits(), "{text}");
         let narrow = float as f32;
         if narrow.is_finite() {
             let text = written(&|text| push_float(text, narrow));
-            assert_same_digits(&text, &python_float_text(&format!("{narrow:e}")));
+            assert_eq!(text, python_float_text(&shortest_text(narrow)));
             let back: f32 = serde_json::from_str(&text).expect("the text of a float reads");
             assert_eq!(back.to_bits(), narrow.to_bits(), "{text}");
         }
@@ -550,7 +572,7 @@ fn a_write_stops_at_its_limit_and_tells_its_progress() {
         above,
         Err(BoundedTextRefused::AboveLimit { limit: 1_000 })
     ));
-    assert_eq!(counts, []);
+    assert!(counts.is_empty(), "{counts:?}");
 }
 
 /// Two keys with equal hashes are no repeated key: a read of the object tells.

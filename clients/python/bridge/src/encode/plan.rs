@@ -59,6 +59,7 @@ pub struct CodecHelpers {
     pub(super) attr_slots: Py<PyString>,
     pub(super) attr_get: Py<PyString>,
     pub(super) attr_name: Py<PyString>,
+    pub(super) attr_is_finite: Py<PyString>,
     pub(super) attr_model_fields: Py<PyString>,
     pub(super) attr_model_extra: Py<PyString>,
     /// Cached `PyType_GetSlot(object, Py_tp_getattro)` pointer value for O(1)
@@ -153,6 +154,7 @@ impl CodecHelpers {
             attr_slots: intern("__slots__"),
             attr_get: intern("__get__"),
             attr_name: intern("name"),
+            attr_is_finite: intern("is_finite"),
             attr_model_fields: intern("model_fields"),
             attr_model_extra: intern("model_extra"),
             obj_tp_getattro: unsafe {

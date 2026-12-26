@@ -747,6 +747,7 @@ dependencies = [
  "itoa",
  "libc",
  "log",
+ "memchr",
  "miette",
  "mime_guess",
  "opentelemetry",

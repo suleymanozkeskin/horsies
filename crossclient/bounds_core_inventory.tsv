@@ -16,7 +16,6 @@ clients/python/bridge/src/encode/plan.rs	KIND_NONE	u8	1 << 0	no
 clients/python/bridge/src/encode/plan.rs	KIND_STR	u8	1 << 4	no
 clients/python/bridge/src/encode/text.rs	B64_ENC	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/text.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 clients/python/bridge/src/encode/walk_decode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	3	no
 clients/python/bridge/src/encode/walk_encode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
@@ -245,6 +244,8 @@ core/src/core/codec/strict.rs	MIX	u64	0x9e37_79b9_7f4a_7c15	no
 core/src/core/codec/strict.rs	MOST_FLOAT_DIGITS	usize	17	no
 core/src/core/codec/strict.rs	ONES	u64	u64::MAX / 0xff	no
 core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
+core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 core/src/core/codec/strict_read.rs	EMPTY	Self	Self::Input { start: 0, len: 0 }	no
 core/src/core/codec/strict_read.rs	HI_BITS	u64	0x8080_8080_8080_8080	no

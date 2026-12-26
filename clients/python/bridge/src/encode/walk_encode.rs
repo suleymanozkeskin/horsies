@@ -8,7 +8,7 @@
 //! - Zero-allocation inline fast path for flat/nested dataclasses (`Py_TYPE`
 //!   pointer check + `getattr` on inline values / slots + cached `tp_traverse`
 //!   undeclared-member check without materializing `__dict__` + pre-escaped
-//!   JSON key slices + stack `zmij`/`itoa` scalars).
+//!   JSON key slices + stack `format_stored_float`/`itoa` scalars).
 //! - Exact cross-representation compatibility (e.g. `dict` for
 //!   `Dataclass`/`BaseModel`, `int` for `float`, `tuple` for `list`, `str` for
 //!   `UUID`/`datetime`, custom `__post_init__` / pydantic validators).
@@ -2309,7 +2309,7 @@ fn try_encode_inline_scalar(
                 ffi::Py_TYPE(val.as_ptr())
                     == helpers.py_decimal.as_ptr().cast::<ffi::PyTypeObject>()
             } {
-                encode_py_decimal(val, out)?;
+                encode_py_decimal(py, helpers, val, out)?;
                 return Ok(true);
             }
             Ok(false)
@@ -2571,8 +2571,15 @@ fn encode_py_timedelta(val: &Bound<'_, PyAny>, out: &mut OutputBlocks) -> Result
     out.push(buf.format(total).as_bytes()).map_err(|_| over())
 }
 
-fn encode_py_decimal(val: &Bound<'_, PyAny>, out: &mut OutputBlocks) -> Result<(), WalkError> {
-    let is_finite: bool = val.call_method0("is_finite")?.extract()?;
+fn encode_py_decimal(
+    py: Python<'_>,
+    helpers: &CodecHelpers,
+    val: &Bound<'_, PyAny>,
+    out: &mut OutputBlocks,
+) -> Result<(), WalkError> {
+    let is_finite: bool = val
+        .call_method0(helpers.attr_is_finite.bind(py))?
+        .extract()?;
     if !is_finite {
         return Err(WalkError::Failure(WalkFailure::encode(
             FailureKind::NumberNotFinite { kind: "Decimal" },
@@ -3238,7 +3245,7 @@ fn try_encode_any_scalar(
         return Ok(true);
     }
     if val.is_instance(helpers.py_decimal.bind(py))? {
-        encode_py_decimal(val, out)?;
+        encode_py_decimal(py, helpers, val, out)?;
         return Ok(true);
     }
     if val.is_instance(helpers.py_timedelta.bind(py))? {

@@ -887,3 +887,27 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     setattr(ooo_clean, 'extra', 6)
     assert encode_as_declared(ooo_clean, _UnslottedFive) == Err(MemberNotInType('[entry 5]'))
     assert encode_value(ooo_clean) == Err(MemberNotInType('[entry 5]'))
+
+
+def test_frozen_slotted_dataclass_encode_uses_single_pass_zero_python_allocs() -> None:
+    """Regression guard: `@dataclass(frozen=True, slots=True)` must take the single-pass fast path, not re-decode."""
+    import gc
+    import tracemalloc
+
+    items = [SlottedPoint(x=i, y=i * 0.5, label=f'item-{i}') for i in range(10_000)]
+    plan = plan_of(list[SlottedPoint])
+    gc.collect()
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        base_cur, _ = tracemalloc.get_traced_memory()
+        ok, output = plan.encode_output(items)
+        assert ok
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        del output
+        peak_delta = max(0, peak_bytes - base_cur)
+        assert peak_delta < 65_536, (
+            f'frozen dataclass encode_output allocated {peak_delta} Python bytes (likely fell back to cross-rep)'
+        )
+    finally:
+        tracemalloc.stop()

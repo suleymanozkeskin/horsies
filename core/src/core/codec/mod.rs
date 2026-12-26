@@ -16,7 +16,9 @@ pub(crate) use exact_number::ExactNumber;
 pub use json_text::{JsonText, JsonTextRefused};
 pub(crate) use object_members::array_items;
 pub use object_members::object_members;
-pub use strict::{BoundedTextRefused, WriteBound};
+pub use strict::{
+    format_stored_float, BoundedTextRefused, FloatNotFinite, WriteBound, STORED_FLOAT_TEXT_MAXIMUM,
+};
 pub use strict_read::{
     check_json_bytes, check_json_bytes_with, check_json_reader_with, check_json_text,
     check_json_text_with, JsonConstant, ReaderCheckError, StrictJsonError, SyntaxReason, TextRule,

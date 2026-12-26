@@ -2731,7 +2731,9 @@ fn decode_decimal(
             return Err(WalkError::Py(err));
         }
     };
-    let is_finite: bool = dec.call_method0("is_finite")?.extract()?;
+    let is_finite: bool = dec
+        .call_method0(helpers.attr_is_finite.bind(py))?
+        .extract()?;
     if !is_finite {
         return Err(WalkError::Failure(WalkFailure::decode(
             FailureKind::ValueRefused {

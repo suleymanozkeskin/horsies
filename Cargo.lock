@@ -1037,7 +1037,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zmij",
 ]
 
 [[package]]

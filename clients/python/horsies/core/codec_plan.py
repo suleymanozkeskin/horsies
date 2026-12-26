@@ -283,12 +283,17 @@ def _dataclass_has_custom_validation(cls: type[object]) -> bool:
     if hasattr(cls, '__post_init__') or hasattr(cls, '__pydantic_validator__'):
         return True
     init_fn = getattr(cls, '__init__', None)
-    code = getattr(init_fn, '__code__', None)
-    if code is None or getattr(code, 'co_filename', None) != '<string>':
+    init_code = getattr(init_fn, '__code__', None)
+    if init_code is None or getattr(init_code, 'co_filename', None) != '<string>':
         return True
     setattr_fn = getattr(cls, '__setattr__', None)
-    if setattr_fn is not object.__setattr__ and getattr(setattr_fn, '__module__', None) != 'dataclasses':
-        return True
+    if setattr_fn is not object.__setattr__:
+        params = getattr(cls, '__dataclass_params__', None)
+        is_frozen = bool(getattr(params, 'frozen', False))
+        setattr_code = getattr(setattr_fn, '__code__', None)
+        is_generated_frozen = is_frozen and getattr(setattr_code, 'co_filename', None) == '<string>'
+        if not is_generated_frozen:
+            return True
     return False
 
 
