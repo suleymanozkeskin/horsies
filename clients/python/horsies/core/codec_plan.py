@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import functools
 import sys
 import types
 import typing
@@ -91,11 +90,12 @@ _OPAQUE_IDS: Final[dict[type[object], str]] = {
 }
 
 _PLANS_KEPT: Final[int] = 1_024
-"""Engine tuning: maximum compiled native plans kept in the LRU cache."""
+"""Engine tuning: maximum compiled native plans kept in the cache."""
 
 _helpers_cache: _core.CodecHelpers | None = None
 _any_plan_cache: _core.TypePlan | None = None
 _helpers_have_pydantic: bool = False
+_plan_cache: dict[object, _core.TypePlan] = {}
 
 
 def _codec_helpers() -> _core.CodecHelpers:
@@ -182,21 +182,29 @@ def any_plan() -> _core.TypePlan:
 
 # SAFETY: `declared` is a Python type expression, which the standard library has no type for.
 def plan_of(declared: object) -> _core.TypePlan:
-    """Return the cached frozen `_core.TypePlan` for `declared`."""
+    """Return the cached frozen `_core.TypePlan` for `declared`.
+
+    Plans whose record fields are not yet final (for example a forward reference
+    read while its module is still being imported) are not cached, so the next
+    call re-resolves once the missing class is defined.
+    """
     try:
-        return _cached_plan_of(declared)
+        cached = _plan_cache.get(declared)
     except TypeError:
-        return _compile_plan(declared)
-
-
-@functools.lru_cache(maxsize=_PLANS_KEPT)
-# SAFETY: `declared` is a hashable Python type expression.
-def _cached_plan_of(declared: object) -> _core.TypePlan:
-    return _compile_plan(declared)
+        plan, _ = _compile_plan(declared)
+        return plan
+    if cached is not None:
+        return cached
+    plan, is_final = _compile_plan(declared)
+    if is_final:
+        if len(_plan_cache) >= _PLANS_KEPT:
+            _plan_cache.pop(next(iter(_plan_cache)))
+        _plan_cache[declared] = plan
+    return plan
 
 
 # SAFETY: `declared` is a Python type expression.
-def _compile_plan(declared: object) -> _core.TypePlan:
+def _compile_plan(declared: object) -> tuple[_core.TypePlan, bool]:
     from horsies._context import RunEndHookInput, StepEndHookInput
     from horsies.core import codec as _codec
 
@@ -214,14 +222,16 @@ def _compile_plan(declared: object) -> _core.TypePlan:
         or origin is StepEndHookInput
     )
     builder = _PlanBuilder()
-    root_id = builder.compile(unwrapped)
-    return _core.TypePlan(
+    root_id = builder.compile(declared)
+    builder.finish()
+    plan = _core.TypePlan(
         builder.nodes,
         root_id,
         _codec_helpers(),
         root_is_encoded_value,
         root_is_hook_input,
     )
+    return plan, builder.final
 
 
 def _refresh_helpers_for_pydantic() -> None:
@@ -229,7 +239,7 @@ def _refresh_helpers_for_pydantic() -> None:
     global _helpers_cache, _any_plan_cache
     _helpers_cache = None
     _any_plan_cache = None
-    _cached_plan_of.cache_clear()
+    _plan_cache.clear()
 
 
 # SAFETY: `native` is a parsed JSON primitive returned by `_core.parse_json_bytes`.
@@ -347,12 +357,14 @@ def _pydantic_has_custom_validation(cls: type[object]) -> bool:
 class _PlanBuilder:
     """Lowers a Python type expression graph into a flat `list[dict[str, object]]`."""
 
-    __slots__ = ('nodes', '_seen')
+    __slots__ = ('nodes', '_seen', '_forwards', 'final')
 
     def __init__(self) -> None:
         # SAFETY: tagged node-description dicts lowered once across the PyO3 `_core.TypePlan` boundary.
         self.nodes: list[dict[str, object]] = []
         self._seen: dict[object, int] = {}
+        self._forwards: dict[int, int] = {}
+        self.final: bool = True
 
     # SAFETY: `desc` is a tagged node-description dict passed to `_core.TypePlan`.
     def _add(self, desc: dict[str, object]) -> int:
@@ -360,60 +372,111 @@ class _PlanBuilder:
         self.nodes.append(desc)
         return idx
 
+    # SAFETY: `desc` is a tagged node-description dict passed to `_core.TypePlan`.
+    def _place(self, target_id: int | None, desc: dict[str, object]) -> int:
+        if target_id is None:
+            return self._add(desc)
+        self.nodes[target_id] = desc
+        return target_id
+
+    def finish(self) -> None:
+        """Resolve any placeholder nodes that forwarded to an already-seen target node."""
+        if not self._forwards:
+            return
+        for src, dst in self._forwards.items():
+            visited: set[int] = {src}
+            cur = dst
+            while cur in self._forwards and cur not in visited:
+                visited.add(cur)
+                cur = self._forwards[cur]
+            self.nodes[src] = self.nodes[cur]
+
     # SAFETY: `declared` is a Python type expression.
-    def compile(self, declared: object) -> int:
+    def compile(self, declared: object, target_id: int | None = None, *, _unwrapped: bool = False) -> int:
         from horsies._context import RunEndHookInput, StepEndHookInput
         from horsies.core import codec as _codec
 
         support = _codec.codec_plan_support()
-        tp = _codec.unwrap_type(declared)
+        if not _unwrapped:
+            cur = _codec.peel_qualifiers(declared)
+            alias_key: tuple[object, ...] | None = None
+            if isinstance(cur, typing.TypeAliasType):
+                alias_key = ('alias', cur)
+            else:
+                cur_origin = get_origin(cur)
+                if isinstance(cur_origin, typing.TypeAliasType):
+                    alias_key = ('alias', cur_origin, tuple(_codec.type_key(a) for a in get_args(cur)))
+            if alias_key is not None:
+                if alias_key in self._seen:
+                    existing = self._seen[alias_key]
+                    if target_id is not None and target_id != existing:
+                        self._forwards[target_id] = existing
+                    return existing
+                tp = _codec.unwrap_type(cur)
+                if (
+                    isinstance(tp, typing.TypeAliasType)
+                    or isinstance(get_origin(tp), typing.TypeAliasType)
+                    or _codec.type_has_no_end(tp)
+                ):
+                    return self._place(
+                        target_id, {'kind': 'py_delegate', 'reader': support.unsupported_reader(tp), 'name': str(tp)}
+                    )
+                node_id = self._add({'kind': 'any'}) if target_id is None else target_id
+                self._seen[alias_key] = node_id
+                actual = self.compile(tp, target_id=node_id, _unwrapped=True)
+                if actual != node_id:
+                    self._forwards[node_id] = actual
+                return node_id
+            tp = _codec.unwrap_type(cur)
+        else:
+            tp = declared
 
         if tp is Any or tp is object or isinstance(tp, typing.TypeVar):
-            return self._add({'kind': 'any'})
+            return self._place(target_id, {'kind': 'any'})
         if _codec.is_none_type(tp):
-            return self._add({'kind': 'none'})
+            return self._place(target_id, {'kind': 'none'})
         if _codec.is_never_type(tp):
-            return self._add({'kind': 'never'})
+            return self._place(target_id, {'kind': 'never'})
         if tp is bool:
-            return self._add({'kind': 'bool'})
+            return self._place(target_id, {'kind': 'bool'})
         if tp is int:
-            return self._add({'kind': 'int'})
+            return self._place(target_id, {'kind': 'int'})
         if tp is float:
-            return self._add({'kind': 'float'})
+            return self._place(target_id, {'kind': 'float'})
         if tp is str:
-            return self._add({'kind': 'str'})
+            return self._place(target_id, {'kind': 'str'})
         if tp is bytes:
-            return self._add({'kind': 'bytes'})
+            return self._place(target_id, {'kind': 'bytes'})
         if tp is EncodedValue:
-            return self._add({'kind': 'encoded_value'})
+            return self._place(target_id, {'kind': 'encoded_value'})
         if tp is uuid.UUID:
-            return self._add({'kind': 'uuid'})
+            return self._place(target_id, {'kind': 'uuid'})
         if tp is datetime:
-            return self._add({'kind': 'datetime'})
+            return self._place(target_id, {'kind': 'datetime'})
         if tp is date:
-            return self._add({'kind': 'date'})
+            return self._place(target_id, {'kind': 'date'})
         if tp is time:
-            return self._add({'kind': 'time'})
+            return self._place(target_id, {'kind': 'time'})
         if tp is timedelta:
-            return self._add({'kind': 'timedelta'})
+            return self._place(target_id, {'kind': 'timedelta'})
         if tp is Decimal:
-            return self._add({'kind': 'decimal'})
+            return self._place(target_id, {'kind': 'decimal'})
 
         origin = get_origin(tp)
         args = get_args(tp)
 
         # Literal[...]
         if origin is Literal:
-            return self._compile_literal(args)
+            return self._compile_literal(args, target_id=target_id)
 
         # Union / Optional
         if origin is typing.Union or origin is types.UnionType:
-            return self._compile_union(_codec.union_members(tp))
+            return self._compile_union(_codec.union_members(tp), target_id=target_id)
 
         # Completed[T]
         if tp is Completed or origin is Completed:
             inner = self.compile(args[0] if args else object)
-            return self._add({'kind': 'completed', 'inner': inner})
+            return self._place(target_id, {'kind': 'completed', 'inner': inner})
 
         # Hook inputs -> delegate to exact Python reader
         if (
@@ -426,59 +489,66 @@ class _PlanBuilder:
             if hook_cls is not None:
                 reader = support.hook_input_reader(hook_cls, args)
                 if reader is not None:
-                    return self._add({'kind': 'py_delegate', 'reader': reader, 'name': hook_cls.__name__})
+                    return self._place(
+                        target_id, {'kind': 'py_delegate', 'reader': reader, 'name': hook_cls.__name__}
+                    )
 
         # Run refs
         if tp is TaskRunRef or origin is TaskRunRef:
-            return self._add({'kind': 'task_run_ref'})
+            return self._place(target_id, {'kind': 'task_run_ref'})
         if tp is DurableRunRef or origin is DurableRunRef:
-            return self._add({'kind': 'durable_run_ref'})
+            return self._place(target_id, {'kind': 'durable_run_ref'})
         if tp is GraphRunRef or origin is GraphRunRef:
-            return self._add({'kind': 'graph_run_ref'})
+            return self._place(target_id, {'kind': 'graph_run_ref'})
 
         # Containers
         if origin is list or origin is Sequence or tp is list or tp is Sequence:
             elem = self.compile(args[0] if args else object)
-            return self._add({'kind': 'list', 'elem': elem})
+            return self._place(target_id, {'kind': 'list', 'elem': elem})
         if origin is set or origin is frozenset or tp is set or tp is frozenset:
             elem = self.compile(args[0] if args else object)
             frozen = origin is frozenset or tp is frozenset
-            return self._add({'kind': 'set', 'elem': elem, 'frozen': frozen})
+            return self._place(target_id, {'kind': 'set', 'elem': elem, 'frozen': frozen})
         if origin is tuple or tp is tuple:
             if not args:
                 elem = self.compile(object)
-                return self._add({'kind': 'tuple_variadic', 'elem': elem})
+                return self._place(target_id, {'kind': 'tuple_variadic', 'elem': elem})
             if len(args) == 2 and args[1] is Ellipsis:
                 elem = self.compile(args[0])
-                return self._add({'kind': 'tuple_variadic', 'elem': elem})
+                return self._place(target_id, {'kind': 'tuple_variadic', 'elem': elem})
             if args == ((),):
-                return self._add({'kind': 'tuple_fixed', 'elems': []})
+                return self._place(target_id, {'kind': 'tuple_fixed', 'elems': []})
             elems = [self.compile(a) for a in args]
-            return self._add({'kind': 'tuple_fixed', 'elems': elems})
+            return self._place(target_id, {'kind': 'tuple_fixed', 'elems': elems})
         if origin is dict or origin is Mapping or tp is dict or tp is Mapping:
-            k_tp = _codec.unwrap_type(args[0]) if len(args) >= 1 else str
+            raw_k = args[0] if len(args) >= 1 else str
+            k_tp = _codec.unwrap_type(raw_k)
             v_tp = args[1] if len(args) >= 2 else object
             key_is_plain_str = k_tp is str or k_tp is Any or k_tp is object
-            k_node = self.compile(k_tp)
+            k_node = self.compile(raw_k)
             v_node = self.compile(v_tp)
-            return self._add({'kind': 'dict', 'key': k_node, 'val': v_node, 'key_is_plain_str': key_is_plain_str})
+            return self._place(
+                target_id, {'kind': 'dict', 'key': k_node, 'val': v_node, 'key_is_plain_str': key_is_plain_str}
+            )
 
         # Classes: opaque IDs, Enums, Dataclasses, TypedDicts, Pydantic models
         cls_obj = _as_runtime_class(origin, tp)
         if cls_obj is not None:
             if cls_obj in _OPAQUE_IDS:
-                return self._add({'kind': 'opaque_id', 'name': _OPAQUE_IDS[cls_obj]})
+                return self._place(target_id, {'kind': 'opaque_id', 'name': _OPAQUE_IDS[cls_obj]})
             if issubclass(cls_obj, enum.Enum):
-                return self._compile_enum(cls_obj)
+                return self._compile_enum(cls_obj, target_id=target_id)
             if support.is_pydantic_model_class(cls_obj):
-                return self._compile_pydantic(cls_obj, tp)
+                return self._compile_pydantic(cls_obj, tp, target_id=target_id)
             if typing.is_typeddict(cls_obj):
-                return self._compile_typed_dict(cls_obj, args, tp)
+                return self._compile_typed_dict(cls_obj, args, tp, target_id=target_id)
             if dataclasses.is_dataclass(cls_obj):
-                return self._compile_dataclass(cls_obj, args, tp)
+                return self._compile_dataclass(cls_obj, args, tp, target_id=target_id)
 
         # Unsupported wire type: delegate so exact `HorsiesDefect` is raised at decode time.
-        return self._add({'kind': 'py_delegate', 'reader': support.unsupported_reader(tp), 'name': str(tp)})
+        return self._place(
+            target_id, {'kind': 'py_delegate', 'reader': support.unsupported_reader(tp), 'name': str(tp)}
+        )
 
     def _precompile_items(self, items: Sequence[object]) -> list[tuple[bytes, object, int, object]]:
         out: list[tuple[bytes, object, int, object]] = []
@@ -494,11 +564,11 @@ class _PlanBuilder:
             out.append((raw, item, bit, parsed))
         return out
 
-    def _compile_literal(self, allowed: tuple[object, ...]) -> int:
+    def _compile_literal(self, allowed: tuple[object, ...], target_id: int | None = None) -> int:
         members = self._precompile_items(allowed)
-        return self._add({'kind': 'literal', 'allowed_repr': repr(allowed), 'members': members})
+        return self._place(target_id, {'kind': 'literal', 'allowed_repr': repr(allowed), 'members': members})
 
-    def _compile_enum(self, cls: type[enum.Enum]) -> int:
+    def _compile_enum(self, cls: type[enum.Enum], target_id: int | None = None) -> int:
         members = self._precompile_items(list(cls))
         allowed_kinds = 0
         for _, _, bit, _ in members:
@@ -509,7 +579,8 @@ class _PlanBuilder:
         base_missing = getattr(enum.Enum, '_missing_', None)
         has_missing = getattr(cls_missing, '__func__', None) is not getattr(base_missing, '__func__', None)
         has_missing_or_flag = has_missing or issubclass(cls, enum.Flag)
-        return self._add(
+        return self._place(
+            target_id,
             {
                 'kind': 'enum',
                 'cls': cls,
@@ -517,23 +588,31 @@ class _PlanBuilder:
                 'allowed_kinds': allowed_kinds,
                 'has_missing_or_flag': has_missing_or_flag,
                 'members': members,
-            }
+            },
         )
 
     # SAFETY: `key_tp` is a Python type expression (may be parameterized generic) passed to `_codec.type_key`.
-    def _compile_dataclass(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
+    def _compile_dataclass(
+        self, cls: type[object], args: tuple[object, ...], key_tp: object, target_id: int | None = None
+    ) -> int:
         from horsies.core import codec as _codec
 
         support = _codec.codec_plan_support()
         key = ('dc', _codec.type_key(key_tp))
         if key in self._seen:
-            return self._seen[key]
-        node_id = self._add({'kind': 'any'})  # placeholder for cycles
+            existing = self._seen[key]
+            if target_id is not None and target_id != existing:
+                self._forwards[target_id] = existing
+            return existing
+        node_id = self._add({'kind': 'any'}) if target_id is None else target_id  # placeholder for cycles
         self._seen[key] = node_id
 
         # SAFETY: caller proved `dataclasses.is_dataclass(cls)` and `isinstance(cls, type)`.
         declared = dataclasses.fields(cast('Any', cls))
-        hints = support.types_of_fields(cls, args).by_name
+        fields_info = support.types_of_fields(cls, args)
+        if not fields_info.final:
+            self.final = False
+        hints = fields_info.by_name
         slots_only = _is_slots_only(cls)
         has_any_slots = _has_any_slots(cls)
         has_custom = _dataclass_has_custom_validation(cls)
@@ -584,17 +663,25 @@ class _PlanBuilder:
         return node_id
 
     # SAFETY: `key_tp` is a Python type expression passed to `_codec.type_key`.
-    def _compile_typed_dict(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
+    def _compile_typed_dict(
+        self, cls: type[object], args: tuple[object, ...], key_tp: object, target_id: int | None = None
+    ) -> int:
         from horsies.core import codec as _codec
 
         support = _codec.codec_plan_support()
         key = ('td', _codec.type_key(key_tp))
         if key in self._seen:
-            return self._seen[key]
-        node_id = self._add({'kind': 'any'})
+            existing = self._seen[key]
+            if target_id is not None and target_id != existing:
+                self._forwards[target_id] = existing
+            return existing
+        node_id = self._add({'kind': 'any'}) if target_id is None else target_id
         self._seen[key] = node_id
 
-        hints = support.types_of_fields(cls, args).by_name
+        fields_info = support.types_of_fields(cls, args)
+        if not fields_info.final:
+            self.final = False
+        hints = fields_info.by_name
         req = _codec.required_members(cls)
         # SAFETY: field-description dicts passed across the PyO3 `_core.TypePlan` boundary.
         field_descs: list[dict[str, object]] = []
@@ -616,18 +703,25 @@ class _PlanBuilder:
         return node_id
 
     # SAFETY: `key_tp` is a Python type expression passed to `_codec.type_key`.
-    def _compile_pydantic(self, cls: type[object], key_tp: object) -> int:
+    def _compile_pydantic(
+        self, cls: type[object], key_tp: object, target_id: int | None = None
+    ) -> int:
         from horsies.core import codec as _codec
 
         support = _codec.codec_plan_support()
         key = ('pm', _codec.type_key(key_tp))
         if key in self._seen:
-            return self._seen[key]
-        node_id = self._add({'kind': 'any'})
+            existing = self._seen[key]
+            if target_id is not None and target_id != existing:
+                self._forwards[target_id] = existing
+            return existing
+        node_id = self._add({'kind': 'any'}) if target_id is None else target_id
         self._seen[key] = node_id
 
         assert support.is_pydantic_model_class(cls)
         declared = _codec.pydantic_fields(cls)
+        if not cls.__pydantic_complete__:
+            self.final = False
         is_root = bool(getattr(cls, '__pydantic_root_model__', False))
         keys = [place.key for f in declared for place in f.places]
         simple_places = (
@@ -677,7 +771,7 @@ class _PlanBuilder:
         }
         return node_id
 
-    def _compile_union(self, members: tuple[object, ...]) -> int:
+    def _compile_union(self, members: tuple[object, ...], target_id: int | None = None) -> int:
         from horsies.core import codec as _codec
 
         support = _codec.codec_plan_support()
@@ -685,12 +779,12 @@ class _PlanBuilder:
         named = tuple(m for m in members if not _codec.is_none_type(m) and not _codec.is_never_type(m))
         is_outcome = support.is_outcome_union(members)
         if len(named) == 0 and takes_none:
-            return self._add({'kind': 'none'})
+            return self._place(target_id, {'kind': 'none'})
         if len(named) == 1 and takes_none and not is_outcome:
             inner = self.compile(named[0])
-            return self._add({'kind': 'optional', 'inner': inner})
+            return self._place(target_id, {'kind': 'optional', 'inner': inner})
         if len(named) == 1 and not takes_none and not is_outcome:
-            return self.compile(named[0])
+            return self.compile(named[0], target_id=target_id)
 
         forms = support.union_forms_of(named)
         # SAFETY: union member-description dicts passed across the PyO3 `_core.TypePlan` boundary.
@@ -720,7 +814,8 @@ class _PlanBuilder:
                 }
             )
 
-        return self._add(
+        return self._place(
+            target_id,
             {
                 'kind': 'union',
                 'takes_none': takes_none,
@@ -732,7 +827,7 @@ class _PlanBuilder:
                 'none_error_text': f'None not allowed in union {named!r}',
                 'py_members_tuple': members if is_outcome else None,
                 'members': member_descs,
-            }
+            },
         )
 
 
@@ -786,7 +881,10 @@ def decode_typed_bytes(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Single-pass native streaming decode from UTF-8 JSON `bytes` directly to typed Python objects."""
-    ok, payload = plan_of(target_type).decode_bytes(raw, error_map)
+    try:
+        ok, payload = plan_of(target_type).decode_bytes(raw, error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
     if ok:
         return Ok(payload)
     # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
@@ -801,7 +899,10 @@ def decode_typed_parsed(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Single-pass native decode from already-parsed Python JSON primitives."""
-    ok, payload = plan_of(target_type).decode_parsed(value, error_map)
+    try:
+        ok, payload = plan_of(target_type).decode_parsed(value, error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
     if ok:
         return Ok(payload)
     # SAFETY: `TypePlan.decode_parsed` returns `(False, DecodeFailure)` on refusal.
@@ -925,4 +1026,7 @@ def decode_typed_bytes_in_pieces(
     error_map: Mapping[str, type] | None = None,
 ) -> Pieces[Ok[object] | Err[DecodeFailure]]:
     """Single-pass native streaming decode from UTF-8 JSON bytes into `target_type`, yielding every ~5 ms."""
-    return (yield from decode_plan_bytes_in_pieces(plan_of(target_type), raw, error_map=error_map))
+    try:
+        return (yield from decode_plan_bytes_in_pieces(plan_of(target_type), raw, error_map=error_map))
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))

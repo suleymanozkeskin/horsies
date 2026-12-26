@@ -505,18 +505,10 @@ impl DecodeState {
         }
 
         loop {
-            // Check time budget periodically.
-            if let Some(limit_at) = deadline {
-                self.ops = self.ops.wrapping_add(1);
-                if (self.ops & STEP_CHECK_MASK) == 0
-                    && ready_val.is_none()
-                    && Instant::now() >= limit_at
-                {
-                    return Ok(StepOutcome::Paused);
-                }
-            }
-
-            // If we have a completed child value, deliver it to the top frame (or finish root).
+            // Deliver any completed child value before checking the slice
+            // deadline so `ready_val` is always `None` at the pause point
+            // (eliminating parity phase-locks on 2-step containers such as
+            // lists of scalar dataclasses).
             if let Some(val) = ready_val.take() {
                 if self.frames.is_empty() {
                     scanner.expect_eof().map_err(scan_to_walk)?;
@@ -526,6 +518,15 @@ impl DecodeState {
                     return Ok(StepOutcome::Done(val));
                 }
                 self.deliver_value(py, val)?;
+            }
+
+            // Check time budget periodically now that every completed child
+            // has been stored in its parent frame.
+            if let Some(limit_at) = deadline {
+                self.ops = self.ops.wrapping_add(1);
+                if (self.ops & STEP_CHECK_MASK) == 0 && Instant::now() >= limit_at {
+                    return Ok(StepOutcome::Paused);
+                }
             }
 
             // Advance the top container frame.

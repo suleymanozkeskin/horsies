@@ -21,6 +21,7 @@ import pydantic
 import pytest
 
 import horsies
+import horsies._core as _core
 from horsies import Err, Ok, TaskResult
 from horsies.core.codec import check_wire_type, extract_callable_types
 from horsies._reasons import HorsiesDefect
@@ -158,7 +159,10 @@ def test_a_body_that_returns_a_declared_error_without_err_ends_as_a_failure_with
 def test_a_body_that_returns_a_subclass_of_ok_ends_as_a_success(end_of: Callable[[object], dict[str, object]]) -> None:  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
     kept = _KeptOk(1)
     assert isinstance(kept, Ok) and type(kept) is not Ok
-    assert end_of(kept) == {'kind': 'OK', 'output': b'1'}
+    end = end_of(kept)
+    assert end.keys() == {'kind', 'output'} and end['kind'] == 'OK'
+    output = end['output']
+    assert isinstance(output, _core.EncodedOutput) and output.to_bytes() == b'1'
 
 
 @pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])
