@@ -279,7 +279,7 @@ async def test_ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_j
     def worker(name: str, build: int) -> WorkerProcess:
         return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
 
-    async with open_app(first.definitions, url) as app, open_app(early.definitions, url) as app_early:
+    async with open_app(first.definitions, url) as app, open_app(early.definitions, url):
         w1 = worker('build1', FIRST_BUILD)
         await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id='R6')))
@@ -354,7 +354,6 @@ async def test_ver_02_a_changed_stored_outcome_type_quarantines_record_unreadabl
     scenario: Scenario, mode: Mode
 ) -> None:
     first = program(mode, FIRST_BUILD)
-    changed = program(mode, OUTPUT_CHANGED_BUILD)
     locator = f'tests.e2e.scenarios.programs.claim_flow:app_{mode.value}'
     url = scenario.url
 
