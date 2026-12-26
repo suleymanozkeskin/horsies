@@ -250,7 +250,7 @@ pub(crate) async fn locate_task_target_in(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalTargetRequest {
     pub target: WorkflowRunTarget,
-    pub expected_workflow_name: Option<String>,
+    pub expected: ExpectedWorkflowRun,
     pub signal_name: String,
     pub payload: Vec<u8>,
     pub match_key: crate::workflow_engine::signals::SignalMatchKey,
@@ -262,7 +262,7 @@ impl From<SignalSendRequest> for SignalTargetRequest {
     fn from(request: SignalSendRequest) -> Self {
         Self {
             target: WorkflowRunTarget::Known(request.target),
-            expected_workflow_name: request.expected_workflow_name,
+            expected: request.expected,
             signal_name: request.signal_name,
             payload: request.payload,
             match_key: request.match_key,
@@ -848,7 +848,7 @@ async fn locate_and_apply_signal(
         LocatedWorkflowTarget::Located(loc) => {
             let concrete = SignalSendRequest {
                 target: loc,
-                expected_workflow_name: request.expected_workflow_name,
+                expected: request.expected,
                 signal_name: request.signal_name,
                 payload: request.payload,
                 match_key: request.match_key,

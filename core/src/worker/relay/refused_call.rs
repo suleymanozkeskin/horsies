@@ -35,6 +35,7 @@ use crate::feed::held_call_refused::{
     code_text_of, definition_name_bytes, DEFINITION_NOT_NAMED, DEFINITION_NOT_READABLE,
     DEFINITION_NOT_REGISTERED, DEFINITION_WORKFLOW_NAME, NO_ITEM,
 };
+use crate::workflow_engine::durable::expected_run::RefDefinition;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
 /// Moves the command row `$1` to state 2 with the refusal (`$2` answer code,
@@ -152,13 +153,11 @@ fn of_outbox_start(start: OutboxStartItem) -> ReadCall {
 fn of_signal(command: HeldSignalCommand) -> ReadCall {
     match command {
         HeldSignalCommand::Signal {
-            target,
-            expected_workflow_name,
-            ..
+            target, expected, ..
         } => ReadCall {
-            definition: match expected_workflow_name {
-                Some(name) => NamedDefinition::WorkflowOfAnyVersion { name },
-                None => NamedDefinition::NotNamed,
+            definition: match expected.definition {
+                RefDefinition::Named(name) => NamedDefinition::WorkflowOfAnyVersion { name },
+                RefDefinition::NotKnown => NamedDefinition::NotNamed,
             },
             receiving_run: Some(target.workflow_run_id),
         },

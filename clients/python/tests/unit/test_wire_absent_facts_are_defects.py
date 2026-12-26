@@ -82,6 +82,11 @@ def test_a_step_outcome_that_needs_an_end_time_and_has_none_is_a_defect() -> Non
         _decode_step_outcome_wire(outcome, None, 3, object, {})
 
 
+def test_a_consumed_signal_without_a_payload_is_a_defect_and_not_a_null_value() -> None:
+    with pytest.raises(horsies.HorsiesDefect, match='a consumed signal has no payload'):
+        _decode_step_outcome_wire(wo.ReadStepAnsOutcomeSignalConsumed(signal_seq=1, payload=None), _NOW, 3, object, {})
+
+
 def test_a_skipped_node_outcome_needs_no_end_time() -> None:
     outcome = wo.ReadStepAnsOutcomeNodeSkipped(node='n')
     assert isinstance(_decode_step_outcome_wire(outcome, None, 3, object, {}), horsies.NotCompleted)

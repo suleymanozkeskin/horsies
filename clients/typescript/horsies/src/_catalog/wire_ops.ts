@@ -1684,6 +1684,7 @@ export interface SignalWorkflowReqSignal {
 export interface SignalWorkflowReq {
   readonly run: string;
   readonly workflow?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly signal: SignalWorkflowReqSignal;
   readonly request?: string | null | undefined;
 }
@@ -1909,7 +1910,7 @@ export interface SignalOrStartWorkflowReqSignal {
   readonly name: string;
   readonly payload: Uint8Array;
   readonly matchKey: SignalOrStartWorkflowReqSignalMatchKey;
-  readonly dedupKey: string;
+  readonly dedupKey?: string | null | undefined;
 }
 
 export interface SignalOrStartWorkflowReq {
@@ -1977,6 +1978,37 @@ export interface SignalOrStartWorkflowAnsStartedWithSignal {
   readonly buffered: number;
   readonly limit: SignalOrStartWorkflowAnsStartedWithSignalLimit;
   readonly sent: SignalOrStartWorkflowAnsStartedWithSignalSent;
+}
+
+export interface SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered {
+  readonly kind: "delivered";
+}
+
+export interface SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered {
+  readonly kind: "buffered";
+}
+
+export type SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery =
+  | SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered
+  | SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered;
+
+export interface SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver {
+  readonly workflowRunId: string;
+  readonly retentionClassId: number;
+}
+
+export interface SignalOrStartWorkflowAnsStartedByEarlierCopySent {
+  readonly receiver: SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver;
+  readonly dedupDigest: string;
+}
+
+export interface SignalOrStartWorkflowAnsStartedByEarlierCopy {
+  readonly kind: "started_by_earlier_copy";
+  readonly run: string;
+  readonly signalSeq: bigint;
+  readonly delivery: SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery;
+  readonly buffered: number | null;
+  readonly sent: SignalOrStartWorkflowAnsStartedByEarlierCopySent;
 }
 
 export interface SignalOrStartWorkflowAnsSignaledOpenRunSignalAcceptedDeliveryDelivered {
@@ -2069,6 +2101,7 @@ export interface SignalOrStartWorkflowAnsSignaledOpenRun {
 
 export type SignalOrStartWorkflowAns =
   | SignalOrStartWorkflowAnsStartedWithSignal
+  | SignalOrStartWorkflowAnsStartedByEarlierCopy
   | SignalOrStartWorkflowAnsSignaledOpenRun;
 
 export interface TaskRunForKeyReq {
@@ -6365,6 +6398,7 @@ export interface SignalWorkflowInCallerReqCallSignal {
 export interface SignalWorkflowInCallerReqCall {
   readonly run: string;
   readonly workflow?: string | null | undefined;
+  readonly form: "ANY" | "GRAPH" | "DURABLE_FUNCTION";
   readonly signal: SignalWorkflowInCallerReqCallSignal;
   readonly request?: string | null | undefined;
 }
@@ -12233,6 +12267,37 @@ export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal {
   readonly sent: RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalSent;
 }
 
+export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered {
+  readonly kind: "delivered";
+}
+
+export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered {
+  readonly kind: "buffered";
+}
+
+export type RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery =
+  | RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered
+  | RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered;
+
+export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver {
+  readonly workflowRunId: string;
+  readonly retentionClassId: number;
+}
+
+export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent {
+  readonly receiver: RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver;
+  readonly dedupDigest: string;
+}
+
+export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy {
+  readonly kind: "started_by_earlier_copy";
+  readonly run: string;
+  readonly signalSeq: bigint;
+  readonly delivery: RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery;
+  readonly buffered: number | null;
+  readonly sent: RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent;
+}
+
 export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered {
   readonly kind: "delivered";
 }
@@ -12323,6 +12388,7 @@ export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun {
 
 export type RepeatAnsRepairedSignalOrStartWorkflowAnswer =
   | RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal
+  | RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy
   | RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun;
 
 export interface RepeatAnsRepairedSignalOrStartWorkflow {
@@ -15104,6 +15170,7 @@ function encSignalWorkflowReq(val: SignalWorkflowReq, enc: WireEncoder): Record<
     obj["workflow"] = vWorkflow;
   }
 
+  obj["form"] = val.form;
   obj["signal"] = encSignalWorkflowReqSignal(val.signal, enc);
 
   if (val.request !== undefined && val.request !== null) {
@@ -15656,7 +15723,11 @@ function encSignalOrStartWorkflowReqSignal(val: SignalOrStartWorkflowReqSignal, 
   obj["name"] = val.name;
   obj["payload"] = enc.slot(val.payload);
   obj["match_key"] = encSignalOrStartWorkflowReqSignalMatchKey(val.matchKey, enc);
-  obj["dedup_key"] = val.dedupKey;
+
+  if (val.dedupKey !== undefined && val.dedupKey !== null) {
+    const vDedupKey = val.dedupKey;
+    obj["dedup_key"] = vDedupKey;
+  }
 
   return obj;
 }
@@ -15896,6 +15967,121 @@ function decSignalOrStartWorkflowAnsStartedWithSignal(raw: WireJson | undefined,
     delivery: fDelivery,
     buffered: fBuffered,
     limit: fLimit,
+    sent: fSent,
+  };
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered {
+  dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered");
+
+  return { kind: "delivered" };
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered {
+  dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered");
+
+  return { kind: "buffered" };
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopyDelivery(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery");
+  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery.kind");
+
+  switch (tagVal) {
+    case "delivered":
+      return decSignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryDelivered(obj, dec);
+    case "buffered":
+      return decSignalOrStartWorkflowAnsStartedByEarlierCopyDeliveryBuffered(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowAnsStartedByEarlierCopyDelivery`);
+  }
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver");
+
+  if (!Object.hasOwn(obj, "workflow_run_id")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver.workflow_run_id");
+  }
+
+  const rawWorkflowRunId = obj["workflow_run_id"];
+  const fWorkflowRunId = dec.expectUuid(rawWorkflowRunId, "SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver.workflow_run_id");
+
+  if (!Object.hasOwn(obj, "retention_class_id")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver.retention_class_id");
+  }
+
+  const rawRetentionClassId = obj["retention_class_id"];
+  const fRetentionClassId = dec.expectInt(rawRetentionClassId, "SignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver.retention_class_id");
+
+  return {
+    workflowRunId: fWorkflowRunId,
+    retentionClassId: fRetentionClassId,
+  };
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopySent(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopySent {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopySent");
+
+  if (!Object.hasOwn(obj, "receiver")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopySent.receiver");
+  }
+
+  const rawReceiver = obj["receiver"];
+  const fReceiver = decSignalOrStartWorkflowAnsStartedByEarlierCopySentReceiver(rawReceiver, dec);
+
+  if (!Object.hasOwn(obj, "dedup_digest")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopySent.dedup_digest");
+  }
+
+  const rawDedupDigest = obj["dedup_digest"];
+  const fDedupDigest = dec.expectUuid(rawDedupDigest, "SignalOrStartWorkflowAnsStartedByEarlierCopySent.dedup_digest");
+
+  return {
+    receiver: fReceiver,
+    dedupDigest: fDedupDigest,
+  };
+}
+
+function decSignalOrStartWorkflowAnsStartedByEarlierCopy(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowAnsStartedByEarlierCopy {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowAnsStartedByEarlierCopy");
+
+  if (!Object.hasOwn(obj, "run")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.run");
+  }
+
+  const rawRun = obj["run"];
+  const fRun = dec.expectUuid(rawRun, "SignalOrStartWorkflowAnsStartedByEarlierCopy.run");
+
+  if (!Object.hasOwn(obj, "signal_seq")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.signal_seq");
+  }
+
+  const rawSignalSeq = obj["signal_seq"];
+  const fSignalSeq = dec.expectDecimalBigInt(rawSignalSeq, "SignalOrStartWorkflowAnsStartedByEarlierCopy.signal_seq");
+
+  if (!Object.hasOwn(obj, "delivery")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.delivery");
+  }
+
+  const rawDelivery = obj["delivery"];
+  const fDelivery = decSignalOrStartWorkflowAnsStartedByEarlierCopyDelivery(rawDelivery, dec);
+  const rawBuffered = obj["buffered"];
+  const fBuffered = rawBuffered === undefined || rawBuffered === null ? null : dec.expectInt(rawBuffered, "SignalOrStartWorkflowAnsStartedByEarlierCopy.buffered");
+
+  if (!Object.hasOwn(obj, "sent")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowAnsStartedByEarlierCopy.sent");
+  }
+
+  const rawSent = obj["sent"];
+  const fSent = decSignalOrStartWorkflowAnsStartedByEarlierCopySent(rawSent, dec);
+
+  return {
+    kind: "started_by_earlier_copy",
+    run: fRun,
+    signalSeq: fSignalSeq,
+    delivery: fDelivery,
+    buffered: fBuffered,
     sent: fSent,
   };
 }
@@ -16244,6 +16430,8 @@ function decSignalOrStartWorkflowAns(raw: WireJson | undefined, dec: WireDecoder
   switch (tagVal) {
     case "started_with_signal":
       return decSignalOrStartWorkflowAnsStartedWithSignal(obj, dec);
+    case "started_by_earlier_copy":
+      return decSignalOrStartWorkflowAnsStartedByEarlierCopy(obj, dec);
     case "signaled_open_run":
       return decSignalOrStartWorkflowAnsSignaledOpenRun(obj, dec);
     default:
@@ -27388,6 +27576,7 @@ function encSignalWorkflowInCallerReqCall(val: SignalWorkflowInCallerReqCall, en
     obj["workflow"] = vWorkflow;
   }
 
+  obj["form"] = val.form;
   obj["signal"] = encSignalWorkflowInCallerReqCallSignal(val.signal, enc);
 
   if (val.request !== undefined && val.request !== null) {
@@ -46396,6 +46585,121 @@ function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(raw: W
   };
 }
 
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered {
+  dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered");
+
+  return { kind: "delivered" };
+}
+
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered {
+  dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered");
+
+  return { kind: "buffered" };
+}
+
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery");
+  const tagVal = dec.expectStr(obj["kind"], "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery.kind");
+
+  switch (tagVal) {
+    case "delivered":
+      return decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryDelivered(obj, dec);
+    case "buffered":
+      return decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDeliveryBuffered(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery`);
+  }
+}
+
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver");
+
+  if (!Object.hasOwn(obj, "workflow_run_id")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver.workflow_run_id");
+  }
+
+  const rawWorkflowRunId = obj["workflow_run_id"];
+  const fWorkflowRunId = dec.expectUuid(rawWorkflowRunId, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver.workflow_run_id");
+
+  if (!Object.hasOwn(obj, "retention_class_id")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver.retention_class_id");
+  }
+
+  const rawRetentionClassId = obj["retention_class_id"];
+  const fRetentionClassId = dec.expectInt(rawRetentionClassId, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver.retention_class_id");
+
+  return {
+    workflowRunId: fWorkflowRunId,
+    retentionClassId: fRetentionClassId,
+  };
+}
+
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent");
+
+  if (!Object.hasOwn(obj, "receiver")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent.receiver");
+  }
+
+  const rawReceiver = obj["receiver"];
+  const fReceiver = decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySentReceiver(rawReceiver, dec);
+
+  if (!Object.hasOwn(obj, "dedup_digest")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent.dedup_digest");
+  }
+
+  const rawDedupDigest = obj["dedup_digest"];
+  const fDedupDigest = dec.expectUuid(rawDedupDigest, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent.dedup_digest");
+
+  return {
+    receiver: fReceiver,
+    dedupDigest: fDedupDigest,
+  };
+}
+
+function decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy {
+  const obj = dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy");
+
+  if (!Object.hasOwn(obj, "run")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.run");
+  }
+
+  const rawRun = obj["run"];
+  const fRun = dec.expectUuid(rawRun, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.run");
+
+  if (!Object.hasOwn(obj, "signal_seq")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.signal_seq");
+  }
+
+  const rawSignalSeq = obj["signal_seq"];
+  const fSignalSeq = dec.expectDecimalBigInt(rawSignalSeq, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.signal_seq");
+
+  if (!Object.hasOwn(obj, "delivery")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.delivery");
+  }
+
+  const rawDelivery = obj["delivery"];
+  const fDelivery = decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopyDelivery(rawDelivery, dec);
+  const rawBuffered = obj["buffered"];
+  const fBuffered = rawBuffered === undefined || rawBuffered === null ? null : dec.expectInt(rawBuffered, "RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.buffered");
+
+  if (!Object.hasOwn(obj, "sent")) {
+    throw new WireDecodeError("missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy.sent");
+  }
+
+  const rawSent = obj["sent"];
+  const fSent = decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopySent(rawSent, dec);
+
+  return {
+    kind: "started_by_earlier_copy",
+    run: fRun,
+    signalSeq: fSignalSeq,
+    delivery: fDelivery,
+    buffered: fBuffered,
+    sent: fSent,
+  };
+}
+
 function decRepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered(raw: WireJson | undefined, dec: WireDecoder): RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered {
   dec.expectObject(raw, "RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAcceptedDeliveryDelivered");
 
@@ -46740,6 +47044,8 @@ function decRepeatAnsRepairedSignalOrStartWorkflowAnswer(raw: WireJson | undefin
   switch (tagVal) {
     case "started_with_signal":
       return decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignal(obj, dec);
+    case "started_by_earlier_copy":
+      return decRepeatAnsRepairedSignalOrStartWorkflowAnswerStartedByEarlierCopy(obj, dec);
     case "signaled_open_run":
       return decRepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRun(obj, dec);
     default:

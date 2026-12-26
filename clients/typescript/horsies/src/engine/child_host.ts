@@ -3,7 +3,7 @@
 
 import path from "node:path";
 
-import { reportSeatSetupRefused } from "./child_boot_failure.ts";
+import { endAtHostDefect, reportSeatSetupRefused } from "./child_boot_failure.ts";
 import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
@@ -227,6 +227,11 @@ export async function serveChildProcess(options: {
         options.flushBoundMs ?? OPEN_WORK_LIMIT_MS,
         null,
       ),
+    );
+  } catch (defect) {
+    return endAtHostDefect(
+      { socketFd: options.socketFd, workerPid: options.workerPid },
+      defect instanceof Error ? defect : String(defect),
     );
   } finally {
     clearInterval(timer);

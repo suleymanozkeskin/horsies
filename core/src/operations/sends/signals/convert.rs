@@ -48,8 +48,12 @@ pub enum SignalWorkflowError {
     /// it ended found the run not ended: a stored state that cannot be.
     #[error("the workflow run was refused as ended but is stored as {state:?}")]
     RunEndedButStoredNotEnded { state: WorkflowRunState },
-    /// The run belongs to the workflow `found`, not to the one of the ref.
-    #[error("the workflow run belongs to another workflow: {found:?}")]
+    /// The run is a run of the workflow `found`. The ref names another workflow, or
+    /// this one in the other form.
+    #[error(
+        "the run is a run of the workflow {}, and the ref names another workflow or the other form",
+        found.as_str()
+    )]
     RunOfAnotherDefinition { found: RegisteredName },
     /// The facts of a refused run were not read.
     #[error(transparent)]

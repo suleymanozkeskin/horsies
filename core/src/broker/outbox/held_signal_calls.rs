@@ -66,6 +66,7 @@ use crate::operations::caller::signals::signal_or_start::{
     hold_signal_or_start_on_horsies, SignalOrStartHeldError,
 };
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     validate_signal_name, PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalNameKind,
     SignalTargetKnowledge,
@@ -118,7 +119,7 @@ pub(crate) enum HeldSignalCommand {
         /// the run, the class of the row that holds the call.
         target: WorkflowRunLocation,
         target_knowledge: SignalTargetKnowledge,
-        expected_workflow_name: Option<String>,
+        expected: ExpectedWorkflowRun,
         values: HeldSignalValues,
     },
     /// Kind 5: the keyed start, and the signal for the key's run or the new run.
@@ -200,12 +201,12 @@ pub(crate) enum PayloadBound {
     StoredMaximum,
 }
 
-/// The declared name and the expected workflow name of a caller's signal.
-/// The end request is never a held call, so another form is a defect of the caller.
-pub(crate) fn declared_signal_of(prepared: &PreparedSignal) -> (&str, Option<&str>) {
-    match (&prepared.name, &prepared.expected_workflow_name) {
-        (SignalNameKind::Declared(name), expected) => (name.as_str(), expected.as_deref()),
-        (SignalNameKind::EndRequest { .. }, _) => panic!(
+/// The declared name of a caller's signal. The end request is never a held
+/// call, so another form is a defect of the caller.
+fn declared_name_of(prepared: &PreparedSignal) -> &str {
+    match &prepared.name {
+        SignalNameKind::Declared(name) => name.as_str(),
+        SignalNameKind::EndRequest { .. } => panic!(
             "held signal call {}: only a caller's declared signal can be held, got {:?}",
             prepared.request_id, prepared.name
         ),
@@ -220,7 +221,7 @@ pub(crate) fn encode_held_values(
     command_id: Uuid,
     bound: PayloadBound,
 ) -> Result<HeldSignalValues, HeldSignalCallError> {
-    let (signal_name, _) = declared_signal_of(prepared);
+    let signal_name = declared_name_of(prepared);
     let payload_context =
         CodecContext::new(CodecRole::SignalPayload, CodecRoot::HeldCall(command_id));
     let limit_bytes = match bound {
@@ -386,37 +387,34 @@ const TARGET_LOCATED: u8 = 0;
 const TARGET_NOT_YET_LOCATED: u8 = 1;
 
 /// The payload of a held signal (kind 2).
-const WORKFLOW_NAME_KNOWN: u8 = 0;
-const WORKFLOW_NAME_NOT_KNOWN: u8 = 1;
-
 /// The signal target, as the payload writes it: the run with its class, and
 /// whether the call found the run.
 pub(crate) type SignalTarget = (WorkflowRunLocation, SignalTargetKnowledge);
 
 pub(crate) fn encode_signal_payload(
     target: SignalTarget,
-    expected_workflow_name: Option<&str>,
+    expected: &ExpectedWorkflowRun,
     values: &HeldSignalValues,
     origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let header = payload_header(HeldSignalKind::Signal);
-    encode_signal_with_header(header, target, expected_workflow_name, values, origin)
+    encode_signal_with_header(header, target, expected, values, origin)
 }
 
 /// The payload of a signal in the outbox of a separate app database (kind 2):
 /// the header of the names form ([`super::call_names::OUTBOX_PAYLOAD_VERSION`]),
 /// then the body of a held signal: the origin, the target run with its class and
-/// whether the call found it, the expected workflow name and the values. The
+/// whether the call found it, the expected workflow and the values. The
 /// relay reads it with [`decode_outbox_signal_payload`]. Every writer of an
 /// outbox signal row calls this function.
 pub(crate) fn encode_outbox_signal_payload(
     target: SignalTarget,
-    expected_workflow_name: Option<&str>,
+    expected: &ExpectedWorkflowRun,
     values: &HeldSignalValues,
     origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let header = outbox_signal_header();
-    encode_signal_with_header(header, target, expected_workflow_name, values, origin)
+    encode_signal_with_header(header, target, expected, values, origin)
 }
 
 /// The target of a signal whose run the call did not look up: the run with the class 0 and the
@@ -440,7 +438,7 @@ fn outbox_signal_header() -> [u8; 2] {
 fn encode_signal_with_header(
     header: [u8; 2],
     (target, target_knowledge): SignalTarget,
-    expected_workflow_name: Option<&str>,
+    expected: &ExpectedWorkflowRun,
     values: &HeldSignalValues,
     origin: HeldCallOrigin,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
@@ -452,13 +450,7 @@ fn encode_signal_with_header(
         SignalTargetKnowledge::Located => TARGET_LOCATED,
         SignalTargetKnowledge::NotYetLocated => TARGET_NOT_YET_LOCATED,
     });
-    match expected_workflow_name {
-        Some(name) => {
-            buf.push(WORKFLOW_NAME_KNOWN);
-            write_bytes(&mut buf, name.as_bytes())?;
-        }
-        None => buf.push(WORKFLOW_NAME_NOT_KNOWN),
-    }
+    expected.write(&mut buf, write_bytes)?;
     write_values(&mut buf, values)?;
     bounded_payload(buf)
 }
@@ -536,25 +528,15 @@ fn decode_held_signal_body(
                 TARGET_NOT_YET_LOCATED => SignalTargetKnowledge::NotYetLocated,
                 _ => return Err(malformed("invalid held signal target flag")),
             };
-            let expected_workflow_name = match reader
-                .read_u8()
-                .map_err(|_| malformed("truncated held signal workflow name flag"))?
-            {
-                WORKFLOW_NAME_KNOWN => Some(
-                    reader
-                        .read_string()
-                        .map_err(|_| malformed("invalid held signal workflow name"))?,
-                ),
-                WORKFLOW_NAME_NOT_KNOWN => None,
-                _ => return Err(malformed("invalid held signal workflow name flag")),
-            };
+            let expected = ExpectedWorkflowRun::read(&mut reader)
+                .map_err(|_| malformed("invalid expected workflow of a held signal"))?;
             HeldSignalCommand::Signal {
                 target: WorkflowRunLocation {
                     workflow_run_id,
                     retention_class_id,
                 },
                 target_knowledge,
-                expected_workflow_name,
+                expected,
                 values: read_values(&mut reader)?,
             }
         }
@@ -814,8 +796,10 @@ pub(crate) async fn outbox_retention_of_class(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+    use crate::operations::reads::ExpectedForm;
     use crate::operations::CallName;
     use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::workflow_engine::durable::expected_run::RefDefinition;
     use crate::workflow_engine::signals::{
         prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
     };
@@ -828,7 +812,7 @@ mod pure_tests {
                     workflow_run_id: Uuid::from_u128(7),
                     retention_class_id: 3,
                 },
-                expected_workflow_name: Some("wf.held".to_owned()),
+                expected: ExpectedWorkflowRun::named("wf.held".to_owned()),
                 signal_name: "approval".to_owned(),
                 payload: b"\"yes\"".to_vec(),
                 match_key,
@@ -856,7 +840,7 @@ mod pure_tests {
         );
         let bytes = encode_signal_payload(
             (prepared.target, prepared.target_knowledge),
-            Some("wf.held"),
+            &ExpectedWorkflowRun::named("wf.held".to_owned()),
             &values,
             HeldCallOrigin::Caller,
         )
@@ -867,7 +851,7 @@ mod pure_tests {
             HeldSignalCommand::Signal {
                 target: prepared.target,
                 target_knowledge: SignalTargetKnowledge::Located,
-                expected_workflow_name: Some("wf.held".to_owned()),
+                expected: ExpectedWorkflowRun::named("wf.held".to_owned()),
                 values,
             }
         );
@@ -885,19 +869,40 @@ mod pure_tests {
     const SIGNAL_PAYLOAD_FORMS: [SignalPayloadForm; 2] =
         [SignalPayloadForm::Held, SignalPayloadForm::Outbox];
 
-    /// The bytes that the writer of `form` makes for `target`.
+    /// What a ref can name for its run: the workflow, or none for a ref made from an id alone, and the form.
+    fn expected_runs() -> Vec<ExpectedWorkflowRun> {
+        let forms = [
+            ExpectedForm::Any,
+            ExpectedForm::Graph,
+            ExpectedForm::DurableFunction,
+        ];
+        let definitions = [
+            RefDefinition::Named("wf.held".to_owned()),
+            RefDefinition::NotKnown,
+        ];
+        forms
+            .into_iter()
+            .flat_map(|form| {
+                definitions
+                    .clone()
+                    .map(|definition| ExpectedWorkflowRun { definition, form })
+            })
+            .collect()
+    }
+
+    /// The bytes that the writer of `form` makes for `target` and `expected`.
     fn written(
         form: SignalPayloadForm,
         target: SignalTarget,
+        expected: &ExpectedWorkflowRun,
         values: &HeldSignalValues,
     ) -> Vec<u8> {
-        let name = Some("wf.held");
         match form {
             SignalPayloadForm::Held => {
-                encode_signal_payload(target, name, values, HeldCallOrigin::Caller)
+                encode_signal_payload(target, expected, values, HeldCallOrigin::Caller)
             }
             SignalPayloadForm::Outbox => {
-                encode_outbox_signal_payload(target, name, values, HeldCallOrigin::Caller)
+                encode_outbox_signal_payload(target, expected, values, HeldCallOrigin::Caller)
             }
         }
         .expect("encode")
@@ -934,14 +939,17 @@ mod pure_tests {
                 SignalPayloadForm::Held => SignalPayloadForm::Outbox,
                 SignalPayloadForm::Outbox => SignalPayloadForm::Held,
             };
-            for target in [located, not_located] {
-                let bytes = written(form, target, &values);
+            for (target, expected_run) in [located, not_located]
+                .into_iter()
+                .flat_map(|target| expected_runs().into_iter().map(move |run| (target, run)))
+            {
+                let bytes = written(form, target, &expected_run, &values);
                 let (command, origin) = read_by(form, &bytes).expect("its own decoder reads it");
                 assert_eq!(origin, HeldCallOrigin::Caller, "{form:?}");
                 let expected = HeldSignalCommand::Signal {
                     target: target.0,
                     target_knowledge: target.1,
-                    expected_workflow_name: Some("wf.held".to_owned()),
+                    expected: expected_run,
                     values: values.clone(),
                 };
                 assert_eq!(command, expected, "{form:?} {target:?}");
@@ -961,7 +969,7 @@ mod pure_tests {
             .expect("values");
         let bytes = encode_signal_payload(
             (prepared.target, prepared.target_knowledge),
-            Some("wf.held"),
+            &ExpectedWorkflowRun::named("wf.held".to_owned()),
             &values,
             HeldCallOrigin::Caller,
         )

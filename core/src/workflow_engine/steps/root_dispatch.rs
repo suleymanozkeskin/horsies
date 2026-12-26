@@ -64,8 +64,9 @@ use crate::workflow_engine::args_merge::{
 use crate::workflow_engine::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
 use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
+    NoTimeToBegin,
 };
-use crate::workflow_engine::durable::DurableStepKind;
+use crate::workflow_engine::durable::{DurableStepKind, InvalidDurableCall};
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
@@ -1356,6 +1357,25 @@ fn key_not_stored(
     )))
 }
 
+/// The quarantine of a graph whose node `step_seq` has a deadline that is later
+/// than the latest time that every client reads (`refused`): each start of the
+/// node gives it again. Pure.
+fn quarantine_of_late_deadline(step_seq: i32, refused: &InvalidDurableCall) -> DispatchStepResult {
+    DispatchStepResult::quarantine(QuarantineDetail::graph_build_refused(std::iter::once(
+        DetailProblem::new(
+            InvalidCallCode::DueTimeOverMaximum.as_str(),
+            &format!("step {step_seq}: {refused}"),
+        ),
+    )))
+}
+
+/// [`quarantine_of_late_deadline`] of a task node, whose start bound ends at
+/// `deadline`. Pure.
+fn quarantine_of_late_start_bound(step_seq: i32, deadline: DateTime<Utc>) -> DispatchStepResult {
+    let refused = InvalidDurableCall::StepDeadlineOverMaximum { deadline };
+    quarantine_of_late_deadline(step_seq, &refused)
+}
+
 /// Fails step `step_seq` at once with `code`, before any work of it exists: its
 /// limit refused it (`RUN_LIMIT_FULL`), or its input is above the stored value
 /// limit (`STEP_INPUT_REFUSED`). A leaf of the outcomes that is gone is
@@ -1470,6 +1490,16 @@ fn limited_child<'a>(
         }))
 }
 
+/// Starts the task step `step` in memory: its task run is `task_run_id`, and its
+/// input reads the ends below `rank_bound`.
+fn start_task_step(step: &mut StepRow, task_run_id: Uuid, now: DateTime<Utc>, rank_bound: i32) {
+    step.state = 3;
+    step.task_run_id = Some(task_run_id);
+    step.started_at = Some(now);
+    step.input_rank_bound = Some(rank_bound);
+    step.dirty = true;
+}
+
 /// Prepares the start of task step `step_seq`: its input, its place under its
 /// run limit, and its record in `starts`; the step is started in memory.
 ///
@@ -1504,18 +1534,24 @@ pub(super) async fn prepare_task_root_in(
             Ok(assembled) => assembled,
             Err(answer) => return Ok(answer),
         };
-    let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
-        hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
-        let message = "task step deadline passed before dispatch";
-        return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+    let initial_deadline = match resolve_step_deadline(spec.deadline, ctx.db_now) {
+        Ok(resolved) => resolved,
+        Err(NoTimeToBegin::LaterThanReadable { deadline }) => {
+            return Ok(quarantine_of_late_start_bound(step_seq, deadline));
+        }
+        Err(
+            NoTimeToBegin::DeadlinePassed { .. } | NoTimeToBegin::LengthGivesNoLaterTime { .. },
+        ) => {
+            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
+            let message = "task step deadline passed before dispatch";
+            return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+        }
     };
     let step = steps.get(&step_seq);
     match whole_value_task_key(step, step_seq, spec, meta, plain_input.as_deref())? {
         WholeValueKey::Settled => {}
         WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
-        WholeValueKey::Refused(detail) => {
-            return Ok(DispatchStepResult::quarantine(detail));
-        }
+        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     }
     let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
@@ -1525,9 +1561,7 @@ pub(super) async fn prepare_task_root_in(
             let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
-        Arrival::KeyNotStored(detail) => {
-            return Ok(DispatchStepResult::quarantine(detail));
-        }
+        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     };
     let (run_due_at, resolved_deadline) = step_timing(
         spec.deadline,
@@ -1552,11 +1586,7 @@ pub(super) async fn prepare_task_root_in(
         deadline_scope,
     });
     if let Some(step) = steps.get_mut(&step_seq) {
-        step.state = 3;
-        step.task_run_id = Some(task_run_id);
-        step.started_at = Some(ctx.db_now);
-        step.input_rank_bound = Some(rank_bound);
-        step.dirty = true;
+        start_task_step(step, task_run_id, ctx.db_now, rank_bound);
     }
     run.open_steps += 1;
     Ok(DispatchStepResult::Started)
@@ -1704,8 +1734,11 @@ pub(super) async fn prepare_child_root_in(
             Ok(assembled) => assembled,
             Err(answer) => return Ok(answer),
         };
-    let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
-    else {
+    let resolved = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now);
+    if let Err(refused @ InvalidDurableCall::ChildDeadlineOverMaximum { .. }) = &resolved {
+        return Ok(quarantine_of_late_deadline(step_seq, refused));
+    }
+    let Ok(initial_deadline) = resolved else {
         hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::Stored(input));
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
@@ -1714,9 +1747,7 @@ pub(super) async fn prepare_child_root_in(
     match whole_value_child_key(step, step_seq, spec, meta, plain_input.as_deref())? {
         WholeValueKey::Settled => {}
         WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
-        WholeValueKey::Refused(detail) => {
-            return Ok(DispatchStepResult::quarantine(detail));
-        }
+        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     }
     let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
@@ -1727,9 +1758,7 @@ pub(super) async fn prepare_child_root_in(
             let message = "child workflow run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
-        Arrival::KeyNotStored(detail) => {
-            return Ok(DispatchStepResult::quarantine(detail));
-        }
+        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::quarantine(detail)),
     };
     let timing = child_timing(
         spec.deadline,

@@ -1116,6 +1116,7 @@ fn caller_signal_request(
             workflow: Some(
                 RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
             ),
+            form: crate::operations::reads::ExpectedForm::DurableFunction,
             signal: SignalWire {
                 name: Text(signal_name.to_owned()),
                 payload: crate::operations::wire::families::sends::values::PayloadWire(
