@@ -106,7 +106,7 @@ from horsies._runs import (
 from horsies.core.end_kind import run_end_kind_of
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KeyConflictWire:
     """The key names a run made from another request (an outcome in v10, never a reason)."""
 
@@ -115,7 +115,7 @@ class KeyConflictWire:
     detail: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScheduleNameTakenWire:
     """A schedule with this name exists with other settings (an outcome in v10, never a reason)."""
 
@@ -123,7 +123,7 @@ class ScheduleNameTakenWire:
     detail: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LostWriteWire:
     """The reply of a write was lost (`OutcomeUnknown`). `text` is the stored form, `new_runs` the runs it pre-assigned, and
     `retry` follows the recorded keying of the call."""
@@ -137,7 +137,7 @@ class LostWriteWire:
     decoder: LostDecoder | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CallAgainWire:
     """The reply of a write was lost (`OutcomeUnknownCallAgain`): the same call again is safe and the core stores no
     lost-call text or pre-assigned run ids for it."""
@@ -146,7 +146,7 @@ class CallAgainWire:
     detail: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadsTheStateWire:
     """The reply of a command, a schedule create or a schedule fire was lost (`OutcomeUnknownReadsTheState`): the same
     call again acts on the state that it finds, and the core stores no lost-call text for it."""
@@ -155,7 +155,7 @@ class ReadsTheStateWire:
     detail: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnmappedReasonWire:
     """A wire refusal class that the v10 API has no reason for (its failure is recorded by the core, or the type system
     forbids the call). `refusal_class` names it; the call that can meet it decides."""
