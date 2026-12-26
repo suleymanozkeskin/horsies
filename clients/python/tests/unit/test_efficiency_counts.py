@@ -822,7 +822,11 @@ def test_f_c02_blocking_has_running_loop_raises_zero_exceptions() -> None:
 async def test_f_c03_app_send_builds_no_decoder_closure_and_skips_otel_when_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    spy_dec, decoder_calls = _count_calls(app_calls._decoder)
+    decoder_calls = [0]
+    existing_decoder = getattr(app_calls, '_decoder', None)
+    if callable(existing_decoder):
+        spy_dec, decoder_calls = _count_calls(existing_decoder)
+        monkeypatch.setattr(app_calls, '_decoder', spy_dec)
     spy_metrics, metrics_calls = _count_calls(app_calls.get_producer_metrics)
 
     class _FakeCore:
@@ -831,7 +835,6 @@ async def test_f_c03_app_send_builds_no_decoder_closure_and_skips_otel_when_abse
             reply = json.dumps({'answer': {'item': _sent_item_dict(1)}}).encode('utf-8')
             return True, reply, b''
 
-    monkeypatch.setattr(app_calls, '_decoder', spy_dec)
     monkeypatch.setattr(app_calls, 'get_producer_metrics', spy_metrics)
     app = app_calls.AsyncHorsies(
         # SAFETY: `_FakeCore` provides `run_wire_async` used by `AsyncHorsies.send`.
@@ -897,8 +900,10 @@ def test_f_c04_database_step_does_not_call_stored_step_options_per_call(monkeypa
 
 
 def test_f_c05_run_limit_key_does_not_copy_all_input_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    spy, calls = _count_calls(run_limit_key.top_level_fields)
-    monkeypatch.setattr(run_limit_key, 'top_level_fields', spy)
+    from horsies.core import input_fields
+
+    spy, calls = _count_calls(input_fields.top_level_fields)
+    monkeypatch.setattr(input_fields, 'top_level_fields', spy)
     res = run_limit_key.limit_key_json(_SAMPLE_LIMIT.per_key(field='k'), _WidePayload(k='tenant-1'), 'test')
     assert isinstance(res, Ok)
     assert calls[0] == 0, f'F-C05: limit_key_json called top_level_fields {calls[0]} time(s) copying all 20 dataclass fields'

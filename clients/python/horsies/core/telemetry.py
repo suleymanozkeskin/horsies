@@ -325,6 +325,11 @@ class ProducerMetrics:
 _producer_metrics_slot: list[ProducerMetrics] = []
 
 
+def opentelemetry_available() -> bool:
+    """True when the optional `opentelemetry` package is importable (cached after the first check)."""
+    return not isinstance(_load_opentelemetry(), _OpenTelemetryNotInstalled)
+
+
 def get_producer_metrics() -> ProducerMetrics:
     """Returns the process-wide lazy producer metrics recorder."""
     if not _producer_metrics_slot:
