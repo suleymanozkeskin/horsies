@@ -6,19 +6,20 @@
 //! `ValueCodec` framing, leaf isolation, and replication-wait guarantees.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::{is_retryable_statement_failure, BrokerError};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
-    end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, TerminalizationError,
-    ERROR_CODE_NOT_REGISTERED_SQLSTATE,
+    end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, HeldLocks,
+    TerminalizationError, ERROR_CODE_NOT_REGISTERED_SQLSTATE,
 };
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, NotSentCause, RefusalCause, StatementFailure, Transience, WorkDeadline};
 
-use super::{EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
+use super::{BatchLocks, EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
 
 /// PostgreSQL SQLSTATE `53200` (`out_of_memory`), classified retryable for
 /// batched end transactions so transient server memory pressure retries safely.
@@ -43,8 +44,31 @@ pub struct CoreEndBatchWriter {
     notice_pump: Arc<OpenPools>,
 }
 
+/// How long one batch of ends waits at most, in all, for the locks of workflow runs and of limit keys
+/// that other transactions hold. Engine tuning. A longer wait delays the other ends of the batch more
+/// when a lock is held for long; a shorter one gives an end back, and sends it again after a wait,
+/// also for a lock that is held for a moment. The value changes only when an end is written: an end
+/// that is given back is not written and stays held by the worker, which sends it again until it is
+/// written, and the fence of its claim writes it once.
+pub const HELD_LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// The part of the deadline of a batch that it may spend on held locks: one half. Engine tuning: with
+/// a smaller part a batch with a short deadline gives an end back sooner, with a larger one less time
+/// is left to write the others. The end of the wait must come before the deadline: the server would
+/// cancel the whole batch, and none of its ends would be written by this send.
+const HELD_LOCK_PART_OF_DEADLINE: u32 = 2;
+
+/// What a batch with `locks` and the time `left` does at a held lock. Pure.
+fn held_locks_of(locks: BatchLocks, left: Duration) -> HeldLocks {
+    HeldLocks::AnswerAfter(match locks {
+        BatchLocks::WaitShortly => HELD_LOCK_WAIT.min(left / HELD_LOCK_PART_OF_DEADLINE),
+        BatchLocks::OnlyTry => Duration::ZERO,
+    })
+}
+
 impl CoreEndBatchWriter {
-    /// Creates a new [`CoreEndBatchWriter`].
+    /// Creates a new [`CoreEndBatchWriter`]. Each batch decides itself what it does at a held lock
+    /// ([`BatchLocks`]), whatever `options` says of held locks.
     pub fn new(
         pool: Arc<CorePool>,
         log: StatementLog,
@@ -63,7 +87,7 @@ impl CoreEndBatchWriter {
 }
 
 impl EndBatchWriter for CoreEndBatchWriter {
-    fn end_write_deadline(&self, span_left: std::time::Duration) -> WorkDeadline {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
         self.pool.end_write_deadline_within(span_left)
     }
 
@@ -84,13 +108,19 @@ impl EndBatchWriter for CoreEndBatchWriter {
                 classify_statement_failure(&failure)
             })?;
 
+        // The checkout can have used a part of the deadline.
+        let left = deadline.left().unwrap_or(Duration::ZERO);
+        let options = EndBatchOptions {
+            held_locks: held_locks_of(batch.locks(), left),
+            ..self.options
+        };
         let outcome = end_task_run_batch_on(
             &self.pool,
             &mut conn,
             self.log,
             self.codec.as_deref(),
             batch.items(),
-            self.options,
+            options,
             deadline,
         )
         .await
@@ -218,5 +248,22 @@ pub(super) fn row_fault_of(sqlstate: &str, table: Option<&str>) -> Option<RowFau
         (_, Some("22")) => Some(RowFault::ContentRefused),
         (_, Some("23")) if of_end_content => Some(RowFault::ContentRefused),
         (_, Some(_) | None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wait for held locks ends before the deadline of the batch, also with a beat interval of one
+    /// second, and a batch of ends that waited before waits for none.
+    #[test]
+    fn a_batch_waits_for_held_locks_at_most_half_of_its_time() {
+        let wait = |locks, left| held_locks_of(locks, Duration::from_millis(left));
+        let after = |milliseconds| HeldLocks::AnswerAfter(Duration::from_millis(milliseconds));
+        assert_eq!(wait(BatchLocks::WaitShortly, 30_000), after(1_000));
+        assert_eq!(wait(BatchLocks::WaitShortly, 1_000), after(500));
+        assert_eq!(wait(BatchLocks::WaitShortly, 0), after(0));
+        assert_eq!(wait(BatchLocks::OnlyTry, 30_000), after(0));
     }
 }
