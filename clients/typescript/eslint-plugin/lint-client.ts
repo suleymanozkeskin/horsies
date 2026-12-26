@@ -137,13 +137,13 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/json_text.ts",
-    function: "skipEscape",
+    function: "readEscape",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
-    function: "skipString",
+    function: "string",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },

@@ -440,9 +440,7 @@ class SeatPool {
       }
 
       default:
-        reportStopDefect(slot.stopCell, "the stop request envelope has an unknown kind");
-
-        return true;
+        return envelope satisfies never;
     }
   }
 
