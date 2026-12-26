@@ -476,6 +476,19 @@ async fn step_then_retried_step(
     Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
 }
 
+async fn run_retried_turn(
+    fx: &DurableFixture,
+    record: &CallRecord,
+    end: BodyEnd,
+) -> DurableTurnOutcome {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let in_body = record.clone();
+    logged_turn(fx, &begun, move |ctx| {
+        Box::pin(async move { step_then_retried_step(ctx, &in_body, end).await })
+    })
+    .await
+}
+
 /// The first wake-up runs a step that succeeds, then the first attempt of a step, which
 /// fails with a retry. The second wake-up, after the retry is due, replays the first
 /// step with no statement and runs the second attempt, which succeeds: its call is the
@@ -491,12 +504,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
     let _installed = capture.set_default();
     let record = CallRecord::of(&fx.pool, &capture);
 
-    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let in_body = record.clone();
-    let first = logged_turn(&fx, &begun, move |ctx| {
-        Box::pin(async move { step_then_retried_step(ctx, &in_body, BodyEnd::Fails).await })
-    })
-    .await;
+    let first = run_retried_turn(&fx, &record, BodyEnd::Fails).await;
     assert!(
         matches!(first, DurableTurnOutcome::Suspend { .. }),
         "{first:?}"
@@ -510,12 +518,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         )
         .await
         .expect("the retry is due");
-    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let in_body = record.clone();
-    let second = logged_turn(&fx, &begun, move |ctx| {
-        Box::pin(async move { step_then_retried_step(ctx, &in_body, BodyEnd::Succeeds).await })
-    })
-    .await;
+    let second = run_retried_turn(&fx, &record, BodyEnd::Succeeds).await;
     assert!(
         matches!(second, DurableTurnOutcome::Completed { .. }),
         "{second:?}"

@@ -379,6 +379,18 @@ async fn run_folded_end_on(
     })
 }
 
+async fn read_inline_task_facts(client: &Client) -> (DateTime<Utc>, i32, i32) {
+    let row = client
+        .query_one(
+            "SELECT horsies.horsies_clock_timestamp(), n.task_name_id, n.options_id \
+             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
+            &[],
+        )
+        .await
+        .expect("read task facts");
+    (row.get(0), row.get(1), row.get(2))
+}
+
 /// Begins a new inline step directly using the production begin statement and
 /// returns the call facts needed to end it.
 async fn begin_one_inline_step_in_db(
@@ -390,18 +402,7 @@ async fn begin_one_inline_step_in_db(
         .expect("mint step task run id");
     let leaves =
         InlineRunLeaves::resolve(&fx.pool, begun.workflow_run_id, task_run_id, fx.wf_rc_id).await;
-    let facts = fx
-        .db
-        .client()
-        .query_one(
-            "SELECT horsies.horsies_clock_timestamp(), n.task_name_id, n.options_id \
-             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
-            &[],
-        )
-        .await
-        .expect("read task facts");
-    let db_now: DateTime<Utc> = facts.get(0);
-    let (task_name_id, options_id): (i32, i32) = (facts.get(1), facts.get(2));
+    let (db_now, task_name_id, options_id) = read_inline_task_facts(fx.db.client()).await;
     let claimed_at = begun.began_at;
     let began_at = db_now.max(claimed_at);
     let sql = begin_new_step_sql(&leaves.task_runs, &leaves.steps, &leaves.run);
@@ -584,7 +585,10 @@ mod target_counts {
         .await
         .expect("wake-up completes")
         .outcome;
-        assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+        assert!(
+            matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            "wait_first_alone_on expected Completed, got {outcome:?}"
+        );
         let metrics = recorded.lock().expect("metrics").clone();
         (run, metrics)
     }
@@ -824,11 +828,19 @@ mod proof_1_waiter_look {
             form: WorkflowForm::DurableFunction,
             ..WorkflowSpecConfig::graph(WAITER)
         };
-        let cfg = HarnessConfig::default()
+        let mut cfg = HarnessConfig::default()
             .with_database_step_task("t.db")
             .with_workflow(owner)
             .with_workflow(waiter)
             .observing_all_definitions();
+        for wf in &mut cfg.workflows {
+            if wf.name == WAITER {
+                wf.observed_definitions
+                    .push(crate::broker::registries::WaitTarget::Task(
+                        "t.db".to_owned(),
+                    ));
+            }
+        }
         GraphTestHarness::new(cfg).await
     }
 
@@ -1052,7 +1064,10 @@ mod proof_1_waiter_look {
             })
         })
         .await;
-        assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+        assert!(
+            matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            "wait_first_alone_on expected Completed, got {outcome:?}"
+        );
         let taken = seen.lock().expect("seen").take();
         taken.expect("wait answered")
     }
@@ -1102,11 +1117,36 @@ mod proof_1_waiter_look {
         );
     }
 
+    async fn count_wait_answers(client: &Client, waiter_run: Uuid) -> i64 {
+        client
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_workflow_run_wait_answers \
+                 WHERE workflow_run_id = $1",
+                &[&waiter_run],
+            )
+            .await
+            .expect("count wait answers")
+            .get(0)
+    }
+
+    async fn count_change_inbox_items(client: &Client, waiter_run: Uuid) -> i64 {
+        client
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+                 WHERE workflow_run_id = $1 AND kind = 5",
+                &[&waiter_run],
+            )
+            .await
+            .expect("count change inbox items")
+            .get(0)
+    }
+
     /// Proof 1(a)+(b) wait_all on many runs: a wait on >FRONTIER_TARGETS_MAXIMUM
-    /// targets commits temporary waiter rows first, never confirms an inline
-    /// step via `confirm_unchanged_targets_on`, refuses both open and ended
-    /// inline steps with `WaitTargetRunsInsideWakeUp`, and deletes both waiter
-    /// rows when their group is read.
+    /// targets writes temporary waiter rows first, never confirms an inline step
+    /// via `confirm_unchanged_targets_on`, records `WaitTargetRunsInsideWakeUp`
+    /// for both open and ended inline steps on the immediate follow-up turn
+    /// (before the waiter sleeps, so no inline end notice is ever needed), and
+    /// deletes both temporary waiter rows when the wait completes.
     #[tokio::test]
     async fn change_wait_all_on_many_runs_refuses_inline_steps_and_deletes_waiter_rows() {
         let h = waiter_harness().await;
@@ -1116,18 +1156,15 @@ mod proof_1_waiter_look {
             ended_handle.await.expect("first owner joins"),
             DurableTurnOutcome::Completed { .. }
         ));
-
         let (open_loc, release_open, open_handle) = start_open_inline_step(&h).await;
         let queued = send_queued_tasks(&h, MANY).await;
         let mut members: Vec<WaitMemberRequest> =
             queued.iter().copied().map(end_member_of).collect();
-        members.push(end_member_of(open_loc));
-        members.push(end_member_of(ended_loc));
+        members.extend([end_member_of(open_loc), end_member_of(ended_loc)]);
         let (open_index, ended_index) = (members.len() - 2, members.len() - 1);
 
         let waiter_run = h.start_graph(WAITER, 1, b"{}").await;
         let seen = Arc::new(Mutex::new(None));
-
         assert!(matches!(
             run_wait_all_turn(&h, &members, &seen).await,
             DurableTurnOutcome::Suspend { .. }
@@ -1142,15 +1179,23 @@ mod proof_1_waiter_look {
         );
         assert_inline_targets_never_confirmed(&h, waiter_run, [open_loc, ended_loc]).await;
 
-        for _group in 0..3 {
-            let outcome = run_wait_all_turn(&h, &members, &seen).await;
-            assert!(matches!(outcome, DurableTurnOutcome::Suspend { .. }));
-            if waiter_rows_for_target(h.db.client(), open_loc.task_run_id).await == 0
-                && waiter_rows_for_target(h.db.client(), ended_loc.task_run_id).await == 0
-            {
-                break;
-            }
-        }
+        assert!(matches!(
+            run_wait_all_turn(&h, &members, &seen).await,
+            DurableTurnOutcome::Suspend { .. }
+        ));
+        assert_eq!(count_change_inbox_items(h.db.client(), waiter_run).await, 0);
+        assert_eq!(count_wait_answers(h.db.client(), waiter_run).await, 2);
+
+        release_open.send(()).expect("release open inline step");
+        assert!(matches!(
+            open_handle.await.expect("open owner joins"),
+            DurableTurnOutcome::Completed { .. }
+        ));
+        complete_queued_tasks_and_deliver(&h, MANY).await;
+        while !matches!(
+            run_wait_all_turn(&h, &members, &seen).await,
+            DurableTurnOutcome::Completed { .. }
+        ) {}
         assert_eq!(
             waiter_rows_for_target(h.db.client(), open_loc.task_run_id).await,
             0
@@ -1159,21 +1204,6 @@ mod proof_1_waiter_look {
             waiter_rows_for_target(h.db.client(), ended_loc.task_run_id).await,
             0
         );
-
-        release_open.send(()).expect("release open inline step");
-        assert!(matches!(
-            open_handle.await.expect("open owner joins"),
-            DurableTurnOutcome::Completed { .. }
-        ));
-        complete_queued_tasks_and_deliver(&h, MANY).await;
-        for _turn in 0..5 {
-            if matches!(
-                run_wait_all_turn(&h, &members, &seen).await,
-                DurableTurnOutcome::Completed { .. }
-            ) {
-                break;
-            }
-        }
         let WaitAllAnswer::AllEnded { members: answers } = seen
             .lock()
             .expect("seen")
@@ -1471,8 +1501,10 @@ mod proof_2_lock_order {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs SET wake_up_state = 1, \
-                 wake_up_worker_id = NULL WHERE id = $1",
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET wake_up_state = 1, wake_up_worker_id = NULL, \
+                     wake_up_began_at = NULL, wake_up_span_id = NULL \
+                 WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1550,6 +1582,32 @@ mod proof_2_lock_order {
         );
     }
 
+    async fn end_queued_step_holding_shared_lock<'c>(
+        tx: &mut crate::db::Transaction<'c>,
+        worker_id: i32,
+        queued: (Uuid, i64, i16, i16),
+        deadline: WorkDeadline,
+    ) {
+        let (tid, generation, attempt, rc) = queued;
+        let fence = AttemptFence::new(tid, generation, worker_id, attempt).expect("fence");
+        let end_item = EndTaskRunItem::worker_completed(fence, rc, Some(b"\"q\"".to_vec()))
+            .with_key(RunKey::NoKey);
+        let out = end_task_run_batch_in_tx(
+            tx,
+            StatementLog::Off,
+            Some(&NoValueCodec),
+            &[end_item],
+            EndBatchOptions::default(),
+            deadline,
+        )
+        .await
+        .expect("queued step end runs in tx A");
+        assert!(matches!(
+            out.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+    }
+
     /// Proof 2(a): a queued step end holds the shared advisory lock S(R) while
     /// the folded inline end waits on X(R) after locking the run row. Both
     /// commit without deadlock; the inline end reads its clock after S(R) is
@@ -1559,8 +1617,7 @@ mod proof_2_lock_order {
         let fx = DurableFixture::new().await;
         let run = fx.start_parent(b"{}").await;
         let begun_1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (queued_tid, queued_gen, queued_att, queued_rc) =
-            start_queued_step_and_claim_it(&fx, &begun_1).await;
+        let queued = start_queued_step_and_claim_it(&fx, &begun_1).await;
 
         let begun_2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
         let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun_2, 2).await;
@@ -1573,24 +1630,7 @@ mod proof_2_lock_order {
             .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .expect("begin A");
-        let fence =
-            AttemptFence::new(queued_tid, queued_gen, fx.ids.worker_id, queued_att).expect("fence");
-        let end_item = EndTaskRunItem::worker_completed(fence, queued_rc, Some(b"\"q\"".to_vec()))
-            .with_key(RunKey::NoKey);
-        let batch_out = end_task_run_batch_in_tx(
-            &mut tx_a,
-            StatementLog::Off,
-            Some(&NoValueCodec),
-            &[end_item],
-            EndBatchOptions::default(),
-            deadline,
-        )
-        .await
-        .expect("queued step end runs in tx A");
-        assert!(matches!(
-            batch_out.results[0].1,
-            EndTaskRunItemOutcome::Applied { .. }
-        ));
+        end_queued_step_holding_shared_lock(&mut tx_a, fx.ids.worker_id, queued, deadline).await;
 
         let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
         let waiter_b = tokio::spawn(async move {
@@ -1633,6 +1673,77 @@ mod proof_2_lock_order {
             .await;
     }
 
+    async fn hold_run_state_change(holder: &Client, run: Uuid, update_sql: &str) -> i32 {
+        holder.batch_execute("BEGIN").await.expect("begin holder");
+        let new_seq: i32 = holder
+            .query_one(update_sql, &[&run])
+            .await
+            .expect("holder updates state")
+            .get(0);
+        let _x_lock = holder
+            .execute(
+                "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+                &[&LOCK_NS_WORKFLOW_RUN, &run],
+            )
+            .await
+            .expect("holder takes X(R)");
+        new_seq
+    }
+
+    async fn assert_state_preserved_across_folded_end(
+        label: &str,
+        next_state: i16,
+        update_sql: &str,
+    ) {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+
+        let holder = fx.db.connect().await;
+        let new_seq = hold_run_state_change(&holder, run, update_sql).await;
+
+        let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
+        let waiter = tokio::spawn(async move {
+            let dl = pool_b.worker_parent_work_deadline();
+            run_folded_end_on(&pool_b, &leaves_b, &call_b, dl)
+                .await
+                .expect("folded end finishes")
+        });
+
+        wait_for_a_lock_wait_on(fx.db.client(), &leaves.run).await;
+        holder.batch_execute("COMMIT").await.expect("commit holder");
+
+        let answer = waiter.await.expect("join waiter");
+        assert!(answer.read_committed && answer.claim_held, "{label}");
+        assert_eq!(answer.ended_rank, Some(1), "{label}");
+        assert_eq!(
+            read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
+            EndRowCounts {
+                task_run_ends: 1,
+                step_outcomes: 1,
+                end_feed_events: 1,
+                task_done_outbox: 1,
+                step_state: 4,
+                ended_rank: Some(1),
+                open_steps: 0,
+                next_ended_rank: 2,
+            },
+            "{label}"
+        );
+        let row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT state, state_change_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read run state");
+        assert_eq!(row.get::<_, i16>(0), next_state, "{label} state preserved");
+        assert_eq!(row.get::<_, i32>(1), new_seq, "{label} seq preserved");
+    }
+
     /// Proof 2(b): pause and cancel transactions holding the run row lock +
     /// X(R) commit their state updates before the folded inline end runs; the
     /// folded end's UPDATE on the run row preserves the committed state and
@@ -1640,94 +1751,33 @@ mod proof_2_lock_order {
     /// `next_ended_rank`.
     #[tokio::test]
     async fn pause_and_cancel_holding_run_lock_are_preserved_by_folded_inline_end() {
-        for (label, next_state) in [("pause", 2_i16), ("cancel_ending", 3_i16)] {
-            let fx = DurableFixture::new().await;
-            let run = fx.start_parent(b"{}").await;
-            let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-            let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-
-            let holder = fx.db.connect().await;
-            holder.batch_execute("BEGIN").await.expect("begin holder");
-            let new_seq: i32 = holder
-                .query_one(
-                    "UPDATE horsies.horsies_workflow_runs \
-                     SET state = $2, state_change_seq = state_change_seq + 1 \
-                     WHERE id = $1 RETURNING state_change_seq",
-                    &[&run, &next_state],
-                )
-                .await
-                .expect("holder updates state")
-                .get(0);
-            let _x_lock = holder
-                .execute(
-                    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
-                    &[&LOCK_NS_WORKFLOW_RUN, &run],
-                )
-                .await
-                .expect("holder takes X(R)");
-
-            let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
-            let waiter = tokio::spawn(async move {
-                let dl = pool_b.worker_parent_work_deadline();
-                run_folded_end_on(&pool_b, &leaves_b, &call_b, dl)
-                    .await
-                    .expect("folded end finishes")
-            });
-
-            wait_for_a_lock_wait_on(fx.db.client(), &leaves.run).await;
-            holder.batch_execute("COMMIT").await.expect("commit holder");
-
-            let answer = waiter.await.expect("join waiter");
-            assert!(answer.read_committed && answer.claim_held, "{label}");
-            assert_eq!(answer.ended_rank, Some(1), "{label}");
-            assert_eq!(
-                read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
-                EndRowCounts {
-                    task_run_ends: 1,
-                    step_outcomes: 1,
-                    end_feed_events: 1,
-                    task_done_outbox: 1,
-                    step_state: 4,
-                    ended_rank: Some(1),
-                    open_steps: 0,
-                    next_ended_rank: 2,
-                },
-                "{label}"
-            );
-            let row = fx
-                .db
-                .client()
-                .query_one(
-                    "SELECT state, state_change_seq FROM horsies.horsies_workflow_runs \
-                     WHERE id = $1",
-                    &[&run],
-                )
-                .await
-                .expect("read run state");
-            assert_eq!(row.get::<_, i16>(0), next_state, "{label} state preserved");
-            assert_eq!(row.get::<_, i32>(1), new_seq, "{label} seq preserved");
-        }
+        assert_state_preserved_across_folded_end(
+            "pause",
+            2,
+            "UPDATE horsies.horsies_workflow_runs \
+             SET state = 2::smallint, pause_reason = 1::smallint, \
+                 pause_event_seq = 1::bigint, state_change_seq = state_change_seq + 1 \
+             WHERE id = $1 RETURNING state_change_seq",
+        )
+        .await;
+        assert_state_preserved_across_folded_end(
+            "cancel_ending",
+            5,
+            "UPDATE horsies.horsies_workflow_runs \
+             SET state = 5::smallint, intended_end = 9::smallint, \
+                 ending_started_at = horsies.horsies_now(), ending_cause = 2::smallint, \
+                 ending_task_policy = 2::smallint, state_change_seq = state_change_seq + 1 \
+             WHERE id = $1 RETURNING state_change_seq",
+        )
+        .await;
     }
 
-    /// Proof 2(c): a lease expiry / takeover advances `wake_up_generation` (and
-    /// records a superseded attempt) while the stale wake-up's folded end waits
-    /// on the run row lock; after the commit, EPQ re-checks the claim fence and
-    /// writes nothing at all.
-    #[tokio::test]
-    async fn lease_expiry_and_superseded_attempt_fence_out_folded_inline_end() {
-        let fx = DurableFixture::new().await;
-        let run = fx.start_parent(b"{}").await;
-        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-        let _covered: CoveredWorkflowRange = leaves.covered;
-
-        let holder = fx.db.connect().await;
+    async fn steal_claim_and_insert_superseded(holder: &Client, run: Uuid, call: &FoldedEndCall) {
         holder.batch_execute("BEGIN").await.expect("begin holder");
         let _stolen = holder
             .execute(
                 "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_generation = wake_up_generation + 1 \
-                 WHERE id = $1",
+                 SET wake_up_generation = wake_up_generation + 1 WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1738,7 +1788,8 @@ mod proof_2_lock_order {
                      task_run_id, claimed_at, began_at, ended_at, retry_due_at, \
                      claim_generation, worker_id, error_code_id, attempt, claims, \
                      ended_how, ended_by, retention_class_id \
-                 ) SELECT $1, $2, $3, $3, $3 + interval '1 minute', \
+                 ) SELECT $1, $2, $3::timestamptz, $3::timestamptz, \
+                          $3::timestamptz + interval '1 minute', \
                           $4, $5, c.error_code_id, 1::smallint, 1::smallint, \
                           22::smallint, 2::smallint, $6 \
                  FROM horsies.horsies_error_codes c \
@@ -1754,6 +1805,22 @@ mod proof_2_lock_order {
             )
             .await
             .expect("record superseded attempt");
+    }
+
+    /// Proof 2(c): a lease expiry / takeover advances `wake_up_generation` (and
+    /// records a superseded attempt) while the stale wake-up's folded end waits
+    /// on the run row lock; after the commit, EPQ re-checks the claim fence and
+    /// writes nothing at all.
+    #[tokio::test]
+    async fn lease_expiry_and_superseded_attempt_fence_out_folded_inline_end() {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+        let _covered: CoveredWorkflowRange = leaves.covered;
+
+        let holder = fx.db.connect().await;
+        steal_claim_and_insert_superseded(&holder, run, &call).await;
 
         let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
         let waiter = tokio::spawn(async move {
@@ -1788,29 +1855,21 @@ mod proof_2_lock_order {
         );
     }
 
-    /// Proof 2(d): above READ COMMITTED (simulating a transaction pooler whose
-    /// server default is REPEATABLE READ) the folded statement writes nothing
-    /// and reports `read_committed = false`; its generic plan touches only the
-    /// exact leaves and performs no whole-leaf scan.
-    #[tokio::test]
-    async fn folded_end_refuses_repeatable_read_and_keeps_leaf_generic_plan() {
-        let fx = DurableFixture::new().await;
-        let run = fx.start_parent(b"{}").await;
-        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-        let sql = prototype_folded_end_sql(&leaves);
-
-        let rr_client = fx.db.connect().await;
-        rr_client
+    async fn run_folded_end_in_repeatable_read(
+        client: &Client,
+        sql: &str,
+        call: &FoldedEndCall,
+    ) -> FoldedEndAnswer {
+        client
             .batch_execute("SET default_transaction_isolation = 'repeatable read'")
             .await
             .expect("set repeatable read");
         let types = FOLDED_END_TYPES.map(ParameterType::postgres_type);
-        let stmt = rr_client
-            .prepare_typed(&sql, &types)
+        let stmt = client
+            .prepare_typed(sql, &types)
             .await
             .expect("prepare folded end");
-        let row = rr_client
+        let row = client
             .query_one(
                 &stmt,
                 &[
@@ -1830,9 +1889,30 @@ mod proof_2_lock_order {
             )
             .await
             .expect("run above read committed");
-        assert!(!row.get::<_, bool>("read_committed"));
-        assert!(!row.get::<_, bool>("claim_held"));
-        assert_eq!(row.get::<_, Option<DateTime<Utc>>>("ended_at"), None);
+        FoldedEndAnswer {
+            read_committed: row.get("read_committed"),
+            claim_held: row.get("claim_held"),
+            ended_at: row.get("ended_at"),
+            ended_rank: row.get("ended_rank"),
+        }
+    }
+
+    /// Proof 2(d): above READ COMMITTED (simulating a transaction pooler whose
+    /// server default is REPEATABLE READ) the folded statement writes nothing
+    /// and reports `read_committed = false`; its generic plan touches only the
+    /// exact leaves and performs no whole-leaf scan.
+    #[tokio::test]
+    async fn folded_end_refuses_repeatable_read_and_keeps_leaf_generic_plan() {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+        let sql = prototype_folded_end_sql(&leaves);
+
+        let rr_client = fx.db.connect().await;
+        let rr_answer = run_folded_end_in_repeatable_read(&rr_client, &sql, &call).await;
+        assert!(!rr_answer.read_committed && !rr_answer.claim_held);
+        assert_eq!(rr_answer.ended_at, None);
         assert_eq!(
             read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
             EndRowCounts {
@@ -2044,6 +2124,61 @@ mod proof_3_lost_answer {
         drop(relay);
     }
 
+    async fn assert_proxy_cut_and_resend(label: &str, rule: WireFaultRule, expect_fallback: bool) {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+
+        let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
+        let proxy_pool = warm_plaintext_proxy_pool(&proxy, fx.db.url()).await;
+        proxy.arm(rule);
+
+        let first = run_folded_end_on(
+            &proxy_pool,
+            &leaves,
+            &call,
+            proxy_pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect_err("armed proxy cut must fail the first send");
+        let (lost_replies, lost_before, _silenced) = proxy.fired();
+        assert_eq!(lost_replies + lost_before, 1, "{label}: cut fires once");
+        if expect_fallback {
+            assert!(
+                matches!(first, StatementFailure::OutcomeUnknown { .. }),
+                "{label}: post-commit cut must be OutcomeUnknown, got {first:?}"
+            );
+        } else {
+            assert_eq!(
+                read_end_row_counts(fx.db.client(), run, call.task_run_id, 1)
+                    .await
+                    .task_run_ends,
+                0,
+                "{label}: pre-arrival cut must leave zero end rows"
+            );
+        }
+
+        let (_ended_at, rank, used_fallback) =
+            resend_folded_end_with_fallback(&proxy_pool, &leaves, &call).await;
+        assert_eq!((used_fallback, rank), (expect_fallback, 1), "{label}");
+        assert_eq!(
+            read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
+            EndRowCounts {
+                task_run_ends: 1,
+                step_outcomes: 1,
+                end_feed_events: 1,
+                task_done_outbox: 1,
+                step_state: 4,
+                ended_rank: Some(1),
+                open_steps: 0,
+                next_ended_rank: 2,
+            },
+            "{label}"
+        );
+        proxy_pool.close();
+    }
+
     /// Proof 3(b) with `TaskFaultProxy`: covers both cut after server commit
     /// (`ResetOnNextReplyContaining(b"SELECT 1\0")`) and cut before the
     /// statement arrived (`ResetBeforeNextMessage`). Both cuts fire cleanly,
@@ -2051,76 +2186,18 @@ mod proof_3_lost_answer {
     /// write recorded exactly once.
     #[tokio::test]
     async fn cut_before_arrival_and_after_commit_through_proxy_record_every_write_once() {
-        for (label, rule, expect_fallback) in [
-            (
-                "cut_before_arrival",
-                WireFaultRule::ResetBeforeNextMessage,
-                false,
-            ),
-            (
-                "cut_after_commit",
-                WireFaultRule::ResetOnNextReplyContaining(b"SELECT 1\0"),
-                true,
-            ),
-        ] {
-            let fx = DurableFixture::new().await;
-            let run = fx.start_parent(b"{}").await;
-            let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-            let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-
-            let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
-            let proxy_pool = warm_plaintext_proxy_pool(&proxy, fx.db.url()).await;
-            proxy.arm(rule);
-
-            let first = run_folded_end_on(
-                &proxy_pool,
-                &leaves,
-                &call,
-                proxy_pool.worker_parent_work_deadline(),
-            )
-            .await
-            .expect_err("armed proxy cut must fail the first send");
-            let (lost_replies, lost_before, _silenced) = proxy.fired();
-            assert_eq!(
-                lost_replies + lost_before,
-                1,
-                "{label}: cut must fire exactly once"
-            );
-            if expect_fallback {
-                assert!(
-                    matches!(first, StatementFailure::OutcomeUnknown { .. }),
-                    "{label}: post-commit cut must be OutcomeUnknown, got {first:?}"
-                );
-            } else {
-                assert_eq!(
-                    read_end_row_counts(fx.db.client(), run, call.task_run_id, 1)
-                        .await
-                        .task_run_ends,
-                    0,
-                    "{label}: pre-arrival cut must leave zero end rows"
-                );
-            }
-
-            let (_ended_at, rank, used_fallback) =
-                resend_folded_end_with_fallback(&proxy_pool, &leaves, &call).await;
-            assert_eq!(used_fallback, expect_fallback, "{label}");
-            assert_eq!(rank, 1, "{label}");
-            assert_eq!(
-                read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
-                EndRowCounts {
-                    task_run_ends: 1,
-                    step_outcomes: 1,
-                    end_feed_events: 1,
-                    task_done_outbox: 1,
-                    step_state: 4,
-                    ended_rank: Some(1),
-                    open_steps: 0,
-                    next_ended_rank: 2,
-                },
-                "{label}"
-            );
-            proxy_pool.close();
-        }
+        assert_proxy_cut_and_resend(
+            "cut_before_arrival",
+            WireFaultRule::ResetBeforeNextMessage,
+            false,
+        )
+        .await;
+        assert_proxy_cut_and_resend(
+            "cut_after_commit",
+            WireFaultRule::ResetOnNextReplyContaining(b"SELECT 1\0"),
+            true,
+        )
+        .await;
     }
 }
 
@@ -2310,7 +2387,10 @@ mod commit_bell_and_gating_tests {
         .await
         .expect("wake-up completes")
         .outcome;
-        assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+        assert!(
+            matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            "wait_first_alone_on expected Completed, got {outcome:?}"
+        );
 
         let groups = tap.take();
         let kinds: Vec<i16> = groups
