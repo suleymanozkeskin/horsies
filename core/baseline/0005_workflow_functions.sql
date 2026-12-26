@@ -2056,6 +2056,8 @@ $horsies$;
 -- It takes no lock of a run, as the claim takes none. The begin locks the entry before it writes the run, so the read of
 -- the run under the lock of the entry sees each begin that this pass can meet. An entry that another session holds is
 -- left to the next pass.
+-- The permits of all entries go back in one return after the last entry: its stripe locks, in ascending order, are the
+-- last locks of the pass.
 CREATE FUNCTION horsies_wake_up_claim_expiry_pass(
     p_batch integer
 ) RETURNS integer
@@ -2069,6 +2071,10 @@ DECLARE
     v_entry horsies_wake_up_queue%ROWTYPE;
     v_run_leaf text;
     v_begun boolean;
+    -- What the entries that went back held: one element for each entry, in each array.
+    v_held_routes integer[] := '{}';
+    v_held_queue_stripes smallint[] := '{}';
+    v_held_cluster_stripes smallint[] := '{}';
 BEGIN
     FOR v_rec IN
         SELECT q.workflow_run_id, q.retention_class_id, q.claim_generation
@@ -2113,12 +2119,14 @@ BEGIN
         WHERE workflow_run_id = v_rec.workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
-            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
-        );
+        v_held_routes := array_append(v_held_routes, v_entry.route_id);
+        v_held_queue_stripes := array_append(v_held_queue_stripes, v_entry.queue_stripe);
+        v_held_cluster_stripes := array_append(v_held_cluster_stripes, v_entry.cluster_stripe);
         PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_rec.workflow_run_id::text);
         v_returned := v_returned + 1;
     END LOOP;
+
+    PERFORM horsies_return_permits_of_entries(v_held_routes, v_held_queue_stripes, v_held_cluster_stripes);
 
     RETURN v_returned;
 END;
