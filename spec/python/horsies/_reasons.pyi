@@ -285,13 +285,16 @@ class ReasonCode(StrEnum):
     ITEM_LIMIT_REACHED = "ITEM_LIMIT_REACHED"
     END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
     NODE_SKIPPED = "NODE_SKIPPED"
-    CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
+    CHILD_STEP_KEPT_RUNNING = "CHILD_STEP_KEPT_RUNNING"
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
     UNHANDLED_EXCEPTION = "UNHANDLED_EXCEPTION"
     RETURN_TYPE_MISMATCH = "RETURN_TYPE_MISMATCH"
     RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
+    RESULT_DOES_NOT_READ_BACK = "RESULT_DOES_NOT_READ_BACK"
+    """The stored form of the returned value reads back as another value: a class of it changes a field when it is made.
+    Nothing is stored."""
     RETURN_VALUE_NOT_STORABLE = "RETURN_VALUE_NOT_STORABLE"
     """The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite."""
     RETURN_TEXT_NOT_JSON = "RETURN_TEXT_NOT_JSON"
@@ -302,6 +305,9 @@ class BuiltInCode(StrEnum):
     RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
+    TASK_STUCK_AFTER_RETURN = "TASK_STUCK_AFTER_RETURN"
+    """The body returned, and the encode and the send of its result made no progress, so the worker ended the child
+    process. A retry runs a body again that had returned: `Retry` must name this code."""
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
     """The end of an inline step was not written, because a database call of its wake-up failed."""
@@ -396,6 +402,8 @@ class QuarantineReason(StrEnum):
     """The function returned a value, or the data of a declared error, of the declared type that has no stored form."""
     RETURN_TEXT_NOT_JSON = "RETURN_TEXT_NOT_JSON"
     """The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run."""
+    RESULT_DOES_NOT_READ_BACK = "RESULT_DOES_NOT_READ_BACK"
+    """The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run."""
     RESULT_REFUSED_BY_VALUE_CODEC = "RESULT_REFUSED_BY_VALUE_CODEC"
     """The value codec of the app failed on the value that ends the run, in the wake-up that reached `wake_up_crash_limit`. The detail names what the codec did. `unblock` completes the run when the codec works again."""
 class CallName(Enum):
@@ -1079,18 +1087,18 @@ class NodeSkipped(_RetryNever):
     def node(self) -> str: ...
 
 @final
-class ChildStepReleased(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+class ChildStepKeptRunning(_RetryNever):
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
     @property
-    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]: ...
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]: ...
     @property
     def child(self) -> WorkflowRunId: ...
     @property
-    def released_at(self) -> datetime: ...
+    def parent_ended_at(self) -> datetime: ...
 
 type RunEndReason = (
-    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 )
 """The reasons that `NotCompleted` can carry."""
 

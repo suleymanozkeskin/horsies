@@ -630,7 +630,7 @@ pub fn end_hook_inputs(order: Order, receipt: Receipt) -> (RunEndKind, RunEndKin
     let kinds = (durable.end_kind(), graph.end_kind(), step.end_kind());
     match step.end {
         StepEnd::Ended(outcome) => step_ended(outcome),
-        StepEnd::ChildReleased { child, released_at } => read((child, released_at)),
+        StepEnd::ChildKeptRunning { child, parent_ended_at } => read((child, parent_ended_at)),
     }
     kinds
 }

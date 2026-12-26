@@ -1297,7 +1297,7 @@ async fn check_waits_resolved_from_below(app: &Client, runs: &CrewRuns) {
             StepFacts::Ended(_)
             | StepFacts::Open(_)
             | StepFacts::Skipped(_)
-            | StepFacts::Released(_) => None,
+            | StepFacts::KeptRunning(_) => None,
         })
         .unwrap_or_else(|| panic!("the wait of the parent has not ended: {steps:?}"));
     for (name, member) in &runs.members {

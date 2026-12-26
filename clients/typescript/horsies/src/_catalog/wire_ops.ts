@@ -8396,10 +8396,10 @@ export interface ReadStepsAnsItemsItemOutcomeNodeSkipped {
   readonly node: string;
 }
 
-export interface ReadStepsAnsItemsItemOutcomeChildStepReleased {
-  readonly kind: "child_step_released";
+export interface ReadStepsAnsItemsItemOutcomeChildStepKeptRunning {
+  readonly kind: "child_step_kept_running";
   readonly child: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type ReadStepsAnsItemsItemOutcome =
@@ -8412,14 +8412,14 @@ export type ReadStepsAnsItemsItemOutcome =
   | ReadStepsAnsItemsItemOutcomeEndJoinNotMet
   | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased
   | ReadStepsAnsItemsItemOutcomeNodeSkipped
-  | ReadStepsAnsItemsItemOutcomeChildStepReleased;
+  | ReadStepsAnsItemsItemOutcomeChildStepKeptRunning;
 
 export interface ReadStepsAnsItemsItem {
   readonly workflowRunId: string;
   readonly stepSeq: number;
   readonly nodeId: string | null;
   readonly kind: "TASK" | "INLINE_TASK" | "DATABASE_STEP" | "CHILD" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FOR_FIRST" | "WAIT_FOR_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN" | "SEND" | "START";
-  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
@@ -8697,10 +8697,10 @@ export interface ReadStepAnsOutcomeNodeSkipped {
   readonly node: string;
 }
 
-export interface ReadStepAnsOutcomeChildStepReleased {
-  readonly kind: "child_step_released";
+export interface ReadStepAnsOutcomeChildStepKeptRunning {
+  readonly kind: "child_step_kept_running";
   readonly child: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type ReadStepAnsOutcome =
@@ -8713,14 +8713,14 @@ export type ReadStepAnsOutcome =
   | ReadStepAnsOutcomeEndJoinNotMet
   | ReadStepAnsOutcomeEndJoinNotMetErased
   | ReadStepAnsOutcomeNodeSkipped
-  | ReadStepAnsOutcomeChildStepReleased;
+  | ReadStepAnsOutcomeChildStepKeptRunning;
 
 export interface ReadStepAns {
   readonly workflowRunId: string;
   readonly stepSeq: number;
   readonly nodeId: string | null;
   readonly kind: "TASK" | "INLINE_TASK" | "DATABASE_STEP" | "CHILD" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FOR_FIRST" | "WAIT_FOR_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN" | "SEND" | "START";
-  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
@@ -11494,6 +11494,11 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProce
   readonly drain: ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain;
 }
 
+export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem {
+  readonly name: string;
+  readonly since: number;
+}
+
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
   readonly snapshotAt: number;
   readonly hostname: string;
@@ -11515,6 +11520,7 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
   readonly tasksWithoutBodyCount: number;
   readonly childProcesses: ReadonlyArray<ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem>;
   readonly childProcessCount: number;
+  readonly appDatabasesWithoutListen: ReadonlyArray<ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem>;
 }
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorker {
@@ -11599,7 +11605,7 @@ export interface ReadHealthAnsRefusedHeldCalls {
 }
 
 export interface ReadHealthAnsChecksItem {
-  readonly name: "SCHEMA" | "FUTURE_ID_RANGES" | "FEED_READER_LAG" | "TASK_BODY_MISSING" | "FEED_SEQUENCER_LAG" | "PINNED_RANGES" | "ENDING_RUNS" | "UNSERVED_ROUTES";
+  readonly name: "SCHEMA" | "FUTURE_ID_RANGES" | "FEED_READER_LAG" | "TASK_BODY_MISSING" | "FEED_SEQUENCER_LAG" | "PINNED_RANGES" | "ENDING_RUNS" | "UNSERVED_ROUTES" | "APP_DATABASE_RELAYS";
   readonly status: "PASSING" | "FAILING";
   readonly detail: string;
 }
@@ -33503,27 +33509,27 @@ function decReadStepsAnsItemsItemOutcomeNodeSkipped(raw: WireJson | undefined, d
   };
 }
 
-function decReadStepsAnsItemsItemOutcomeChildStepReleased(raw: WireJson | undefined, dec: WireDecoder): ReadStepsAnsItemsItemOutcomeChildStepReleased {
-  const obj = dec.expectObject(raw, "ReadStepsAnsItemsItemOutcomeChildStepReleased");
+function decReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: WireJson | undefined, dec: WireDecoder): ReadStepsAnsItemsItemOutcomeChildStepKeptRunning {
+  const obj = dec.expectObject(raw, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning");
 
   if (!Object.hasOwn(obj, "child")) {
-    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child");
+    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child");
   }
 
   const rawChild = obj["child"];
-  const fChild = dec.expectUuid(rawChild, "ReadStepsAnsItemsItemOutcomeChildStepReleased.child");
+  const fChild = dec.expectUuid(rawChild, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at");
 
   return {
-    kind: "child_step_released",
+    kind: "child_step_kept_running",
     child: fChild,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -33550,8 +33556,8 @@ function decReadStepsAnsItemsItemOutcome(raw: WireJson | undefined, dec: WireDec
       return decReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(obj, dec);
     case "node_skipped":
       return decReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec);
-    case "child_step_released":
-      return decReadStepsAnsItemsItemOutcomeChildStepReleased(obj, dec);
+    case "child_step_kept_running":
+      return decReadStepsAnsItemsItemOutcomeChildStepKeptRunning(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadStepsAnsItemsItemOutcome`);
   }
@@ -33588,7 +33594,7 @@ function decReadStepsAnsItemsItem(raw: WireJson | undefined, dec: WireDecoder): 
   }
 
   const rawState = obj["state"];
-  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "RELEASED"] as const, "ReadStepsAnsItemsItem.state");
+  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "KEPT_RUNNING"] as const, "ReadStepsAnsItemsItem.state");
   const rawTaskRunId = obj["task_run_id"];
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "ReadStepsAnsItemsItem.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];
@@ -34476,27 +34482,27 @@ function decReadStepAnsOutcomeNodeSkipped(raw: WireJson | undefined, dec: WireDe
   };
 }
 
-function decReadStepAnsOutcomeChildStepReleased(raw: WireJson | undefined, dec: WireDecoder): ReadStepAnsOutcomeChildStepReleased {
-  const obj = dec.expectObject(raw, "ReadStepAnsOutcomeChildStepReleased");
+function decReadStepAnsOutcomeChildStepKeptRunning(raw: WireJson | undefined, dec: WireDecoder): ReadStepAnsOutcomeChildStepKeptRunning {
+  const obj = dec.expectObject(raw, "ReadStepAnsOutcomeChildStepKeptRunning");
 
   if (!Object.hasOwn(obj, "child")) {
-    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepReleased.child");
+    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.child");
   }
 
   const rawChild = obj["child"];
-  const fChild = dec.expectUuid(rawChild, "ReadStepAnsOutcomeChildStepReleased.child");
+  const fChild = dec.expectUuid(rawChild, "ReadStepAnsOutcomeChildStepKeptRunning.child");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepReleased.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepAnsOutcomeChildStepReleased.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "ReadStepAnsOutcomeChildStepKeptRunning.parent_ended_at");
 
   return {
-    kind: "child_step_released",
+    kind: "child_step_kept_running",
     child: fChild,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -34523,8 +34529,8 @@ function decReadStepAnsOutcome(raw: WireJson | undefined, dec: WireDecoder): Rea
       return decReadStepAnsOutcomeEndJoinNotMetErased(obj, dec);
     case "node_skipped":
       return decReadStepAnsOutcomeNodeSkipped(obj, dec);
-    case "child_step_released":
-      return decReadStepAnsOutcomeChildStepReleased(obj, dec);
+    case "child_step_kept_running":
+      return decReadStepAnsOutcomeChildStepKeptRunning(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for ReadStepAnsOutcome`);
   }
@@ -34561,7 +34567,7 @@ function decReadStepAns(raw: WireJson | undefined, dec: WireDecoder): ReadStepAn
   }
 
   const rawState = obj["state"];
-  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "RELEASED"] as const, "ReadStepAns.state");
+  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "KEPT_RUNNING"] as const, "ReadStepAns.state");
   const rawTaskRunId = obj["task_run_id"];
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "ReadStepAns.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];
@@ -43716,6 +43722,29 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesI
   };
 }
 
+function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem {
+  const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem");
+
+  if (!Object.hasOwn(obj, "name")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.name");
+  }
+
+  const rawName = obj["name"];
+  const fName = dec.expectStr(rawName, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.name");
+
+  if (!Object.hasOwn(obj, "since")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.since");
+  }
+
+  const rawSince = obj["since"];
+  const fSince = dec.expectEpochMicros(rawSince, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.since");
+
+  return {
+    name: fName,
+    since: fSince,
+  };
+}
+
 function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
   const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot");
 
@@ -43834,6 +43863,13 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: WireJson 
   const rawChildProcessCount = obj["child_process_count"];
   const fChildProcessCount = dec.expectInt(rawChildProcessCount, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count");
 
+  if (!Object.hasOwn(obj, "app_databases_without_listen")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.app_databases_without_listen");
+  }
+
+  const rawAppDatabasesWithoutListen = obj["app_databases_without_listen"];
+  const fAppDatabasesWithoutListen = dec.expectArray(rawAppDatabasesWithoutListen, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.app_databases_without_listen").map((item0) => decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(item0, dec));
+
   return {
     snapshotAt: fSnapshotAt,
     hostname: fHostname,
@@ -43855,6 +43891,7 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: WireJson 
     tasksWithoutBodyCount: fTasksWithoutBodyCount,
     childProcesses: fChildProcesses,
     childProcessCount: fChildProcessCount,
+    appDatabasesWithoutListen: fAppDatabasesWithoutListen,
   };
 }
 
@@ -44196,7 +44233,7 @@ function decReadHealthAnsChecksItem(raw: WireJson | undefined, dec: WireDecoder)
   }
 
   const rawName = obj["name"];
-  const fName = dec.expectChoice(rawName, ["SCHEMA", "FUTURE_ID_RANGES", "FEED_READER_LAG", "TASK_BODY_MISSING", "FEED_SEQUENCER_LAG", "PINNED_RANGES", "ENDING_RUNS", "UNSERVED_ROUTES"] as const, "ReadHealthAnsChecksItem.name");
+  const fName = dec.expectChoice(rawName, ["SCHEMA", "FUTURE_ID_RANGES", "FEED_READER_LAG", "TASK_BODY_MISSING", "FEED_SEQUENCER_LAG", "PINNED_RANGES", "ENDING_RUNS", "UNSERVED_ROUTES", "APP_DATABASE_RELAYS"] as const, "ReadHealthAnsChecksItem.name");
 
   if (!Object.hasOwn(obj, "status")) {
     throw new WireDecodeError("missing member ReadHealthAnsChecksItem.status");

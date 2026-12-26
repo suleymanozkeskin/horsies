@@ -400,7 +400,7 @@ fn step_that_failed_the_end_rule(
                 | WorkflowStepState::Started
                 | WorkflowStepState::Succeeded
                 | WorkflowStepState::Cancelled
-                | WorkflowStepState::Released,
+                | WorkflowStepState::KeptRunning,
             )
             | None => {}
         }

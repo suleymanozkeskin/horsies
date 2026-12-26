@@ -757,6 +757,8 @@ CHECK constraints: 8.
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
 | `profile_name` | `text` | yes | the name of the worker, a free text with no control character; NULL: none |
+| `app_databases_without_listen` | `text[]` | no | the app databases whose relay should listen and has no LISTEN now: it polls (at most MAX_APP_DATABASES) |
+| `app_databases_without_listen_since` | `timestamp with time zone[]` | no | the same databases: since when the relay has no LISTEN (the start of the worker, or the lost connection) |
 
 Indexes:
 
@@ -1327,7 +1329,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `state` | `smallint` | no | 1 active, 2 paused, 3 quarantined, 4 ending, 5 quarantined while ending, 6 quarantined while paused, 7 completed, 8 failed, 9 cancelled, 10 expired |
 | `state_change_seq` | `integer` | no | 1 at the start (each insert names it); + 1 in the statement of each state change (and in no other statement): the token of a state wait |
 | `pause_reason` | `smallint` | yes | states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause reached this child (the pause event names the parent in its data) |
-| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in the wake-up that reached the crash limit), 18 NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20 RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22 RETURN_VALUE_NOT_STORABLE, 23 RETURN_TEXT_NOT_JSON, 25 RESULT_REFUSED_BY_VALUE_CODEC. States 5 and 6: 4, 7, 9 and 17 only |
+| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in the wake-up that reached the crash limit), 18 NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20 RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22 RETURN_VALUE_NOT_STORABLE, 23 RETURN_TEXT_NOT_JSON, 24 RESULT_DOES_NOT_READ_BACK, 25 RESULT_REFUSED_BY_VALUE_CODEC. States 5 and 6: 4, 7, 9 and 17 only |
 | `intended_end` | `smallint` | yes | states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8 failed, 9 cancelled, 10 expired |
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |

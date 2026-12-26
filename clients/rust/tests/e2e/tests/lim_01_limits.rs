@@ -161,7 +161,6 @@ async fn scenario(mode: Mode) {
     let batch = app.send_batch(items).await;
     match &batch {
         BatchSendOutcome::NotSent(BatchSendReason::BatchItemRunLimitFull(full)) => {
-            // guarantee: S14
             assert_eq!(full.item, 1, "{full:?}");
             assert_eq!(full.limit, LIMIT_NAME, "{full:?}");
         }

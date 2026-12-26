@@ -1688,7 +1688,7 @@ __all__ = [
     'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased',
     'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased',
     'ReadStepsAnsItemsItemOutcomeNodeSkipped',
-    'ReadStepsAnsItemsItemOutcomeChildStepReleased',
+    'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning',
     'ReadStepsAnsItemsItemOutcome',
     'ReadStepsAnsItemsItem',
     'ReadStepsAns',
@@ -1742,7 +1742,7 @@ __all__ = [
     'ReadStepAnsOutcomeEndJoinNotMetErasedErased',
     'ReadStepAnsOutcomeEndJoinNotMetErased',
     'ReadStepAnsOutcomeNodeSkipped',
-    'ReadStepAnsOutcomeChildStepReleased',
+    'ReadStepAnsOutcomeChildStepKeptRunning',
     'ReadStepAnsOutcome',
     'ReadStepAns',
     'ReadRunEndHooksReq',
@@ -2229,6 +2229,7 @@ __all__ = [
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrainRunning',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem',
+    'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot',
     'ReadHealthAnsWorkersWorkersItemReportedWorker',
     'ReadHealthAnsWorkersWorkersItemReported',
@@ -4670,12 +4671,12 @@ class ReadStepsAnsItemsItemOutcomeNodeSkipped(WireRecord):
     node: str
 
 
-class ReadStepsAnsItemsItemOutcomeChildStepReleased(WireRecord):
+class ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(WireRecord):
     child: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
-type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepReleased
+type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepKeptRunning
 
 
 class ReadStepsAnsItemsItem(WireRecord):
@@ -4683,7 +4684,7 @@ class ReadStepsAnsItemsItem(WireRecord):
     step_seq: int
     node_id: str | None = None
     kind: Literal['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
-    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
+    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING']
     task_run_id: uuid.UUID | None = None
     child_workflow_run_id: uuid.UUID | None = None
     target_workflow_run_id: uuid.UUID | None = None
@@ -4733,7 +4734,7 @@ class ReadStepAns(WireRecord):
     step_seq: int
     node_id: str | None = None
     kind: Literal['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
-    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
+    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING']
     task_run_id: uuid.UUID | None = None
     child_workflow_run_id: uuid.UUID | None = None
     target_workflow_run_id: uuid.UUID | None = None
@@ -5540,6 +5541,11 @@ class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem(Wi
     drain: ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItemDrain
 
 
+class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(WireRecord):
+    name: str
+    since: datetime
+
+
 class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(WireRecord):
     snapshot_at: datetime
     hostname: str
@@ -5561,6 +5567,7 @@ class ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(WireRecord):
     tasks_without_body_count: int
     child_processes: tuple[ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem, ...]
     child_process_count: int
+    app_databases_without_listen: tuple[ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem, ...]
 
 
 class ReadHealthAnsWorkersWorkersItemReportedWorker(WireRecord):
@@ -5617,7 +5624,7 @@ class ReadHealthAnsRefusedHeldCalls(WireRecord):
 
 
 class ReadHealthAnsChecksItem(WireRecord):
-    name: Literal['SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES']
+    name: Literal['SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES', 'APP_DATABASE_RELAYS']
     status: Literal['PASSING', 'FAILING']
     detail: str
 
@@ -7148,7 +7155,7 @@ ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot = ReadTaskStateAnsRunIdempotency
 ReadStepAnsOutcomeEndJoinNotMetErasedErased = ReadTaskStateAnsRunIdempotencyKeyErasedErased
 ReadStepAnsOutcomeEndJoinNotMetErased = ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased
 ReadStepAnsOutcomeNodeSkipped = ReadStepsAnsItemsItemOutcomeNodeSkipped
-ReadStepAnsOutcomeChildStepReleased = ReadStepsAnsItemsItemOutcomeChildStepReleased
+ReadStepAnsOutcomeChildStepKeptRunning = ReadStepsAnsItemsItemOutcomeChildStepKeptRunning
 ReadStepAnsOutcome = ReadStepsAnsItemsItemOutcome
 ReadRunEndHooksReq = ReadWorkflowStateReq
 ReadStepEndHooksReqStepNode = ReadStepReqStepNode
@@ -12041,19 +12048,19 @@ def _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(raw: object, dec: WireDecoder) 
     )
 
 
-def _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeChildStepReleased:
-    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeChildStepReleased')
+def _dec_ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeChildStepKeptRunning:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning')
     if 'child' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.child'))
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child'))
     raw_v = obj['child']
-    f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.child')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepReleased.released_at')
-    return ReadStepsAnsItemsItemOutcomeChildStepReleased(
+    f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at')
+    return ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(
         child=f_child,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 
@@ -12078,8 +12085,8 @@ def _dec_ReadStepsAnsItemsItemOutcome(raw: object, dec: WireDecoder) -> ReadStep
         return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(obj, dec)
     elif tag_val == 'node_skipped':
         return _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec)
-    elif tag_val == 'child_step_released':
-        return _dec_ReadStepsAnsItemsItemOutcomeChildStepReleased(obj, dec)
+    elif tag_val == 'child_step_kept_running':
+        return _dec_ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcome'))
 
 
@@ -12102,7 +12109,7 @@ def _dec_ReadStepsAnsItemsItem(raw: object, dec: WireDecoder) -> ReadStepsAnsIte
     if 'state' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.state'))
     raw_v = obj['state']
-    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepsAnsItemsItem.state'))
+    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'KEPT_RUNNING\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING',), 'ReadStepsAnsItemsItem.state'))
     raw_v = obj.get('task_run_id')
     f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItem.task_run_id')
     raw_v = obj.get('child_workflow_run_id')
@@ -12230,7 +12237,7 @@ def _dec_ReadStepAns(raw: object, dec: WireDecoder) -> ReadStepAns:
     if 'state' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadStepAns.state'))
     raw_v = obj['state']
-    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepAns.state'))
+    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'KEPT_RUNNING\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING',), 'ReadStepAns.state'))
     raw_v = obj.get('task_run_id')
     f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadStepAns.task_run_id')
     raw_v = obj.get('child_workflow_run_id')
@@ -14315,6 +14322,22 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProcessesItem
     )
 
 
+def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem:
+    obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem')
+    if 'name' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.name'))
+    raw_v = obj['name']
+    f_name = dec.expect_str(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.name')
+    if 'since' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.since'))
+    raw_v = obj['since']
+    f_since = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem.since')
+    return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(
+        name=f_name,
+        since=f_since,
+    )
+
+
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot')
     if 'snapshot_at' not in obj:
@@ -14387,6 +14410,10 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
         raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count'))
     raw_v = obj['child_process_count']
     f_child_process_count = dec.expect_int(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.child_process_count')
+    if 'app_databases_without_listen' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.app_databases_without_listen'))
+    raw_v = obj['app_databases_without_listen']
+    f_app_databases_without_listen = tuple(_dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotAppDatabasesWithoutListenItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.app_databases_without_listen'))
     return ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(
         snapshot_at=f_snapshot_at,
         hostname=f_hostname,
@@ -14408,6 +14435,7 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: object, dec:
         tasks_without_body_count=f_tasks_without_body_count,
         child_processes=f_child_processes,
         child_process_count=f_child_process_count,
+        app_databases_without_listen=f_app_databases_without_listen,
     )
 
 
@@ -14593,7 +14621,7 @@ def _dec_ReadHealthAnsChecksItem(raw: object, dec: WireDecoder) -> ReadHealthAns
     if 'name' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChecksItem.name'))
     raw_v = obj['name']
-    f_name = cast('Literal[\'SCHEMA\', \'FUTURE_ID_RANGES\', \'FEED_READER_LAG\', \'TASK_BODY_MISSING\', \'FEED_SEQUENCER_LAG\', \'PINNED_RANGES\', \'ENDING_RUNS\', \'UNSERVED_ROUTES\']', dec.expect_choice(raw_v, ('SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES',), 'ReadHealthAnsChecksItem.name'))
+    f_name = cast('Literal[\'SCHEMA\', \'FUTURE_ID_RANGES\', \'FEED_READER_LAG\', \'TASK_BODY_MISSING\', \'FEED_SEQUENCER_LAG\', \'PINNED_RANGES\', \'ENDING_RUNS\', \'UNSERVED_ROUTES\', \'APP_DATABASE_RELAYS\']', dec.expect_choice(raw_v, ('SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES', 'APP_DATABASE_RELAYS',), 'ReadHealthAnsChecksItem.name'))
     if 'status' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadHealthAnsChecksItem.status'))
     raw_v = obj['status']

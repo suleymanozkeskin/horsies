@@ -19,6 +19,7 @@ pub(crate) mod classes_database;
 pub(crate) mod commit_waits;
 mod database;
 mod database_drop_tests;
+pub(crate) mod gated_server;
 pub(crate) mod isolation;
 pub(crate) mod listening;
 pub(crate) mod lock_waits;

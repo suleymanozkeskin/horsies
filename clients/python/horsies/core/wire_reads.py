@@ -111,7 +111,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeployCode,
     DeployError,
     DeadlineCause,
@@ -155,6 +155,7 @@ from horsies._runs import (
     AttemptReleasedAtDrain,
     AttemptFailed,
     ChangeToken,
+    AppDatabaseWithoutListen,
     ChildProcessFacts,
     CreatedByNoRun,
     DrainClock,
@@ -211,7 +212,7 @@ from horsies._runs import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepRun,
     StepRunNotMadeYet,
     StepSkipped,
@@ -781,7 +782,7 @@ def _step_deadline_cause_from_wire(
             | wo.ReadStepAnsOutcomeEndJoinNotMet()
             | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
             | wo.ReadStepAnsOutcomeNodeSkipped()
-            | wo.ReadStepAnsOutcomeChildStepReleased()
+            | wo.ReadStepAnsOutcomeChildStepKeptRunning()
             | None
         ):
             return None
@@ -819,13 +820,13 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
-        case StepStateCode.RELEASED:
-            released = item.outcome
-            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepReleased, wo.ReadStepAnsOutcomeChildStepReleased)):
-                raise HorsiesDefect('wire.step', 'core fact missing: a released step carries no child run and release time')
-            return StepReleased(
-                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
-                recorded_at=recorded_at, released_at=released.released_at,
+        case StepStateCode.KEPT_RUNNING:
+            kept = item.outcome
+            if not isinstance(kept, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
+                raise HorsiesDefect('wire.step', 'core fact missing: a kept step carries no child run and no end of the parent run')
+            return StepKeptRunning(
+                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(kept.child),
+                recorded_at=recorded_at, parent_ended_at=kept.parent_ended_at,
             )
 
 
@@ -957,13 +958,13 @@ def _decode_step_outcome_wire(
             return NotCompleted(
                 NodeSkipped(node=n, subject=_STEP_SUBJECT, detail='the node was skipped')
             )
-        case wo.ReadStepAnsOutcomeChildStepReleased(child=cid, released_at=at):
+        case wo.ReadStepAnsOutcomeChildStepKeptRunning(child=cid, parent_ended_at=at):
             return NotCompleted(
-                ChildStepReleased(
+                ChildStepKeptRunning(
                     child=WorkflowRunId._from_uuid(cid),
-                    released_at=at,
+                    parent_ended_at=at,
                     subject=_STEP_SUBJECT,
-                    detail='the parent run ended and released the child run of this step',
+                    detail='the parent run ended and the child run of this step kept running',
                 )
             )
         case _:
@@ -1919,6 +1920,9 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
         tasks_without_body_count=s.tasks_without_body_count,
         child_processes=children,
         child_process_count=s.child_process_count,
+        app_databases_without_listen=tuple(
+            AppDatabaseWithoutListen(name=database.name, since=database.since) for database in s.app_databases_without_listen
+        ),
     )
 
 

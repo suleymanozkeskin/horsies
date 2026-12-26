@@ -150,7 +150,10 @@ before the first outbox transaction on it. The live check reports an outbox tabl
 A worker compares the installation id of each app database with the id of the horsies database at its start. The same
 id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`. An app database that the worker cannot read does not stop
 the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger
-`horsies.worker`.
+`horsies.worker`. A relay that listens polls every 5 seconds until its `LISTEN` works, and the worker tries it again by
+itself. Until then, the health check `AppDatabaseRelays` fails, and the live check gives the finding
+`APP_DATABASE_RELAY_WITHOUT_LISTEN`. A `LISTEN` that can never work refuses the start: a URL through a transaction
+pooler, a refused setting, a wrong password, or a database that does not exist.
 
 A durable function writes your rows in a
 [database step](/horsies/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller

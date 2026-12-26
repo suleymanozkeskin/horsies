@@ -98,7 +98,6 @@ async def check_refused_step(
     assert isinstance(facts, horsies.StepEnded), facts
     # guarantee: W10
     assert facts.run == horsies.StepHasNoRun(), facts
-    # guarantee: S14
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
     assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.BuiltInFailure)

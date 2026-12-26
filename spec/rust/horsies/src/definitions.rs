@@ -244,6 +244,8 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The stored form of the returned value reads back as another value. The Python client gives it; nothing is stored.
+    ResultDoesNotReadBack,
     /// The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks
     /// a rule of a stored value, such as a float that is not finite.
     ReturnValueNotStorable,
@@ -257,6 +259,9 @@ pub enum BuiltInCode {
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    /// The body returned, and the encode and the send of its result made no progress, so the worker ended the child
+    /// process. A retry runs a body again that had returned: the retry policy must name this code.
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of its wake-up failed.
     InlineStepStoppedByDatabaseFailure,

@@ -23,7 +23,7 @@ use crate::core::task::{OperationalCode, TaskError};
 /// The end of a task body whose answer names the built-in code `code`.
 ///
 /// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`,
-/// `RETURN_VALUE_NOT_STORABLE`, `RESULT_TOO_LARGE` and
+/// `RESULT_DOES_NOT_READ_BACK`, `RETURN_VALUE_NOT_STORABLE` and
 /// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
 /// `RESULT_TOO_LARGE` does too: a client gives it for a result or error data
 /// over the stored value bound, which it does not send.
@@ -34,6 +34,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
     match code {
         BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ResultDoesNotReadBack
         | BuiltInCode::ReturnValueNotStorable
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::ResultTooLarge => {
@@ -44,6 +45,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::TaskRunBeginRefused
         | BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
+        | BuiltInCode::TaskStuckAfterReturn
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::StepTransactionAborted
@@ -102,6 +104,7 @@ mod tests {
         for code in [
             BuiltInCode::ReturnTypeMismatch,
             BuiltInCode::ReturnNotATaskResult,
+            BuiltInCode::ResultDoesNotReadBack,
             BuiltInCode::ReturnValueNotStorable,
             BuiltInCode::StoredInputUnreadable,
             BuiltInCode::ResultTooLarge,

@@ -142,7 +142,6 @@ async function checkRefusedStep(
   assert.ok(facts !== undefined, JSON.stringify(found));
   // guarantee: W10
   assert.equal(facts.kind, kind, JSON.stringify(facts));
-  // guarantee: S14
   assert.equal(facts.state, "ENDED", JSON.stringify(facts));
 
   if (facts.state === "ENDED") {

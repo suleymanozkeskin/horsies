@@ -45,7 +45,7 @@ from horsies._reasons import (
     ReturnedOutcome,
     TransientCode,
     WorkflowFailureCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeadlinePassed,
     EndJoinNotMet,
     HorsiesDefect,
@@ -791,7 +791,7 @@ _RUN_END_REASON_TYPES: Final = (
     NodeSkipped,
     Cancelled,
     DeadlinePassed,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     BuiltInFailure,
     EndJoinNotMet,
     FailedOutcomeReturned,
@@ -836,16 +836,16 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'deadline_cause': reason.code.value,
             }
         )
-    if isinstance(reason, ChildStepReleased):
-        released_at = to_json_native(reason.released_at, depth=depth)
-        if isinstance(released_at, Err):
-            return released_at
+    if isinstance(reason, ChildStepKeptRunning):
+        parent_ended_at = to_json_native(reason.parent_ended_at, depth=depth)
+        if isinstance(parent_ended_at, Err):
+            return parent_ended_at
         return Ok(
             {
-                'kind': 'released',
-                'code': 'CHILD_STEP_RELEASED',
+                'kind': 'kept_running',
+                'code': 'CHILD_STEP_KEPT_RUNNING',
                 'child_run': str(reason.child._uuid),
-                'released_at': released_at.value,
+                'parent_ended_at': parent_ended_at.value,
             }
         )
     if isinstance(reason, BuiltInFailure):
@@ -1399,7 +1399,7 @@ def _try_decode_graph_outcome_union(
     error_map: Mapping[str, type] | None,
 ) -> Ok[object] | Err[DecodeFailure] | _Sentinel:
     """The outcome of a graph node in its wire form, when `members` is a union of outcomes. A union of the author whose
-    member has its own `kind` field (`'err'`, `'released'`, `'cancelled'`) is decoded as any other union."""
+    member has its own `kind` field (`'err'`, `'kept_running'`, `'cancelled'`) is decoded as any other union."""
     kind = d.get('kind')
     if not isinstance(kind, str) or not _is_outcome_union(members):
         return _NOT_HANDLED
@@ -1461,9 +1461,9 @@ def _try_decode_graph_outcome_union(
                 if reason is not None and not _has_not_completed_member(members, type(reason)):
                     return _NOT_HANDLED
             return result
-        case 'released':
-            decoded = _decode_released_node_outcome(d)
-            if not _has_not_completed_member(members, ChildStepReleased):
+        case 'kept_running':
+            decoded = _decode_kept_running_node_outcome(d)
+            if not _has_not_completed_member(members, ChildStepKeptRunning):
                 return _NOT_HANDLED
             return Ok(decoded)
         case _:
@@ -1471,25 +1471,25 @@ def _try_decode_graph_outcome_union(
 
 
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
-def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
+def _decode_kept_running_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepKeptRunning]:
     child_text = d.get('child_run')
     if not isinstance(child_text, str):
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no child run id",
+            "core fact missing: the 'kept_running' graph node outcome carries no child run id",
         )
-    released_at = _optional_instant(d.get('released_at'), 'graph.node_outcome')
-    if released_at is None:
+    parent_ended_at = _optional_instant(d.get('parent_ended_at'), 'graph.node_outcome')
+    if parent_ended_at is None:
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no released_at instant",
+            "core fact missing: the 'kept_running' graph node outcome carries no parent_ended_at instant",
         )
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
-            released_at=released_at,
+            parent_ended_at=parent_ended_at,
             subject=_END_SUBJECT,
-            detail='the parent run ended and released the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 
@@ -1836,14 +1836,31 @@ def model_problems(err: ValueError, models: Sequence[type[object]], value: objec
 def _declared_place(declared: object, loc: Sequence[object], value: object) -> str:
     """The place `loc` of a pydantic problem, as far as `declared` names it: a field by its name, an item by its position, an
     entry of a mapping by its position in `value`. It ends at the first part that the type does not declare."""
-    place, below, held = '', declared, value
+    return place_in_record(declared, loc, value).place
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PlaceInRecord:
+    """A place in a value (`path_under`), and the name of the record class that has it: the last one on the way. `record` is
+    empty when no record is on the way."""
+
+    place: str
+    record: str
+
+
+# SAFETY: as in `_declared_place`.
+def place_in_record(declared: object, loc: Sequence[object], value: object) -> PlaceInRecord:
+    """The place `loc` of a part of `value`, as far as `declared` names it, with its record (`PlaceInRecord`). Pure."""
+    place, record, below, held = '', '', declared, value
     for part in loc:
         step = _declared_step(below, part, held)
         if step is None:
             break
+        if is_record_class(type(held)):
+            record = type(held).__name__
         name, below, held = step
         place = path_under(place, name) if place else name
-    return place
+    return PlaceInRecord(place, record)
 
 
 # SAFETY: as in `_declared_place`; the answer holds the name of the part in a path, its declared type and its value (`None`: not known).
@@ -2606,26 +2623,26 @@ def _decode_step_end_hook_input(
     end_cause = d.get('end_cause')
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
-    if step_state == 'RELEASED':
+    if step_state == 'KEPT_RUNNING':
         work = d.get('work')
         if not isinstance(work, dict):
             raise HorsiesDefect(
-                'StepEndHookInput', "core fact missing: the hook input of a RELEASED step carries no 'work' member"
+                'StepEndHookInput', "core fact missing: the hook input of a KEPT_RUNNING step carries no 'work' member"
             )
         # SAFETY: `isinstance(work, dict)` above; the key read next is checked with `isinstance`.
         child_id_str = cast('dict[str, object]', work).get('id')
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',
-                "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
+                "core fact missing: the hook input of a KEPT_RUNNING step carries no child run id in its 'work' member",
             )
         child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
         end_val: object = NotCompleted(
-            ChildStepReleased(
+            ChildStepKeptRunning(
                 child=child_id,
-                released_at=ended_at,
+                parent_ended_at=ended_at,
                 subject=_END_SUBJECT,
-                detail='the parent run ended and released the child run of this step',
+                detail='the parent run ended and the child run of this step kept running',
             )
         )
     else:
@@ -2658,8 +2675,8 @@ def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
     match (step_state, cause):
         case ('SUCCEEDED', _):
             return StepEndKind.COMPLETED
-        case ('RELEASED', _):
-            return StepEndKind.CHILD_RELEASED
+        case ('KEPT_RUNNING', _):
+            return StepEndKind.CHILD_KEPT_RUNNING
         case ('FAILED' | 'CANCELLED', 'DEADLINE'):
             return StepEndKind.DEADLINE_PASSED
         case ('CANCELLED', _) | ('FAILED', 'CANCEL'):
@@ -2908,9 +2925,9 @@ def _reason_extra_data_text(reason: object) -> str | None:
         )
     if isinstance(reason, NodeSkipped):
         return json.dumps({'node': reason.node}, separators=(',', ':'), sort_keys=True)
-    if isinstance(reason, ChildStepReleased):
+    if isinstance(reason, ChildStepKeptRunning):
         return json.dumps(
-            {'child': str(reason.child), 'released_at_micros': _epoch_micros(reason.released_at)},
+            {'child': str(reason.child), 'parent_ended_at_micros': _epoch_micros(reason.parent_ended_at)},
             separators=(',', ':'),
             sort_keys=True,
         )
@@ -3315,9 +3332,17 @@ def _cannot_cross_wire(part: object) -> str | None:
         if key_type is not str and key_type is not Any and key_type is not object:
             return f'JSON object keys must be str, not {key_type!r}'
         return None
+    if origin is tuple and any(_is_unpacked(arg) for arg in get_args(part)):
+        return f'type {part!r} has an unpacked part, so its items have no fixed types; use `tuple[T, ...]`, a list, or one type for each item'
     if _is_pydantic_model_class(part):
         return _field_not_read_back(part)
     return None if _is_scalar_wire_type(part) or _is_compound_wire_type(part) else f'type {part!r} cannot cross the wire'
+
+
+# SAFETY: `arg` is a type argument, which the standard library has no type for: the function reads its typing form only.
+def _is_unpacked(arg: object) -> bool:
+    """Whether `arg` is an unpacked type in the arguments of another one (`*tuple[int, ...]`)."""
+    return isinstance(arg, types.GenericAlias) and arg.__unpacked__
 
 
 def _field_not_read_back(model: type[_PydanticModel]) -> str | None:
@@ -3396,7 +3421,7 @@ _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
     EndJoinNotMet,
     NodeSkipped,
     NodeNotEnded,
-    ChildStepReleased,
+    ChildStepKeptRunning,
 )
 """The declared types that the codec writes and reads as one value: `wire_type_parts` looks at none of their fields."""
 

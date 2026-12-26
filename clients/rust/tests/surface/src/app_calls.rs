@@ -968,12 +968,12 @@ pub async fn step_reads(
     if let Ok(step) = app.step(&durable, 2_u32, Fulfill::definition()).await
         && let Some(Err(StepError::NotCompleted(end))) = step.outcome
     {
-        reasons!(end.reason, ChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased});
+        reasons!(end.reason, ChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepKeptRunning});
     }
     if let Ok(step) = app.step(&durable, 3_u32, Batch::definition()).await
         && let Some(Err(StepError::NotCompleted(end))) = step.outcome
     {
-        reasons!(end.reason, GraphChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased});
+        reasons!(end.reason, GraphChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepKeptRunning});
     }
     match app.end_hooks(&durable).await {
         Ok(EndHooksReadAnswer::Found(runs)) => read(runs),
@@ -1008,7 +1008,7 @@ fn step_text(step: &StepFacts) -> String {
             StepRun::StepHasNoRun => "no run".to_owned(),
         },
         StepFacts::Skipped(_) => "skipped".to_owned(),
-        StepFacts::Released(released) => format!("{} {}", released.child, released.released_at),
+        StepFacts::KeptRunning(kept) => format!("{} {}", kept.child, kept.parent_ended_at),
     };
     format!("{known:?} {times:?} {run}")
 }
@@ -1089,7 +1089,7 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             hook,
             code,
         } => format!("{run} {step:?} {hook} {code:?}"),
-        E::ChildStepReleased { run, step, child } => format!("{run} {step} {child}"),
+        E::ChildStepKeptRunning { run, step, child } => format!("{run} {step} {child}"),
         E::StepRecorded {
             run,
             step,

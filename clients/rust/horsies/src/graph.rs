@@ -112,7 +112,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<
 
 /// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). The builder puts a
 /// stand-in here, and horsies puts the core's outcome JSON here before the later node runs
-/// (`{"kind": "ok" | "err" | "not_ended" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own,
+/// (`{"kind": "ok" | "err" | "not_ended" | "cancelled" | "skipped" | "kept_running", ...}`). It is a type of its own,
 /// not `NodeValue<NodeOutcome<..>>`: a decoder that tries one form and then the other guesses.
 // The form of a node value comes from the type. Stub change: `WorkNode::outcome`
 // and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of `NodeValue<NodeOutcome<T, E, N>>`.
@@ -242,16 +242,14 @@ impl<
                     .ok_or_else(|| D::Error::custom("a `not_ended` outcome has no `node_id`"))?;
                 NodeOutcome::NodeNotEnded(NodeNotEnded { node })
             }
-            Some("err" | "cancelled" | "skipped" | "released") => {
-                match serde_json::from_str::<StepError<E, N>>(raw.get())
-                    .map_err(D::Error::custom)?
-                {
-                    StepError::Failed(error) => NodeOutcome::Failed(error),
-                    StepError::NotCompleted(not_completed) => {
-                        NodeOutcome::NotCompleted(not_completed)
-                    }
-                }
-            }
+            Some("err" | "cancelled" | "skipped" | "kept_running") => match serde_json::from_str::<
+                StepError<E, N>,
+            >(raw.get())
+            .map_err(D::Error::custom)?
+            {
+                StepError::Failed(error) => NodeOutcome::Failed(error),
+                StepError::NotCompleted(not_completed) => NodeOutcome::NotCompleted(not_completed),
+            },
             Some(other) => {
                 return Err(D::Error::custom(format!(
                     "the node outcome has the unknown kind `{other}`"

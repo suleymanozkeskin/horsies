@@ -55,7 +55,7 @@ pub fn returned_workflow_output(output: Vec<u8>) -> HostBodyEnd {
 }
 
 /// The end of a durable body whose return its client refused with the text `code` of the reason. A client names one of
-/// the three reasons of a bad return; another text is a defect of the client, and ends the body as an error of its code.
+/// the four reasons that a client can find in a bad return; another text is a defect of the client, and ends the body as an error of its code.
 /// Pure.
 pub fn refused_return(code: &str, message: &str) -> HostBodyEnd {
     let fault = [
@@ -70,6 +70,10 @@ pub fn refused_return(code: &str, message: &str) -> HostBodyEnd {
         (
             QuarantineReason::ReturnValueNotStorable,
             ReturnFault::ValueNotStorable,
+        ),
+        (
+            QuarantineReason::ResultDoesNotReadBack,
+            ReturnFault::ReadsBackAsAnother,
         ),
     ]
     .into_iter()
@@ -114,11 +118,12 @@ mod tests {
     }
 
     #[test]
-    fn a_client_names_one_of_the_three_reasons_of_a_bad_return() {
+    fn a_client_names_one_of_the_four_reasons_of_a_bad_return() {
         for (code, expected) in [
             ("RETURN_TYPE_MISMATCH", ReturnFault::TypeMismatch),
             ("RETURN_NOT_A_TASK_RESULT", ReturnFault::NotAResult),
             ("RETURN_VALUE_NOT_STORABLE", ReturnFault::ValueNotStorable),
+            ("RESULT_DOES_NOT_READ_BACK", ReturnFault::ReadsBackAsAnother),
         ] {
             assert!(matches!(
                 refused_return(code, "why"),

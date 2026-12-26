@@ -110,8 +110,8 @@ function reasonClassName(kind: string): string {
       return "EndJoinNotMet";
     case "NODE_SKIPPED":
       return "NodeSkipped";
-    case "CHILD_STEP_RELEASED":
-      return "ChildStepReleased";
+    case "CHILD_STEP_KEPT_RUNNING":
+      return "ChildStepKeptRunning";
     default:
       // guarantee: G06p
       assert.fail(`an outcome that no child of the audit has: ${kind}`);

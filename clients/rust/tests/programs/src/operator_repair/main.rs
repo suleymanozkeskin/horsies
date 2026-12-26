@@ -80,6 +80,7 @@ pub async fn repair_quarantined_runs(
                             | QuarantineReason::ReturnNotATaskResult
                             | QuarantineReason::ReturnValueNotStorable
                             | QuarantineReason::ReturnTextNotJson
+                            | QuarantineReason::ResultDoesNotReadBack
                             | QuarantineReason::ResultRefusedByValueCodec) => {
                                 println!("leaving run {run_id_text} alone (reason: {reason:?})");
                                 RepairAction::LeftAlone {

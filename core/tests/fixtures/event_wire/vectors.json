@@ -650,13 +650,13 @@
       ]
     },
     {
-      "name": "workflow_child_step_released",
+      "name": "workflow_child_step_kept_running",
       "wire": [
         "FeedNotice",
         [
           "WorkflowRun",
           [
-            "ChildStepReleased",
+            "ChildStepKeptRunning",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             14,
             2,
@@ -2370,6 +2370,23 @@
       ]
     },
     {
+      "name": "form_StepStateNotice_KEPT_RUNNING",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "KEPT_RUNNING"
+          ]
+        ]
+      ]
+    },
+    {
       "name": "form_StepStateNotice_READY",
       "wire": [
         "FeedNotice",
@@ -2382,23 +2399,6 @@
             1,
             "QUEUED_TASK",
             "READY"
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "form_StepStateNotice_RELEASED",
-      "wire": [
-        "FeedNotice",
-        [
-          "WorkflowRun",
-          [
-            "StepRecorded",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            1,
-            1,
-            "QUEUED_TASK",
-            "RELEASED"
           ]
         ]
       ]
@@ -2979,6 +2979,24 @@
             [
               "BuiltIn",
               "TASK_RUN_RECORD_UNREADABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_STUCK_AFTER_RETURN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "TASK_STUCK_AFTER_RETURN"
             ]
           ]
         ]

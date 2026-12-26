@@ -85,7 +85,7 @@ async function checkSignalEvents(
         );
         leftSeen[event.signal] = (leftSeen[event.signal] ?? 0) + 1;
         break;
-      case "CHILD_STEP_RELEASED_EVENT":
+      case "CHILD_STEP_KEPT_RUNNING_EVENT":
       case "COMMAND_APPLIED_EVENT":
       case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
       case "END_HOOK_NOT_STARTED_EVENT":

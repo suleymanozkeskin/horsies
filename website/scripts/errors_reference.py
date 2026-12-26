@@ -58,6 +58,7 @@ BUILT_IN = {
     "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
+    "RESULT_DOES_NOT_READ_BACK": "The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal).",
     "RETURN_VALUE_NOT_STORABLE": "The body returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value: a float that is not finite, a lone surrogate, a repeated or a reserved key, or more than 200 levels. The message names the fault.",
     "RETURN_TEXT_NOT_JSON": "The body ran, but the text that the client writer gave for the returned value is not valid JSON. The retry policy can name this code: each new attempt runs the body again.",
     "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
@@ -66,6 +67,7 @@ BUILT_IN = {
     "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value, or over the limit of a frame between the child process and the worker (1 GiB). The message names the error. No retry policy can name this code, because the same body returns the same size again. The limit of a stored value is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed.",
+    "TASK_STUCK_AFTER_RETURN": "The body returned, and the work of horsies after the return (the encode and the send of the result) made no progress for its time window, so the worker killed the child process. The result is lost. `TIMEOUT_CODES` does not hold this code, because the body did not run out of time.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
     "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because a database call of its wake-up failed.",
     "STEP_TRANSACTION_ABORTED": "The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.",
@@ -142,6 +144,7 @@ QUARANTINE = {
     "RETURN_NOT_A_TASK_RESULT": "The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_VALUE_NOT_STORABLE": "The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_TEXT_NOT_JSON": "The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run.",
+    "RESULT_DOES_NOT_READ_BACK": "The function returned a value, or the data of a declared error, that reads back from its stored form as another value. The message names the class and the field. The recorded steps stay: a corrected build and an unblock complete the run. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal).",
     "RESULT_REFUSED_BY_VALUE_CODEC": "The value codec of the app failed on the value that ends the run, its output or the data of its error, up to `wake_up_crash_limit` times. The run tries again every 30 s, so a limit of `n` gives `(n - 1) x 30 s` before the quarantine. Set a higher limit when an outage of your key service can last longer. The detail names what the codec did. The recorded steps stay. After the repair, list the held runs with `ops.list_runs(RunFilter.quarantined_workflow_runs(reasons=...))` and unblock each one with `app.unblock`.",
 }
 
@@ -205,7 +208,7 @@ A declared error of the author is a third kind: a class that extends `horsies.Er
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepKeptRunning`.
 
 ### Failure Codes (`BuiltInCode`)
 

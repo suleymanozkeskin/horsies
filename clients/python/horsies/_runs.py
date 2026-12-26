@@ -32,7 +32,7 @@ from horsies._reasons import (
     InvalidCallCode,
     DeployCode,
     Cancelled,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeadlinePassed,
     EndJoinNotMet,
     FailedOutcomeReturned,
@@ -79,14 +79,14 @@ class RunForm(Enum):
 
 
 class StepEndKind(Enum):
-    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
-    ended and released the child run of the step, which keeps running)."""
+    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run
+    ended and left the child run of the step, which keeps running)."""
 
     COMPLETED = 'COMPLETED'
     FAILED = 'FAILED'
     CANCELLED = 'CANCELLED'
     DEADLINE_PASSED = 'DEADLINE_PASSED'
-    CHILD_RELEASED = 'CHILD_RELEASED'
+    CHILD_KEPT_RUNNING = 'CHILD_KEPT_RUNNING'
 
 
 @final
@@ -1159,7 +1159,7 @@ class StepStateCode(Enum):
     FAILED = 'FAILED'
     SKIPPED = 'SKIPPED'
     CANCELLED = 'CANCELLED'
-    RELEASED = 'RELEASED'
+    KEPT_RUNNING = 'KEPT_RUNNING'
 
 
 def _state_word_of_end(end: RunEndKind) -> StepStateCode:
@@ -1255,24 +1255,24 @@ class StepSkipped:
 
 @final
 @dataclass(frozen=True, slots=True)
-class StepReleased:
-    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+class StepKeptRunning:
+    """A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end."""
 
     number: int
     node: str | None
     kind: StepKind
-    state: Literal[StepStateCode.RELEASED]
+    state: Literal[StepStateCode.KEPT_RUNNING]
     child: WorkflowRunId
     recorded_at: datetime
-    released_at: datetime
+    parent_ended_at: datetime
 
     def __str__(self) -> str:
-        """The text form: `RELEASED`."""
+        """The text form: `KEPT_RUNNING`."""
         return self.state.value
 
 
-type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
-"""One step of a workflow run: open, ended, skipped or released."""
+type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning
+"""One step of a workflow run: open, ended, skipped or kept running."""
 
 type TaskStepReadEnd = (
     NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
@@ -1281,7 +1281,7 @@ type TaskStepReadEnd = (
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
     NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
-    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
+    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepKeptRunning]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
@@ -1607,6 +1607,17 @@ class ChildProcessFacts:
 
 @final
 @dataclass(frozen=True, slots=True)
+class AppDatabaseWithoutListen:
+    """An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again."""
+
+    name: str
+    """The name that the app declares for the database."""
+    since: datetime
+    """Since when: the start of the worker, or the time at which it lost the connection."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class WorkerFacts:
     """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals).
     """
@@ -1639,6 +1650,8 @@ class WorkerFacts:
     tasks_without_body_count: int
     child_processes: tuple[ChildProcessFacts, ...]
     child_process_count: int
+    app_databases_without_listen: tuple[AppDatabaseWithoutListen, ...]
+    """The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order."""
 
 
 @final
@@ -1671,6 +1684,8 @@ class HealthCheckName(Enum):
     """Workflow runs in `ENDING` are making progress toward terminal state."""
     UNSERVED_ROUTES = 'UNSERVED_ROUTES'
     """A live worker serves each queue and execution mode with due work."""
+    APP_DATABASE_RELAYS = 'APP_DATABASE_RELAYS'
+    """Each relay of an app database that should listen has its LISTEN; without it the relay polls."""
 
 
 class HealthCheckStatus(Enum):
@@ -1984,8 +1999,8 @@ class StepRecordedEvent:
 
 @final
 @dataclass(frozen=True, slots=True)
-class ChildStepReleasedEvent:
-    """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
+class ChildStepKeptRunningEvent:
+    """A parent workflow run ended and left child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
 
     run: WorkflowRunId
     step: int
@@ -2175,7 +2190,7 @@ type WorkflowRunEvent = (
     | EndRequestedEvent
     | EndHookNotStartedEvent
     | StepRecordedEvent
-    | ChildStepReleasedEvent
+    | ChildStepKeptRunningEvent
     | DuplicateInboxItemDroppedEvent
     | VersionMovedEvent
     | VersionMoveRefusedEvent

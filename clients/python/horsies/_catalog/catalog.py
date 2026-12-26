@@ -891,7 +891,7 @@ class RefusalCode(Enum):
     FEED_READER_NOT_REGISTERED = 'FEED_READER_NOT_REGISTERED'
     """The code of a domain or recovery class of refusal."""
 
-    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
+    CHILD_STEP_KEPT_RUNNING = 'CHILD_STEP_KEPT_RUNNING'
     """The code of a domain or recovery class of refusal."""
 
     OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
@@ -1455,6 +1455,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_UNREADABLE = 'APP_DATABASE_UNREADABLE'
     """Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked."""
 
+    APP_DATABASE_RELAY_WITHOUT_LISTEN = 'APP_DATABASE_RELAY_WITHOUT_LISTEN'
+    """Live check: the relay of an app database on a live worker should listen and has no LISTEN now, so it polls: every call is relayed, only later. A finding."""
+
     SERVER_CONNECTION_LIMIT_UNREADABLE = 'SERVER_CONNECTION_LIMIT_UNREADABLE'
     """Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked."""
 
@@ -1606,6 +1609,8 @@ class BuiltInCode(Enum):
     TASK_TIMEOUT = 'TASK_TIMEOUT'
 
     TASK_STUCK = 'TASK_STUCK'
+
+    TASK_STUCK_AFTER_RETURN = 'TASK_STUCK_AFTER_RETURN'
 
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
 

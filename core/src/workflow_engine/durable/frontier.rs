@@ -2943,7 +2943,7 @@ impl DurableContext {
             }),
             other @ (DurableStepOutcome::Succeeded(_)
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. }) => Err(DurableBodyError::Quarantine(
+            | DurableStepOutcome::KeptRunning { .. }) => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::StepOutcome,
                     &format!("child step {step_seq} has no run and the outcome {other:?}"),
@@ -3914,7 +3914,7 @@ impl DurableContext {
             DurableStepOutcome::Succeeded(_)
             | DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. } => Err(DurableBodyError::Quarantine(
+            | DurableStepOutcome::KeptRunning { .. } => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::RecordedValue,
                     &format!(
@@ -4871,7 +4871,7 @@ impl DurableContext {
             DurableStepOutcome::Succeeded(bytes) => decode_segment_refusal(&bytes),
             DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. } => None,
+            | DurableStepOutcome::KeptRunning { .. } => None,
         };
         refusal.ok_or_else(|| unreadable_segment_refusal(row.step_seq))
     }
