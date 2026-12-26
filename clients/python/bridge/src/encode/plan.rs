@@ -593,13 +593,14 @@ impl TypePlan {
     }
 
     /// Start a time-budgeted incremental typed encode.
-    #[pyo3(signature = (value, limit=None, as_output=false))]
+    #[pyo3(signature = (value, limit=None, as_output=false, depth=0))]
     fn start_encode(
         &self,
         py: Python<'_>,
         value: &Bound<'_, PyAny>,
         limit: Option<usize>,
         as_output: bool,
+        depth: usize,
     ) -> PyResult<super::walk_encode::EncodeStepper> {
         let default_bound = if as_output {
             usize::try_from(horsies_core::host::MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
@@ -607,7 +608,7 @@ impl TypePlan {
             horsies_core::values::STORED_VALUE_MAXIMUM
         };
         let bound = limit.unwrap_or(default_bound);
-        super::walk_encode::EncodeStepper::start(py, self, value, bound, as_output)
+        super::walk_encode::EncodeStepper::start(py, self, value, bound, as_output, depth)
     }
 
     /// Decode UTF-8 JSON `raw` bytes straight into typed Python objects in one

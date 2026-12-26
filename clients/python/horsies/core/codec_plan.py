@@ -873,10 +873,11 @@ def encode_any_bytes_in_pieces(
     value: object,
     *,
     limit: int | None = None,
+    depth: int = 0,
 ) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
     """Single-pass untyped native encode into `bytes` in ~5 ms pieces."""
     effective = STORED_VALUE_MAXIMUM if limit is None else min(limit, STORED_VALUE_MAXIMUM)
-    stepper = any_plan().start_encode(value, limit=effective, as_output=False)
+    stepper = any_plan().start_encode(value, limit=effective, as_output=False, depth=depth)
     while True:
         stepped = stepper.step(_PIECE_BUDGET_US)
         if stepped is None:

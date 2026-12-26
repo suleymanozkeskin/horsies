@@ -1376,11 +1376,11 @@ CREATE FUNCTION horsies_workflow_run_quarantines_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (quarantine_reason BETWEEN 1 AND 23) IS NOT FALSE
+    IF (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    IF NOT (quarantine_reason BETWEEN 1 AND 23) THEN
+    IF NOT (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_quarantines',
             CONSTRAINT = 'horsies_workflow_run_quarantines_reason_known',
             MESSAGE = 'new row for relation "horsies_workflow_run_quarantines" violates check constraint "horsies_workflow_run_quarantines_reason_known"';
@@ -2310,7 +2310,7 @@ BEGIN
        AND ((state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL)) IS NOT FALSE
        AND (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))) IS NOT FALSE
        AND (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) IS NOT FALSE
-       AND (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
+       AND (((state = 3 AND quarantine_reason IS NOT NULL AND (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25)) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
        AND (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) IS NOT FALSE
        AND (octet_length(result_or_error) <= 269484032) IS NOT FALSE
        AND (run_span_id <> 0) IS NOT FALSE
@@ -2442,7 +2442,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_runs_placement',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_placement"';
     END IF;
-    IF NOT (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) THEN
+    IF NOT (((state = 3 AND quarantine_reason IS NOT NULL AND (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25)) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
             CONSTRAINT = 'horsies_workflow_runs_quarantine_by_state',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_quarantine_by_state"';
@@ -2959,7 +2959,7 @@ CREATE FUNCTION horsies_workflow_run_wake_ups_row_rules(
     AS $rules$
 BEGIN
     IF ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
-       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) IS NOT FALSE
+       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)) IS NOT FALSE
        AND (span_id <> 0) IS NOT FALSE
        AND (began_at <= ended_at AND steps_recorded >= 0) IS NOT FALSE
     THEN
@@ -2970,7 +2970,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_run_wake_ups_exit_by_seat_end',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_exit_by_seat_end"';
     END IF;
-    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) THEN
+    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
             CONSTRAINT = 'horsies_workflow_run_wake_ups_how_known',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_how_known"';
@@ -3009,14 +3009,14 @@ CREATE FUNCTION horsies_workflow_run_events_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) IS NOT FALSE
+    IF ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND (code BETWEEN 1 AND 23 OR code = 25))) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) IS NOT FALSE
        AND (octet_length(data) <= 1018) IS NOT FALSE
        AND (kind BETWEEN 1 AND 11) IS NOT FALSE
        AND (octet_length(operator_reason) <= 1024) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    IF NOT ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) THEN
+    IF NOT ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND (code BETWEEN 1 AND 23 OR code = 25))) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
             CONSTRAINT = 'horsies_workflow_run_events_code_by_kind',
             MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_code_by_kind"';

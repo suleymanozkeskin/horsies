@@ -68,6 +68,7 @@ pub(super) fn encode_one_shot_bytes<'py>(
         value.clone().unbind(),
         limit,
         max_int_digits,
+        0,
     );
     match state.run_until(py, None) {
         Ok(EncodeStepOutcome::Done { blocks, .. }) => {
@@ -101,6 +102,7 @@ pub(super) fn encode_one_shot_output<'py>(
         value.clone().unbind(),
         limit,
         max_int_digits,
+        0,
     );
     match state.run_until(py, None) {
         Ok(EncodeStepOutcome::Done { blocks, proven }) => {
@@ -141,6 +143,7 @@ impl EncodeStepper {
         value: &Bound<'_, PyAny>,
         limit: usize,
         as_output: bool,
+        base_depth: usize,
     ) -> PyResult<Self> {
         let max_int_digits = py_int_max_str_digits(py);
         let state = EncodeState::new(
@@ -150,6 +153,7 @@ impl EncodeStepper {
             value.clone().unbind(),
             limit,
             max_int_digits,
+            base_depth,
         );
         Ok(Self {
             state: Mutex::new(Some(state)),
@@ -295,6 +299,7 @@ struct EncodeState {
     root_val: Option<Py<PyAny>>,
     out: OutputBlocks,
     frames: Vec<EncodeFrame>,
+    base_depth: usize,
     max_int_digits: usize,
     ops: u32,
     /// True while every byte written into `out` was proven to satisfy
@@ -312,6 +317,7 @@ impl EncodeState {
         root_val: Py<PyAny>,
         limit: usize,
         max_int_digits: usize,
+        base_depth: usize,
     ) -> Self {
         Self {
             nodes,
@@ -320,6 +326,7 @@ impl EncodeState {
             root_val: Some(root_val),
             out: OutputBlocks::new(limit),
             frames: Vec::new(),
+            base_depth,
             max_int_digits,
             ops: 0,
             proven_user_value: true,
@@ -702,7 +709,7 @@ impl EncodeState {
             (*elem, seq.clone_ref(py), *is_pylist, *index, *len);
 
         let seq_bound = seq_ref.bind(py);
-        let depth = self.frames.len();
+        let depth = self.base_depth + self.frames.len();
         let mut i = start_idx;
 
         // Ultra-fast specialized loop for `list[Dataclass]`!
@@ -804,7 +811,7 @@ impl EncodeState {
         node_id: NodeId,
         val: &Bound<'_, PyAny>,
     ) -> Result<(), WalkError> {
-        let depth = self.frames.len();
+        let depth = self.base_depth + self.frames.len();
         if depth > MAX_VALUE_JSON_DEPTH {
             return Err(WalkError::Failure(WalkFailure::encode(
                 FailureKind::NestingTooDeep {
@@ -1207,6 +1214,7 @@ impl EncodeState {
                         inner_v.unbind(),
                         self.out.remaining(),
                         self.max_int_digits,
+                        depth + 1,
                     );
                     match sub.run_until(py, None) {
                         Ok(EncodeStepOutcome::Done { blocks, proven }) => {
@@ -1252,7 +1260,7 @@ impl EncodeState {
     ) -> Result<(), WalkError> {
         self.proven_user_value = false;
         let remaining = self.out.remaining();
-        let depth = self.frames.len();
+        let depth = self.base_depth + self.frames.len();
         let mut scratch = OutputBlocks::new(remaining);
         encode_any_into_at_depth(py, helpers, val, &mut scratch, depth, self.max_int_digits)
             .map_err(|e| attach_encode_path(self, e))?;
@@ -1440,6 +1448,7 @@ impl EncodeState {
                 item.unbind(),
                 item_budget,
                 self.max_int_digits,
+                0,
             );
             // Preserve nesting depth so `depth + 1` applies inside set items!
             // Set elements are at `depth + 1`.
@@ -1482,7 +1491,7 @@ impl EncodeState {
         helpers: &CodecHelpers,
         val: &Bound<'_, PyAny>,
     ) -> Result<(), WalkError> {
-        let depth = self.frames.len();
+        let depth = self.base_depth + self.frames.len();
         if depth > MAX_VALUE_JSON_DEPTH {
             return Err(WalkError::Failure(WalkFailure::encode(
                 FailureKind::NestingTooDeep {
@@ -2320,21 +2329,18 @@ fn try_encode_inline_scalar(
         }
         PlanNode::Enum(spec) => {
             if unsafe {
-                ffi::Py_TYPE(val.as_ptr()) == spec.cls.as_ptr().cast::<ffi::PyTypeObject>()
+                ffi::Py_TYPE(val.as_ptr()) != spec.cls.as_ptr().cast::<ffi::PyTypeObject>()
             } {
-                if depth >= MAX_VALUE_JSON_DEPTH {
-                    return Err(WalkError::Failure(WalkFailure::encode(
-                        FailureKind::NestingTooDeep {
-                            limit: MAX_VALUE_JSON_DEPTH,
-                        },
-                    )));
-                }
-                if let Some(bytes) = find_enum_member_bytes(spec, val) {
-                    out.push(bytes).map_err(|_| over())?;
-                    return Ok(true);
-                }
+                return Ok(false);
             }
-            Ok(false)
+            let Some(bytes) = find_enum_member_bytes(spec, val) else {
+                return Ok(false);
+            };
+            if matches!(bytes.first(), Some(b'[' | b'{')) && depth >= MAX_VALUE_JSON_DEPTH {
+                return Ok(false);
+            }
+            out.push(bytes).map_err(|_| over())?;
+            Ok(true)
         }
         PlanNode::Literal(spec) => {
             if let Some(bytes) = match_literal_py_fast(spec, val) {
@@ -3155,16 +3161,9 @@ fn try_encode_any_scalar(
     check_not_placeholder(py, helpers, val)?;
 
     if val.is_instance(helpers.py_enum.bind(py))? {
-        if depth >= MAX_VALUE_JSON_DEPTH {
-            return Err(WalkError::Failure(WalkFailure::encode(
-                FailureKind::NestingTooDeep {
-                    limit: MAX_VALUE_JSON_DEPTH,
-                },
-            )));
-        }
         *proven_user_value = false;
         let inner = val.getattr(helpers.attr_value.bind(py))?;
-        encode_any_into_at_depth(py, helpers, &inner, out, depth + 1, max_int_digits)?;
+        encode_any_into_at_depth(py, helpers, &inner, out, depth, max_int_digits)?;
         return Ok(true);
     }
     // `str` / `int` / `float` subclasses (e.g. `StrEnum` handled above, user subclasses here).

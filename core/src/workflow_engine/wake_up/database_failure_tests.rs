@@ -327,6 +327,42 @@ async fn each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count
     h.teardown().await;
 }
 
+/// A value codec that failed on the end of a run gives the longest delay from the first
+/// time on, and each one counts. It stands in the row of failures of the others.
+#[tokio::test]
+async fn a_refused_end_waits_the_longest_delay_each_time_and_counts() {
+    let (h, run) = started_run().await;
+    let refused = stopped_for(EngineStopCause::ResultRefusedByValueCodec);
+    let mut delays = Vec::new();
+    for _failure in 0..3 {
+        delays.push(delay_after(&h, &refused).await.num_seconds());
+    }
+    delays.push(delay_after(&h, &DATABASE_CALL_FAILED).await.num_seconds());
+
+    assert_eq!(delays, vec![30, 30, 30, 4]);
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT state, wake_up_crash_count, wake_up_placement \
+                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the run");
+    let (state, count, placement): (i16, i16, i16) = (row.get(0), row.get(1), row.get(2));
+    assert_eq!((state, count, placement), (1, 3, 1));
+    assert_eq!(
+        ends_in_the_feed(&h, run).await,
+        vec![
+            WakeUpEndCode::ResultRefusedByValueCodec,
+            WakeUpEndCode::ResultRefusedByValueCodec,
+            WakeUpEndCode::ResultRefusedByValueCodec,
+            WakeUpEndCode::DatabaseCallFailed,
+        ]
+    );
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_wake_up_that_ends_without_a_database_failure_starts_the_delays_again() {
     let (h, _run) = started_run().await;

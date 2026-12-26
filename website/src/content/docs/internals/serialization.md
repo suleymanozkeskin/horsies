@@ -327,7 +327,7 @@ A value that user code builds has two more rules:
 
 The value that a body returns has these rules in every client. A task run or a step that returns another value fails with `RETURN_VALUE_NOT_STORABLE`. A workflow run is quarantined with that reason and keeps its recorded steps, so a corrected build and an unblock complete it.
 
-A text that is not UTF-8 is refused for that fault first. A value or a text with several other faults is refused for the first one in the order of its text. For example, `{"a": {"k": 1, "k": 2}, "b": NaN}` is refused for the repeated key.
+A text that is not UTF-8 is refused for that fault first. A value or a text with several other faults is refused for the first one in the order of its text. For example, `{"a": {"k": 1, "k": 2}, "b": NaN}` is refused for the repeated key. A text that is read as a declared type is checked in this order: not UTF-8, then the first fault of the text in its order, then the first fault against the type. The data of an error whose definition declares no data schema gets the text checks only.
 
 An error text never names a value of the text, because the text can be task input.
 
