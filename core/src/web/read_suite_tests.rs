@@ -270,7 +270,7 @@ async fn a_drain_of_an_unknown_worker_answers_404_and_without_the_intent_header_
 // ---- health ----
 
 #[tokio::test]
-async fn the_health_read_answers_the_seven_checks_in_order_and_the_schema_passes() {
+async fn the_health_read_answers_every_check_in_order_and_the_schema_passes() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
 

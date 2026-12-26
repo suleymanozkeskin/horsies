@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.helpers_h import wait_suspended_in
 from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
+from tests.integration.test_pt_web_shell import _asgi_get
+from tests.json_support import json_list, json_object
 
 STEP_BOUND: Final = timedelta(seconds=60)
 """How long a held call, a run or an answer may take to show its state on a loaded machine."""
@@ -899,6 +902,20 @@ async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_ser
             # guarantee: O19p
             assert check.status is horsies.HealthCheckStatus.FAILING, check
             assert storefront.SALES_DATABASE in check.detail, check
+            shown = await _relays_on_the_workers_page(app, worker.pid)
+            # guarantee: O17
+            assert list(shown) == [storefront.SALES_DATABASE], shown
+
+
+async def _relays_on_the_workers_page(app: horsies.AsyncHorsies, pid: int) -> dict[str, datetime]:
+    """The app databases without a LISTEN that the workers route of the web UI shows for the worker process `pid`, each
+    with the time since when."""
+    status, _, body = await _asgi_get(app.ops.web_ui(allow_commands=False), '/api/workers')
+    assert status == 200, body[:500]
+    listed = [json_object(item) for item in json_list(json_object(json.loads(body))['workers'])]
+    [snapshot] = [found for found in (json_object(item['snapshot']) for item in listed) if found['pid'] == pid]
+    databases = [json_object(entry) for entry in json_list(snapshot['app_databases_without_listen'])]
+    return {str(each['name']): datetime.fromisoformat(str(each['since']).replace('Z', '+00:00')) for each in databases}
 
 
 async def _relays_check(app: horsies.AsyncHorsies, status: horsies.HealthCheckStatus) -> horsies.HealthCheck:
@@ -960,10 +977,14 @@ async def test_txn_02_a_relay_that_loses_its_listen_is_in_the_health_report_and_
                     assert isinstance(facts, horsies.WorkerFacts), facts
                     (database,) = facts.app_databases_without_listen
                     assert database.name == storefront.SALES_DATABASE and database.since >= before_the_loss, database
+                    # guarantee: O17
+                    assert await _relays_on_the_workers_page(app, worker.pid) == {database.name: database.since}
                 finally:
                     server.execute(sql.SQL('ALTER DATABASE {} ALLOW_CONNECTIONS true').format(sql.Identifier(name)))
             _ = await _relays_check(app, horsies.HealthCheckStatus.PASSING)
             # guarantee: O19p
             assert horsies.CheckProblemCode.APP_DATABASE_RELAY_WITHOUT_LISTEN not in await _live_codes(app)
+            # guarantee: O17
+            assert await _relays_on_the_workers_page(app, worker.pid) == {}
             _ = await _commit_cart(app, prog, app_db_url, 'c1')
             await _check_carts_done(app, scenario.url, {'c1'})

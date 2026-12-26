@@ -199,7 +199,7 @@ async fn workers(
         .await
         .map_err(|error| ApiError::from_broker("database time", &error))?;
     let round_trip = asked.elapsed();
-    Ok(Json(worker_facts_view(&listed, dead, time, round_trip)))
+    Ok(Json(worker_facts_view(listed, dead, time, round_trip)))
 }
 
 // ---- run lists ----
