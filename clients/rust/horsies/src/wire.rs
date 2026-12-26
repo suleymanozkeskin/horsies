@@ -9,10 +9,10 @@
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    DedupedSignalOrStartRequest, DedupedSignalWire, QueueOption, RerunTaskRunRequest,
-    RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest,
-    SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem,
-    TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
+    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
+    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
+    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
+    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -27,7 +27,7 @@ use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Once, RunDeadline, SignalCall, StartBy, StartCall, TaskCall, Value};
-use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
+use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
 use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};
@@ -856,21 +856,22 @@ pub(crate) fn signal_wire<P: Value, R, K>(
     })
 }
 
-/// The request of the core for a signal to the run `run` of the workflow `workflow_name`.
+/// The request of the core for a signal to the run `run` of the workflow and the form that `named` names.
 pub(crate) fn signal_workflow_request<P: Value, R, K>(
     run: &WorkflowRunId,
-    workflow_name: &str,
+    named: crate::run_ops::NamedWorkflow<'_>,
     signal: SignalCall<P, R, K>,
 ) -> Result<SignalWorkflowRequest, InvalidCall> {
     let call = CallName::Signal;
-    let workflow = match workflow_name.is_empty() {
+    let workflow = match named.name.is_empty() {
         true => None,
-        false => Some(registered_name(call, "run", workflow_name)?),
+        false => Some(registered_name(call, "run", named.name)?),
     };
     let signal = signal_wire(call, signal)?;
     Ok(SignalWorkflowRequest {
         run: run.to_core(),
         workflow,
+        form: named.form,
         signal,
         request: None,
     })
@@ -891,33 +892,6 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
         trace: crate::trace_context::send_trace(),
         item,
         signal,
-    })
-}
-
-/// The request of the core for `signal_or_start` of an app: its signal has a dedup key by its type.
-pub(crate) fn deduped_signal_or_start_request<S: StartCall, P: Value, R>(
-    specs: &CallSpecs,
-    call: &S,
-    key: &Once,
-    signal: SignalCall<P, R, RepairBySameCall>,
-) -> Result<DedupedSignalOrStartRequest, InvalidCall> {
-    let request = signal_or_start_request(specs, call, key, signal)?;
-    let Some(dedup_key) = request.signal.dedup_key else {
-        crate::link::defect(
-            "signal_or_start".to_owned(),
-            "the signal has the type of a signal with a dedup key, and holds none".to_owned(),
-        );
-    };
-    Ok(DedupedSignalOrStartRequest {
-        workflow: request.workflow,
-        trace: request.trace,
-        item: request.item,
-        signal: DedupedSignalWire {
-            name: request.signal.name,
-            payload: request.signal.payload,
-            match_key: request.signal.match_key,
-            dedup_key,
-        },
     })
 }
 
@@ -1381,6 +1355,14 @@ mod tests {
         );
     }
 
+    /// What a ref of a durable-function run names.
+    fn order_run(name: &str) -> crate::run_ops::NamedWorkflow<'_> {
+        crate::run_ops::NamedWorkflow {
+            name,
+            form: horsies_core::operations::reads::ExpectedForm::DurableFunction,
+        }
+    }
+
     #[test]
     fn a_signal_request_holds_its_name_payload_and_keys() {
         const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
@@ -1391,7 +1373,7 @@ mod tests {
         ));
         let request = signal_workflow_request(
             &run,
-            "order",
+            order_run("order"),
             PAID_OF_ORDER
                 .with_match_key(payment(), "o-1")
                 .dedup_key("d-1"),
@@ -1403,7 +1385,8 @@ mod tests {
             MatchKeyWire::Key { ref key } if key.as_str() == "o-1"
         ));
         assert!(request.signal.dedup_key.is_some());
-        let bare = signal_workflow_request(&run, "order", PAID.with(payment())).expect("built");
+        let bare =
+            signal_workflow_request(&run, order_run("order"), PAID.with(payment())).expect("built");
         assert_eq!(bare.signal.match_key, MatchKeyWire::NoKey {});
         assert!(bare.signal.dedup_key.is_none());
     }
@@ -1414,8 +1397,13 @@ mod tests {
         let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(9),
         ));
-        let request = signal_workflow_request(&run, "", PAID.with(payment())).expect("built");
+        let request =
+            signal_workflow_request(&run, order_run(""), PAID.with(payment())).expect("built");
         assert!(request.workflow.is_none());
+        assert_eq!(
+            request.form,
+            horsies_core::operations::reads::ExpectedForm::DurableFunction
+        );
     }
 
     #[test]
@@ -1427,15 +1415,15 @@ mod tests {
         assert!(request.item.key.is_some());
         assert_eq!(request.signal.name.as_str(), "paid");
         assert!(request.signal.dedup_key.is_none());
-        let of_an_app = deduped_signal_or_start_request(
+        let deduped = signal_or_start_request(
             &specs(),
             &order_call(),
             &key,
             PAID.with(payment()).dedup_key("payment-1"),
         )
         .expect("built");
-        assert!(of_an_app.item.key.is_some());
-        assert_eq!(of_an_app.signal.dedup_key.as_str(), "payment-1");
+        let dedup_key = deduped.signal.dedup_key.expect("the dedup key");
+        assert_eq!(dedup_key.as_str(), "payment-1");
     }
 
     #[test]

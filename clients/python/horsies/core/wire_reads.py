@@ -248,7 +248,7 @@ from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_o
 from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
-from horsies.core.wire_sends import _encoded, zone_missing_refusal
+from horsies.core.wire_sends import _encoded, form_of_ref, zone_missing_refusal
 
 from horsies._outcome_support import is_instance_of_class_without_marking
 
@@ -276,16 +276,6 @@ def _limit_place_from_wire(raw: str) -> LimitPlace:
 
 def _expected_name(name: str | None) -> str | None:
     return name if name else None
-
-
-def form_of_ref(run: AnyWorkflowRunRef) -> Literal['GRAPH', 'DURABLE_FUNCTION']:
-    """The form that a workflow run ref names. The core refuses a read or a wait of a run of the other form
-    (`RunOfAnotherDefinition`), also for a ref made from an id alone."""
-    match run:
-        case GraphRunRef():
-            return 'GRAPH'
-        case DurableRunRef():
-            return 'DURABLE_FUNCTION'
 
 
 def _decoded_or_unreadable(decoded: Ok[object] | Err[DecodeFailure], call: CallName) -> Ok[object] | NotRead[DeployError[DeployCode]]:
@@ -941,7 +931,7 @@ def _decode_step_outcome_wire(
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadErased):
                 return _value_erased(CallName.STEP)
             if p is None:
-                return Completed(None)
+                raise HorsiesDefect('wire.read_step', 'core contract broken: a consumed signal has no payload')
             return _completed_or_unreadable(decode_bytes(p.value, ok_tp), CallName.STEP)
         case wo.ReadStepAnsOutcomeSystemFailure(code=c, message=msg):
             match c:

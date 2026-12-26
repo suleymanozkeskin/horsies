@@ -367,9 +367,10 @@ value = 500
 unit = "milliseconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "How long the process of `horsies check` of the TypeScript client stays, after its report, for what the module of the user left open. The check runs no work of the module. A process with nothing open ends at once and never waits for it. A process whose module holds an open handle (a timer, a client that connects at import) exits at this time with the same exit code, so a build waits this long in each such check. A cleanup at `beforeExit` has `OPEN_WORK_LIMIT` in its place. Chosen, no constraint."
-reason_source = "clients/typescript/horsies/src/engine/process_end.ts `CHECK_OPEN_WORK_LIMIT_MS` and `endProcess`"
+reason = "How long the process of `horsies check` of the TypeScript and the Python client stays, after its report, for what the module of the user left open. The check runs no work of the module. A process with nothing open ends at once and never waits for it. A process whose module holds an open handle (a timer, a client that connects at import) or, in Python, a thread that runs, exits at this time with the same exit code, so a build waits this long in each such check. A cleanup at `beforeExit` has `OPEN_WORK_LIMIT` in its place. Chosen, no constraint."
+reason_source = "clients/typescript/horsies/src/engine/process_end.ts `CHECK_OPEN_WORK_LIMIT_MS` and `endProcess`; clients/python/horsies/core/cli.py `CHECK_OPEN_WORK_LIMIT_SECONDS` and `_end_of_check`"
 uses = [
+  { language = "python", file = "clients/python/horsies/core/cli.py", name = "CHECK_OPEN_WORK_LIMIT_SECONDS", expr = "0.5", unit = "seconds" },
   { language = "typescript", file = "clients/typescript/horsies/src/engine/process_end.ts", name = "CHECK_OPEN_WORK_LIMIT_MS", expr = "500" },
 ]
 

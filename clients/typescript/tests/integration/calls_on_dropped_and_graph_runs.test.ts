@@ -115,7 +115,7 @@ const ASKER = defineDurableFunction({
   name: "other_runs_asker",
   version: 1,
   input: h.object({ run: h.string() }),
-  output: h.object({ end: h.string(), move: h.string() }),
+  output: h.object({ end: h.string(), move: h.string(), signal: h.string() }),
   execution: "SHARED_ASYNC",
   deadline: Duration.days(1),
   retention: Retention.days(1),
@@ -171,7 +171,9 @@ const DEFINITIONS = Definitions({
       const ended = await ctx.requestEnd(run, { window: Duration.days(1), reason: "stop" });
       const moved = await ctx.moveToVersion(run, { version: 2, reason: "next" });
 
-      return ok({ end: foundBy(ended), move: foundBy(moved) });
+      const signaled = await ctx.signal(run, GO, { tag: "other form" });
+
+      return ok({ end: foundBy(ended), move: foundBy(moved), signal: foundBy(signaled) });
     }),
   ],
 });
@@ -324,7 +326,7 @@ describe("calls on a run that retention dropped and on a graph run", () => {
     });
   });
 
-  test("a durable body that asks a graph run to end or to move gets the graph that the run is of", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a durable body that asks a graph run to end or to move, or signals it, gets the graph that the run is of", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("graph_body", async (rt) => {
       const graph = assertKind(await rt.app.start(GRAPH, { label: "x" }), "STARTED");
       const asker = assertKind(await rt.app.start(ASKER, { run: graph.run.id.toText() }), "STARTED");
@@ -333,7 +335,37 @@ describe("calls on a run that retention dropped and on a graph run", () => {
 
       const answers = assertOk(await rt.app.wait(asker.run, { maxWait: Duration.seconds(5) }));
 
-      assert.deepEqual(answers, { end: JSON.stringify(THE_GRAPH), move: JSON.stringify(THE_GRAPH) });
+      const found = JSON.stringify(THE_GRAPH);
+
+      assert.deepEqual(answers, { end: found, move: found, signal: found });
+    });
+  });
+
+  test("a signal by a ref of the other form answers the workflow of the run and sends nothing", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("signal_form", async (rt, databaseUrl) => {
+      const started = assertKind(await rt.app.start(RECEIVER, { label: "x" }), "STARTED");
+      const found = JSON.stringify({ kind: "WORKFLOW", name: RECEIVER_NAME });
+      const otherForm = GraphRunRef.ofId(started.run.id);
+
+      await idle(rt);
+      assert.equal(foundBy(await rt.app.signal(otherForm, GO, { tag: "now" })), found);
+
+      const pg = new Client({ connectionString: databaseUrl });
+
+      await pg.connect();
+
+      try {
+        const committed = await rt.app.inTransaction(pg, async (tx) => tx.afterCommit.signal(otherForm, GO, { tag: "held" }));
+        const held = assertKind(assertKind(committed, "COMMITTED").value, "SIGNAL_HELD");
+
+        await idle(rt);
+        assert.equal(foundBy(await rt.app.heldAnswer(held.call)), found);
+      } finally {
+        await pg.end();
+      }
+
+      ignore(assertKind(await rt.app.wait(started.run, { maxWait: Duration.seconds(0) }), "STILL_OPEN"));
+      ignore(assertKind(await rt.app.signal(DurableRunRef.ofId(started.run.id), GO, { tag: "own" }), "SIGNALED"));
     });
   });
 

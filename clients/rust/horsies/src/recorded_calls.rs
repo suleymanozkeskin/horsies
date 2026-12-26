@@ -710,13 +710,10 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: Signa
     // The core needs a client UUIDv7 as the request id; a recorded new id repeats on replay, so a replay of the call
     // finds its recorded step by the digest of the call (which holds no request id) and mints nothing.
     let request_id = inner.answer(call, inner.handle.new_id().await).await;
-    let expected_workflow_name = match target.name.is_empty() {
-        true => None,
-        false => Some(wire::text(call, "run", &target.name).map_err(invalid)?),
-    };
+    let expected = target.expected_workflow(call).map_err(invalid)?;
     let wire_call = WireSignalCall {
         target: location,
-        expected_workflow_name,
+        expected,
         signal_name: signal.name,
         payload: wire::user_json(call, "payload", signal.payload.as_bytes().to_vec())
             .map_err(invalid)?,

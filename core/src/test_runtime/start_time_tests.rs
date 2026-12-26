@@ -136,7 +136,9 @@ impl NotDue {
     async fn signal(&self) {
         let request = SignalSendRequest {
             target: self.location().await,
-            expected_workflow_name: Some(SLEEP_FLOW.to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                SLEEP_FLOW.to_owned(),
+            ),
             signal_name: APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

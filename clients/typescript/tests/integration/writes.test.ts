@@ -331,15 +331,18 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
     });
   });
 
-  test("signalOrStart: a program with no type check that gives no dedupKey gets a defect, and nothing is written", async () => {
-    await withApp("sos_untyped", async (app) => {
-      const key = Once("writes-sos-untyped", { keep: Duration.days(1) });
+  test("signalOrStart with no dedupKey: the same call again is a second signal to the open run", async () => {
+    await withApp("sos_no_dedup", async (app) => {
+      const key = Once("writes-sos-no-dedup", { keep: Duration.days(1) });
+      const first = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "a" }, { key });
+      const second = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "a" }, { key });
 
-      await assert.rejects(
-        async () => Reflect.apply(app.signalOrStart, app, [flow, { id: "1" }, nudge, { note: "a" }, { key }]),
-        { name: "HorsiesDefect" },
-      );
-      assert.equal((await app.runForKey(flow, "writes-sos-untyped")).kind, "NO_RUN_FOR_KEY");
+      assert.equal(first.kind, "STARTED_WITH_SIGNAL");
+      assert.equal(second.kind, "SIGNALED_OPEN_RUN");
+
+      if (second.kind === "SIGNALED_OPEN_RUN") {
+        assert.notEqual(second.sent.delivery, "DUPLICATE");
+      }
     });
   });
 
