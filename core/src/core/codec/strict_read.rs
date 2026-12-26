@@ -197,7 +197,15 @@ pub(crate) struct TextShape {
     /// 1; a text with no array and no object is level 0.
     pub(crate) deepest: usize,
     /// The first key, in text order, that only the engine writes.
-    pub(crate) engine_key: Option<String>,
+    pub(crate) engine_key: Option<EngineKeyFound>,
+}
+
+/// A key that only the engine writes, and where it stands beside the depth of its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EngineKeyFound {
+    pub(crate) key: String,
+    /// The deepest nesting before the key, with the object that holds it.
+    pub(crate) deepest_before: usize,
 }
 
 /// The shape of a text that passes the strict read rule of a stored text.
@@ -428,7 +436,7 @@ struct Reader<S: ByteSource> {
     /// The deepest level read so far.
     deepest: usize,
     /// The first key read so far that only the engine writes.
-    engine_key: Option<String>,
+    engine_key: Option<EngineKeyFound>,
     /// When set, the keys and value byte ranges of the top-level object.
     members: Option<Vec<(String, usize, usize)>>,
     /// When set, the byte ranges of the items of the top-level array.
@@ -540,7 +548,10 @@ impl<S: ByteSource> Reader<S> {
                 return Err(StrictJsonError::EngineKey { offset: key_offset });
             }
             if engine_written && self.engine_key.is_none() {
-                self.engine_key = Some(key.clone());
+                self.engine_key = Some(EngineKeyFound {
+                    key: key.clone(),
+                    deepest_before: self.deepest,
+                });
             }
             if !keys.insert(key) {
                 return Err(StrictJsonError::DuplicateKey { offset: key_offset });

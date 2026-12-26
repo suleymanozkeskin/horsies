@@ -150,6 +150,22 @@
     {
       "code": 19,
       "name": "NEW_SEGMENT_CHANGES_RUN_LIMIT"
+    },
+    {
+      "code": 20,
+      "name": "RETURN_TYPE_MISMATCH"
+    },
+    {
+      "code": 21,
+      "name": "RETURN_NOT_A_TASK_RESULT"
+    },
+    {
+      "code": 22,
+      "name": "RETURN_VALUE_NOT_STORABLE"
+    },
+    {
+      "code": 23,
+      "name": "RESULT_REFUSED_BY_STORAGE"
     }
   ],
   "run_states": [
@@ -204,7 +220,7 @@
       -1,
       0,
       8,
-      20
+      24
     ],
     "run_state": [
       0,

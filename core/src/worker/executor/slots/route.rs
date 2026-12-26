@@ -13,7 +13,7 @@
 //! The budget that claimed a row decides the child kind. A shared row needs
 //! its stored timeout, and a `SHARED_ASYNC` row also its cancel grace. A row
 //! whose stored options give no usable value is refused on every worker: the
-//! child sets it RUNNING and fails it with `WORKER_SERIALIZATION_ERROR`
+//! child sets it RUNNING and fails it with `TASK_RUN_RECORD_UNREADABLE`
 //! before it resolves the task. A shared row on the `ISOLATED` budget gets
 //! the refusal or the timeout of its seat work, so its outcome does not
 //! depend on the child kind.

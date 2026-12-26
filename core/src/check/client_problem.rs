@@ -58,6 +58,7 @@ pub enum ClientCheckCode {
     DeclaredErrorIsFinal,
     ScheduleOptionNotForTarget,
     TextNotUtf8,
+    ConfigKeyUnknown,
     RecordUnionMembersOverlap,
     UnionMembersShareJsonForm,
     WaitTargetsNotDeclared,
@@ -85,7 +86,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 46] = [
+    pub const ALL: [ClientCheckCode; 47] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -120,6 +121,7 @@ impl ClientCheckCode {
         ClientCheckCode::DeclaredErrorIsFinal,
         ClientCheckCode::ScheduleOptionNotForTarget,
         ClientCheckCode::TextNotUtf8,
+        ClientCheckCode::ConfigKeyUnknown,
         ClientCheckCode::RecordUnionMembersOverlap,
         ClientCheckCode::UnionMembersShareJsonForm,
         ClientCheckCode::WaitTargetsNotDeclared,
@@ -191,6 +193,7 @@ impl ClientCheckCode {
             Self::WaitMemberNameNotIdentifier => CheckProblemCode::WaitMemberNameNotIdentifier,
             Self::WaitMemberCountAboveMaximum => CheckProblemCode::WaitMemberCountAboveMaximum,
             Self::WaitMemberListNotLiteral => CheckProblemCode::WaitMemberListNotLiteral,
+            Self::ConfigKeyUnknown => CheckProblemCode::ConfigKeyUnknown,
         }
     }
 
@@ -248,7 +251,8 @@ impl ClientCheckCode {
             | ClientCheckCode::RecordUnionMembersOverlap
             | ClientCheckCode::UnionMembersShareJsonForm
             | ClientCheckCode::WaitTargetsNotDeclared
-            | ClientCheckCode::ErrorDataMemberReserved => CheckSeverity::Problem,
+            | ClientCheckCode::ErrorDataMemberReserved
+            | ClientCheckCode::ConfigKeyUnknown => CheckSeverity::Problem,
         }
     }
 

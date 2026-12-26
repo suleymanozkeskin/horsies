@@ -272,7 +272,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
 
           assert.deepEqual(problems, [], JSON.stringify(problems));
           assert.ok(tooLargeRun !== undefined, "no run of too_large");
-          // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+          // No retry policy can name RESULT_TOO_LARGE, so the step has one attempt.
           const tooLargeStarts = await checkSteps(app, prog, tooLargeRun as H.DurableRunRef<CatalogueIn, Catalogue, never>, ["too_large"], mode);
 
           // guarantee: T04p

@@ -7,25 +7,45 @@
 //! them, so two `HashMap`s with the same entries can have two texts.
 
 use horsies_core::host::end_path_step;
-use horsies_core::values::{JsonText, to_json_writer_strict};
+use horsies_core::values::{BoundedTextRefused, JsonText, TextRule, WriteBound};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// The stored JSON text of `value`, written by the strict writer of the core.
+/// The stored JSON text of the user value `value`, written by the strict writer of the core.
 ///
 /// Errors: the text of why `value` has no such text: a float that is not finite (`NaN`, an infinity), a map key that
-/// is no text, a repeated key, more levels than `horsies_core::values::MAX_JSON_DEPTH`, or a `Serialize` that fails.
-/// Pure.
+/// is no text or that only the engine writes, a repeated key, more levels than
+/// `horsies_core::values::MAX_VALUE_JSON_DEPTH`, or a `Serialize` that fails. Pure.
 pub(crate) fn json_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText, String> {
-    JsonText::of(&value).map_err(|refused| refused.to_string())
+    JsonText::of(&value, TextRule::UserValue).map_err(|refused| refused.to_string())
 }
+
+/// The stored JSON text of a record that horsies puts around user values, such as the input of an end hook: it can have
+/// the keys and the levels of the engine.
+///
+/// Errors: as [`json_text_of`], without the two rules of a user value. Pure.
+pub(crate) fn record_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText, String> {
+    JsonText::of(&value, TextRule::Stored).map_err(|refused| refused.to_string())
+}
+
+/// The encoded input `input` of a call. The call does not know yet what takes it: a run judges it as a user value, and a
+/// graph node takes stand-ins for the outcomes of other nodes out of it, which have a key of the engine.
+///
+/// Errors: the first fault of the input as a user value, when it does not encode. Pure.
+pub(crate) fn input_text_of<V: Serialize + ?Sized>(input: &V) -> EncodedInput {
+    record_text_of(input).map_err(|refused| json_text_of(input).err().unwrap_or(refused))
+}
+
+/// The encoded input of a call: its text, which passed the strict rule of a stored text, or why it does not encode. No
+/// later step reads the text again to check it.
+pub(crate) type EncodedInput = Result<JsonText, String>;
 
 /// The bytes of [`json_text_of`]. Pure.
 pub(crate) fn json_bytes_of<V: Serialize + ?Sized>(value: &V) -> Result<Vec<u8>, String> {
-    json_text_of(value).map(|text| text.get().as_bytes().to_vec())
+    json_text_of(value).map(JsonText::into_bytes)
 }
 
-/// Why the output of a body gives no bytes.
+/// Why the output of a body gives no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputRefused {
     /// Its JSON text is above the limit of `limit` bytes. The write stopped there: the rest of the value was not read.
@@ -38,62 +58,29 @@ pub(crate) enum OutputRefused {
 /// the text is the same.
 const COUNTED_BYTES: usize = 64 * 1024;
 
-/// Takes the bytes of a JSON text up to a limit, and refuses the first write that passes it. After each
-/// `COUNTED_BYTES` it counts the work for the core: a run whose body returned must show progress until its end is
-/// written.
-struct BytesUpTo {
-    bytes: Vec<u8>,
-    limit: usize,
-    is_above: bool,
-    not_counted: usize,
+/// Counts the work of `bytes` written bytes for the core: a run whose body returned must show progress until its end is
+/// written. A stop changes nothing here: the core drops what the encode gives. A body that a test calls outside a run has no
+/// count.
+fn count_written(bytes: usize) {
+    let _stop_or_no_run = end_path_step(bytes as u64);
 }
 
-impl std::io::Write for BytesUpTo {
-    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
-        let length = self.bytes.len().saturating_add(part.len());
-        if length > self.limit {
-            self.is_above = true;
-            return Err(std::io::Error::other("the text is above its limit"));
-        }
-        self.bytes.extend_from_slice(part);
-        self.not_counted = self.not_counted.saturating_add(part.len());
-        if self.not_counted >= COUNTED_BYTES {
-            // A stop changes nothing here: the core drops what the encode gives. A body that a test calls outside a
-            // run has no count.
-            let _stop_or_no_run = end_path_step(self.not_counted as u64);
-            self.not_counted = 0;
-        }
-        Ok(part.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// The bytes of the JSON text of the output `value` of a body, at most `limit` of them.
+/// The JSON text of the output `value` of a body, at most `limit` bytes of it.
 ///
-/// Errors: [`OutputRefused`]. Pure.
-pub(crate) fn output_bytes_up_to<V: Serialize + ?Sized>(
+/// Errors: [`OutputRefused`]. Effects: it counts the progress of the end of the run ([`count_written`]).
+pub(crate) fn output_text_up_to<V: Serialize + ?Sized>(
     value: &V,
     limit: usize,
-) -> Result<Vec<u8>, OutputRefused> {
-    let mut taken = BytesUpTo {
-        bytes: Vec::new(),
+) -> Result<JsonText, OutputRefused> {
+    let bound = WriteBound {
         limit,
-        is_above: false,
-        not_counted: 0,
+        count_every: COUNTED_BYTES,
+        counted: count_written,
     };
-    let written = to_json_writer_strict(value, &mut taken);
-    match written {
-        Err(_stopped) if taken.is_above => return Err(OutputRefused::AboveLimit { limit }),
-        Err(cause) => return Err(OutputRefused::NotJson(cause.to_string())),
-        Ok(()) => {}
-    }
-    let not_json = |cause: String| OutputRefused::NotJson(cause);
-    let text = std::str::from_utf8(&taken.bytes).map_err(|cause| not_json(cause.to_string()))?;
-    let _checked = JsonText::parse(text).map_err(|cause| not_json(cause.to_string()))?;
-    Ok(taken.bytes)
+    JsonText::of_bounded(&value, TextRule::UserValue, bound).map_err(|refused| match refused {
+        BoundedTextRefused::AboveLimit { limit } => OutputRefused::AboveLimit { limit },
+        BoundedTextRefused::Refused(cause) => OutputRefused::NotJson(cause.to_string()),
+    })
 }
 
 /// The value of the stored JSON text `bytes`.
@@ -211,6 +198,14 @@ mod tests {
 
     use super::*;
 
+    /// The bytes of [`output_text_up_to`].
+    fn output_bytes_up_to<V: Serialize + ?Sized>(
+        value: &V,
+        limit: usize,
+    ) -> Result<Vec<u8>, OutputRefused> {
+        output_text_up_to(value, limit).map(JsonText::into_bytes)
+    }
+
     /// A row that counts how often it was written.
     struct CountedRow<'a>(&'a std::cell::Cell<usize>);
 
@@ -301,6 +296,16 @@ mod tests {
             value_of_json::<(u64, u128, i128, i64)>(&bytes).expect("reads"),
             value
         );
+    }
+
+    /// serde_json's fast reader gives the next float for the first text.
+    #[test]
+    fn a_float_reads_back_with_every_bit() {
+        for float in [4.765420593485791e+108_f64, 0.1, -2.5e-300, f64::MAX, 5e-324] {
+            let bytes = json_bytes_of(&float).expect("writes");
+            let back = value_of_json::<f64>(&bytes).expect("reads");
+            assert_eq!(back.to_bits(), float.to_bits(), "{float}");
+        }
     }
 
     #[test]
