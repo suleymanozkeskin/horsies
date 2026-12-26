@@ -320,6 +320,10 @@ fn run_of(frame: &ChildFrame) -> Option<FrameRun> {
         ChildFrame::LeftWorkStuck(stuck) => Some(FrameRun::Task(stuck.task_id)),
         ChildFrame::RunCancelled(cancelled) => Some(FrameRun::Task(cancelled.task_id)),
         ChildFrame::IsolatedEndPath(end_path) => Some(FrameRun::Task(end_path.task_id)),
+        ChildFrame::HostSeat(seat) => Some(match seat.occupant.dispatch() {
+            Some(dispatch) => FrameRun::Dispatch(dispatch),
+            None => FrameRun::Task(seat.occupant.task_id()),
+        }),
         ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)
         | ChildFrame::LoopBlocked(_)
@@ -549,6 +553,7 @@ async fn read_frames(
                 | ChildFrame::LeftoverStuck(_)
                 | ChildFrame::EndProgress(_)
                 | ChildFrame::IsolatedEndPath(_)
+                | ChildFrame::HostSeat(_)
                 | ChildFrame::LoopBlocked(_)
                 | ChildFrame::HandlerStats(_)
                 | ChildFrame::WakeUpCodeMissing(_)

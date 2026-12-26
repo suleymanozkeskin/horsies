@@ -369,10 +369,10 @@ fn meta_len_in(fields: &Fields<'_>, field: &str, body_len: usize) -> Result<usiz
     }
 }
 
-/// Reads the run that a call frame names: `dispatch` for a run of a shared
+/// Reads the run that a call frame or a `host_seat` frame names: `dispatch` for a run of a shared
 /// child, `claim_generation` for the run of an isolated child. The other member
 /// of the two is `null`.
-fn decode_occupant(fields: &Fields<'_>) -> Result<AttemptOccupant, MalformedFrame> {
+pub(super) fn decode_occupant(fields: &Fields<'_>) -> Result<AttemptOccupant, MalformedFrame> {
     let task_id = fields.task_id("task_id")?;
     let dispatch = fields.optional_dispatch("dispatch")?;
     let claim_generation = fields.optional_positive_i64("claim_generation")?;

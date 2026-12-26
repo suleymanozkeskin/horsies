@@ -108,9 +108,9 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::executor::protocol::{
     AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
-    ChildAfterFrame, ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork,
-    ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
-    TaskTimeoutMicros, STUCK_REPORT_DELAY,
+    ChildAfterFrame, ChildFrame, EndWork, FailureDetail, HostSeatReport, IsolatedEndPathFrame,
+    IsolatedWork, ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
+    TaskTimeoutMicros, HOST_SEAT_START_BOUND, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
@@ -1125,6 +1125,10 @@ async fn first_answer_or_cancel(
 pub(super) enum RunClock {
     /// The body has not reported a return: `until` is the deadline.
     Deadline { until: Option<Instant> },
+    /// The seat of the run starts, and no body runs, so the timeout does not
+    /// count. The child has its own bound for the start; `until` is one margin
+    /// after it.
+    HostSeatStarting { until: Instant },
     /// The deadline passed, and the child got the stop of the timeout: `until`
     /// is the end of the grace of the body.
     GraceAfterDeadline { until: Instant },
@@ -1144,12 +1148,21 @@ pub(super) enum AtBound {
     StopTheBody { until: Instant },
     /// The child is killed, and the run ends by its timeout.
     KillTheChild,
+    /// The child gave no word of the seat of the run within its own bound: it
+    /// broke the protocol, and is killed. No timeout passed.
+    GiveUpTheChild,
 }
 
 /// An `isolated_end_path` frame whose count is not larger than the count of
-/// the frame before it.
+/// the frame before it, or that comes before the body began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProgressNotGrowing;
+
+/// A `host_seat` frame that does not follow the clock of its run: `Ready` with
+/// no start before it, or a start of a run whose seat starts already or whose
+/// body ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HostSeatOutOfTurn;
 
 impl RunClock {
     /// The clock of a run that starts now, with the time limit `timeout`.
@@ -1163,7 +1176,7 @@ impl RunClock {
     pub(super) fn until(self) -> Option<Instant> {
         match self {
             Self::Deadline { until } | Self::EndPath { until, .. } => until,
-            Self::GraceAfterDeadline { until } => Some(until),
+            Self::GraceAfterDeadline { until } | Self::HostSeatStarting { until } => Some(until),
         }
     }
 
@@ -1175,6 +1188,7 @@ impl RunClock {
                 until: now + Duration::from_micros(grace.get()),
             },
             Self::GraceAfterDeadline { .. } | Self::EndPath { .. } => AtBound::KillTheChild,
+            Self::HostSeatStarting { .. } => AtBound::GiveUpTheChild,
         }
     }
 
@@ -1186,8 +1200,34 @@ impl RunClock {
             Self::Deadline { until } => {
                 until.map(|until| until + Duration::from_micros(grace.get()))
             }
-            Self::GraceAfterDeadline { until } => Some(until),
+            Self::GraceAfterDeadline { until } | Self::HostSeatStarting { until } => Some(until),
             Self::EndPath { until, .. } => until,
+        }
+    }
+
+    /// The clock after the child sent `report` about the seat of the run at
+    /// `now`, for a run with the time limit `timeout`, which counts from
+    /// `Ready` on. Pure.
+    pub(super) fn after_host_seat(
+        self,
+        report: HostSeatReport,
+        timeout: Option<TaskTimeoutMicros>,
+        now: Instant,
+    ) -> Result<Self, HostSeatOutOfTurn> {
+        match (self, report) {
+            (Self::Deadline { .. }, HostSeatReport::Starting) => Ok(Self::HostSeatStarting {
+                until: now + HOST_SEAT_START_BOUND + SHARED_BACKSTOP_MARGIN,
+            }),
+            (Self::HostSeatStarting { .. }, HostSeatReport::Ready) => Ok(Self::Deadline {
+                until: timeout.map(|timeout| now + Duration::from_micros(timeout.get())),
+            }),
+            // The child sent it before it read the stop of the timeout.
+            (Self::GraceAfterDeadline { .. }, HostSeatReport::Starting) => Ok(self),
+            (Self::Deadline { .. } | Self::GraceAfterDeadline { .. }, HostSeatReport::Ready)
+            | (Self::HostSeatStarting { .. }, HostSeatReport::Starting)
+            | (Self::EndPath { .. }, HostSeatReport::Starting | HostSeatReport::Ready) => {
+                Err(HostSeatOutOfTurn)
+            }
         }
     }
 
@@ -1212,6 +1252,7 @@ impl RunClock {
                 until: moved(Some(until)),
                 last: frame.work,
             }),
+            Self::HostSeatStarting { .. } => Err(ProgressNotGrowing),
             Self::EndPath { until, last } => match frame.work > last {
                 true => Ok(Self::EndPath {
                     until: moved(until),
@@ -1417,9 +1458,23 @@ async fn first_answer_of_sent_run(
                 #[cfg(test)]
                 super::end_path_clock_seen::note(task_id);
             }
+            RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(ChildFrame::HostSeat(seat))))
+                if seat.occupant.task_id() == task_id =>
+            {
+                match clock.after_host_seat(seat.report, run.timeout, Instant::now()) {
+                    Ok(next) => clock = next,
+                    Err(HostSeatOutOfTurn) => {
+                        let frame = ChildFrame::HostSeat(seat);
+                        let first = FirstAnswer::Wait(FrameWait::Frame(frame));
+                        return SentRunWait::Answer { first, clock };
+                    }
+                }
+            }
             RunWait::Answer(first @ FirstAnswer::Wait(FrameWait::Expired)) => {
                 match clock.at_bound(Instant::now(), run.grace) {
-                    AtBound::KillTheChild => return SentRunWait::Answer { first, clock },
+                    AtBound::KillTheChild | AtBound::GiveUpTheChild => {
+                        return SentRunWait::Answer { first, clock }
+                    }
                     AtBound::StopTheBody { until } => {
                         clock = RunClock::GraceAfterDeadline { until };
                         // A body that is asked to stop needs no word of the drain.
@@ -1622,6 +1677,13 @@ async fn answer_first(
             drop(held);
             child_gone_at_loss(channel, lost, answer)
         }
+        FirstAnswer::Wait(FrameWait::Expired)
+            if matches!(clock, RunClock::HostSeatStarting { .. }) =>
+        {
+            drop(held);
+            let lost = channel.discard_violating_child().await;
+            child_gone_at_loss(channel, lost, answer)
+        }
         FirstAnswer::Wait(FrameWait::Expired) => {
             drop(held);
             let lost = lost_after_kill(channel).await;
@@ -1659,9 +1721,9 @@ async fn kill_at_drain_deadline(
                 reason: ReplaceReason::AtDeadline,
             }
         }
-        RunClock::Deadline { .. } | RunClock::EndPath { .. } => {
-            child_gone_at_loss(channel, lost, answer)
-        }
+        RunClock::Deadline { .. }
+        | RunClock::HostSeatStarting { .. }
+        | RunClock::EndPath { .. } => child_gone_at_loss(channel, lost, answer),
     }
 }
 
@@ -1889,11 +1951,13 @@ async fn end_after_stop(
     }
     let bound = CancelBound::of(until, grace_end_of(cause, cancel_stop, sent_at));
     let first = loop {
-        // A frame of the end path that the child sent before it read the
-        // stop is not out of turn, and it moves no bound.
+        // A frame of the end path or of the seat that the child sent before it
+        // read the stop is not out of turn, and it moves no bound.
         match first_answer(&shared.board, channel, bound.until()).await {
             FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
                 if end_path.task_id == task_id => {}
+            FirstAnswer::Wait(FrameWait::Frame(ChildFrame::HostSeat(seat)))
+                if seat.occupant.task_id() == task_id => {}
             other @ (FirstAnswer::Wait(
                 FrameWait::Frame(
                     ChildFrame::Ready(_)
@@ -1912,6 +1976,7 @@ async fn end_after_stop(
                     | ChildFrame::LeftoverStuck(_)
                     | ChildFrame::EndProgress(_)
                     | ChildFrame::IsolatedEndPath(_)
+                    | ChildFrame::HostSeat(_)
                     | ChildFrame::LoopBlocked(_)
                     | ChildFrame::HandlerStats(_)
                     | ChildFrame::NoticeEvents(_)

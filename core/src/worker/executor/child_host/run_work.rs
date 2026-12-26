@@ -68,7 +68,7 @@ use std::fmt;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -85,8 +85,8 @@ use crate::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 use crate::worker::executor::protocol::{
-    BlockedWhere, EndWork, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks, StuckWork,
-    END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,
+    BlockedWhere, EndWork, HostSeatReport, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks,
+    StuckWork, END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,
 };
 
 /// The most pieces of work one run holds alive at once.
@@ -243,6 +243,37 @@ impl InlineAttemptScope {
     /// reach a body that returned ([`Fire::EndPath`]).
     pub(crate) fn fire(&self, cause: CancelCause) -> Fire {
         self.scope.fire_cancel(cause)
+    }
+
+    /// Completes when `timeout` passed since `begun_at`, the begin of the body.
+    /// For a body that waits for the start of a seat of the host, the time
+    /// counts from the word that the seat is ready; while the seat starts, the
+    /// timeout does not pass.
+    pub(crate) async fn timeout_of_the_body(&self, timeout: Duration, begun_at: Instant) {
+        let shared = &self.scope.cancel.shared;
+        let mut passes_at = begun_at + timeout;
+        let mut known = HOST_SEAT_NOT_STARTED;
+        loop {
+            let woken = shared.woken.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so a word between the read and the
+            // wait still wakes it.
+            woken.as_mut().enable();
+            let now_known = shared.host_seat.load(Ordering::Acquire);
+            if now_known != known {
+                known = now_known;
+                passes_at = Instant::now() + timeout;
+            }
+            if known == HOST_SEAT_STARTING {
+                woken.await;
+                continue;
+            }
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(passes_at) => return,
+                () = &mut woken => {}
+            }
+        }
     }
 
     /// Waits until nothing of the attempt is alive, whose body was stopped. Work
@@ -585,6 +616,13 @@ pub(crate) enum Fire {
     EndPath,
 }
 
+/// No word about a seat of the host came: the body waits for none.
+const HOST_SEAT_NOT_STARTED: u8 = 0;
+/// The body waits for the start of its seat of the host.
+const HOST_SEAT_STARTING: u8 = 1;
+/// The seat that the body waited for is ready.
+const HOST_SEAT_READY: u8 = 2;
+
 /// The state that every copy of one run's cancel signal shares.
 struct CancelShared {
     /// One word that holds the state and, once a stop fired the signal, the
@@ -595,8 +633,12 @@ struct CancelShared {
     /// the Unix epoch at which the stop reached the run (0 while no stop
     /// fired). One word, so the state and its time change in one step.
     state: AtomicU64,
-    /// Woken once, when the signal fires.
+    /// Woken when the signal fires, and when `host_seat` changes.
     woken: Notify,
+    /// How the start of the seat of the host stands that the body waits for:
+    /// [`HOST_SEAT_NOT_STARTED`], [`HOST_SEAT_STARTING`] or [`HOST_SEAT_READY`].
+    /// Only the inline step of a wake-up reads it.
+    host_seat: AtomicU8,
     /// Woken once, when the run enters its end path.
     end_path_entered: Notify,
     /// The work of the end path of the run so far; at most
@@ -703,6 +745,7 @@ impl RunCancelSignal {
             shared: Arc::new(CancelShared {
                 state: AtomicU64::new(SIGNAL_NOT_FIRED),
                 woken: Notify::new(),
+                host_seat: AtomicU8::new(HOST_SEAT_NOT_STARTED),
                 end_path_entered: Notify::new(),
                 end_work: AtomicU64::new(0),
                 latch_report,
@@ -790,6 +833,17 @@ impl RunCancelSignal {
                 SignalState::Fired { cause } => return cause,
             }
         }
+    }
+
+    /// Keeps how the start of the seat of the host stands that the body waits
+    /// for, for [`InlineAttemptScope::timeout_of_the_body`].
+    pub(crate) fn note_host_seat(&self, report: HostSeatReport) {
+        let state = match report {
+            HostSeatReport::Starting => HOST_SEAT_STARTING,
+            HostSeatReport::Ready => HOST_SEAT_READY,
+        };
+        self.shared.host_seat.store(state, Ordering::Release);
+        self.shared.woken.notify_waiters();
     }
 
     /// Complete when the signal fires; at once when it fired already.

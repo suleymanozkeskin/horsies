@@ -11,7 +11,7 @@ use std::time::{Duration, Instant as StdInstant};
 use tokio::time::Instant;
 
 use super::dispatch::{CancelledEnd, TimeoutCancel, TimeoutSeen};
-use super::isolated::{ProgressNotGrowing, RunClock};
+use super::isolated::{AtBound, HostSeatOutOfTurn, ProgressNotGrowing, RunClock};
 use super::scripted::{
     answer_of, boot, claimed_at, isolated_config, isolated_init, read_frame, reported,
     result_frame, run_cancelled, send, shell, start_isolated, start_isolated_with_live, started_at,
@@ -22,7 +22,8 @@ use super::*;
 use crate::events::{AttemptStart, OperatorCancelEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
-    CancelledBody, CancelledLoop, ChildFrame, EndWork, IsolatedEndPathFrame, NoLeftWork,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, EndWork, HostSeatReport,
+    IsolatedEndPathFrame, NoLeftWork, TaskTimeoutMicros, HOST_SEAT_START_BOUND,
 };
 use crate::worker::executor::supervisor::Spawner;
 
@@ -111,6 +112,37 @@ fn a_count_that_is_not_larger_is_refused() {
     assert_eq!(latched.after(&frame_of(7), now), Err(ProgressNotGrowing));
     assert_eq!(latched.after(&frame_of(3), now), Err(ProgressNotGrowing));
     assert!(latched.after(&frame_of(8), now).is_ok());
+}
+
+/// The start of a seat has its own bound, and the timeout counts from the word
+/// that the seat is ready.
+#[test]
+fn the_start_of_a_host_seat_stops_the_clock_of_the_timeout() {
+    let begin = Instant::now();
+    let timeout = TaskTimeoutMicros::new(1_000_000);
+    let deadline = RunClock::Deadline {
+        until: Some(begin + Duration::from_secs(1)),
+    };
+    let grace = CancelGraceMicros::new(500_000).unwrap();
+
+    let starting = deadline
+        .after_host_seat(HostSeatReport::Starting, timeout, begin)
+        .unwrap();
+    let bound = begin + HOST_SEAT_START_BOUND + SHARED_BACKSTOP_MARGIN;
+    assert_eq!(starting.until(), Some(bound));
+    assert_eq!(starting.at_bound(bound, grace), AtBound::GiveUpTheChild);
+
+    let ready_at = begin + Duration::from_secs(20);
+    let ready = starting
+        .after_host_seat(HostSeatReport::Ready, timeout, ready_at)
+        .unwrap();
+    assert_eq!(ready.until(), Some(ready_at + Duration::from_secs(1)));
+
+    let again = starting.after_host_seat(HostSeatReport::Starting, timeout, begin);
+    assert_eq!(again, Err(HostSeatOutOfTurn));
+    let ready_first = deadline.after_host_seat(HostSeatReport::Ready, timeout, begin);
+    assert_eq!(ready_first, Err(HostSeatOutOfTurn));
+    assert_eq!(starting.after(&frame_of(0), begin), Err(ProgressNotGrowing));
 }
 
 // ---------------------------------------------------------------------------

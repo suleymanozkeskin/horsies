@@ -524,11 +524,13 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
 /// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
 /// core/src/workflow_engine/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
 /// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
-pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 9] = [
+pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptCrashedItsChildProcess,
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
     BuiltInCode::TaskBlockedEventLoop,

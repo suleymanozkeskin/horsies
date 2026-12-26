@@ -84,7 +84,8 @@ The built-in codes of a failure that the library names include `UNHANDLED_EXCEPT
 ```text
 ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS, ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
 ATTEMPT_LOST_WITH_WORKER, ATTEMPT_LOST_AT_WORKER_SHUTDOWN, ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-ATTEMPT_LOST_SEAT_DEFECT, NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
+ATTEMPT_LOST_SEAT_DEFECT, ATTEMPT_LOST_SEAT_START_TIMED_OUT, ATTEMPT_LOST_SEAT_START_FAILED,
+NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
 ```
 
 A process loss retries only when `on` lists the code. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/).
