@@ -828,7 +828,11 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
                 'declared_type': type_text(wf._input_type),
                 'cause': decoded_in.error.message,
             }
-        state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
+        state = GraphBuildState(
+            origin=decode_origin_dict(origin),
+            root_origin=decode_origin_dict(root_origin),
+            collect_sites=False,
+        )
         try:
             end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
