@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 
 use super::oracle::{checked_text_of, python_float_text};
 use super::*;
-use crate::core::codec::{to_json_bytes, to_json_string, JsonText};
+use crate::core::codec::{to_json_bytes, to_json_string, JsonText, MAX_JSON_DEPTH};
 
 /// Asserts that the writer writes `value` as the oracle does.
 #[track_caller]
