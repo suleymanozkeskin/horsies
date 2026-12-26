@@ -90,7 +90,7 @@ async fn a_completed_attempt_is_placed_ended_and_recorded_once_each() {
             &task,
             &placement,
             ReadEnd::Completed {
-                result_bytes: b"1".to_vec(),
+                value: crate::core::value_codec::PlainStoredValue::of_plain(b"1"),
             },
             |_read| async { Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)) },
         )

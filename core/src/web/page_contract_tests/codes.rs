@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::broker::ops::worker_load::LoadWindow;
+use crate::broker::schedules::ScheduleRefusalCause;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason,
@@ -179,6 +180,11 @@ fn run_lists() -> Vec<CodeList> {
             &GraphBuildStage::ALL,
         ),
         CodeList::serialized("RUNNING_STEPS", "RunningSteps", &RunningSteps::ALL),
+        CodeList::texts(
+            "FIRE_REFUSALS",
+            "FireRefusal",
+            ScheduleRefusalCause::ALL.map(|cause| cause.as_str().to_owned()),
+        ),
     ]
 }
 

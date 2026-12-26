@@ -212,3 +212,27 @@ fn a_slot_of_a_user_value_above_its_bound_is_a_value_that_is_too_large() {
     );
     assert_eq!(reader.value_slot(5).expect("five bytes fit"), b"12345");
 }
+
+/// A request that this process writes and reads back shares the bytes of its
+/// user value: they are neither copied nor checked again.
+#[test]
+fn a_checked_user_value_passes_the_read_back_as_itself() {
+    let value = UserJson::new(r#"{"n":1}"#.to_owned()).expect("a user value");
+    let mut out = WireOut::read_back();
+    let written = value.write(&mut out);
+    let (values, kept) = out.into_kept();
+    assert_eq!(values, b"");
+    let read = UserJson::read(&Reader::root(&written, ValueArea::of_kept(&values, &kept)))
+        .expect("the kept value");
+    assert_eq!(read, value);
+    assert_eq!(read.as_bytes().as_ptr(), value.as_bytes().as_ptr());
+}
+
+/// Only a writer of this process keeps a value: the metadata of a call that
+/// came over a wire cannot name one.
+#[test]
+fn a_call_over_a_wire_names_no_kept_value() {
+    let named = json!({ "kept": 0 });
+    let refused = UserJson::read(&Reader::root(&named, ValueArea::new(b"{}")));
+    assert!(matches!(refused, Err(ReadFailure::Shape(_))), "{refused:?}");
+}

@@ -123,9 +123,6 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
-    too_large_retry = horsies.Retry.fixed(
-        max_attempts=2, delay=RETRY_DELAY, on=(Flaky, horsies.BuiltInCode.RESULT_TOO_LARGE)
-    )
 
     @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
     def raises(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
@@ -153,7 +150,7 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
         time.sleep(OVERRUN.total_seconds())
         return horsies.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=too_large_retry)
+    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
     def too_large(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
         _start(facts_of(attempt), value)
         return horsies.Ok('x' * OVERSIZE_CHARS)
@@ -202,9 +199,6 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
-    too_large_retry = horsies.Retry.fixed(
-        max_attempts=2, delay=RETRY_DELAY, on=(Flaky, horsies.BuiltInCode.RESULT_TOO_LARGE)
-    )
 
     @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
     async def raises(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
@@ -232,7 +226,7 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
         await asyncio.sleep(OVERRUN.total_seconds())
         return horsies.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=too_large_retry)
+    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
     async def too_large(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         return horsies.Ok('x' * OVERSIZE_CHARS)

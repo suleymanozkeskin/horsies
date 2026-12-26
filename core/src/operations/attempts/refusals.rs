@@ -128,6 +128,8 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
     RefusalCode::DatabaseConnectionVariableRefused,
+    RefusalCode::DatabasePasswordMissing,
+    RefusalCode::DatabaseAuthenticationFailedInClient,
 ];
 
 /// The codes of the class `InvalidCall`.
