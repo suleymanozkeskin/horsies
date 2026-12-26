@@ -33,9 +33,9 @@ use crate::operations::wire::context::members::{
     ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    CallerTrace, ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire,
-    DurationMicros, ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire,
-    ReadWhatWire, RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText,
+    CallInputWire, CallerTrace, ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire,
+    DueWire, DurationMicros, ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot,
+    ReadTargetWire, ReadWhatWire, RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText,
     StartDeadlineWire, StepDatumWire, TaskDeadlineWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
@@ -82,7 +82,7 @@ context_record! {
     /// A task step (`run_step`, `start_step`): [`DurableTaskRequest`].
     pub struct TaskStepCall {
         task_name: NameText => Task,
-        plain_input: UserJson => Input,
+        plain_input: CallInputWire => Input,
         queue_override: Option<QueueText>,
         priority_override: Option<StepPriority> => Priority,
         /// The plain canonical JSON of the key value of a run limit keyed by
@@ -100,7 +100,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
     fn from(call: TaskStepCall) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.into_bytes(),
+            plain_input: call.plain_input.into(),
             queue_override: call.queue_override.map(String::from),
             priority_override: call.priority_override.map(|priority| priority.0),
             limit_key_json: call.limit_key.map(|key| key.0),
@@ -115,7 +115,7 @@ context_record! {
     /// One item of [`StartStepsCall`]: the members of a task step that can differ
     /// between the steps of one task, as in [`TaskStepCall`].
     pub struct StepItemWire {
-        plain_input: UserJson => Input,
+        plain_input: CallInputWire => Input,
         priority_override: Option<StepPriority> => Priority,
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
@@ -126,7 +126,7 @@ context_record! {
 impl From<StepItemWire> for DurableTaskBatchItem {
     fn from(item: StepItemWire) -> Self {
         Self {
-            plain_input: item.plain_input.into_bytes(),
+            plain_input: item.plain_input.into(),
             priority_override: item.priority_override.map(|priority| priority.0),
             limit_key_json: item.limit_key.map(|key| key.0),
             end_hooks: hook_specs(item.end_hooks),
@@ -172,7 +172,6 @@ context_record! {
     pub struct InlineConfigWire {
         retry: RetryWire,
         attempt_timeout: Option<DurationMicros>,
-        stored_value_limit: Count,
     }
 }
 
@@ -181,7 +180,7 @@ context_record! {
     /// [`InlineStepCall`].
     pub struct InlineStepCallWire {
         task_name: NameText => Task,
-        plain_input: UserJson => Input,
+        plain_input: CallInputWire => Input,
         config: InlineConfigWire,
         end_hooks: EndHooks => EndHooks,
         /// The names of the definitions that the call can start, as it declares
@@ -194,11 +193,10 @@ impl From<InlineStepCallWire> for InlineStepCall {
     fn from(call: InlineStepCallWire) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.into_bytes(),
+            plain_input: call.plain_input.into(),
             config: InlineStepConfig {
                 retry: call.config.retry.into(),
                 attempt_timeout: call.config.attempt_timeout.map(|timeout| timeout.0),
-                stored_value_limit: call.config.stored_value_limit.0,
                 candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),
@@ -211,7 +209,6 @@ context_record! {
     pub struct DatabaseConfigWire {
         retry: RetryWire,
         step_timeout: Option<DurationMicros>,
-        stored_value_limit: Count,
     }
 }
 
@@ -220,7 +217,7 @@ context_record! {
     /// (`run_database_step`): [`DatabaseStepCall`].
     pub struct DatabaseStepCallWire {
         task_name: NameText => Task,
-        plain_input: UserJson => Input,
+        plain_input: CallInputWire => Input,
         config: DatabaseConfigWire,
         end_hooks: EndHooks => EndHooks,
         /// The names of the definitions that the call can start, as it declares
@@ -233,11 +230,10 @@ impl From<DatabaseStepCallWire> for DatabaseStepCall {
     fn from(call: DatabaseStepCallWire) -> Self {
         Self {
             task_name: call.task_name.0,
-            plain_input: call.plain_input.into_bytes(),
+            plain_input: call.plain_input.into(),
             config: DatabaseStepConfig {
                 retry: call.config.retry.into(),
                 step_timeout: call.config.step_timeout.map(|timeout| timeout.0),
-                stored_value_limit: call.config.stored_value_limit.0,
                 candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),
@@ -287,7 +283,7 @@ context_record! {
     pub struct ChildCall {
         workflow_name: NameText => Workflow,
         version: Option<Small>,
-        plain_input: UserJson => Input,
+        plain_input: CallInputWire => Input,
         priority_override: Option<StepPriority> => Priority,
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         /// The plain canonical JSON of the key value of a run limit keyed by
@@ -306,7 +302,7 @@ impl From<ChildCall> for DurableChildRequest {
         Self {
             workflow_name: call.workflow_name.0,
             version: call.version.map(|version| version.0),
-            plain_input: call.plain_input.into_bytes(),
+            plain_input: call.plain_input.into(),
             priority_override: call.priority_override.map(|priority| priority.0),
             when_parent_ends: call.when_parent_ends.into(),
             limit_key_json: call.limit_key.map(|key| key.0),

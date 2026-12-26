@@ -43,7 +43,7 @@ pub(super) const WIDE_SEGMENT: i32 = 3_000;
 
 pub(super) fn item(input: &[u8]) -> DurableTaskBatchItem {
     DurableTaskBatchItem {
-        plain_input: input.to_vec(),
+        plain_input: input.to_vec().into(),
         priority_override: None,
         limit_key_json: None,
         end_hooks: Vec::new(),

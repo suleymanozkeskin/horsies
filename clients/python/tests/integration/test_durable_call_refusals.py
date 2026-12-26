@@ -12,6 +12,7 @@ import pytest
 
 import horsies
 import horsies._core as _core
+from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from tests.flow_support import FLOW_TASKS, FlowError, Num, ok_task, open_runtime, run_idle, run_state_of, task_run_count
 from tests.task_support import WEEK
 
@@ -565,25 +566,37 @@ async def test_a_move_of_a_durable_body_to_the_version_that_the_run_holds_answer
     assert ended == horsies.Completed('version 1')
 
 
-# --- an input over the stored value limit
+# --- an input that is too large to store
 
-LARGE_TEXT = 'x' * 70_000
-"""Above the stored value limit that `LARGE_INPUTS` declares."""
+_ONE_MIB = 1024 * 1024
+
+TOO_LARGE: dict[str, list[str]] = {
+    'above_the_limit': ['x' * 70_000],
+    'above_the_maximum': ['x' * _ONE_MIB] * (STORED_VALUE_MAXIMUM // _ONE_MIB),
+}
+"""An input above the stored value limit that `LARGE_INPUTS` declares, and one above the largest stored value. The second holds
+many references to one text, so it takes 1 MiB; the quotes and the commas of its JSON put it above the maximum."""
 
 child_ids: list[horsies.WorkflowRunId] = []
 """The id of the refused child at each wake-up of `gives_large_inputs`."""
 
 
 @horsies.task('refusals_large_task', execution=horsies.Execution.SHARED, timeout=MINUTE, retention=WEEK)
-async def takes_text(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[int]:
+async def takes_texts(attempt: horsies.AsyncAttempt, value: list[str]) -> horsies.TaskResult[int]:
     _ = attempt
+    return horsies.Ok(len(value))
+
+
+@horsies.database_step_task('refusals_large_database_step', timeout=MINUTE, retry=horsies.Retry.none())
+async def database_step_takes_texts(tx: horsies.AsyncCallerTransaction, value: list[str]) -> horsies.DatabaseStepResult[int]:
+    _ = tx
     return horsies.Ok(len(value))
 
 
 @horsies.durable_function(
     'refusals_large_child', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
-async def child_takes_text(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[int]:
+async def child_takes_texts(ctx: horsies.AsyncWorkflowContext, value: list[str]) -> horsies.WorkflowResult[int]:
     _ = ctx
     return horsies.Ok(len(value))
 
@@ -596,28 +609,50 @@ def _step_end_text(end: horsies.StepOutcome[int, Never] | horsies.ChildOutcome[i
             return repr(other)
 
 
+@dataclass(frozen=True)
+class LargeAsk:
+    call: str
+    size: str
+    texts: list[str]
+
+
 @horsies.durable_function(
     'refusals_large_inputs',
     version=1,
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    other_targets=(takes_text, child_takes_text),
+    other_targets=(takes_texts, database_step_takes_texts, child_takes_texts),
 )
-async def gives_large_inputs(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
-    """Gives a text over the limit to one call. The sleep makes a second wake-up, which replays the refusal."""
-    match call:
+async def gives_large_inputs(ctx: horsies.AsyncWorkflowContext, ask: LargeAsk) -> horsies.WorkflowResult[str]:
+    """Gives an input that is too large to one call. The sleep makes a second wake-up, which replays the refusal."""
+    texts = TOO_LARGE[ask.size]
+    match ask.call:
         case 'run_step':
-            text = _step_end_text(await ctx.run_step(takes_text, LARGE_TEXT))
+            text = _step_end_text(await ctx.run_step(takes_texts, texts))
+        case 'start_step':
+            step = await ctx.start_step(takes_texts, texts)
+            await ctx.sleep(MINUTE)
+            text = _step_end_text((await ctx.wait_all(step))[0])
+        case 'start_steps':
+            steps = await ctx.start_steps(takes_texts, [horsies.StepItem(['small']), horsies.StepItem(texts)])
+            await ctx.sleep(MINUTE)
+            small, large = await ctx.wait_all_list(steps)
+            assert small == horsies.Completed(1), small
+            text = _step_end_text(large)
+        case 'run_inline_step':
+            text = _step_end_text(await ctx.run_inline_step(takes_texts, texts))
+        case 'run_database_step':
+            text = _step_end_text(await ctx.run_database_step(database_step_takes_texts, texts))
         case 'run_child':
-            text = _step_end_text(await ctx.run_child(child_takes_text, LARGE_TEXT))
+            text = _step_end_text(await ctx.run_child(child_takes_texts, texts))
         case 'start_child':
-            child = await ctx.start_child(child_takes_text, LARGE_TEXT, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+            child = await ctx.start_child(child_takes_texts, texts, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
             child_ids.append(child.run.id)
             await ctx.sleep(MINUTE)
             text = _step_end_text((await ctx.wait_all(child))[0])
         case _:
-            match ctx.new_segment(gives_large_inputs, LARGE_TEXT):
+            match ctx.new_segment(gives_large_inputs, LargeAsk(ask.call, ask.size, texts)):
                 case horsies.Ok(value=segment):
                     return segment
                 case horsies.Err(error=horsies.InvalidCall(code=code)):
@@ -629,28 +664,33 @@ async def gives_large_inputs(ctx: horsies.AsyncWorkflowContext, call: str) -> ho
 
 
 LARGE_INPUTS = horsies.Definitions(
-    tasks=(takes_text,),
-    workflows=(child_takes_text, gives_large_inputs),
+    tasks=(takes_texts, database_step_takes_texts),
+    workflows=(child_takes_texts, gives_large_inputs),
     cluster=horsies.Cluster(stored_value_limit_bytes=65_536),
 )
 
 
+@pytest.mark.parametrize('size', list(TOO_LARGE))
 @pytest.mark.parametrize(
     ('call', 'code'),
     [
         ('run_step', 'STEP_INPUT_REFUSED'),
+        ('start_step', 'STEP_INPUT_REFUSED'),
+        ('start_steps', 'STEP_INPUT_REFUSED'),
+        ('run_inline_step', 'STEP_INPUT_REFUSED'),
+        ('run_database_step', 'STEP_INPUT_REFUSED'),
         ('run_child', 'STEP_INPUT_REFUSED'),
         ('start_child', 'STEP_INPUT_REFUSED'),
         ('new_segment', 'VALUE_TOO_LARGE'),
     ],
 )
-async def test_an_input_over_the_stored_value_limit_is_an_answer_of_the_call_and_the_run_goes_on(
-    db_url: str, call: str, code: str
+async def test_an_input_that_is_too_large_is_an_answer_of_the_call_and_the_run_goes_on(
+    db_url: str, call: str, code: str, size: str
 ) -> None:
     child_ids.clear()
     runtime = await open_runtime(LARGE_INPUTS, db_url)
     async with runtime:
-        started = await runtime.app.start(gives_large_inputs, call)
+        started = await runtime.app.start(gives_large_inputs, LargeAsk(call, size, []))
         assert isinstance(started, horsies.Started), started
         for _ in range(3):
             await run_idle(runtime)

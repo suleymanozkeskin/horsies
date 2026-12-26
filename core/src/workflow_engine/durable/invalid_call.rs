@@ -16,7 +16,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{START_STEPS_ITEM_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::core::defaults::{
+    START_STEPS_ITEM_MAXIMUM, STOP_STEPS_MAXIMUM, STORED_VALUE_MAXIMUM, WAIT_MEMBER_MAXIMUM,
+};
 use crate::core::task::error::ErrorCodeTextRefusal;
 use crate::core::value_codec::ValueCodecError;
 use crate::refusal::CallField;
@@ -239,18 +241,27 @@ impl InvalidDurableCall {
     }
 }
 
-/// A step input whose stored form is above the stored value limit.
+/// A step input that is too large to store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StepInputTooLarge {
-    pub(super) actual: usize,
-    pub(super) limit: usize,
+pub(super) enum StepInputTooLarge {
+    /// The stored form is above the stored value limit.
+    AboveLimit { actual: usize, limit: usize },
+    /// The client did not write the text to its end
+    /// ([`AboveStoredMaximum`](super::CallInput::AboveStoredMaximum)).
+    AboveStoredMaximum,
 }
 
 impl StepInputTooLarge {
     /// The message of the failed step, as a node of a graph gives it. Pure.
     pub(super) fn message(self) -> String {
-        let Self { actual, limit } = self;
-        format!("the step input of {actual} bytes is above the limit of {limit} bytes")
+        match self {
+            Self::AboveLimit { actual, limit } => {
+                format!("the step input of {actual} bytes is above the limit of {limit} bytes")
+            }
+            Self::AboveStoredMaximum => format!(
+                "the step input is above {STORED_VALUE_MAXIMUM} bytes, the most that one value can have"
+            ),
+        }
     }
 }
 
@@ -263,18 +274,35 @@ pub(super) enum StepInputNotStored {
     CallEnds(DurableBodyError),
 }
 
-/// What the start of step `step_seq` does when the encode of its input gave
-/// `error`. Pure.
+/// Why the input of a call was not encoded.
+#[derive(Debug)]
+pub(super) enum InputNotEncoded {
+    /// There is no text to encode
+    /// ([`AboveStoredMaximum`](super::CallInput::AboveStoredMaximum)).
+    AboveStoredMaximum,
+    /// The encode gave this error.
+    Codec(ValueCodecError),
+}
+
+/// What the start of step `step_seq` does when its input was not encoded because
+/// of `cause`. Pure.
 ///
 /// Panics (a defect, with the step and the cause): as [`end_of_codec_failure`].
-pub(super) fn step_input_not_encoded(step_seq: i32, error: &ValueCodecError) -> StepInputNotStored {
-    if let ValueCodecError::StoredSizeExceeded { actual, limit, .. } = error {
-        return StepInputNotStored::TooLarge(StepInputTooLarge {
-            actual: *actual,
-            limit: *limit,
-        });
+pub(super) fn step_input_not_encoded(step_seq: i32, cause: &InputNotEncoded) -> StepInputNotStored {
+    match cause {
+        InputNotEncoded::AboveStoredMaximum => {
+            StepInputNotStored::TooLarge(StepInputTooLarge::AboveStoredMaximum)
+        }
+        InputNotEncoded::Codec(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            StepInputNotStored::TooLarge(StepInputTooLarge::AboveLimit {
+                actual: *actual,
+                limit: *limit,
+            })
+        }
+        InputNotEncoded::Codec(error) => {
+            StepInputNotStored::CallEnds(end_of_codec_failure(step_seq, error))
+        }
     }
-    StepInputNotStored::CallEnds(end_of_codec_failure(step_seq, error))
 }
 
 /// The end of the call of step `step_seq` whose reply value was not encoded
@@ -563,14 +591,19 @@ mod tests {
     /// refused argument. A failure of the codec makes the run due again.
     #[test]
     fn a_value_over_its_limit_is_refused_and_one_that_the_codec_fails_on_defers_the_call() {
-        let over = ValueCodecError::StoredSizeExceeded {
+        let over_the_limit = || ValueCodecError::StoredSizeExceeded {
             role: CodecRole::Input,
             actual: 9,
             limit: 4,
         };
+        let over = over_the_limit();
         assert!(matches!(
-            step_input_not_encoded(3, &over),
-            StepInputNotStored::TooLarge(StepInputTooLarge {
+            step_input_not_encoded(3, &InputNotEncoded::AboveStoredMaximum),
+            StepInputNotStored::TooLarge(StepInputTooLarge::AboveStoredMaximum)
+        ));
+        assert!(matches!(
+            step_input_not_encoded(3, &InputNotEncoded::Codec(over_the_limit())),
+            StepInputNotStored::TooLarge(StepInputTooLarge::AboveLimit {
                 actual: 9,
                 limit: 4
             })
@@ -582,16 +615,18 @@ mod tests {
                 limit: 4
             }
         );
-        let failed = ValueCodecError::CodecPanicked {
+        let failed = || ValueCodecError::CodecPanicked {
             role: CodecRole::Input,
             root: CodecRoot::workflow_run(uuid::Uuid::from_u128(1)),
             operation: CodecOperation::Encode,
             crash: CodecCrash::Panicked,
         };
-        let StepInputNotStored::CallEnds(input_end) = step_input_not_encoded(3, &failed) else {
+        let StepInputNotStored::CallEnds(input_end) =
+            step_input_not_encoded(3, &InputNotEncoded::Codec(failed()))
+        else {
             panic!("a failed codec ends the call");
         };
-        for end in [input_end, reply_value_not_encoded(3, &failed)] {
+        for end in [input_end, reply_value_not_encoded(3, &failed())] {
             assert!(
                 matches!(
                     end,

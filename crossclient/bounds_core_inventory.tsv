@@ -426,6 +426,7 @@ core/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	268_435_456	no
 core/src/core/defaults.rs	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
 core/src/core/defaults.rs	TARGETS_CONFIRMED_AT_ONCE	usize	1_000	no
 core/src/core/defaults.rs	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
+core/src/core/defaults.rs	TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID	usize	64	no
 core/src/core/defaults.rs	TEXT_FORM_MAX_DEFERRED_CALL	usize	32_768	no
 core/src/core/defaults.rs	TEXT_FORM_MAX_FEED_POSITION	usize	64	no
 core/src/core/defaults.rs	TEXT_FORM_MAX_OUTCOME_UNKNOWN	usize	360_710_144	no
