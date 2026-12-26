@@ -4,9 +4,8 @@ constants that exist.
 
 A row names a constant and its file. A constant that moves to another file
 or gets another name fails here, so the table keeps pointing at the code that
-the session changes. The files of the Python client are the ones of the
-release that the harness runs on (``requirements.txt``); the files of the core
-are the ones of this checkout.
+the session changes. Both the Python client and the core are the ones of this
+checkout.
 """
 
 from __future__ import annotations

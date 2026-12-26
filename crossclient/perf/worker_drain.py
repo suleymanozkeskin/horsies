@@ -2,49 +2,53 @@
 
 One drain sends ``DRAIN_TASK_COUNT`` tasks of a no-op task with ``send``, then
 starts one worker with ``horsies worker`` (``worker_process.py``) and counts the
-tasks that are COMPLETED or FAILED until all are. The worker claims, runs and
+tasks that ended COMPLETED or FAILED until all are. The worker claims, runs and
 finishes them, so a drain measures the three together as throughput.
 
-With no telemetry (``AppTelemetry.NONE``), every call here is public API of
-horsies 0.7.0 and of the current release, with the same signature in both:
-``Horsies``, ``AppConfig``, ``PostgresConfig``, ``WorkerProfile``,
-``IsolatedChildren``, ``IsolatedRecycle``, ``NoTaskLimit``, ``app.task``,
-``send``, ``PostgresBroker.close``. The count is one SQL statement on columns
-that both schemas have. The v0.7.0 patch holds this file as it was before the
-telemetry levels (``crossclient/perf/releases/README.md``). The apps with
-tracing are built by ``telemetry_apps.py``, which only those levels import.
+With no telemetry (``AppTelemetry.NONE``), every call uses the 0.9.0 Python
+API: ``Horsies.create``, ``Definitions``, ``Database``, ``Worker``,
+``IsolatedProcesses``, ``Telemetry``, ``MetricsEndpoint``, ``@task``,
+``app.send``, and ``app.close``. The apps with tracing are built by
+``telemetry_apps.py``, which only those levels import.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Final, assert_never
+from typing import Final, Never, assert_never
 
-from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from horsies import (
-    AppConfig,
+    Attempt,
+    Database,
+    Definitions,
     Err,
+    Execution,
     Horsies,
-    IsolatedChildren,
-    IsolatedRecycle,
-    NoTaskLimit,
+    IsolatedProcesses,
+    MetricsEndpoint,
     Ok,
-    PostgresConfig,
-    Result,
-    TaskError,
-    TaskHandle,
-    TaskSendResult,
-    WorkerProfile,
+    Retention,
+    Sent,
+    TaskResult,
+    Telemetry,
+    Worker,
+    task,
 )
-from crossclient.perf.telemetry_levels import AppTelemetry, WorkerTelemetry
+from crossclient.perf.telemetry_levels import (
+    AppTelemetry,
+    ListenOn,
+    WorkerTelemetry,
+)
 from crossclient.perf.worker_process import (
     StartedWorker,
     WorkerStartFailed,
@@ -59,23 +63,9 @@ DRAIN_TASK_COUNT: Final = 10_000
 """The tasks that one drain sends and the worker drains."""
 
 DRAIN_PROFILE_NAME: Final = 'perf-drain'
-"""The name of ``DRAIN_WORKER_PROFILE`` in the app, given to ``--profile``."""
+"""The name of the worker of the drain."""
 
 DRAIN_ISOLATED_CHILDREN: Final = 4
-
-DRAIN_WORKER_PROFILE: Final = WorkerProfile(
-    isolated=IsolatedChildren(
-        count=DRAIN_ISOLATED_CHILDREN,
-        recycle=IsolatedRecycle(after=NoTaskLimit()),
-    ),
-)
-"""``DRAIN_ISOLATED_CHILDREN`` isolated children, the default execution of a
-task, and the defaults of the other settings. A child is not replaced after a
-count of tasks (the default replaces it after 100), so a drain does not
-measure child starts."""
-
-DRAIN_WORKER_PROFILES: Final = {DRAIN_PROFILE_NAME: DRAIN_WORKER_PROFILE}
-"""The worker profiles of the app of a drain."""
 
 DRAIN_TIMEOUT: Final = timedelta(minutes=10)
 """The longest time from the start of the worker until every task of a drain
@@ -88,14 +78,12 @@ WORKER_STOP_TIMEOUT: Final = timedelta(seconds=60)
 """How long a drained worker gets to exit after SIGTERM."""
 
 WORKER_LOG_LEVEL: Final = 'WARNING'
-"""The ``--log-level`` of the worker."""
+"""The log level of the ``horsies`` logger in the drain worker."""
 
 CHECKOUT_ROOT: Final = Path(__file__).resolve().parents[2]
 """The repository root: the working directory of the worker and its
 ``PYTHONPATH``. The app locators of ``telemetry_levels.py`` name modules of
-the top-level package ``crossclient``. The ``horsies`` CLI adds its working directory to
-``sys.path`` only when that folder holds a ``pyproject.toml``, and the
-repository root holds none (the Python project is ``clients/python/``)."""
+the top-level package ``crossclient``."""
 
 IMPORT_PATH_VARIABLE: Final = 'PYTHONPATH'
 """The variable that puts ``CHECKOUT_ROOT`` first on the worker's ``sys.path``."""
@@ -103,68 +91,107 @@ IMPORT_PATH_VARIABLE: Final = 'PYTHONPATH'
 DRAIN_DSN_VARIABLE: Final = 'HORSIES_PERF_DRAIN_DSN'
 """The environment variable that gives the worker the database URL."""
 
+_DRAIN_TASK_TIMEOUT: Final = timedelta(seconds=30)
+
+
+@task(
+    DRAIN_TASK_NAME,
+    execution=Execution.ISOLATED,
+    timeout=_DRAIN_TASK_TIMEOUT,
+    retention=Retention.forever(),
+)
+def perf_drain_noop(_attempt: Attempt, _inp: None) -> TaskResult[None, Never]:
+    return Ok(None)
+
+
 # The alias marks the read as harness bookkeeping: the server counts leave
 # out each statement that holds it (crossclient/perf/counters.py).
 _COUNT_TERMINAL_SQL = text("""
     SELECT count(*) AS perf_harness_read
-    FROM horsies_task_history
-    WHERE task_name = :task_name AND status IN ('COMPLETED', 'FAILED')
+    FROM horsies.horsies_task_run_ends e
+    JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+    WHERE n.name = :task_name AND e.outcome IN (1, 2)
 """)
 
-# The attempt rows of a live task go first: the current schema refuses the
-# delete of a live task that has attempt rows; 0.7.0 cascades it.
 _DELETE_ATTEMPTS_SQL = text("""
-    DELETE FROM horsies_task_attempts
-    WHERE task_id IN (SELECT id FROM horsies_tasks WHERE task_name = :task_name)
+    DELETE FROM horsies.horsies_attempt_queue
+    WHERE task_run_id IN (
+        SELECT r.id
+        FROM horsies.horsies_task_runs r
+        JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+        WHERE n.name = :task_name
+    )
 """)
 
-_DELETE_LIVE_TASKS_SQL = text("""
-    DELETE FROM horsies_tasks WHERE task_name = :task_name
+_DELETE_ENDS_SQL = text("""
+    DELETE FROM horsies.horsies_task_run_ends
+    WHERE task_name_id IN (
+        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+    )
 """)
 
-_DELETE_HISTORY_TASKS_SQL = text("""
-    DELETE FROM horsies_task_history WHERE task_name = :task_name
+_DELETE_RUNS_SQL = text("""
+    DELETE FROM horsies.horsies_task_runs
+    WHERE task_name_id IN (
+        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+    )
 """)
 
 
 @dataclass(frozen=True, slots=True)
 class DrainApp:
-    """The app of the drain, and the send of its one task."""
+    """The app of the drain, and an optional span wrapper for each send."""
 
     app: Horsies
-    send: Callable[[], TaskSendResult[TaskHandle[None]]]
+    span_factory: Callable[[], AbstractContextManager[object]] = nullcontext
 
 
-def drain_broker(dsn: str) -> PostgresConfig:
-    """The broker config of the app of a drain. Pure."""
-    return PostgresConfig(database_url=SecretStr(dsn))
+def drain_definitions() -> Definitions:
+    """The definitions of the drain scenario."""
+    return Definitions(tasks=(perf_drain_noop,))
 
 
-def with_drain_task(app: Horsies) -> DrainApp:
-    """Define the no-op task of the drain on ``app``. No I/O."""
-
-    @app.task(DRAIN_TASK_NAME)
-    def perf_drain_noop() -> Result[None, TaskError]:
-        return Ok(None)
-
-    return DrainApp(app=app, send=perf_drain_noop.send)
-
-
-def drain_app(dsn: str) -> DrainApp:
-    """The app of ``dsn`` with the no-op task and ``DRAIN_WORKER_PROFILE``,
-    with no telemetry. No I/O: the broker connects at the first send.
-
-    The harness builds it to send the tasks; ``worker_drain_app.py`` builds it
-    in the worker and in each child to run them.
-    """
-    return with_drain_task(
-        Horsies(
-            AppConfig(
-                database=drain_broker(dsn),
-                worker_profiles=DRAIN_WORKER_PROFILES,
-            ),
+def drain_worker_config() -> Worker:
+    """``DRAIN_ISOLATED_CHILDREN`` isolated children with no task-count
+    recycling, so a drain does not measure child restarts."""
+    return Worker(
+        DRAIN_PROFILE_NAME,
+        isolated=IsolatedProcesses(
+            count=DRAIN_ISOLATED_CHILDREN,
+            recycle_after_count=None,
         ),
     )
+
+
+def configure_worker_logging() -> None:
+    """Set the ``horsies`` logger to ``WORKER_LOG_LEVEL``."""
+    logging.getLogger('horsies').setLevel(getattr(logging, WORKER_LOG_LEVEL))
+
+
+def drain_app(
+    dsn: str,
+    *,
+    with_worker: bool = True,
+    metrics: ListenOn | None = None,
+) -> DrainApp:
+    """The app of ``dsn`` with the no-op task and ``drain_worker_config``,
+    with no tracing. No I/O until the first call or ``serve()``."""
+    telemetry = (
+        Telemetry(metrics=MetricsEndpoint(host=metrics.host, port=metrics.port))
+        if metrics is not None
+        else Telemetry()
+    )
+    created = Horsies.create(
+        drain_definitions(),
+        database=Database(url=dsn),
+        worker=drain_worker_config() if with_worker else None,
+        telemetry=telemetry,
+    )
+    match created:
+        case Ok(value=app):
+            return DrainApp(app=app)
+        case Err(error=invalid):
+            raise RuntimeError(f'Horsies.create refused: {invalid}')
 
 
 def drain_dsn_from_environment() -> str:
@@ -189,32 +216,32 @@ class DrainSender:
     worker runs in the harness process."""
 
     def __init__(self, drain: DrainApp) -> None:
-        """Send with the app of ``drain``. No I/O: the broker connects at the
-        first send."""
-        self._broker = drain.app.get_broker()
-        self._send = drain.send
+        """Send with the app of ``drain``. No I/O until the first send."""
+        self._app = drain.app
+        self._span = drain.span_factory
 
     def send(self, count: int) -> None:
-        """Send the task ``count`` times. Writes ``count`` PENDING task rows.
+        """Send the task ``count`` times. Writes ``count`` task run rows.
 
         Raises:
             RuntimeError: a send returned an error; it names the error and the
                 number of the send. The tasks sent before it stay.
         """
         for number in range(1, count + 1):
-            match self._send():
-                case Ok():
+            with self._span():
+                outcome = self._app.send(perf_drain_noop, None)
+            match outcome:
+                case Sent():
                     continue
-                case Err(err_value=error):
+                case other:
                     raise RuntimeError(
                         f'send {number} of {count} of {DRAIN_TASK_NAME} '
-                        f'returned {error!r}'
+                        f'returned {other!r}'
                     )
 
     def close(self) -> None:
-        """Close the broker. A failed close is discarded: the process of the
-        run ends after it, and the result of the run does not depend on it."""
-        _ = self._broker.close()
+        """Close the app."""
+        self._app.close()
 
 
 def open_drain_sender(dsn: str, app_telemetry: AppTelemetry) -> DrainSender:
@@ -222,14 +249,14 @@ def open_drain_sender(dsn: str, app_telemetry: AppTelemetry) -> DrainSender:
     No I/O."""
     match app_telemetry:
         case AppTelemetry.NONE:
-            return DrainSender(drain_app(dsn))
+            return DrainSender(drain_app(dsn, with_worker=False))
         case (
             AppTelemetry.TRACING
             | AppTelemetry.TRACING_AND_HANDLER
             | AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS
         ):
-            # Imported here, not at the top: a build of the library without
-            # telemetry has no tracing setting, and runs the level `off` only.
+            # Imported here, not at the top: the level `off` must not import
+            # OpenTelemetry or telemetry_apps.
             from crossclient.perf.telemetry_apps import open_telemetry_drain_sender
 
             return open_telemetry_drain_sender(dsn, app_telemetry)
@@ -240,29 +267,31 @@ def open_drain_sender(dsn: str, app_telemetry: AppTelemetry) -> DrainSender:
 def start_drain_worker(
     dsn: str,
     telemetry: WorkerTelemetry,
+    *,
+    extra_environment: dict[str, str] | None = None,
 ) -> StartedWorker | WorkerStartFailed:
-    """Start ``horsies worker`` with ``DRAIN_PROFILE_NAME`` on the app of
-    ``dsn`` and ``telemetry``, from the ``horsies`` script of the environment
-    of the harness. Starts a process; it does not wait for the worker to be
-    ready."""
+    """Start ``horsies worker`` on the app of ``dsn`` and ``telemetry``, from
+    the ``horsies`` script of the environment of the harness. Starts a process;
+    it does not wait for the worker to be ready."""
+    env = {
+        DRAIN_DSN_VARIABLE: dsn,
+        IMPORT_PATH_VARIABLE: str(CHECKOUT_ROOT),
+        **telemetry.environment(),
+    }
+    if extra_environment:
+        env.update(extra_environment)
     return start_worker(
         script=cli_script(),
         app_locator=telemetry.app_locator(),
-        profile=DRAIN_PROFILE_NAME,
-        log_level=WORKER_LOG_LEVEL,
         extra_arguments=telemetry.worker_arguments(),
-        environment={
-            DRAIN_DSN_VARIABLE: dsn,
-            IMPORT_PATH_VARIABLE: str(CHECKOUT_ROOT),
-            **telemetry.environment(),
-        },
+        environment=env,
         working_directory=CHECKOUT_ROOT,
         clock_ns=time.perf_counter_ns,
     )
 
 
 def count_terminal_tasks(connection: Connection) -> int:
-    """The tasks of ``DRAIN_TASK_NAME`` that are COMPLETED or FAILED. Reads,
+    """The tasks of ``DRAIN_TASK_NAME`` that ended COMPLETED or FAILED. Reads,
     then ends its transaction, so the session holds none while the worker
     writes."""
     terminal = int(
@@ -276,10 +305,10 @@ def count_terminal_tasks(connection: Connection) -> int:
 
 
 def delete_drained_tasks(connection: Connection) -> None:
-    """Delete every task row of ``DRAIN_TASK_NAME``, live and in history,
-    with the attempt rows of the live ones, and commit."""
+    """Delete every task run row of ``DRAIN_TASK_NAME`` with its queue entry
+    and end row, and commit."""
     parameters = {'task_name': DRAIN_TASK_NAME}
     connection.execute(_DELETE_ATTEMPTS_SQL, parameters)
-    connection.execute(_DELETE_LIVE_TASKS_SQL, parameters)
-    connection.execute(_DELETE_HISTORY_TASKS_SQL, parameters)
+    connection.execute(_DELETE_ENDS_SQL, parameters)
+    connection.execute(_DELETE_RUNS_SQL, parameters)
     connection.commit()
