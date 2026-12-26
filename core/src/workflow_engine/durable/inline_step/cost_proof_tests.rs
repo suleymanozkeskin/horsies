@@ -78,7 +78,6 @@ use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     WorkDeadline,
 };
-use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
 use crate::test_support::queue_plans::{
@@ -759,6 +758,8 @@ mod target_counts {
         let mut conn = checkout_batch(&direct, &LOCK_RUN_CHECKOUT, deadline)
             .await
             .expect("checkout same kept connection");
+        let end_fn_pattern = "%horsies_end_task_run_batch%";
+        let end_cte_pattern = "WITH inp AS (%";
         let rows = query_unnamed_on(
             &mut conn,
             StatementLog::Off,
@@ -767,17 +768,15 @@ mod target_counts {
                     coalesce(sum(total_bytes), 0)::bigint AS kept_bytes, \
                     coalesce(sum(used_bytes), 0)::bigint AS used_bytes, \
                     count(*) FILTER ( \
-                        WHERE ident LIKE '%horsies_end_task_run_batch%' \
-                           OR ident LIKE 'WITH inp AS (%' \
+                        WHERE ident LIKE $1 OR ident LIKE $2 \
                     )::bigint AS end_batch_contexts, \
                     coalesce(sum(total_bytes) FILTER ( \
-                        WHERE ident LIKE '%horsies_end_task_run_batch%' \
-                           OR ident LIKE 'WITH inp AS (%' \
+                        WHERE ident LIKE $1 OR ident LIKE $2 \
                     ), 0)::bigint AS end_batch_bytes \
              FROM pg_backend_memory_contexts \
              WHERE name IN ('CachedPlan', 'CachedPlanSource', 'CachedPlanQuery')",
-            &[],
-            &[],
+            &[ParameterType::Text, ParameterType::Text],
+            &[&end_fn_pattern, &end_cte_pattern],
             deadline,
         )
         .await
@@ -1434,6 +1433,34 @@ mod proof_2_lock_order {
         }
     }
 
+    async fn wait_for_row_lock_wait_on(observer: &Client, holder_pid: i32) {
+        let started = Instant::now();
+        loop {
+            let waits: i64 = observer
+                .query_one(
+                    "SELECT count(*) FROM pg_locks w \
+                     JOIN pg_locks h \
+                       ON h.locktype = 'transactionid' \
+                      AND h.transactionid = w.transactionid \
+                      AND h.granted \
+                      AND h.pid = $1 \
+                     WHERE w.locktype = 'transactionid' AND NOT w.granted",
+                    &[&holder_pid],
+                )
+                .await
+                .expect("read pg_locks")
+                .get(0);
+            if waits > 0 {
+                return;
+            }
+            assert!(
+                started.elapsed() < WAIT_BOUND,
+                "no session waited on the row lock held by backend {holder_pid}"
+            );
+            tokio::time::sleep(POLL_EVERY).await;
+        }
+    }
+
     async fn start_queued_step_and_claim_it(
         fx: &DurableFixture,
         begun: &BegunWakeUp,
@@ -1513,8 +1540,10 @@ mod proof_2_lock_order {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue SET state = 1, worker_id = NULL, \
-                 claimed_at = NULL, lease_until = NULL WHERE workflow_run_id = $1",
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET state = 1, worker_id = NULL, claimed_at = NULL, \
+                     claim_generation = NULL, queue_stripe = NULL, cluster_stripe = NULL \
+                 WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -1673,7 +1702,12 @@ mod proof_2_lock_order {
             .await;
     }
 
-    async fn hold_run_state_change(holder: &Client, run: Uuid, update_sql: &str) -> i32 {
+    async fn hold_run_state_change(holder: &Client, run: Uuid, update_sql: &str) -> (i32, i32) {
+        let holder_pid: i32 = holder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("holder pid")
+            .get(0);
         holder.batch_execute("BEGIN").await.expect("begin holder");
         let new_seq: i32 = holder
             .query_one(update_sql, &[&run])
@@ -1687,7 +1721,7 @@ mod proof_2_lock_order {
             )
             .await
             .expect("holder takes X(R)");
-        new_seq
+        (holder_pid, new_seq)
     }
 
     async fn assert_state_preserved_across_folded_end(
@@ -1701,7 +1735,7 @@ mod proof_2_lock_order {
         let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
 
         let holder = fx.db.connect().await;
-        let new_seq = hold_run_state_change(&holder, run, update_sql).await;
+        let (holder_pid, new_seq) = hold_run_state_change(&holder, run, update_sql).await;
 
         let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
         let waiter = tokio::spawn(async move {
@@ -1711,7 +1745,7 @@ mod proof_2_lock_order {
                 .expect("folded end finishes")
         });
 
-        wait_for_a_lock_wait_on(fx.db.client(), &leaves.run).await;
+        wait_for_row_lock_wait_on(fx.db.client(), holder_pid).await;
         holder.batch_execute("COMMIT").await.expect("commit holder");
 
         let answer = waiter.await.expect("join waiter");
@@ -1772,7 +1806,16 @@ mod proof_2_lock_order {
         .await;
     }
 
-    async fn steal_claim_and_insert_superseded(holder: &Client, run: Uuid, call: &FoldedEndCall) {
+    async fn steal_claim_and_insert_superseded(
+        holder: &Client,
+        run: Uuid,
+        call: &FoldedEndCall,
+    ) -> i32 {
+        let holder_pid: i32 = holder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("holder pid")
+            .get(0);
         holder.batch_execute("BEGIN").await.expect("begin holder");
         let _stolen = holder
             .execute(
@@ -1805,6 +1848,7 @@ mod proof_2_lock_order {
             )
             .await
             .expect("record superseded attempt");
+        holder_pid
     }
 
     /// Proof 2(c): a lease expiry / takeover advances `wake_up_generation` (and
@@ -1820,7 +1864,7 @@ mod proof_2_lock_order {
         let _covered: CoveredWorkflowRange = leaves.covered;
 
         let holder = fx.db.connect().await;
-        steal_claim_and_insert_superseded(&holder, run, &call).await;
+        let holder_pid = steal_claim_and_insert_superseded(&holder, run, &call).await;
 
         let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
         let waiter = tokio::spawn(async move {
@@ -1830,7 +1874,7 @@ mod proof_2_lock_order {
                 .expect("folded end returns")
         });
 
-        wait_for_a_lock_wait_on(fx.db.client(), &leaves.run).await;
+        wait_for_row_lock_wait_on(fx.db.client(), holder_pid).await;
         holder
             .batch_execute("COMMIT")
             .await
