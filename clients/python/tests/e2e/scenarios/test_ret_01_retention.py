@@ -19,6 +19,7 @@ from typing import Final, Never
 
 import psycopg
 import pytest
+from psycopg import sql
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -56,7 +57,7 @@ def class_of(url: str, table: str, run: horsies.AnyRunRef | horsies.TaskRunId | 
     run_uuid = uuid_of(run)
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            f'SELECT retention_class_id FROM horsies.{table} WHERE id = %s', (run_uuid,)
+            sql.SQL('SELECT retention_class_id FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
         ).fetchone()
     assert row is not None, (table, run_uuid)
     return int(row[0])
@@ -107,7 +108,9 @@ def range_facts(url: str, range_id: int) -> str:
 
 def rows_of(url: str, table: str, run_uuid: uuid.UUID) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
-        row = connection.execute(f'SELECT count(*) FROM horsies.{table} WHERE id = %s', (run_uuid,)).fetchone()
+        row = connection.execute(
+            sql.SQL('SELECT count(*) FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
+        ).fetchone()
     assert row is not None
     return int(row[0])
 
@@ -127,7 +130,8 @@ def leaf_names(url: str, pattern: str) -> set[str]:
 def leaf_of_row(url: str, table: str, run_uuid: uuid.UUID) -> str:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            f'SELECT tableoid::regclass::text FROM horsies.{table} WHERE id = %s', (run_uuid,)
+            sql.SQL('SELECT tableoid::regclass::text FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)),
+            (run_uuid,),
         ).fetchone()
     assert row is not None
     return str(row[0]).split('.', 1)[-1]
@@ -222,7 +226,9 @@ class ReaderHold:
         self._connection = psycopg.connect(url, autocommit=True)
         self._connection.execute("SET idle_in_transaction_session_timeout = '0'")
         self._connection.execute('BEGIN')
-        self._connection.execute(f'SELECT count(*) FROM horsies.{table}').fetchone()
+        self._connection.execute(
+            sql.SQL('SELECT count(*) FROM horsies.{}').format(sql.Identifier(table))
+        ).fetchone()
 
     def release(self) -> None:
         self._connection.execute('COMMIT')

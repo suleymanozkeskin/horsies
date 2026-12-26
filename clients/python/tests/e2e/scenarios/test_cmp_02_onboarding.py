@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -34,6 +35,7 @@ from tests.e2e.scenarios.programs.onboarding import (
     SERVICE_GATE,
     DnsRecord,
     MigrateDone,
+    MigrateIn,
     Migrated,
     Notified,
     Onboarded,
@@ -268,7 +270,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
 
 
 async def wait_migrate_steps_ended(
-    app: horsies.AsyncHorsies, migrates: dict[str, horsies.AnyWorkflowRunRef], prog: Program
+    app: horsies.AsyncHorsies, migrates: Mapping[str, horsies.GraphRunRef[MigrateIn, Migrated]], prog: Program
 ) -> None:
     async def read() -> bool | None:
         for name, run in migrates.items():
@@ -285,8 +287,8 @@ async def onboarding_children(
     app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef, tenant: Tenant
 ) -> tuple[
     horsies.AnyWorkflowRunRef,
-    dict[str, horsies.AnyWorkflowRunRef],
-    dict[str, horsies.AnyWorkflowRunRef],
+    Mapping[str, horsies.AnyWorkflowRunRef],
+    Mapping[str, horsies.AnyWorkflowRunRef],
 ]:
     provision = await child_run(app, root, 3, prog.provision, what='the run of the child graph provision')
     services = {
@@ -297,8 +299,8 @@ async def onboarding_children(
 
 
 async def migration_runs(
-    app: horsies.AsyncHorsies, prog: Program, services: dict[str, horsies.AnyWorkflowRunRef]
-) -> dict[str, horsies.AnyWorkflowRunRef]:
+    app: horsies.AsyncHorsies, prog: Program, services: Mapping[str, horsies.AnyWorkflowRunRef]
+) -> dict[str, horsies.GraphRunRef[MigrateIn, Migrated]]:
     return {
         name: await child_run(app, run, 4, prog.migrate, what=f'the run of the migrate graph of {name}')
         for name, run in services.items()

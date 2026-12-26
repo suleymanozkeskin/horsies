@@ -53,7 +53,7 @@ class ScriptedRaise(Exception):
     """A scripted `raises` entry: the attempt ends with an unhandled exception."""
 
 
-def scripted_result(value: WorkIn, number: int) -> horsies.TaskResult[WorkOut, GenError]:
+def scripted_result(value: WorkIn, number: int) -> horsies.Ok[WorkOut] | horsies.Err[GenError]:
     """The result that attempt `number` returns, from the script of the work. A `raises` entry raises."""
     assert value.script, f'{value.path}: an empty script'
     step = value.script[min(number, len(value.script)) - 1]
@@ -97,7 +97,7 @@ def blocking_body(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult
 
 async def async_database_body(
     tx: horsies.AsyncCallerTransaction, value: WorkIn
-) -> horsies.TaskResult[WorkOut, GenError]:
+) -> horsies.DatabaseStepResult[WorkOut, GenError]:
     number = await ledger.record_counted_start_async('database', value.path, DB_STEP_FACTS)
     await tx.connection.execute(DB_ROW_INSERT, (value.path,))
     return scripted_result(value, number)
@@ -105,7 +105,7 @@ async def async_database_body(
 
 def blocking_database_body(
     tx: horsies.CallerTransaction, value: WorkIn
-) -> horsies.TaskResult[WorkOut, GenError]:
+) -> horsies.DatabaseStepResult[WorkOut, GenError]:
     number = ledger.record_counted_start('database', value.path, DB_STEP_FACTS)
     tx.connection.execute(DB_ROW_INSERT, (value.path,))
     return scripted_result(value, number)
@@ -196,13 +196,13 @@ def define_database_task(name: PaletteTask, placement: Placement) -> horsies.Dat
     if placement.blocking:
 
         @decorator
-        def blocking_step(tx: horsies.CallerTransaction, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+        def blocking_step(tx: horsies.CallerTransaction, value: WorkIn) -> horsies.DatabaseStepResult[WorkOut, GenError]:
             return blocking_database_body(tx, value)
 
         return blocking_step
 
     @decorator
-    async def async_step(tx: horsies.AsyncCallerTransaction, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+    async def async_step(tx: horsies.AsyncCallerTransaction, value: WorkIn) -> horsies.DatabaseStepResult[WorkOut, GenError]:
         return await async_database_body(tx, value)
 
     return async_step

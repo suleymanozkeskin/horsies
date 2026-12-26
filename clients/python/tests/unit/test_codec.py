@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from typing import Annotated, Any, Generic, Literal, Never, NewType, NotRequired, Required, TypedDict, TypeVar, cast
+from typing import Annotated, Any, cast, Generic, Literal, Never, NewType, NotRequired, Required, TypedDict, TypeGuard, TypeVar
 
 import pytest
 
@@ -1341,7 +1341,7 @@ def test_the_end_kind_of_a_step_hook_agrees_with_its_end(
 )
 def test_a_returned_failed_outcome_keeps_the_microseconds_of_its_end(ended_at: datetime) -> None:
     data = encode_failed_outcome_error_data(cancelled_end(CancelCause.CANCELLED_BY_OPERATOR, ended_at))
-    assert data is not None
+    assert isinstance(data, bytes), data
     micros = json.loads(data)['ended_at_micros']
     assert datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=micros) == ended_at
 
@@ -1501,6 +1501,10 @@ def test_codec_refuses_a_missing_returned_cause_data_as_a_decode_failure() -> No
     assert isinstance(result, Err), result
 
 
+def _is_not_completed(value: object) -> TypeGuard[NotCompleted[Any]]:
+    return isinstance(value, NotCompleted)
+
+
 def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form() -> None:
     from horsies import ChildStepKeptRunning, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
 
@@ -1546,10 +1550,9 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
         assert isinstance(encoded, Ok), (label, encoded)
         decoded = decode_bytes(encoded.value, tp, error_map=err_map)
         assert isinstance(decoded, Ok), (label, decoded)
-        assert isinstance(decoded.value, NotCompleted), (label, decoded.value)
-        # SAFETY: the assertion above narrows the decoded value to `NotCompleted`, and every sample of this test is one.
-        decoded_failure, sample_failure = cast('NotCompleted', decoded.value), cast('NotCompleted', sample)
-        assert type(decoded_failure.reason) is type(sample_failure.reason), label
+        assert _is_not_completed(decoded.value), (label, decoded.value)
+        assert _is_not_completed(sample), (label, sample)
+        assert type(decoded.value.reason) is type(sample.reason), label
 
     wrong_inner = encode_value(Completed('not-an-int'))
     assert isinstance(wrong_inner, Ok), wrong_inner

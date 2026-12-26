@@ -44,7 +44,7 @@ import functools
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final, Never, cast
+from typing import Any, Final, Never, assert_never, cast
 from zoneinfo import ZoneInfo
 
 import horsies
@@ -252,16 +252,12 @@ def program() -> Program:
 
     @horsies.task('sr_own_command', execution=execution, timeout=BODY_TIMEOUT)
     async def sr_own_command(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[OwnReport]:
-        own = horsies.TaskRunRef(attempt.run_id, 'sr_own_command', None)
+        own: horsies.TaskRunRef[Label, OwnReport, Never] = horsies.TaskRunRef(attempt.run_id, 'sr_own_command', None)
         outcome = await attempt.app.cancel(own, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='own run')
         match outcome:
             case horsies.NotApplied(reason) as refused:
                 reason_class = type(reason).__name__
-                match reason:
-                    case horsies.Reason() as typed:
-                        call = typed.subject.call.value
-                    case other:
-                        call = f'unexpected:{type(other).__name__}'
+                call = reason.subject.call.value
                 _ = refused
             case other:
                 reason_class = 'no_refusal'
@@ -322,8 +318,8 @@ def program() -> Program:
                 return horsies.Ok(done)
             case horsies.NotCompleted() as failure:
                 return failure
-            case other:
-                raise AssertionError(f'ctx.run_step with the unlisted hook answered {other!r}')
+            case _:
+                assert_never(outcome)
 
     @horsies.durable_function(
         'sr_step_deploy',
@@ -338,7 +334,7 @@ def program() -> Program:
             case horsies.Sent():
                 return horsies.Ok(Done(label=value.label))
             case horsies.NotSent() as refused:
-                return horsies.NotCompleted(refused.reason)
+                raise AssertionError(f'the send with the unregistered retention answered {refused!r}')
 
     @horsies.durable_function('sr_segmenter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE)
     async def sr_segmenter_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
@@ -389,7 +385,7 @@ def program() -> Program:
         def go(index: int) -> horsies.SignalArrival[horsies.SignalReceived[Go]]:
             return Go.arrival(match_key=f'{value.label}:{index}')
 
-        match await ctx.wait_first(
+        ranked = await ctx.wait_first(
             horsies.Named('first', go(0)),
             horsies.Named('second', go(1)),
             horsies.Named('third', go(2)),
@@ -399,7 +395,8 @@ def program() -> Program:
             horsies.Named('seventh', go(6)),
             horsies.Named('eighth', go(7)),
             until=SIGNAL_WINDOW,
-        ):
+        )
+        match ranked:
             case horsies.First('first', answer):
                 return horsies.Ok(_signal_seen(1, answer))
             case horsies.First('second', answer):
@@ -420,22 +417,23 @@ def program() -> Program:
                 return horsies.Ok(
                     WaitSeen(position=0, outcome='TimeReached', note='', match_key='', window_ok=False)
                 )
-            case other:
-                raise AssertionError(f'wait_first answered {other!r}')
+            case _:
+                assert_never(ranked)
 
     @horsies.durable_function(
         'sr_wait_timeout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
     async def sr_wait_timeout(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WaitSeen]:
-        match await ctx.wait(Go.arrival(match_key=value.label), until=SHORT_WAIT):
+        arrived = await ctx.wait(Go.arrival(match_key=value.label), until=SHORT_WAIT)
+        match arrived:
             case horsies.TimeReached():
                 return horsies.Ok(
                     WaitSeen(position=0, outcome='TimeReached', note='', match_key='', window_ok=False)
                 )
             case horsies.SignalReceived() as answer:
                 return horsies.Ok(_signal_seen(1, answer))
-            case other:
-                raise AssertionError(f'wait_first answered {other!r}')
+            case _:
+                assert_never(arrived)
 
     @horsies.durable_function(
         'sr_wait_end', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)

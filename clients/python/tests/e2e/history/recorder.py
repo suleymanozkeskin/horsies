@@ -14,20 +14,21 @@ import inspect
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Final, cast
 
+import pluggy
 import psycopg
 import pytest
 
 import horsies
 from horsies import _app_calls
 from tests import environment
-from tests.e2e.history.form import RawRecord, RawValue
+from tests.e2e.history.form import RawRecord, RawValue, is_raw_record
 
 PAGE_SIZE: Final = 1_000
 PAGE_BOUND: Final = 100
@@ -82,13 +83,12 @@ def _run_id_of(value: RawValue, depth: int = 0) -> str | None:
         return str(identifier.to_text())
     if isinstance(value, (horsies.TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
         return str(value.id.to_text())
-    for inner in (getattr(value, 'run', None), getattr(value, 'run_id', None)):
-        if inner is not None and inner is not value:
-            found = _run_id_of(inner, depth + 1)
-            if found is not None:
-                return found
-    if hasattr(value, 'value'):
-        inner = value.value
+    members: tuple[RawValue, RawValue, RawValue] = (
+        getattr(value, 'run', None),
+        getattr(value, 'run_id', None),
+        getattr(value, 'value', None),
+    )
+    for inner in members:
         if inner is not None and inner is not value:
             found = _run_id_of(inner, depth + 1)
             if found is not None:
@@ -145,11 +145,11 @@ class Recorder:
         self.calls: list[RawRecord] = []
         self.sequence: int = 0
         self.next_call_id: int = 1
-        self.definitions: RawValue | None = None
-        self.value_codec: RawValue | None = None
+        self.definitions: horsies.Definitions | None = None
+        self.value_codec: horsies.ValueCodec | None = None
 
     @contextmanager
-    def wrap(self) -> Iterator[None]:
+    def wrap(self) -> Generator[None]:
         originals: list[tuple[type[RawValue], str, object]] = []
         recorder = self
 
@@ -260,7 +260,7 @@ def _linked_run(step: RawValue) -> str | None:
     return None
 
 
-def _step_raw(step: RawValue) -> RawRecord:
+def _step_raw(step: horsies.StepFacts) -> RawRecord:
     variant = type(step).__name__
     raw: RawRecord = {
         'variant': variant,
@@ -276,7 +276,7 @@ def _step_raw(step: RawValue) -> RawRecord:
     return raw
 
 
-def _attempt_raw(attempt: RawValue) -> RawRecord:
+def _attempt_raw(attempt: horsies.AttemptFacts) -> RawRecord:
     worker = _to_text(attempt.worker)
     if isinstance(attempt, horsies.AttemptOpen):
         return {
@@ -288,18 +288,18 @@ def _attempt_raw(attempt: RawValue) -> RawRecord:
             'number': attempt.number, 'worker': worker, 'state': 'released_at_drain',
             'end_kind': None, 'end_code': None, 'ended_by': None,
         }
-    end = attempt.end
-    match end:
+    end_kind: str
+    end_code: str | None
+    ended_by: str | None
+    match attempt.end:
         case horsies.AttemptCompleted():
             end_kind, end_code, ended_by = 'completed', None, None
-        case horsies.AttemptFailed():
-            end_kind, end_code, ended_by = 'failed', _cause_text(end.error), None
-        case horsies.AttemptEndedByHorsies():
-            end_kind, end_code, ended_by = 'ended_by_horsies', _cause_text(end.code), end.ended_by.value
-        case horsies.AttemptCancelled():
-            end_kind, end_code, ended_by = 'cancelled', _cause_text(end.cause), None
-        case _:
-            raise TypeError(f'unknown attempt end: {type(end).__name__}')
+        case horsies.AttemptFailed(error=error):
+            end_kind, end_code, ended_by = 'failed', _cause_text(error), None
+        case horsies.AttemptEndedByHorsies(code=code, ended_by=writer):
+            end_kind, end_code, ended_by = 'ended_by_horsies', _cause_text(code), writer.value
+        case horsies.AttemptCancelled(cause=cause):
+            end_kind, end_code, ended_by = 'cancelled', _cause_text(cause), None
     return {
         'number': attempt.number, 'worker': worker, 'state': 'ended',
         'end_kind': end_kind, 'end_code': end_code, 'ended_by': ended_by,
@@ -307,10 +307,10 @@ def _attempt_raw(attempt: RawValue) -> RawRecord:
 
 
 def _end_word(outcome: RawValue) -> str:
+    reason: RawValue = getattr(outcome, 'reason', None)
     if isinstance(outcome, horsies.Completed):
         return 'COMPLETED'
     if isinstance(outcome, horsies.NotCompleted):
-        reason = outcome.reason
         if isinstance(reason, horsies.Cancelled):
             return 'CANCELLED'
         if isinstance(reason, horsies.DeadlinePassed):
@@ -319,23 +319,16 @@ def _end_word(outcome: RawValue) -> str:
 
 
 def _wait_raw(outcome: RawValue) -> RawRecord:
+    outcome_class, reason_code = type(outcome).__name__, _reason_code(outcome)
     if isinstance(outcome, (horsies.StillOpen, horsies.NotRead)):
-        return {
-            'ended': False, 'end': None, 'outcome_class': type(outcome).__name__,
-            'reason_code': _reason_code(outcome),
-        }
-    return {
-        'ended': True,
-        'end': _end_word(outcome),
-        'outcome_class': type(outcome).__name__,
-        'reason_code': _reason_code(outcome),
-    }
+        return {'ended': False, 'end': None, 'outcome_class': outcome_class, 'reason_code': reason_code}
+    return {'ended': True, 'end': _end_word(outcome), 'outcome_class': outcome_class, 'reason_code': reason_code}
 
 
 def _state_raw(outcome: RawValue) -> RawRecord | None:
+    state: RawValue = getattr(getattr(outcome, 'value', None), 'state', None)
     if not isinstance(outcome, horsies.Found):
         return None
-    state = outcome.value.state
     if isinstance(state, horsies.RunEnded):
         return {'ended': True, 'end': state.end.value, 'state': 'ENDED'}
     code = getattr(state, 'code', None)
@@ -417,10 +410,10 @@ def _read_ledger(url: str) -> RawRecord:
 
 
 async def _capture_async(
-    scenario_url: str, definitions: RawValue | None, value_codec: RawValue | None, calls: list[RawRecord],
+    scenario_url: str, definitions: horsies.Definitions | None, value_codec: horsies.ValueCodec | None, calls: list[RawRecord],
 ) -> RawRecord:
     created = horsies.AsyncHorsies.create(
-        definitions if isinstance(definitions, horsies.Definitions) else horsies.Definitions(),
+        horsies.Definitions() if definitions is None else definitions,
         database=horsies.Database(url=scenario_url),
         value_codec=value_codec,
     )
@@ -493,17 +486,25 @@ def _capture(nodeid: str, scenario_url: str, recorder: Recorder) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as handle:
         handle.write(json.dumps(raw, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n')
-    print(f'history-capture: {nodeid}: {len(recorder.calls)} calls, {len(raw["workflow_runs"])} workflow runs', file=sys.stderr)
+    workflow_runs = raw['workflow_runs']
+    assert is_raw_record(workflow_runs), workflow_runs
+    print(f'history-capture: {nodeid}: {len(recorder.calls)} calls, {len(workflow_runs)} workflow runs', file=sys.stderr)
 
 
 @pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
-    if not environment.history_capture_file() or 'scenario' not in item.funcargs:
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, pluggy.Result[None]]:
+    if (
+        not environment.history_capture_file()
+        or not isinstance(item, pytest.Function)
+        or 'scenario' not in item.funcargs
+    ):
         yield
         return
     recorder = Recorder()
     with recorder.wrap():
         outcome = yield
-    if getattr(outcome, 'excinfo', None) is None:
-        scenario = item.funcargs['scenario']
-        _capture(item.nodeid, str(scenario.url), recorder)
+    if outcome.excinfo is None:
+        # pytest loads the module of the fixture by itself, so its class is not the class that an import gives.
+        url = getattr(item.funcargs['scenario'], 'url', None)
+        assert isinstance(url, str), f'{item.nodeid}: the fixture `scenario` has no text `url`'
+        _capture(item.nodeid, url, recorder)
