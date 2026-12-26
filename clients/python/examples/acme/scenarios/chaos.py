@@ -24,7 +24,7 @@ from . import WEB_BASE_URL, bullet, heading, run_url, say, send
 def run() -> int:
     """Send the exports and print the kill drill."""
     heading('Acme Clothing: chaos')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     heading(f'{tuning.CHAOS_EXPORT_COUNT} exports, some of which end their process')
     bullet(f'sent {tuning.CHAOS_EXPORT_SPACING_SECONDS} s apart')

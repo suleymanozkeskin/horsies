@@ -404,7 +404,7 @@ export function program(): Program {
   const waitGo = defineDurableFunction({ ...durable, name: "sr_wait_go", version: 1, output: label, signals: [Go] });
 
   const waitGoBody = implement(waitGo, async (ctx, value) => {
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
     if (arrived.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Go within the window`);
@@ -438,29 +438,40 @@ export function program(): Program {
     const member = (index: number) => Go.arrival({ matchKey: `${value.label}:${String(index)}` });
 
     const answer = await ctx.waitFirst(
-      [member(0), member(1), member(2), member(3), member(4), member(5), member(6), member(7)],
+      {
+        first: member(0),
+        second: member(1),
+        third: member(2),
+        fourth: member(3),
+        fifth: member(4),
+        sixth: member(5),
+        seventh: member(6),
+        eighth: member(7),
+      },
       { until: SIGNAL_WINDOW },
     );
 
-    switch (answer.kind) {
-      case "FIRST":
-        return ok(signalSeen(1, answer.value));
-      case "SECOND":
-        return ok(signalSeen(2, answer.value));
-      case "THIRD":
-        return ok(signalSeen(3, answer.value));
-      case "FOURTH":
-        return ok(signalSeen(4, answer.value));
-      case "FIFTH":
-        return ok(signalSeen(5, answer.value));
-      case "SIXTH":
-        return ok(signalSeen(6, answer.value));
-      case "SEVENTH":
-        return ok(signalSeen(7, answer.value));
-      case "EIGHTH":
-        return ok(signalSeen(8, answer.value));
-      case "TIME_REACHED":
-        return ok(nothing("TimeReached"));
+    if (answer.kind === "TIME_REACHED") {
+      return ok(nothing("TimeReached"));
+    }
+
+    switch (answer.member) {
+      case "first":
+        return ok(signalSeen(1, answer.answer));
+      case "second":
+        return ok(signalSeen(2, answer.answer));
+      case "third":
+        return ok(signalSeen(3, answer.answer));
+      case "fourth":
+        return ok(signalSeen(4, answer.answer));
+      case "fifth":
+        return ok(signalSeen(5, answer.answer));
+      case "sixth":
+        return ok(signalSeen(6, answer.answer));
+      case "seventh":
+        return ok(signalSeen(7, answer.answer));
+      case "eighth":
+        return ok(signalSeen(8, answer.answer));
     }
   });
 
@@ -473,21 +484,25 @@ export function program(): Program {
   });
 
   const waitTimeoutBody = implement(waitTimeout, async (ctx, value) => {
-    const answer = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SHORT_WAIT });
+    const answer = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SHORT_WAIT });
 
-    return answer.kind === "TIME_REACHED" ? ok(nothing("TimeReached")) : ok(signalSeen(1, answer.value));
+    return answer.kind === "TIME_REACHED" ? ok(nothing("TimeReached")) : ok(signalSeen(1, answer));
   });
 
   const waitEnd = defineDurableFunction({ ...durable, name: "sr_wait_end", version: 1, output: seen, signals: [Go] });
 
   const waitEndBody = implement(waitEnd, async (ctx, value) => {
-    const answer = await ctx.waitFirst([EndRequest.arrival(), Go.arrival({ matchKey: value.label })], {
+    const answer = await ctx.waitFirst({ endRequest: EndRequest.arrival(), go: Go.arrival({ matchKey: value.label }) }, {
       until: SIGNAL_WINDOW,
     });
 
-    switch (answer.kind) {
-      case "FIRST": {
-        const requested = answer.value;
+    if (answer.kind === "TIME_REACHED") {
+      return ok(nothing("TimeReached"));
+    }
+
+    switch (answer.member) {
+      case "endRequest": {
+        const requested = answer.answer;
         const window = requested.windowEndsAt.toDate().getTime() - requested.requestedAt.toDate().getTime();
 
         return ok({
@@ -499,10 +514,8 @@ export function program(): Program {
         });
       }
 
-      case "SECOND":
-        return ok(signalSeen(2, answer.value));
-      case "TIME_REACHED":
-        return ok(nothing("TimeReached"));
+      case "go":
+        return ok(signalSeen(2, answer.answer));
     }
   });
 
@@ -511,7 +524,7 @@ export function program(): Program {
 
   const versionedBody = (definition: DurableFunctionDefinition<Label, Versioned, never>, version: number) =>
     implement(definition, async (ctx, value) => {
-      const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+      const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
       if (arrived.kind === "TIME_REACHED") {
         throw new Error(`${value.label}: no Go within the window`);

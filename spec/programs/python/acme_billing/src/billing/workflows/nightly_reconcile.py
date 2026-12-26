@@ -12,7 +12,6 @@ from billing.shared import (
     LedgerRowInput,
     ReconcileInput,
     ReconcileSummary,
-    tenant_of,
 )
 from billing.tasks.reconcile import finalize_reconciliation, verify_ledger_row
 
@@ -27,7 +26,7 @@ QUORUM_PERCENT = 80
     queue=WORKFLOWS,
     retention=Retention.days(30),
     check_inputs=(ReconcileInput(tenant_id="check", account_ids=("acct-1", "acct-2", "acct-3")),),
-    run_limit=PER_TENANT_RECONCILE.per_key(tenant_of, field="tenant_id"),
+    run_limit=PER_TENANT_RECONCILE.per_key(field="tenant_id"),
 )
 def nightly_reconcile(g: GraphBuilder, input: ReconcileInput) -> GraphEnd[ReconcileSummary]:
     checks = [

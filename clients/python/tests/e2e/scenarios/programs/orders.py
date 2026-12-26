@@ -251,8 +251,8 @@ def program(mode: Mode) -> Program:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
-            match ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
-                case horsies.First(horsies.SignalReceived() as received):
+            match ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
+                case horsies.SignalReceived() as received:
                     ctx.reply(received, PaymentAck(recorded_at=ctx.now()))
                 case horsies.TimeReached():
                     match ctx.run_step(release_stock, order):
@@ -305,8 +305,8 @@ def program(mode: Mode) -> Program:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
-            match await ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
-                case horsies.First(horsies.SignalReceived() as received):
+            match await ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
+                case horsies.SignalReceived() as received:
                     await ctx.reply(received, PaymentAck(recorded_at=await ctx.now()))
                 case horsies.TimeReached():
                     match await ctx.run_step(release_stock, order):
@@ -376,8 +376,8 @@ def program(mode: Mode) -> Program:
             ctx: horsies.WorkflowContext, value: OrderRef
         ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
             ctx.start_step(open_step, value)
-            match ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
-                case horsies.First():
+            match ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
+                case horsies.SignalReceived():
                     return horsies.Err(ShippingFailed(order_id=value.order_id))
                 case horsies.TimeReached():
                     raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')
@@ -416,8 +416,8 @@ def program(mode: Mode) -> Program:
             ctx: horsies.AsyncWorkflowContext, value: OrderRef
         ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
             await ctx.start_step(open_step, value)
-            match await ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
-                case horsies.First():
+            match await ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
+                case horsies.SignalReceived():
                     return horsies.Err(ShippingFailed(order_id=value.order_id))
                 case horsies.TimeReached():
                     raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')

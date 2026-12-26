@@ -64,7 +64,7 @@ from horsies import (
     CallNotCommittedYet,
     CallNotYetApplied,
     Completed,
-    DeferredCall,
+    HeldCall,
     Err,
     KeyConflict,
     NotRerun,
@@ -791,7 +791,7 @@ def _l48_spec(subject: L48Subject, *, app_name: str, order: OrderInsert, idem_ke
 def _l48_applied_task_id(subject: L48Subject, read: CommandRead) -> str | None:
     """The new task id of the applied answer of the first L48 transaction, or ``None``. Pure.
 
-    In the v10 held-call model the command text of a deferred call and the pre-assigned task id are
+    In the v10 held-call model the command text of a held call and the pre-assigned task id are
     separate values; the applied answer carries the task id.
     """
     match (subject, read):
@@ -1461,7 +1461,7 @@ async def _sqlalchemy_tx_on(conn: AsyncConnection, order: OrderInsert, send: Pyt
 
 
 def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
-    """A ``call_answer`` answer of the Python client as a ``CommandRead``. Pure."""
+    """A ``held_answer`` answer of the Python client as a ``CommandRead``. Pure."""
     match answer:
         case CallNotCommittedYet() | CallNotCommitted():
             return ReadNotRecorded()
@@ -1482,7 +1482,7 @@ def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
         case NotSent() | NotRerun() | horsies.NotRead():
             return ReadRefused(detail=repr(answer))
         case other:
-            raise CallerStepError(f'call_answer gave {other!r}')
+            raise CallerStepError(f'held_answer gave {other!r}')
 
 
 def _task_ref_of(task: Any, task_id: str) -> Any:
@@ -1565,12 +1565,12 @@ class PythonPort:
     async def read_command(
         self, kind: CallerTaskKind, command_id: str, *, wait_applied: bool = False
     ) -> CommandRead:
-        parsed = DeferredCall.parse(command_id)
+        parsed = HeldCall.parse(command_id)
         if not isinstance(parsed, Ok):
             return CommandIdNotParsed()
         deadline = time.monotonic() + TASK_TERMINAL_TIMEOUT_S
         while True:
-            answer = await self.caller_app.call_answer(parsed.value)
+            answer = await self.caller_app.held_answer(parsed.value)
             if wait_applied and isinstance(answer, (CallNotCommittedYet, CallNotYetApplied)):
                 if time.monotonic() >= deadline:
                     return ReadPending()

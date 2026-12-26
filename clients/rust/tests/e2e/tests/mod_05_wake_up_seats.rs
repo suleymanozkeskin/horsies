@@ -36,7 +36,7 @@ async fn kinds_of_children(app: &Client, worker_pid: u32) -> BTreeMap<u32, Execu
                 let kinds: BTreeMap<u32, ExecutionKind> = facts
                     .child_processes
                     .iter()
-                    .map(|child| (child.pid, child.mode))
+                    .map(|child| (child.pid, child.execution))
                     .collect();
                 Some(kinds)
             }

@@ -261,7 +261,7 @@ async fn resolve_schedule_target(
                 });
             }
             let deadline_after_us = deadline_after
-                .map(|deadline| duration_to_micros("schedule deadline_after", deadline))
+                .map(|deadline| duration_to_micros("schedule start_within", deadline))
                 .transpose()?;
             Ok(ResolvedTarget {
                 columns: ScheduleTargetColumns {
@@ -318,7 +318,7 @@ pub(crate) fn declared_target(
                 .transpose()
                 .map_err(|err| {
                     RegistrationError::InvalidDeclaration(format!(
-                        "schedule `{}` invalid deadline_after: {err}",
+                        "schedule `{}` invalid start_within: {err}",
                         schedule.name
                     ))
                 })?,

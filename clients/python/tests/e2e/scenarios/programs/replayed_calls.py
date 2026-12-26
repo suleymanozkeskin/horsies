@@ -71,8 +71,8 @@ def program() -> Program:
         """Counts the tags in a step, waits for `GoOn`, and gives the count: the second wake-up replays the step."""
         _ = label
         counted = await ctx.run_step(count_tags, Tagged(tags=TAGS))
-        match await ctx.wait_first(GoOn.arrival(), until=WAIT_WINDOW):
-            case horsies.First() | horsies.TimeReached():
+        match await ctx.wait(GoOn.arrival(), until=WAIT_WINDOW):
+            case horsies.SignalReceived() | horsies.TimeReached():
                 pass
         match counted:
             case horsies.Completed(count):
@@ -92,10 +92,10 @@ def program() -> Program:
         """Starts `replayed_ends` and says what its wait on the end of that run read."""
         started = await ctx.start(ends, how)
         assert isinstance(started, horsies.Started), started
-        match await ctx.wait_first(horsies.ChangeOf.end(started.run), until=WAIT_WINDOW):
-            case horsies.First(Declined(why=why, amount=amount)):
+        match await ctx.wait(horsies.ChangeOf.end(started.run), until=WAIT_WINDOW):
+            case Declined(why=why, amount=amount):
                 return horsies.Ok(f'declined: {why}, {amount}')
-            case horsies.First(horsies.NotRead(reason=horsies.ValueErased())):
+            case horsies.NotRead(reason=horsies.ValueErased()):
                 return horsies.Ok('erased')
             case other:
                 raise AssertionError(f'the wait on the end of {how} read {other!r}')

@@ -11,6 +11,7 @@ from typing import Never
 import pytest
 
 import horsies
+from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from tests.flow_support import open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
@@ -19,6 +20,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 HOUR = timedelta(hours=1)
 OVER_THE_LIMIT = 1024 * 1024 + 1
 """One byte over the size limit of a stored value (1 MiB)."""
+
+
+TEXT_OF_ONE_MIB = 'x' * (1024 * 1024)
+TEXTS_ABOVE_THE_STORED_MAXIMUM = STORED_VALUE_MAXIMUM // (1024 * 1024)
+"""A list with this many references to one text: its JSON is above `STORED_VALUE_MAXIMUM` by the quotes and the commas, and the
+list itself takes 1 MiB."""
 
 
 @dataclass(frozen=True)
@@ -37,6 +44,7 @@ COMPUTES: dict[str, Callable[[], object]] = {
     'untyped': lambda: Quote(amount=3, parts=(1, 2)),
     'plain': lambda: {'amount': 3, 'parts': [1, 2]},
     'over_the_limit': lambda: 'x' * OVER_THE_LIMIT,
+    'above_the_stored_maximum': lambda: [TEXT_OF_ONE_MIB] * TEXTS_ABOVE_THE_STORED_MAXIMUM,
 }
 
 # SAFETY: the recorded values have several types; the answers are only compared.
@@ -135,11 +143,13 @@ async def test_a_recorded_value_of_a_function_with_no_return_type_is_its_plain_j
     assert replayed == first
 
 
+@pytest.mark.parametrize('which', ['over_the_limit', 'above_the_stored_maximum'])
 @pytest.mark.parametrize('body', BODIES, ids=['async', 'blocking'])
 async def test_a_recorded_value_over_the_size_limit_is_refused_in_every_wake_up(
-    db_url: str, body: horsies.DurableFunction[str, str, Never]
+    db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
 ) -> None:
-    first, replayed = await _answers_of_both_wake_ups(db_url, body, 'over_the_limit')
+    """The body sleeps after the refusal, so the refused record leaves its run able to go on."""
+    first, replayed = await _answers_of_both_wake_ups(db_url, body, which)
     assert isinstance(first, horsies.Err), str(first)[:200]
     assert (first.error.code, first.error.field) == (horsies.InvalidCallCode.VALUE_TOO_LARGE, 'compute'), first
     assert replayed == first

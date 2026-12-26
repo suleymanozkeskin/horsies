@@ -32,6 +32,7 @@ use crate::broker::ops::check_live::{
     LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, WakeUpTimeLimit,
     DEFAULT_DECODE_SAMPLE,
 };
+pub use crate::broker::ops::refused_calls::RefusedCallsError;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::app_outbox_relay_pool;
@@ -424,6 +425,15 @@ impl RefusalOf for CheckLiveError {
             CheckLiveError::Broker(broker) => broker.failure(site),
             CheckLiveError::Workers(workers) => workers.failure(site),
             CheckLiveError::Installation(failure) => failure.failure(site),
+            CheckLiveError::RefusedCalls(error) => match error {
+                RefusedCallsError::StoredRefusal { .. } => defect(
+                    DefectCause::StoredValueCorrupt {
+                        what: StoredWhat::RowShape,
+                    },
+                    CoreComponent::Conversion,
+                ),
+                RefusedCallsError::Broker(broker) => broker.failure(site),
+            },
         }
     }
 }

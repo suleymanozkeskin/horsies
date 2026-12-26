@@ -131,7 +131,7 @@ wire_request!(TaskItem {
     queue: Option<QueueOption> => CallField::Queue,
     retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
-    deadline: Option<TaskDeadlineWire> => CallField::Deadline,
+    deadline: Option<TaskDeadlineWire> => CallField::StartBy,
     key: Option<OnceWire> => CallField::Key,
     run_limit: Option<RunLimitWire> => CallField::Task,
     sent_at: Option<DateTime<Utc>> => CallField::Delay,
@@ -265,7 +265,7 @@ pub struct RerunTaskRunRequest {
     pub run: Option<TaskRunId>,
     /// The task that the client's ref names; `None` for a ref made from an id.
     /// A source of another task is refused (`RunOfAnotherDefinition`). For an
-    /// outbox rerun it is also the app's list check and the deferred call
+    /// outbox rerun it is also the app's list check and the held call
     /// definition.
     pub task: Option<RegisteredName>,
 }
@@ -451,7 +451,7 @@ wire_request!(WorkflowRunForKey {
     key: KeyText => CallField::Key,
 });
 
-/// The request of `call_answer`: the text form of the deferred call
+/// The request of `call_answer`: the text form of the held call
 /// (`DeferredCall.to_text()`), at most [`TEXT_FORM_MAX_DEFERRED_CALL`] bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallAnswerRequest {

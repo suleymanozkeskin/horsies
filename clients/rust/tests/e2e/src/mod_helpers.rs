@@ -243,7 +243,7 @@ pub async fn children_modes(app: &Client, pid: u32) -> BTreeSet<String> {
                         facts
                             .child_processes
                             .iter()
-                            .map(|child| format!("{:?}", child.mode))
+                            .map(|child| format!("{:?}", child.execution))
                             .collect(),
                     );
                 }

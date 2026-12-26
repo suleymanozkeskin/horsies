@@ -54,7 +54,7 @@ async def _other_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.Task
     signals=(_Go,),
 )
 async def _receiver(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
-    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
     return horsies.Ok(value)
 
 
@@ -107,7 +107,7 @@ def _run_id(text: str) -> horsies.WorkflowRunId:
     return parsed.value
 
 
-def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedMoveToVersionOutcome) -> str:
+def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedVersionMoveOutcome) -> str:
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
         case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
@@ -161,7 +161,7 @@ async def test_a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its
                 held = await rt.app.transaction(connection).after_commit.signal(run, _Go(tag='late'))
         assert isinstance(held, horsies.SignalHeld), held
         await _idle(rt)
-        answer = await rt.app.call_answer(held.call)
+        answer = await rt.app.held_answer(held.call)
     assert isinstance(answer, horsies.NotSignaled), answer
     assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
 
@@ -176,10 +176,10 @@ async def test_a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answ
         await _idle(rt)
         end = await rt.app.wait(sender.run, max_wait=timedelta(seconds=5))
         assert isinstance(end, horsies.Completed), end
-        parsed = horsies.DeferredCall.parse(end.value)
-        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.DeferredSignal), end
+        parsed = horsies.HeldCall.parse(end.value)
+        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.HeldSignal), end
         await _idle(rt)
-        answer = await rt.app.call_answer(parsed.value)
+        answer = await rt.app.held_answer(parsed.value)
     assert isinstance(answer, horsies.NotSignaled), answer
     assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
 

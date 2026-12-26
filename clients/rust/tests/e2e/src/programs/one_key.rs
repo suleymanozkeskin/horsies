@@ -69,7 +69,7 @@ macro_rules! async_program {
 
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
-                        .run_limit(TENANT.per_key::<WorkIn>("tenant", |value| value.tenant.clone()))
+                        .run_limit(TENANT.per_key("tenant"))
                 }
 
                 async fn run(

@@ -151,7 +151,7 @@ def _hook_target_dict(hook: EndHook) -> BridgeDict:
         return {
             'kind': 'TASK',
             'task_name': hook._target.name,
-            'deadline_us': None if hook._deadline is None else td_us(hook._deadline),
+            'deadline_us': None if hook._start_within is None else td_us(hook._start_within),
         }
     return {
         'kind': 'WORKFLOW_VERSION',
@@ -566,7 +566,7 @@ def _compile_code_schedule(
             'kind': 'TASK',
             'task_name': target.name,
             'priority': sched._priority,
-            'deadline_after_us': None if sched._deadline_after is None else td_us(sched._deadline_after),
+            'deadline_after_us': None if sched._start_within is None else td_us(sched._start_within),
             'retention': _retention_dict(ret),
         }
     else:

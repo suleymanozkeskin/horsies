@@ -28,6 +28,8 @@ pub enum CallField {
     Input,
     Delay,
     Deadline,
+    /// The start bound of a task run (`start_by`). A workflow run has a `deadline`.
+    StartBy,
     Priority,
     Retention,
     Payload,
@@ -42,7 +44,8 @@ pub enum CallField {
     Pattern,
     Timezone,
     CatchUp,
-    DeadlineAfter,
+    /// The start bound of a task run as a length after the fire of a schedule (`start_within`).
+    StartWithin,
     FireTime,
     PageSize,
     After,
@@ -99,7 +102,7 @@ pub enum CallField {
 
 impl CallField {
     /// Every member, in declaration order.
-    pub const ALL: [Self; 75] = [
+    pub const ALL: [Self; 76] = [
         Self::Key,
         Self::KeyKeep,
         Self::Task,
@@ -108,6 +111,7 @@ impl CallField {
         Self::Input,
         Self::Delay,
         Self::Deadline,
+        Self::StartBy,
         Self::Priority,
         Self::Retention,
         Self::Payload,
@@ -122,7 +126,7 @@ impl CallField {
         Self::Pattern,
         Self::Timezone,
         Self::CatchUp,
-        Self::DeadlineAfter,
+        Self::StartWithin,
         Self::FireTime,
         Self::PageSize,
         Self::After,
@@ -193,6 +197,7 @@ impl CallField {
             Self::Input => "input",
             Self::Delay => "delay",
             Self::Deadline => "deadline",
+            Self::StartBy => "start_by",
             Self::Priority => "priority",
             Self::Retention => "retention",
             Self::Payload => "payload",
@@ -207,7 +212,7 @@ impl CallField {
             Self::Pattern => "pattern",
             Self::Timezone => "timezone",
             Self::CatchUp => "catch_up",
-            Self::DeadlineAfter => "deadline_after",
+            Self::StartWithin => "start_within",
             Self::FireTime => "fire_time",
             Self::PageSize => "page_size",
             Self::After => "after",

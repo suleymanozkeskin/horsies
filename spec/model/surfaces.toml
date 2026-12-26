@@ -99,8 +99,8 @@ python = { plain = "PageCursor" }
 meaning = "The template of the link of a trace id in the web UI."
 python = { plain = "TraceLink" }
 
-[surface.deferred_call]
-python = { plain = "DeferredCall" }
+[surface.held_call]
+python = { plain = "HeldCall" }
 
 [surface.task]
 meaning = "A task definition value."

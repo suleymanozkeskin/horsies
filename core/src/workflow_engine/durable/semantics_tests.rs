@@ -635,6 +635,51 @@ async fn a_record_over_the_recorded_value_maximum_ends_its_step_value_too_large_
     }
 }
 
+/// A value that the host did not encode, because it is above the stored
+/// maximum, ends its step in the same way. The slot is closed: the next call
+/// of the body gets the next step.
+#[tokio::test]
+async fn a_record_above_the_stored_maximum_ends_its_step_and_the_next_call_works() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&outcomes);
+    let report = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let RecordBegun::ComputeNow(slot) = ctx.record_begin().await? else {
+                    panic!("the first wake-up computes the value");
+                };
+                let refused = ctx
+                    .record_finish(slot, RecordComputed::AboveStoredMaximum)
+                    .await?;
+                let next = ctx.record(|| b"2".to_vec()).await?;
+                seen.lock().expect("outcomes").extend([refused, next]);
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let recorded = outcomes.lock().expect("outcomes").clone();
+    match recorded.as_slice() {
+        [DurableStepOutcome::Failed {
+            error_code,
+            error_message: Some(message),
+            ..
+        }, DurableStepOutcome::Succeeded(value)] => {
+            assert_eq!(error_code, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD);
+            assert!(message.contains("is above 268435456 bytes"), "{message}");
+            assert_eq!(value, b"2");
+        }
+        other => panic!("expected a failed step and a stored value, got {other:?}"),
+    }
+}
+
 /// A start that names a version that no worker registered is refused and
 /// writes no run.
 #[tokio::test]

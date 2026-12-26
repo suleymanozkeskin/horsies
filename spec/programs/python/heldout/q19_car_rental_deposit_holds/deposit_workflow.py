@@ -8,7 +8,6 @@ from horsies import (
     Definitions,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Retention,
@@ -96,9 +95,9 @@ async def car_rental_deposit_hold(
     due_3_days = opened_at + timedelta(days=3)
     due_30_days = opened_at + timedelta(days=30)
 
-    waited = await ctx.wait_first(CarReturned.arrival(), until=due_3_days)
+    waited = await ctx.wait(CarReturned.arrival(), until=due_3_days)
     match waited:
-        case First(SignalReceived(payload=returned)):
+        case SignalReceived(payload=returned):
             released = await ctx.run_step(
                 release_deposit_hold,
                 HoldReleaseRequest(

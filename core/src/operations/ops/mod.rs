@@ -32,6 +32,7 @@ pub use crate::broker::ops::list_runs::{
     RunListRequest, RunListRequestError, RunPage, RunState, RunSubject, RunSummary, RunsBefore,
     TaskTarget, Wanted, WorkflowTarget,
 };
+pub use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
 pub use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 pub use crate::broker::ops::worker_facts::{
     ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,

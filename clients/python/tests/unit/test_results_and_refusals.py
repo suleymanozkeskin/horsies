@@ -23,7 +23,7 @@ from horsies import (
     ChangeToken,
     CommandNotAllowedInState,
     CommandOnOwnRun,
-    DeferredCall,
+    HeldCall,
     DeployError,
     EndHookOf,
     Err,
@@ -275,7 +275,7 @@ def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> N
             id='ItemLimitReached',
         ),
         pytest.param(
-            {'class': 'ApplyRefused', 'code': 'APPLY_REFUSED', 'retry': 'NEVER', 'subject': {'call': 'CALL_ANSWER', 'target': None}, 'detail': 'refused', 'cause': {'class': 'InvalidCall', 'code': 'INPUT_REFUSED', 'field': 'input'}},
+            {'class': 'ApplyRefused', 'code': 'APPLY_REFUSED', 'retry': 'NEVER', 'subject': {'call': 'HELD_ANSWER', 'target': None}, 'detail': 'refused', 'cause': {'class': 'InvalidCall', 'code': 'INPUT_REFUSED', 'field': 'input'}},
             ApplyRefused,
             id='ApplyRefused_invalid_call',
         ),
@@ -431,11 +431,11 @@ def test_typed_ids_and_tokens_round_trip(
         pytest.param(FeedPosition, 'fp_invalid', id='feed_position_malformed'),
         pytest.param(ChangeToken, 'ct_invalid', id='change_token_malformed'),
         pytest.param(PageCursor, 'pc_invalid', id='page_cursor_malformed'),
-        pytest.param(DeferredCall, 'dc_invalid', id='deferred_call_malformed'),
+        pytest.param(HeldCall, 'dc_invalid', id='held_call_malformed'),
     ],
 )
 def test_typed_ids_and_tokens_reject_malformed_text(
-    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[DeferredCall],
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[HeldCall],
     bad_text: str,
 ) -> None:
     """Every typed ID / token / cursor returns `InvalidCall` on malformed text."""

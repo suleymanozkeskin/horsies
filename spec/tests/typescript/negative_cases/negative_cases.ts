@@ -7,7 +7,6 @@ import {
   defineDurableFunction,
   defineGraph,
   defineTask,
-  Definitions,
   Duration,
   EndHook,
   EndRequest,
@@ -92,8 +91,8 @@ export const neg7 = defineTask({
   output: receipt,
   execution: "SHARED_ASYNC",
   timeout: Duration.seconds(1),
-  // @ts-expect-error NEG 7: a run limit key function takes the definition's input.
-  runLimit: PER_TENANT.perKey((input: { readonly batchId: string }) => input.batchId, { field: "batchId" }),
+  // @ts-expect-error NEG 7: the key field of a run limit is a field of the definition's input.
+  runLimit: PER_TENANT.perKey({ field: "batchId" }),
 });
 
 export const neg8 = defineDurableFunction({
@@ -104,7 +103,7 @@ export const neg8 = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: null,
   // @ts-expect-error NEG 8: an end hook task takes the RunEndHookInput of its own workflow.
-  endHooks: [EndHook.task(notify, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(notify, { startWithin: Duration.hours(1) })],
 });
 
 export const neg9 = implement(batch, {
@@ -244,14 +243,14 @@ export async function appCalls(
     const written = await tx.now.send(notify, ORDER);
     if (written.kind === "SENT_ON_COMMIT") {
       // @ts-expect-error NEG 35: only a held call has a call answer.
-      void (await app.callAnswer(written));
+      void (await app.heldAnswer(written));
     }
   });
   void inline;
   const deferred = await app.inTransaction(connection, async (tx) => {
     const held = await tx.afterCommit.startKeyed(order, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
     if (held.kind === "START_HELD") {
-      // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `callAnswer` knows.
+      // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `heldAnswer` knows.
       void held.alreadyStarted;
     }
   });
@@ -342,30 +341,19 @@ export async function insideAttempt(attempt: Attempt): Promise<void> {
 export async function insideWorkflow(ctx: WorkflowContext): Promise<EndRunCancelled | undefined> {
   // @ts-expect-error NEG 17: a published value is one of its closed choices.
   await ctx.publish(STAGE, "LATER");
-  const nine = [
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-  ] as const;
-  // @ts-expect-error NEG 14: a wait has at most 8 members (the arity bound).
-  void (await ctx.waitFirst(nine, { until: Duration.hours(1) }));
+  // @ts-expect-error NEG 14: a wait for the first of one member is `wait`.
+  void (await ctx.waitFirst({ approval: Approval.arrival() }, { until: Duration.hours(1) }));
   // @ts-expect-error NEG 15: a wait has at least one member.
-  void (await ctx.waitFirst([], { until: Duration.hours(1) }));
-  const approval = await ctx.waitFirst([Approval.arrival()], { until: Duration.hours(1) });
-  if (approval.kind === "FIRST") {
+  void (await ctx.waitFirst({}, { until: Duration.hours(1) }));
+  const approval = await ctx.wait(Approval.arrival(), { until: Duration.hours(1) });
+  if (approval.kind === "SIGNAL_RECEIVED") {
     // @ts-expect-error NEG 11: a reply has the signal's reply type.
-    await ctx.reply(approval.value, { recorded: "yes" });
+    await ctx.reply(approval, { recorded: "yes" });
   }
-  const ping = await ctx.waitFirst([Ping.arrival()], { until: Duration.hours(1) });
-  if (ping.kind === "FIRST") {
+  const ping = await ctx.wait(Ping.arrival(), { until: Duration.hours(1) });
+  if (ping.kind === "SIGNAL_RECEIVED") {
     // @ts-expect-error NEG 12: a signal with no reply type takes no reply.
-    await ctx.reply(ping.value, null as never);
+    await ctx.reply(ping, null as never);
   }
   // @ts-expect-error NEG 41: only `endRunCancelled()` of a received end request makes the cancelled end.
   const forged: EndRunCancelled = { kind: "END_RUN_CANCELLED" };
