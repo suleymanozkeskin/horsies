@@ -219,6 +219,10 @@ pub enum DeployCode {
     TaskNotQueued,
     /// A libpq variable of the environment is set (such as `PGSSLMODE`) and horsies does not apply it. The detail names the variable and what to do.
     DatabaseConnectionVariableRefused,
+    /// The server asks for a password and the connection has none. The detail names the database URL.
+    DatabasePasswordMissing,
+    /// The client could not complete the login exchange the server asked for. The detail names what to check.
+    DatabaseAuthenticationFailedInClient,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
