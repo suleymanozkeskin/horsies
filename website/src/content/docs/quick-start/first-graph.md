@@ -140,10 +140,12 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] retry (task double): none (at most one attempt)
 [DEFAULT] retention (task double): 7 days
 [DEFAULT] cancel_grace (task double): 5 s
+[DEFAULT] output_limit (task double): 1 GiB
 [DEFAULT] queue (task add): default (priority 50)
 [DEFAULT] retry (task add): none (at most one attempt)
 [DEFAULT] retention (task add): 7 days
 [DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] output_limit (task add): 1 GiB
 [DEFAULT] queue (workflow sum_of_doubles version 1): default (priority 50)
 [DEFAULT] retention (workflow sum_of_doubles version 1): 7 days
 ```

@@ -73,7 +73,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputPosition, Page, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -835,15 +835,20 @@ class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
 
 @final
 class OutputRead:
-    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB). `end_marker` is the
-    last chunk number when the output hit its bound."""
+    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB)."""
     __match_args__ = ("attempt", "chunks")
     @property
     def attempt(self) -> int: ...
     @property
     def chunks(self) -> tuple[OutputChunk, ...]: ...
+
+@final
+class OutputCut:
+    """The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run."""
+    __match_args__ = ("position",)
     @property
-    def end_marker(self) -> int | None: ...
+    def position(self) -> OutputPosition: ...
 
 @final
 class OutputDone:
@@ -1273,7 +1278,7 @@ type TokenPublishedWaitOutcome[V, S] = (
     | NotRead[TransientError[TokenPublishedWaitTransient]]
 )
 type OutputWaitOutcome = (
-    OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
+    OutputRead | OutputCut | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
     | NotRead[DeployError[OutputWaitDeploy]] | NotRead[TransientError[OutputWaitTransient]]
 )
 
@@ -1539,7 +1544,7 @@ type AnyOutcome = (
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
-    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
+    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputCut | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
     | First[LiteralString, object] | FirstOfList[object]

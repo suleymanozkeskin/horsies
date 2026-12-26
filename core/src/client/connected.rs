@@ -31,7 +31,9 @@ use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
 use crate::refusal::NameKind;
 
+mod cut_outputs;
 mod schema_watch;
+use cut_outputs::CutOutputs;
 pub(crate) use schema_watch::SchemaCheckRefused;
 use schema_watch::SchemaWatch;
 pub(crate) use schema_watch::SCHEMA_CHECK_INTERVAL;
@@ -176,6 +178,7 @@ pub struct Connected {
     calls: CancellationToken,
     sequencer_watch: Arc<FeedSequencerWatch>,
     schema_watch: SchemaWatch,
+    cut_outputs: CutOutputs,
 }
 
 impl Connected {
@@ -206,7 +209,13 @@ impl Connected {
                 expected_schema_version(),
                 std::time::Instant::now(),
             ),
+            cut_outputs: CutOutputs::default(),
         }
+    }
+
+    /// The attempts whose live output was cut.
+    pub(crate) fn cut_outputs(&self) -> &CutOutputs {
+        &self.cut_outputs
     }
 
     /// Moves the last read of the schema chain `by` into the past (a test of

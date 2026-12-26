@@ -160,6 +160,7 @@ mod tests {
             timeout_micros: None,
             execution: ExecutionMode::Isolated,
             cancel_grace_micros: None,
+            output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
         }
     }
 

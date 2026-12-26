@@ -19,8 +19,7 @@ use super::support::{
 use super::task_values::{publish_again, publish_progress, register_progress};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
-    append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
-    AppendOutputEndRequest, OutputChunkData,
+    append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
 };
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
@@ -385,6 +384,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             retention_class_id: fx.period_14d_class,
             data: b"chunk-one".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -403,17 +403,10 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
         chunks[0].data,
         OutputChunkData::Decoded(b"chunk-one".to_vec())
     );
-    append_output_end_marker(
-        &fx.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence,
-            retention_class_id: fx.period_14d_class,
-        },
-    )
-    .await
-    .expect("append the end marker");
-    assert_end_marker_after(&on, id, 1, 2).await;
+    cut_output_for_test(&fx.core, fence, fx.period_14d_class)
+        .await
+        .expect("append the end marker");
+    assert_cut_after(&on, id, 1, 2).await;
     end_begun_attempt(&fx, id, generation).await;
     let done = WaitOutput {
         run: id,
@@ -491,23 +484,22 @@ async fn a_published_value_read_after_two_publishes_counts_both() {
     }
 }
 
-/// Asserts that a wait for the output of `id` after the row `after` answers no
-/// chunk and the end marker at the row `marker`.
-async fn assert_end_marker_after(on: &Connected, id: TaskRunId, after: i32, marker: i32) {
+/// Asserts that a wait for the output of `id` after the chunk `after` answers the cut at the
+/// end marker `marker`.
+async fn assert_cut_after(on: &Connected, id: TaskRunId, after: i32, marker: i32) {
     let marked = WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
         after: first_attempt_after(after),
         max_wait: MaxWait(LONG_WAIT),
     };
-    let OutputWaitAnswer::Chunks {
-        chunks, end_marker, ..
-    } = run(on, marked).await.expect("the wait")
-    else {
-        panic!("the end marker answers as chunks");
-    };
-    assert!(chunks.is_empty(), "the end marker is no chunk");
-    assert_eq!(end_marker, Some(marker), "the output reached its bound");
+    assert_eq!(
+        run(on, marked).await.expect("the wait"),
+        OutputWaitAnswer::Cut {
+            attempt: 1,
+            seq: marker
+        }
+    );
 }
 
 /// Ends the begun attempt of `run` as completed.

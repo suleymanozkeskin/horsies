@@ -195,6 +195,7 @@ check passed: 4 definitions, 2 builders
 [DEFAULT] queue (task double): default (priority 50)
 [DEFAULT] retry (task double): none (at most one attempt)
 [DEFAULT] cancel_grace (task double): 5 s
+[DEFAULT] output_limit (task double): 1 GiB
 [DEFAULT] queue (workflow review version 1): default (priority 50)
 [DEFAULT] queue (workflow pipeline version 1): default (priority 50)
 [DEFAULT] queue (workflow report version 1): default (priority 50)
