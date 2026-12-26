@@ -9,7 +9,7 @@ import math
 import sys
 import time as time_mod
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, ItemsView, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -539,15 +539,27 @@ def test_reentrant_user_property_and_destructor_do_not_deadlock() -> None:
             if isinstance(res, Ok):
                 reentered.append(res.value)
 
-    class CustomMapping(dict[str, object]):
-        def items(self) -> Any:
+    class CustomMapping(Mapping[str, int]):
+        def __init__(self, inner: dict[str, int]) -> None:
+            self._inner = inner
+
+        def __getitem__(self, key: str) -> int:
+            return self._inner[key]
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(self._inner)
+
+        def __len__(self) -> int:
+            return len(self._inner)
+
+        def items(self) -> ItemsView[str, int]:
             inner = encode_as_declared(SlottedPoint(x=1, y=2.0), SlottedPoint)
             assert isinstance(inner, Ok)
             reentered.append(inner.value)
             dec = decode_bytes(inner.value, SlottedPoint)
             assert isinstance(dec, Ok)
             _ = ReentrantPayload(7)
-            return super().items()
+            return self._inner.items()
 
     m = CustomMapping({'a': 1, 'b': 2})
     stepper = plan_of(dict[str, int]).start_encode(m)
@@ -641,7 +653,6 @@ def test_shared_realistic_corpus_round_trip() -> None:
 
     target_sizes = cast('dict[str, int]', getattr(gen, 'TARGET_SIZES'))
     default_seed = cast('int', getattr(gen, 'DEFAULT_SEED'))
-    canonical_dumps = cast('Callable[[object], str]', getattr(gen, 'canonical_dumps'))
 
     for size_name in ('1kb', '100kb'):
         target = target_sizes[size_name]
@@ -651,8 +662,8 @@ def test_shared_realistic_corpus_round_trip() -> None:
             ('event_batch', 'EventBatch', 'generate_event_batch'),
         ):
             model_cls: object = getattr(models, cls_name)
-            builder = cast('Callable[[int, int], object]', getattr(gen, fn_name))
-            raw_bytes = canonical_dumps(builder(default_seed, target)).encode('utf-8')
+            builder = cast('Callable[[int, int], bytes]', getattr(gen, fn_name))
+            raw_bytes = builder(target, default_seed)
             decoded = decode_bytes(raw_bytes, model_cls)
             assert isinstance(decoded, Ok), f'{dataset}_{size_name} decode failed: {decoded}'
             reencoded = encode_as_declared(decoded.value, model_cls)

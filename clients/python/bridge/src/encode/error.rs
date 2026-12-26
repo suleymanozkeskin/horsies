@@ -165,13 +165,9 @@ pub(super) enum FailureKind {
         found: String,
         tried: Vec<String>,
     },
-    ErrorCodeNotDeclared {
-        code: String,
-    },
     /// Pre-built Python failure instance from a delegated Python reader
     /// (e.g. `RunEndHookInput`, `StepEndHookInput`, `NodeOutcome`, aliased pydantic).
     Prebuilt {
-        is_encode: bool,
         py_failure: std::sync::Arc<Py<PyAny>>,
         problem_text: String,
     },
@@ -279,12 +275,6 @@ impl WalkFailure {
             FailureKind::NoUnionBranch { found, tried } => {
                 format!("no union branch matched {found}: {}", tried.join("; "))
             }
-            FailureKind::ErrorCodeNotDeclared { code } => {
-                format!(
-                    "the stored error code {} is not declared by the definition of this reader",
-                    py_single_quote(code)
-                )
-            }
             FailureKind::Prebuilt { problem_text, .. } => problem_text.clone(),
         }
     }
@@ -375,13 +365,6 @@ impl WalkFailure {
                     .f_no_union_branch
                     .bind(py)
                     .call((found.as_str(), tried_tuple), Some(&kw))
-            }
-            FailureKind::ErrorCodeNotDeclared { code } => {
-                kw.set_item("path", path)?;
-                helpers
-                    .f_error_code_not_declared
-                    .bind(py)
-                    .call((code.as_str(),), Some(&kw))
             }
             FailureKind::Prebuilt { py_failure, .. } => {
                 let obj = py_failure.bind(py);

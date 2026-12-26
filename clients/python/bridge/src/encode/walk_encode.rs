@@ -389,7 +389,13 @@ impl EncodeState {
                     return Ok(EncodeStepOutcome::Paused);
                 }
             }
-            self.step_top_frame(py, helpers, deadline)?;
+            if let Some(EncodeFrame::List { .. }) = self.frames.last() {
+                if self.step_list_frame(py, helpers, deadline)? {
+                    return Ok(EncodeStepOutcome::Paused);
+                }
+                continue;
+            }
+            self.step_top_frame(py, helpers)?;
         }
 
         let blocks = std::mem::replace(&mut self.out, OutputBlocks::new(0));
@@ -399,18 +405,7 @@ impl EncodeState {
         })
     }
 
-    fn step_top_frame(
-        &mut self,
-        py: Python<'_>,
-        helpers: &CodecHelpers,
-        deadline: Option<Instant>,
-    ) -> Result<(), WalkError> {
-        // Hot-loop specialization for `List`: process multiple scalar / flat-dataclass
-        // items in a tight loop without returning to the outer match per element!
-        if let Some(EncodeFrame::List { .. }) = self.frames.last() {
-            return self.step_list_frame(py, helpers, deadline);
-        }
-
+    fn step_top_frame(&mut self, py: Python<'_>, helpers: &CodecHelpers) -> Result<(), WalkError> {
         let Some(frame) = self.frames.last_mut() else {
             return Ok(());
         };
@@ -653,8 +648,14 @@ impl EncodeState {
                             .with_path(&path),
                     ));
                 };
-                write_py_object_key(k_str, &mut self.out)
-                    .map_err(|e| attach_encode_path(self, e))?;
+                write_py_object_key(k_str, &mut self.out).map_err(|e| match e {
+                    WalkError::Failure(f) => {
+                        let mut path = self.current_path();
+                        let _ = path.pop();
+                        WalkError::Failure(f.with_path(&path))
+                    }
+                    WalkError::Py(e) => WalkError::Py(e),
+                })?;
                 self.out.push_byte(b':').map_err(|_| self.over_bound())?;
                 self.encode_any_step(py, helpers, v.bind(py))
             }
@@ -688,7 +689,7 @@ impl EncodeState {
         py: Python<'_>,
         helpers: &CodecHelpers,
         deadline: Option<Instant>,
-    ) -> Result<(), WalkError> {
+    ) -> Result<bool, WalkError> {
         let (elem_node, seq_ref, is_pylist, start_idx, len) = match self.frames.last() {
             Some(EncodeFrame::List {
                 elem,
@@ -714,7 +715,7 @@ impl EncodeState {
                             if let Some(EncodeFrame::List { index, .. }) = self.frames.last_mut() {
                                 *index = i;
                             }
-                            return Ok(());
+                            return Ok(true);
                         }
                     }
                     if i > 0 {
@@ -739,14 +740,15 @@ impl EncodeState {
                         }
                         Ok(false) => {
                             // Compound field or non-exact type: delegate to full step for this item!
-                            return self.encode_value_step(py, helpers, elem_node, &item);
+                            self.encode_value_step(py, helpers, elem_node, &item)?;
+                            return Ok(false);
                         }
                         Err(e) => return Err(attach_encode_path(self, e)),
                     }
                 }
                 self.out.push_byte(b']').map_err(|_| self.over_bound())?;
                 let _ = self.frames.pop();
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -759,7 +761,7 @@ impl EncodeState {
                     if let Some(EncodeFrame::List { index, .. }) = self.frames.last_mut() {
                         *index = i;
                     }
-                    return Ok(());
+                    return Ok(true);
                 }
             }
             if i > 0 {
@@ -783,7 +785,8 @@ impl EncodeState {
                     continue;
                 }
                 Ok(false) => {
-                    return self.encode_value_step(py, helpers, elem_node, &item);
+                    self.encode_value_step(py, helpers, elem_node, &item)?;
+                    return Ok(false);
                 }
                 Err(e) => return Err(attach_encode_path(self, e)),
             }
@@ -791,7 +794,7 @@ impl EncodeState {
 
         self.out.push_byte(b']').map_err(|_| self.over_bound())?;
         let _ = self.frames.pop();
-        Ok(())
+        Ok(false)
     }
 
     fn encode_value_step(
@@ -1005,7 +1008,7 @@ impl EncodeState {
                     let mut seen = vec![false; spec.fields.len()];
                     let mut entries: Vec<(String, usize, Py<PyAny>)> =
                         Vec::with_capacity(dict.len());
-                    for (pos, (k, v)) in dict.iter().enumerate() {
+                    for (_pos, (k, v)) in dict.iter().enumerate() {
                         let Ok(k_str) = k.cast::<PyString>() else {
                             let key_type = py_type_name(&k)?;
                             return Err(WalkError::Failure(
@@ -1293,14 +1296,7 @@ impl EncodeState {
             if idx > 0 {
                 self.out.push_byte(b',').map_err(|_| self.over_bound())?;
             }
-            write_py_object_key(k_str, &mut self.out).map_err(|e| match e {
-                WalkError::Failure(f) => {
-                    let mut p = self.current_path();
-                    p.push(PathSeg::Entry(idx));
-                    WalkError::Failure(f.with_path(&p))
-                }
-                WalkError::Py(e) => WalkError::Py(e),
-            })?;
+            write_py_object_key(k_str, &mut self.out).map_err(|e| attach_encode_path(self, e))?;
             self.out.push_byte(b':').map_err(|_| self.over_bound())?;
             match try_encode_inline_scalar(
                 py,
@@ -1387,8 +1383,14 @@ impl EncodeState {
             ));
         };
         if key_is_plain_str {
-            return write_py_object_key(k_str, &mut self.out)
-                .map_err(|e| attach_encode_path(self, e));
+            return write_py_object_key(k_str, &mut self.out).map_err(|e| match e {
+                WalkError::Failure(f) => {
+                    let mut path = self.current_path();
+                    let _ = path.pop();
+                    WalkError::Failure(f.with_path(&path))
+                }
+                WalkError::Py(e) => WalkError::Py(e),
+            });
         }
         // Validate key against narrower key type (`Literal`, `StrEnum`, `UUID`, etc.).
         let key_offset = self.out.len();
@@ -1712,7 +1714,6 @@ impl EncodeState {
                     .and_then(|p| p.extract())
                     .unwrap_or_default();
                 let mut f = WalkFailure::encode(FailureKind::Prebuilt {
-                    is_encode: true,
                     py_failure: Arc::new(err_obj.unbind()),
                     problem_text: problem,
                 });
@@ -1877,7 +1878,11 @@ fn encode_sub_at_depth(
                 },
             )));
         }
-        sub.step_top_frame(py, helpers, None)?;
+        if let Some(EncodeFrame::List { .. }) = sub.frames.last() {
+            let _ = sub.step_list_frame(py, helpers, None)?;
+        } else {
+            sub.step_top_frame(py, helpers)?;
+        }
     }
     let blocks = std::mem::replace(&mut sub.out, OutputBlocks::new(0));
     Ok(blocks.into_bytes())
@@ -3464,7 +3469,6 @@ fn encode_any_into_at_depth(
                     .and_then(|p| p.extract())
                     .unwrap_or_default();
                 let mut f = WalkFailure::encode(FailureKind::Prebuilt {
-                    is_encode: true,
                     py_failure: Arc::new(err_obj.unbind()),
                     problem_text: problem,
                 });

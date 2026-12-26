@@ -42,20 +42,6 @@ impl OutputBlocks {
         }
     }
 
-    pub(super) fn with_initial_capacity(bound: usize, hint: usize) -> Self {
-        let initial = hint.min(bound).min(BLOCK_BYTES);
-        Self {
-            full: Vec::new(),
-            current: if initial > 0 {
-                Vec::with_capacity(initial)
-            } else {
-                Vec::new()
-            },
-            written: 0,
-            bound,
-        }
-    }
-
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.written
@@ -227,14 +213,6 @@ impl OutputBlocks {
             self.current = Vec::new();
             Ok(())
         })
-    }
-
-    /// Iterate over all byte slices in order without copying.
-    pub(super) fn iter_slices(&self) -> impl Iterator<Item = &[u8]> {
-        self.full
-            .iter()
-            .map(Vec::as_slice)
-            .chain(std::iter::once(self.current.as_slice()))
     }
 }
 

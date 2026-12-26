@@ -45,7 +45,6 @@ from horsies.core.codec_failures import (
     DatetimeOutsideUtcYears,
     DecodeFailure,
     EncodeFailure,
-    ErrorCodeNotDeclared,
     MemberMissing,
     MemberNotInType,
     NestingTooDeep,
@@ -164,7 +163,6 @@ def _codec_helpers() -> _core.CodecHelpers:
         'MemberMissing': MemberMissing,
         'ValueRefused': ValueRefused,
         'NoUnionBranch': NoUnionBranch,
-        'ErrorCodeNotDeclared': ErrorCodeNotDeclared,
     }
     _helpers_cache = _core.CodecHelpers(cfg)
     return _helpers_cache

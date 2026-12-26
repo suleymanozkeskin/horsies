@@ -1984,7 +1984,7 @@ impl DecodeState {
                     .map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
-            PlanNode::PyDelegate { reader, .. } => {
+            PlanNode::PyDelegate { reader } => {
                 let range = scanner
                     .skip_value(MAX_STORED_JSON_DEPTH)
                     .map_err(scan_to_walk)?;
@@ -3393,13 +3393,10 @@ fn decode_workflow_run_ref(
         ));
     };
     let parsed_uuid = WorkflowRunIdText::parse(id_str.to_str()?).map_err(|_| {
-        WalkError::Failure(
-            WalkFailure::decode(FailureKind::ValueRefused {
-                target: "WorkflowRunId".to_owned(),
-                detail: "not the text form of a WorkflowRunId".to_owned(),
-            })
-            .under("id"),
-        )
+        WalkError::Failure(WalkFailure::decode(FailureKind::ValueRefused {
+            target: cls_name.to_owned(),
+            detail: format!("the id of a {cls_name} is not the text form of a run id"),
+        }))
     })?;
     let wf_run_id = helpers
         .py_workflow_run_id
@@ -3414,23 +3411,18 @@ fn decode_workflow_run_ref(
             },
         )));
     };
-    let Ok(form_str) = raw_form.cast::<PyString>() else {
-        return Err(WalkError::Failure(
-            WalkFailure::decode(FailureKind::WrongJsonKind {
-                expected: "str".to_owned(),
-                found: py_type_name(&raw_form)?,
-            })
-            .under("form"),
-        ));
-    };
-    if form_str.to_str()? != expected_form {
-        return Err(WalkError::Failure(
-            WalkFailure::decode(FailureKind::ValueRefused {
+    let form_ok = raw_form
+        .cast::<PyString>()
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        == Some(expected_form);
+    if !form_ok {
+        return Err(WalkError::Failure(WalkFailure::decode(
+            FailureKind::ValueRefused {
                 target: cls_name.to_owned(),
-                detail: format!("a {cls_name} needs form '{expected_form}', got another form"),
-            })
-            .under("form"),
-        ));
+                detail: format!("the form of a {cls_name} is {expected_form}"),
+            },
+        )));
     }
 
     let Some(raw_name) = d.get_item("workflow_name")? else {
@@ -3442,13 +3434,12 @@ fn decode_workflow_run_ref(
         )));
     };
     if !raw_name.is_none() && raw_name.cast::<PyString>().is_err() {
-        return Err(WalkError::Failure(
-            WalkFailure::decode(FailureKind::WrongJsonKind {
-                expected: "str or None".to_owned(),
+        return Err(WalkError::Failure(WalkFailure::decode(
+            FailureKind::WrongJsonKind {
+                expected: format!("string or null for {cls_name}.workflow_name"),
                 found: py_type_name(&raw_name)?,
-            })
-            .under("workflow_name"),
-        ));
+            },
+        )));
     }
     let Some(raw_ver) = d.get_item("workflow_version")? else {
         return Err(WalkError::Failure(WalkFailure::decode(
@@ -3460,13 +3451,12 @@ fn decode_workflow_run_ref(
     };
     if !raw_ver.is_none() && (raw_ver.cast::<PyBool>().is_ok() || raw_ver.cast::<PyInt>().is_err())
     {
-        return Err(WalkError::Failure(
-            WalkFailure::decode(FailureKind::WrongJsonKind {
-                expected: "int or None".to_owned(),
+        return Err(WalkError::Failure(WalkFailure::decode(
+            FailureKind::WrongJsonKind {
+                expected: format!("int or null for {cls_name}.workflow_version"),
                 found: py_type_name(&raw_ver)?,
-            })
-            .under("workflow_version"),
-        ));
+            },
+        )));
     }
     let cls = if is_durable {
         &helpers.py_durable_run_ref
@@ -3906,7 +3896,6 @@ fn unwrap_py_ok_err(_py: Python<'_>, res: &Bound<'_, PyAny>) -> Result<Py<PyAny>
         .and_then(|p| p.extract())
         .unwrap_or_default();
     let mut fail = WalkFailure::decode(FailureKind::Prebuilt {
-        is_encode: false,
         py_failure: Arc::new(err_obj.unbind()),
         problem_text: problem,
     });

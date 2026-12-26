@@ -3690,12 +3690,16 @@ def _decode_graph_outcome_or_none(
     return None if isinstance(res, _Sentinel) else res
 
 
+def _encode_not_completed_at_depth(reason: RunEndReason, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    return _not_completed_to_json(reason, depth=depth)
+
+
 def codec_plan_support() -> CodecPlanSupport:
     """Return the package-internal codec hooks for compiling native `_core.TypePlan`s."""
     return CodecPlanSupport(
         decode_graph_outcome_union=_decode_graph_outcome_or_none,
         refusal_of_class=_refusal_of_a_class,
-        encode_not_completed=_not_completed_to_json,
+        encode_not_completed=_encode_not_completed_at_depth,
         hook_input_reader=_hook_input_reader,
         unsupported_reader=_unsupported_reader,
         reader_of=_reader_of,

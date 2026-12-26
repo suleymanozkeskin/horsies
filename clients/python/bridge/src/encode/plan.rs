@@ -100,7 +100,6 @@ pub struct CodecHelpers {
     pub(super) f_member_missing: Py<PyAny>,
     pub(super) f_value_refused: Py<PyAny>,
     pub(super) f_no_union_branch: Py<PyAny>,
-    pub(super) f_error_code_not_declared: Py<PyAny>,
 }
 
 #[pymethods]
@@ -194,7 +193,6 @@ impl CodecHelpers {
             f_member_missing: req("MemberMissing")?,
             f_value_refused: req("ValueRefused")?,
             f_no_union_branch: req("NoUnionBranch")?,
-            f_error_code_not_declared: req("ErrorCodeNotDeclared")?,
         })
     }
 }
@@ -338,7 +336,6 @@ pub(super) struct PydanticFieldSpec {
     pub(super) key_first: Box<[u8]>,
     pub(super) key_next: Box<[u8]>,
     pub(super) node: NodeId,
-    pub(super) required: bool,
 }
 
 /// Precomputed record marks for fast record-union dispatch (matches `_RecordMarks`).
@@ -502,19 +499,7 @@ pub(super) enum PlanNode {
     /// `StepEndHookInput`, `NotCompleted`, `NodeNotEnded`, unsupported defect).
     PyDelegate {
         reader: Py<PyAny>,
-        name: String,
     },
-}
-
-impl PlanNode {
-    /// Whether this node is one of the 3 record kinds (`Dataclass`, `TypedDict`,
-    /// `PydanticModel`).
-    pub(super) fn is_record(&self) -> bool {
-        matches!(
-            self,
-            Self::Dataclass(_) | Self::TypedDict(_) | Self::PydanticModel(_)
-        )
-    }
 }
 
 /// Immutable compiled type plan exposed to Python as `horsies._core.TypePlan`.
@@ -740,7 +725,6 @@ fn parse_plan_node(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<PlanNode> 
         }),
         "py_delegate" => Ok(PlanNode::PyDelegate {
             reader: req_any(d, "reader")?.unbind(),
-            name: req_str(d, "name")?,
         }),
         other => Err(PyValueError::new_err(format!(
             "unknown PlanNode kind {other:?}"
@@ -976,7 +960,6 @@ fn parse_pydantic(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<PydanticSpe
         let key_first = preescape_key_prefix(true, &fname);
         let key_next = preescape_key_prefix(false, &fname);
         let node = req_usize(fd, "node")?;
-        let required = req_bool(fd, "required")?;
         let is_literal = req_bool(fd, "is_literal")?;
         if is_literal {
             literal_fields.push((idx, node));
@@ -988,10 +971,12 @@ fn parse_pydantic(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<PydanticSpe
             key_first,
             key_next,
             node,
-            required,
         });
     }
-    let known: HashSet<String> = req_any(d, "marks_known")?.extract()?;
+    let known: HashSet<String> = req_any(d, "marks_known")?
+        .extract::<Vec<String>>()?
+        .into_iter()
+        .collect();
     let needed: Vec<Vec<String>> = req_any(d, "marks_needed")?.extract()?;
     let literals: Vec<(String, NodeId)> = req_any(d, "marks_literals")?.extract()?;
     let py_aliased_reader = match d.get_item("py_aliased_reader")? {
