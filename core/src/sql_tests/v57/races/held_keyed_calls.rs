@@ -181,7 +181,7 @@ async fn relay_beside_a_held_send_of_the_key(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let sender = pid_in(&mut tx, deadline).await;
@@ -264,7 +264,7 @@ async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
         .await
         .expect("a connection");
     let mut first_tx = first_conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin the first");
     let first_pid = pid_in(&mut first_tx, deadline).await;
@@ -281,7 +281,7 @@ async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
         .await
         .expect("a connection");
     let mut second_tx = second_conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin the second");
 
@@ -338,7 +338,7 @@ async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a
         .await
         .expect("a connection");
     let mut first_tx = first_conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin the first");
     let first_pid = pid_in(&mut first_tx, deadline).await;
@@ -355,7 +355,7 @@ async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a
         .await
         .expect("a connection");
     let mut second_tx = second_conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
+        .begin_owing_permit_returns(IsolationLevel::RepeatableRead, deadline)
         .await
         .expect("begin the second");
 

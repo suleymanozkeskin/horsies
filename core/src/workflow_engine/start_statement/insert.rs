@@ -267,7 +267,7 @@ pub(crate) static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
 );
 
 /// The payload of the doorbell that a start owes on each route.
-const START_DOORBELL_PAYLOAD: &str = "start";
+pub(super) const START_DOORBELL_PAYLOAD: &str = "start";
 
 /// The result columns of [`OWE_START_NOTICES`]: the notices that the statement
 /// owed, and the id of the caller's transaction that owes them (it wrote the

@@ -3,6 +3,12 @@
 //!
 //! The value holds the prepared request: validated, value-codec encoded, with
 //! its pre-assigned run ids. Preparing is pure; the write is `apply`.
+//!
+//! One value is one call with one set of options. The first copy and every
+//! repeat write the prepared items of the value, and the lost call record names
+//! the same items. A value never takes other options: when the registry no
+//! longer gives the options that the process remembered, the value writes
+//! nothing and asks its call for a new build ([`OptionsOfSend`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -13,15 +19,13 @@
     clippy::unused_result_ok
 )]
 
-use std::borrow::Cow;
-
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendItemOutcome, SendMode,
     SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, CheckedTextForm,
-    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, TextFormError,
+    batch_of_one_send, outcome_of_one_send, CheckedTextForm, OptionsOfLostSend,
+    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, RepeatOutcome, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -29,11 +33,14 @@ use crate::core::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
     PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
 };
+use crate::operations::dispatch::new_build_asked_where_none_follows;
+use crate::operations::operation::Tried;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
-    first_try, with_fresh_defaults, FirstTry, MadeWith,
+    first_copy_statement, repeated, tried_of_repeat_in_call, AfterFirstStatement, MadeWith,
+    OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -42,8 +49,8 @@ use crate::operations::{
     StatementAccess,
 };
 use crate::refusal::{
-    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
-    SubjectTarget, TaskRunId,
+    BoundedRunIds, CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
+    HorsiesDefect, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, TaskRunId,
 };
 
 /// The send lineage of `origin`: a caller sends with no sender run; a queued
@@ -109,11 +116,23 @@ pub(crate) fn lost_call_record(
 #[derive(Debug, Clone)]
 pub struct SendTask {
     prepared: PreparedTaskSend,
-    /// The defaults of the registry that the send was made with; `None` when its maker
-    /// gave every option.
-    made_with: Option<MadeWith>,
+    /// Where the options come from that the call left out. The lost call record
+    /// says the same ([`OptionsOfSend::in_the_record`]).
+    options: OptionsOfSend,
     lost: LostCallRecord,
     ids: MadeIds,
+}
+
+/// The defect of a value that repeats a lost call from its text and ran as a first
+/// copy: the call `repeat` runs only the repeat copy of it.
+pub(crate) fn repeat_by_text_ran_as_first_copy() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Dispatch),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::RepeatByTextRanAsFirstCopy,
+        },
+    }
+    .raise()
 }
 
 impl SendTask {
@@ -127,23 +146,77 @@ impl SendTask {
         item: &TaskSendItem,
         config: &PrepareSendConfig<'_>,
     ) -> Result<Self, Refusal> {
-        let site = prepare_site(CallName::Send);
-        let refuse = |failure: Failure, target: SubjectTarget| {
-            refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS)
-        };
-        let prepared = prepare_task_send(item, config)
-            .map_err(|error| refuse(error.failure(&site), SubjectTarget::NoTarget))?;
-        Self::of_prepared(prepared)
+        Self::of_prepared(Self::prepared_of(item, config)?)
     }
 
-    /// The send of a prepared request: the repeat of a lost call decodes its
-    /// text into one.
+    /// Prepares the send of `item` as [`SendTask::prepare`] does, with left-out
+    /// options that the process remembered as `made_with`. The lost call record
+    /// of the send says that no statement compared them.
+    ///
+    /// Errors: as [`SendTask::prepare`].
+    pub(crate) fn prepare_remembered(
+        item: &TaskSendItem,
+        config: &PrepareSendConfig<'_>,
+        made_with: MadeWith,
+    ) -> Result<Self, Refusal> {
+        let options = OptionsOfSend::Remembered(made_with);
+        Self::with_options(Self::prepared_of(item, config)?, options, MadeIds::now())
+    }
+
+    /// The prepared request of `item`.
+    ///
+    /// Errors: as [`SendTask::prepare`].
+    fn prepared_of(
+        item: &TaskSendItem,
+        config: &PrepareSendConfig<'_>,
+    ) -> Result<PreparedTaskSend, Refusal> {
+        let site = prepare_site(CallName::Send);
+        prepare_task_send(item, config).map_err(|error| {
+            refusal_at_prepare(
+                CallName::Send,
+                SubjectTarget::NoTarget,
+                error.failure(&site),
+                SEND_REFUSALS,
+            )
+        })
+    }
+
+    /// The send of a prepared request whose options the call read from the
+    /// registry, or whose maker gave them all.
     ///
     /// Errors: the invalid-call refusal for a send whose repair text is over
     /// its size bound.
     pub(crate) fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
+        Self::with_options(prepared, OptionsOfSend::ReadForTheCall, MadeIds::now())
+    }
+
+    /// The send that the text of a lost call holds: the call `repeat` decodes
+    /// the text into one. `options` says whether the process that lost the call
+    /// remembered the left-out options.
+    ///
+    /// Errors: as [`SendTask::of_prepared`].
+    pub(crate) fn of_lost_call(
+        prepared: PreparedTaskSend,
+        options: OptionsOfLostSend,
+    ) -> Result<Self, Refusal> {
+        Self::with_options(
+            prepared,
+            OptionsOfSend::of_lost_call(options),
+            MadeIds::now(),
+        )
+    }
+
+    /// The send of `prepared` with the options `options`, whose ids were made at
+    /// `ids`, and its lost call record.
+    ///
+    /// Errors: as [`SendTask::of_prepared`].
+    fn with_options(
+        prepared: PreparedTaskSend,
+        options: OptionsOfSend,
+        ids: MadeIds,
+    ) -> Result<Self, Refusal> {
         let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(prepared.task_run_id)));
-        let text = OutcomeUnknownTaskSend::checked_text_of(&prepared);
+        let text = OutcomeUnknownTaskSend::checked_text_of(&prepared, &options.in_the_record());
         let lost = lost_call_record(
             CallName::Send,
             vec![RunId::Task(TaskRunId::new(prepared.task_run_id))],
@@ -154,16 +227,10 @@ impl SendTask {
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self {
             prepared,
-            made_with: None,
+            options,
             lost,
-            ids: MadeIds::now(),
+            ids,
         })
-    }
-
-    /// This send, whose left-out options come from `made_with`.
-    pub(crate) fn made_with(mut self, made_with: MadeWith) -> Self {
-        self.made_with = Some(made_with);
-        self
     }
 
     /// The send of a call that has retried for `age`.
@@ -218,45 +285,91 @@ impl CoreOperation for SendTask {
         LostReplyRepair::Repeat(self.lost.clone())
     }
 
-    /// Sends the task run in one transaction on the main pool, or, for a
-    /// repeat, finds the first copy by the pre-assigned run id. It never
-    /// checks the sends and starts rule: the client does.
+    /// Sends the task run as [`SendTask::apply_or_build_again`] does, in a call
+    /// that cannot build the send again: a value that was made with remembered
+    /// options and asks for a new build is a defect there.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
+        let tried = self.apply_or_build_again(on, mode);
+        Box::pin(async move {
+            match tried.await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
+    /// Sends the task run on the main pool, or, for a repeat, finds the first
+    /// copy by the pre-assigned run id. It never checks the sends and starts
+    /// rule: the client does.
+    fn apply_or_build_again<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<SendTaskAnswer>> {
         Box::pin(async move {
             match mode.copy {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => self
-                    .apply_repeat(on, mode.origin)
-                    .await
-                    .map(|(answer, _)| answer),
+                CallCopy::Repeat => {
+                    let outcome = self.repeat_outcome(on, mode.origin).await?;
+                    let run_ids = [RunId::Task(self.task_run_id())];
+                    tried_of_repeat_in_call(outcome, |outcome| {
+                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                    })
+                }
             }
         })
     }
 }
 
 impl SendTask {
-    /// Sends the task run. A send whose run id is only old, because the call
-    /// retried for long, goes on with no test of the clock.
+    /// Sends the task run: with the one statement, else with the transaction.
+    ///
+    /// A send that was made with remembered options writes them only after a
+    /// compare with the registry: by the statement, or, when the statement writes
+    /// nothing, by a read before the transaction. When the registry gives other
+    /// options, the send writes nothing: the pool forgets the defaults, and the
+    /// answer is [`Tried::BuildAgain`] ([`first_copy_statement`]).
+    ///
+    /// A send whose run id is only old, because the call retried for long, goes
+    /// on with no test of the clock.
     async fn apply_first(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Tried<SendTaskAnswer>, Failure> {
+        let site = self.site();
+        let items = std::slice::from_ref(&self.prepared);
+        let Some(first_copy) = self.options.of_the_first_copy() else {
+            repeat_by_text_ran_as_first_copy()
+        };
+        let lineage = send_lineage_of(origin);
+        match first_copy_statement(on, &site, items, first_copy, lineage).await? {
+            AfterFirstStatement::Written(answer) => Ok(Tried::Answered(only_answer(answer))),
+            AfterFirstStatement::NewBuild => Ok(Tried::BuildAgain),
+            AfterFirstStatement::Transaction => self
+                .send_by_transaction(on, origin)
+                .await
+                .map(Tried::Answered),
+        }
+    }
+
+    /// Sends the task run in one transaction on the main pool.
+    ///
+    /// Errors: the failure of the send. After a lost reply the transaction may
+    /// have committed.
+    async fn send_by_transaction(
         &self,
         on: &Connected,
         origin: CallOrigin,
     ) -> Result<SendTaskAnswer, Failure> {
         let site = self.site();
-        let items = std::slice::from_ref(&self.prepared);
-        let lineage = send_lineage_of(origin);
-        let made_with = self.made_with.as_ref();
-        let items = match first_try(on, &site, items, made_with, lineage).await? {
-            FirstTry::Sent(answer) => return Ok(only_answer(answer)),
-            FirstTry::ByTransaction(items) => items,
-        };
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let send = |mode: SendMode| {
             send_task_with_lineage(
                 pools.main(),
                 on.statement_log(),
                 NoticeDrain::Pump(&pools),
-                &items[0],
+                &self.prepared,
                 send_lineage_of(origin),
                 mode,
             )
@@ -270,9 +383,14 @@ impl SendTask {
         sent.map_err(|error| error.failure(&site))
     }
 
-    /// Finds the first copy by the pre-assigned run id, or sends the task run
-    /// now as a call from `origin`. Answers the stored answer and whether the
-    /// first call had committed.
+    /// Finds the first copy by the pre-assigned run id and the options of this
+    /// value, or sends the task run now as a call from `origin`. Answers the
+    /// stored answer and whether the first call had committed.
+    ///
+    /// The repeat never takes other options. It looks for the first copy
+    /// first. Only when it finds none and its options were remembered, it reads
+    /// the registry, and it writes only when the registry still gives them
+    /// ([`repeated`]).
     ///
     /// Errors: the failure of the repeat (`RepeatRefusedFirstCallNotCommitted`,
     /// `OutcomeUnknowable`, or the failure of the statements).
@@ -281,21 +399,24 @@ impl SendTask {
         on: &Connected,
         origin: CallOrigin,
     ) -> Result<(SendTaskAnswer, bool), Failure> {
-        let site = self.site();
-        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-        let drain = NoticeDrain::Pump(&pools);
-        let items = std::slice::from_ref(&self.prepared);
-        let items = with_fresh_defaults(on, &site, items, self.made_with.as_ref()).await?;
-        let outcome = repeat_task_send_with_lineage(
-            pools.main(),
-            on.statement_log(),
-            drain,
-            &items[0],
-            send_lineage_of(origin),
-        )
-        .await
-        .map_err(|error| error.failure(&site))?;
+        let outcome = self.repeat_outcome(on, origin).await?;
         repeated_answer(outcome, &[RunId::Task(self.task_run_id())])
+    }
+
+    /// The outcome of the repeat of this send as a call from `origin`.
+    ///
+    /// Errors: the failure of the look, of the compare or of the write of the
+    /// repeat ([`repeated`]).
+    async fn repeat_outcome(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<RepeatOutcome<SendTaskAnswer>, Failure> {
+        let site = self.site();
+        let batch = batch_of_one_send(&self.prepared);
+        let lineage = send_lineage_of(origin);
+        let outcome = repeated(on, &site, &batch, lineage, &self.options).await?;
+        outcome_of_one_send(outcome).map_err(|error| error.failure(&site))
     }
 }
 
@@ -305,7 +426,7 @@ impl SendTask {
 pub struct SendTaskBatch {
     prepared: PreparedTaskSendBatch,
     /// As for one send ([`SendTask`]).
-    made_with: Option<MadeWith>,
+    options: OptionsOfSend,
     lost: LostCallRecord,
     ids: MadeIds,
 }
@@ -320,26 +441,75 @@ impl SendTaskBatch {
         batch: &TaskSendBatch,
         config: &PrepareSendConfig<'_>,
     ) -> Result<Self, Refusal> {
+        Self::of_prepared(Self::prepared_of(batch, config)?)
+    }
+
+    /// Prepares the batch as [`SendTaskBatch::prepare`] does, with left-out
+    /// options that the process remembered as `made_with`. The lost call record
+    /// of the batch says that no statement compared them.
+    ///
+    /// Errors: as [`SendTaskBatch::prepare`].
+    pub(crate) fn prepare_remembered(
+        batch: &TaskSendBatch,
+        config: &PrepareSendConfig<'_>,
+        made_with: MadeWith,
+    ) -> Result<Self, Refusal> {
+        let options = OptionsOfSend::Remembered(made_with);
+        Self::with_options(Self::prepared_of(batch, config)?, options, MadeIds::now())
+    }
+
+    /// The prepared request of `batch`.
+    ///
+    /// Errors: as [`SendTaskBatch::prepare`].
+    fn prepared_of(
+        batch: &TaskSendBatch,
+        config: &PrepareSendConfig<'_>,
+    ) -> Result<PreparedTaskSendBatch, Refusal> {
         let site = prepare_site(CallName::SendBatch);
-        let refuse = |failure: Failure| {
+        prepare_task_send_batch(batch, config).map_err(|error| {
             refusal_at_prepare(
                 CallName::SendBatch,
                 SubjectTarget::NoTarget,
-                failure,
+                error.failure(&site),
                 SEND_BATCH_REFUSALS,
             )
-        };
-        let prepared =
-            prepare_task_send_batch(batch, config).map_err(|error| refuse(error.failure(&site)))?;
-        Self::of_prepared(prepared)
+        })
     }
 
-    /// The batch of a prepared request: the repeat of a lost call decodes its
-    /// text into one.
+    /// The batch of a prepared request whose options the call read from the
+    /// registry, or whose maker gave them all.
     ///
     /// Errors: the invalid-call refusal for a batch whose repair text is over
     /// its size bound.
     pub(crate) fn of_prepared(prepared: PreparedTaskSendBatch) -> Result<Self, Refusal> {
+        Self::with_options(prepared, OptionsOfSend::ReadForTheCall, MadeIds::now())
+    }
+
+    /// The batch that the text of a lost call holds: the call `repeat` decodes
+    /// the text into one. `options` says whether the process that lost the call
+    /// remembered the left-out options.
+    ///
+    /// Errors: as [`SendTaskBatch::of_prepared`].
+    pub(crate) fn of_lost_call(
+        prepared: PreparedTaskSendBatch,
+        options: OptionsOfLostSend,
+    ) -> Result<Self, Refusal> {
+        Self::with_options(
+            prepared,
+            OptionsOfSend::of_lost_call(options),
+            MadeIds::now(),
+        )
+    }
+
+    /// The batch of `prepared` with the options `options`, whose ids were made
+    /// at `ids`, and its lost call record.
+    ///
+    /// Errors: as [`SendTaskBatch::of_prepared`].
+    fn with_options(
+        prepared: PreparedTaskSendBatch,
+        options: OptionsOfSend,
+        ids: MadeIds,
+    ) -> Result<Self, Refusal> {
         let refuse = |failure: Failure| {
             refusal_at_prepare(
                 CallName::SendBatch,
@@ -348,27 +518,22 @@ impl SendTaskBatch {
                 SEND_BATCH_REFUSALS,
             )
         };
-        let ids = prepared
+        let run_ids = prepared
             .items
             .iter()
             .map(|item| RunId::Task(TaskRunId::new(item.task_run_id)))
             .collect();
-        let text = OutcomeUnknownTaskSendBatch::checked_text_of(&prepared);
+        let text =
+            OutcomeUnknownTaskSendBatch::checked_text_of(&prepared, &options.in_the_record());
         let keying = LostCallKeying::of_once_keys(prepared.items.iter().map(|item| &item.once));
-        let lost = lost_call_record(CallName::SendBatch, ids, text, CallField::Items, keying)
+        let lost = lost_call_record(CallName::SendBatch, run_ids, text, CallField::Items, keying)
             .map_err(refuse)?;
         Ok(Self {
             prepared,
-            made_with: None,
+            options,
             lost,
-            ids: MadeIds::now(),
+            ids,
         })
-    }
-
-    /// This batch, whose left-out options come from `made_with`.
-    pub(crate) fn made_with(mut self, made_with: MadeWith) -> Self {
-        self.made_with = Some(made_with);
-        self
     }
 
     /// The batch of a call that has retried for `age`.
@@ -381,14 +546,6 @@ impl SendTaskBatch {
     /// The prepared batch.
     pub(crate) fn prepared(&self) -> &PreparedTaskSendBatch {
         &self.prepared
-    }
-
-    /// The batch with `items` in place of its own: the same inputs and keys.
-    fn prepared_with(&self, items: Cow<'_, [PreparedTaskSend]>) -> PreparedTaskSendBatch {
-        PreparedTaskSendBatch {
-            items: items.into_owned(),
-            total_stored_bytes: self.prepared.total_stored_bytes,
-        }
     }
 
     fn run_ids(&self) -> Vec<RunId> {
@@ -428,46 +585,86 @@ impl CoreOperation for SendTaskBatch {
         LostReplyRepair::Repeat(self.lost.clone())
     }
 
-    /// Sends every item in one transaction on the main pool: every item is
-    /// stored or none is. A repeat finds the first copy by the run ids.
+    /// Sends the task runs as [`SendTaskBatch::apply_or_build_again`] does, in a
+    /// call that cannot build the batch again: as for one send ([`SendTask`]).
     fn apply<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
+        let tried = self.apply_or_build_again(on, mode);
+        Box::pin(async move {
+            match tried.await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
+    /// Sends every item on the main pool: every item is stored or none is. A
+    /// repeat finds the first copy by the run ids.
+    fn apply_or_build_again<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<SendTaskBatchAnswer>> {
         Box::pin(async move {
             match mode.copy {
                 CallCopy::First => self.apply_first(on, mode.origin).await,
-                CallCopy::Repeat => self
-                    .apply_repeat(on, mode.origin)
-                    .await
-                    .map(|(answer, _)| answer),
+                CallCopy::Repeat => {
+                    let outcome = self.repeat_outcome(on, mode.origin).await?;
+                    let run_ids = self.run_ids();
+                    tried_of_repeat_in_call(outcome, |outcome| {
+                        repeated_answer(outcome, &run_ids).map(|(answer, _committed)| answer)
+                    })
+                }
             }
         })
     }
 }
 
 impl SendTaskBatch {
-    /// Sends the task runs, as [`SendTask`] sends one.
+    /// Sends the task runs, as [`SendTask`] sends one: a batch that was made
+    /// with remembered options writes them only after a compare with the
+    /// registry, and asks for a new build when the registry gives other options.
     async fn apply_first(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Tried<SendTaskBatchAnswer>, Failure> {
+        let site = self.site();
+        let items = self.prepared.items.as_slice();
+        let Some(first_copy) = self.options.of_the_first_copy() else {
+            repeat_by_text_ran_as_first_copy()
+        };
+        let lineage = send_lineage_of(origin);
+        match first_copy_statement(on, &site, items, first_copy, lineage).await? {
+            AfterFirstStatement::Written(answer) => Ok(Tried::Answered(answer)),
+            AfterFirstStatement::NewBuild => Ok(Tried::BuildAgain),
+            AfterFirstStatement::Transaction => self
+                .send_by_transaction(on, origin)
+                .await
+                .map(Tried::Answered),
+        }
+    }
+
+    /// Sends the task runs in one transaction on the main pool.
+    ///
+    /// Errors: the failure of the send. After a lost reply the transaction may
+    /// have committed.
+    async fn send_by_transaction(
         &self,
         on: &Connected,
         origin: CallOrigin,
     ) -> Result<SendTaskBatchAnswer, Failure> {
         let site = self.site();
-        let (items, lineage) = (&self.prepared.items, send_lineage_of(origin));
-        let items = match first_try(on, &site, items, self.made_with.as_ref(), lineage).await? {
-            FirstTry::Sent(answer) => return Ok(answer),
-            FirstTry::ByTransaction(items) => items,
-        };
-        let batch = self.prepared_with(items);
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let send = |mode: SendMode| {
             send_task_batch_with_lineage(
                 pools.main(),
                 on.statement_log(),
                 NoticeDrain::Pump(&pools),
-                &batch,
+                &self.prepared,
                 send_lineage_of(origin),
                 mode,
             )
@@ -481,9 +678,9 @@ impl SendTaskBatch {
         sent.map_err(|error| error.failure(&site))
     }
 
-    /// Finds the first copy by the run ids, or sends the task runs now as a
-    /// call from `origin`. Answers the stored answer and whether the first
-    /// call had committed.
+    /// Finds the first copy by the run ids and the options of this value, or
+    /// sends the task runs now as a call from `origin`. Answers the stored
+    /// answer and whether the first call had committed.
     ///
     /// Errors: as [`SendTask::apply_repeat`].
     pub(crate) async fn apply_repeat(
@@ -491,20 +688,20 @@ impl SendTaskBatch {
         on: &Connected,
         origin: CallOrigin,
     ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
-        let site = self.site();
-        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-        let drain = NoticeDrain::Pump(&pools);
-        let (items, made_with) = (&self.prepared.items, self.made_with.as_ref());
-        let batch = self.prepared_with(with_fresh_defaults(on, &site, items, made_with).await?);
-        let outcome = repeat_task_send_batch_with_lineage(
-            pools.main(),
-            on.statement_log(),
-            drain,
-            &batch,
-            send_lineage_of(origin),
-        )
-        .await
-        .map_err(|error| error.failure(&site))?;
+        let outcome = self.repeat_outcome(on, origin).await?;
         repeated_answer(outcome, &self.run_ids())
+    }
+
+    /// The outcome of the repeat of this batch as a call from `origin`.
+    ///
+    /// Errors: as [`SendTask::repeat_outcome`].
+    async fn repeat_outcome(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, Failure> {
+        let site = self.site();
+        let lineage = send_lineage_of(origin);
+        repeated(on, &site, &self.prepared, lineage, &self.options).await
     }
 }

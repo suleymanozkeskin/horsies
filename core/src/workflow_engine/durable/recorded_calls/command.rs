@@ -547,7 +547,9 @@ impl DurableContext {
             .database
             .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await?;
         self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;

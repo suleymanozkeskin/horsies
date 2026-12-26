@@ -198,6 +198,17 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
+    /// An operation asked for a new build in a call that cannot build it again:
+    /// the call ran a value made with remembered options of the registry, or the
+    /// value of its second build asked again.
+    NewBuildAskedWhereNoneFollows,
+    /// A value that repeats a lost call from its text ran as a first copy: the
+    /// call `repeat` runs only the repeat copy of it.
+    RepeatByTextRanAsFirstCopy,
+    /// A start with a remembered retention class names no workflow version: a
+    /// pool remembers a class by its version, and the read of a lost call text
+    /// refuses such a start.
+    RememberedClassWithoutVersion,
     /// An attempt call ran with the app as its origin: no attempt makes it.
     AttemptCallOutsideAttempt,
     /// An attempt call names a task run other than the run of its attempt.

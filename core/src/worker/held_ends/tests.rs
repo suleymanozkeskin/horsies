@@ -456,20 +456,26 @@ async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
     let held_end = held(&ends, 64);
     tokio::time::advance(Duration::from_secs(9)).await;
-    assert_eq!(held_end.send_waited(Instant::now()), LongHold::NoneMore);
+    assert_eq!(
+        held_end.count_self_stop_again(Instant::now()),
+        LongHold::NoneMore
+    );
     assert_eq!(
         held_end.time_left(Instant::now()),
         HoldTimeLeft::Left(Duration::from_secs(10))
     );
     tokio::time::advance(Duration::from_secs(9)).await;
     assert_eq!(
-        held_end.send_waited(Instant::now()),
+        held_end.count_self_stop_again(Instant::now()),
         LongHold::PassedOneMore {
             held_for: Duration::from_secs(18),
         }
     );
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(held_end.send_waited(Instant::now()), LongHold::NoneMore);
+    assert_eq!(
+        held_end.count_self_stop_again(Instant::now()),
+        LongHold::NoneMore
+    );
     tokio::time::advance(Duration::from_secs(10)).await;
     assert_eq!(
         held_end.time_left(Instant::now()),

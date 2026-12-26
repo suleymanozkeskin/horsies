@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 70 tables and 126 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 70 tables and 130 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -1326,12 +1326,12 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `state` | `smallint` | no | 1 active, 2 paused, 3 quarantined, 4 ending, 5 quarantined while ending, 6 quarantined while paused, 7 completed, 8 failed, 9 cancelled, 10 expired |
 | `state_change_seq` | `integer` | no | 1 at the start (each insert names it); + 1 in the statement of each state change (and in no other statement): the token of a state wait |
 | `pause_reason` | `smallint` | yes | states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause reached this child (the pause event names the parent in its data) |
-| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in as many wake-ups in a row as the crash limit), 18 NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT. States 5 and 6: 4, 7, 9 and 17 only |
+| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in the wake-up that reached the crash limit), 18 NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT. States 5 and 6: 4, 7, 9 and 17 only |
 | `intended_end` | `smallint` | yes | states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8 failed, 9 cancelled, 10 expired |
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
 | `wake_up_state` | `smallint` | no | 1 idle, 2 running |
-| `wake_up_crash_count` | `smallint` | no | consecutive counted crashes of wake-ups; at most the crash limit |
+| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
 | `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule). A wake-up that runs no code of the run (an ending, or the deadline of a quarantined run) takes the declared route |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |
@@ -1493,7 +1493,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 4.
 | `worker_id` | `integer` | no |  |
 | `steps_recorded` | `integer` | no |  |
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
-| `ended_how` | `smallint` | no | 1 suspended (only an event starts the next wake-up; the deadline of the run can still end it), 2 re-armed (the next wake-up is due at a time that this one gave), 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed), 26 a horsies database call of the wake-up failed for a cause that can clear: a lost connection, a deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is due again at once, and after more such ends in a row 1 s to 30 s later). When the worker process is gone, the reaper writes 10 |
+| `ended_how` | `smallint` | no | 1 suspended (only an event starts the next wake-up; the deadline of the run can still end it), 2 re-armed (the next wake-up is due at a time that this one gave), 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed), 26 a horsies database call of the wake-up failed for a cause that can clear: a lost connection, a deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is due again at once, and after more such ends in a row 1 s to 30 s later), 28 the database refused a statement of the wake-up for a cause that stays, 29 a stored record of the run or an answer of the database broke the contract of its reader (28 and 29: the transaction that met the cause writes nothing; not blamed, but the end counts toward the crash limit; the wake-up is due again after the delay of 26; the wake-up that reaches the limit quarantines the run with the reason of the same name). When the worker process is gone, the reaper writes 10 |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `retention_class_id` | `smallint` | no |  |
 | `span_id` | `bigint` | no | the span id of this wake-up, nonzero |
@@ -1726,6 +1726,10 @@ Indexes:
 
 A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, which stores one row in `horsies_notice_outbox` in the writing transaction. A drain, `horsies_send_owed_notices(limit)`, sends the rows after the commit.
 
+One write owes no row: a send of one task by its one statement, on a direct or session-mode connection. A second statement goes to the server with it, in the same round trip. The first such send of a connection sends the two one after the other, and prepares the second after the answer of the first. The server runs the second statement after the commit of the send, in a transaction of its own that writes nothing. It calls `pg_notify` on `horsies_route_<route id>` with the payload `send` when the new entry waits. It sets `synchronous_commit` off for its own transaction, so its commit waits for no WAL flush and for no standby. The send answers when both statements have answered, and the answer is that of the first statement alone. No drain follows such a send.
+
+Through a transaction pooler (`pooler_session_url` is set) the same send is one statement that owes its notice in the outbox. Horsies sends a pooler one statement in one network write.
+
 | Channel | Payload | Sent when |
 |---------|---------|-----------|
 | `horsies_permits_cluster` | `permit` | A permit of the cluster cap is free |
@@ -1750,12 +1754,12 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 - The outbox and the overflow table are `UNLOGGED`. The drain writes no WAL before its commit record. Its commit does not wait for a synchronous standby. PostgreSQL holds its server-wide notify lock for the queue insert and the commit record of the drain only.
 - A write that rolls back owes nothing. Two drains never send one row twice.
 - `horsies_owe_notice` refuses with `22023` what `pg_notify` refuses: a `NULL` or empty channel, a channel of 64 bytes or more, a payload of 8,000 bytes or more. It also refuses a `NULL` or empty payload, because the empty payload is the gap notice. A refusal fails the write.
-- A process drains with the main pool of its handle. A drain runs when a write of the process ends, at each turn of the claim loop of a worker, when the handle reads the commit of a send in the caller transaction, and once at the close of a handle that wrote.
+- A process drains with the main pool of its handle. A drain runs when a write of the process that owes a notice ends, at each turn of the claim loop of a worker, when the handle reads the commit of a send in the caller transaction, and once at the close of a handle that wrote.
 - One drain takes at most 1,048 rows (8 MiB of payloads of the largest size). A drain that takes 1,048 rows is followed by one more. At most one drain runs at a time on one handle.
 
 ### What a Listener Reads
 
-- **After the commit.** A notice comes after the commit of its write, about one client round trip later. A write that no running process ends is sent by the next drain of any horsies process. A worker drains at least every 5 s.
+- **After the commit.** A notice comes after the commit of its write, about one client round trip later. A write that no running process ends is sent by the next drain of any horsies process. A worker drains at least every 5 s. On a direct or session-mode connection the notice of a send of one task comes with no round trip between: its statement is on the server when the send commits. When that statement does not run, no drain sends the notice later, and a worker finds the entry at its claim poll, at most 5 s later.
 - **No order.** Two drains can send at the same time and commit in either order. Do not read an order of runs from the order of notices.
 - **The empty payload is a gap.** A notice with an empty payload means that notices of this channel were not sent. Read the state again.
 - **The bound.** The outbox holds at most 65,536 rows. `horsies_owe_notice` checks the bound at each id that is a multiple of 1,024, and at each id while `horsies_notice_overflow` holds a row. When the new id is 65,536 or more above the oldest owed id, the notice is not stored. The write then holds the overflow row of its channel until it ends, or adds that row. A drain sends one empty notice on each channel that has an overflow row, and deletes the rows that no open write holds. A write that is open during one drain gets the empty notice of the next.
@@ -1785,12 +1789,15 @@ A transaction takes locks in this order:
 1. The first rows: one workflow run row or one schedule state row. A recorded workflow command locks two workflow run rows in ascending id order. Schedule registration locks every schedule state row in ascending order.
 2. All advisory locks, in ascending namespace order and ascending second key within a namespace.
 3. Live rows, in table order and key order.
+4. The permit stripes that it returns a permit to, in ascending (`pool_id`, `stripe`) order. They are its last locks.
 
-A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit.
+A transaction of the core with several statements owes its permit returns. It sets `horsies.permit_returns` to `owed` for the transaction. `horsies_return_permits` then keeps the returns in a list and locks nothing. The commit command calls `horsies_return_owed_permits()` and then commits. A statement in autocommit returns its permits at once.
+
+A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit command.
 
 ## Functions
 
-The schema has 127 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 67 are:
+The schema has 131 functions. A function that a client calls is part of the install, not an API. 58 of them are the row rule functions: one for each table that has a CHECK constraint, with the name `<table>_row_rules`. The names of the other 73 are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1829,6 +1836,7 @@ The schema has 127 functions. A function that a client calls is part of the inst
 - `horsies_owe_notice`
 - `horsies_owe_permit_notice`
 - `horsies_owe_run_change`
+- `horsies_owed_permit_returns_of`
 - `horsies_quarantine_workflow_run`
 - `horsies_release_attempt`
 - `horsies_release_attempt_to_isolated_route`
@@ -1839,7 +1847,10 @@ The schema has 127 functions. A function that a client calls is part of the inst
 - `horsies_renew_attempt_leases`
 - `horsies_reset_installation`
 - `horsies_return_attempt_permits`
+- `horsies_return_owed_permits`
 - `horsies_return_permits`
+- `horsies_return_permits_now`
+- `horsies_return_permits_of_entries`
 - `horsies_return_wake_up_permits`
 - `horsies_run_limit_arrive_attempt_locked`
 - `horsies_run_limit_arrive_locked`

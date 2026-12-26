@@ -594,13 +594,16 @@ async fn claim_and_fill(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancel
 /// wake-ups that the worker claimed
 /// ([`reconcile_claimed_wake_ups_after_reconnect`]); the start of
 /// [`claim_wake_ups`] reconciles them after a wake-up claim, begin or end
-/// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Before each
-/// database step of a turn and before each wait it sets the deadline of its
-/// next turn for the liveness probe ([`WorkerEndpoint::turning_while`]). Once in
-/// each [`CLAIM_POLL_INTERVAL`] it pokes the notice pump of the worker: a drain
-/// sends every committed owed notice of any process, so a notice that no other
-/// drain sent (a caller's transaction whose client closed) waits at most one claim
-/// poll. Every write of the worker starts a drain of its own.
+/// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Each step starts
+/// with the claimed wake-ups whose give-back failed
+/// ([`WorkerCoordinator::give_back_kept_wake_up_claims`]), also with no free seat
+/// and with a closed claim gate. Before each database step of a turn and before
+/// each wait it sets the deadline of its next turn for the liveness probe
+/// ([`WorkerEndpoint::turning_while`]). Once in each [`CLAIM_POLL_INTERVAL`] it
+/// pokes the notice pump of the worker: a drain sends every committed owed notice
+/// of any process, so a notice that no other drain sent (a caller's transaction
+/// whose client closed) waits at most one claim poll. Every write of the worker
+/// starts a drain of its own.
 async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungTurns::default();
     let mut rest = StepRest::before_the_first_step(TokioInstant::now());
@@ -716,12 +719,12 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
     }
 }
 
-/// One step of the claim loop: the claim gate, the free seats that no begin of
-/// the seat filler holds, the wake-up claims of each budget, the begin of the
-/// claim-ahead attempts that a free seat takes, then one task claim turn of
-/// at most the free seats that no waiting wake-up holds and the claim-ahead
-/// room, the dispatch of
-/// each attempt, and the linger preemption of the budgets that need a seat.
+/// One step of the claim loop: the give-back of the kept wake-up claims that are
+/// due, the claim gate, the free seats that no begin of the seat filler holds,
+/// the wake-up claims of each budget, the begin of the claim-ahead attempts that
+/// a free seat takes, then one task claim turn of at most the free seats that no
+/// waiting wake-up holds and the claim-ahead room, the dispatch of each attempt,
+/// and the linger preemption of the budgets that need a seat.
 /// It runs only the claim turns that can find work ([`StepRest::choose`]):
 /// `rung` holds what rang since the last step, `rest` what the turns left.
 /// Gives what the claim loop does next ([`StepRest::after_claiming`]).
@@ -731,6 +734,12 @@ async fn claim_once(
     rung: &RungTurns,
     stop: &CancellationToken,
 ) -> AfterStep {
+    // A release and not a claim: it needs no seat and no open gate. Once the stop
+    // began it sends nothing, and the stop releases the kept claims.
+    serving
+        .coordinator
+        .give_back_kept_wake_up_claims(stop)
+        .await;
     match serving.coordinator.claim_gate() {
         ClaimGate::Open => {}
         ClaimGate::LivenessClosed
@@ -2121,8 +2130,8 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
 /// router stops, the subscriptions are dropped, the end path stops after
 /// its ends in flight (and closes the relays), the tasks of the attempts,
 /// the wake-ups and the releases end, the wake-ups that an error of the last
-/// claim pass left claimed are reconciled, then the beats, the spawner and
-/// the pools.
+/// claim pass left claimed are reconciled, with the claims whose give-back
+/// failed, then the beats, the spawner and the pools.
 async fn stop_serving(
     booted: BootedWorker,
     settle_tasks: SettleTasks,
@@ -2193,12 +2202,15 @@ async fn stop_serving(
 }
 
 /// Reconciles the wake-ups that an error of a claim pass, a begin or an end
-/// write left claimed, when no later claim pass did: the worker holds no
-/// wake-up any more, so each claimed one is released, due at once for any
-/// worker. A failed reconcile is logged; the reaper releases them once the
-/// worker is declared dead.
-async fn reconcile_claimed_wake_ups_at_the_stop(coordinator: &WorkerCoordinator) {
-    if !coordinator.take_wake_up_claim_reconcile_needed() {
+/// write left claimed, when no later claim pass did, and the claims whose
+/// give-back failed: the worker holds no wake-up any more, so each claimed one
+/// is released, due at once for any worker. A failed reconcile is logged; the
+/// reaper releases them once the worker is declared dead.
+pub(in crate::worker) async fn reconcile_claimed_wake_ups_at_the_stop(
+    coordinator: &WorkerCoordinator,
+) {
+    let reconcile_needed = coordinator.take_wake_up_claim_reconcile_needed();
+    if !(reconcile_needed || coordinator.keeps_a_wake_up_claim()) {
         return;
     }
     match coordinator

@@ -130,7 +130,7 @@ async fn a_send_that_waits_for_a_key_row_while_a_registration_commits_keeps_the_
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let key_holder = pid_in(&mut tx, deadline).await;
