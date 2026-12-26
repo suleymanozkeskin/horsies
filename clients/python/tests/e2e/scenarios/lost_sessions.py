@@ -7,7 +7,7 @@ PostgreSQL rolls its transaction back, and the worker sees a lost connection.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import psycopg
@@ -18,7 +18,7 @@ from tests.e2e.scenarios.helpers_a import STEP_BOUND
 
 
 @contextmanager
-def held_writes(url: str, table: str) -> Iterator[int]:
+def held_writes(url: str, table: str) -> Generator[int]:
     """Each write of `horsies.<table>` waits while the context is open. Gives the backend pid that it waits for."""
     with psycopg.connect(url) as holder:
         # The scenario database ends a session that idles in a transaction (harness.py); this session does so on purpose.
