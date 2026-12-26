@@ -66,7 +66,7 @@ struct Echo;
 impl AsyncTaskFn for Echo {
     fn execute(
         &self,
-        _args: &[u8],
+        _args: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async { RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(Vec::new())) })
     }
@@ -75,7 +75,7 @@ impl AsyncTaskFn for Echo {
 struct Blocking;
 
 impl BlockingTaskFn for Blocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(Vec::new()))
     }
 }

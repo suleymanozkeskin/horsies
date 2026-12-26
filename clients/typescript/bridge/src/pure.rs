@@ -1195,7 +1195,7 @@ fn build_check_only_app_code(
     impl AsyncTaskFn for CheckStubTask {
         fn execute(
             &self,
-            _args: &[u8],
+            _args: Vec<u8>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>>
         {
             Box::pin(async {
@@ -1214,7 +1214,7 @@ fn build_check_only_app_code(
 
     struct CheckStubBlockingTask;
     impl BlockingTaskFn for CheckStubBlockingTask {
-        fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
             RawTaskResult::Err(TaskError {
                 exception: None,
                 error_code: TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(

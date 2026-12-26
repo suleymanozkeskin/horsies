@@ -65,8 +65,7 @@ pub(super) fn register(registry: &mut TaskRegistry) {
 struct LeftCall;
 
 impl AsyncTaskFn for LeftCall {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let own = current_attempt().expect("the body has an attempt in scope");
             match swap_left_handle(own) {
@@ -75,7 +74,7 @@ impl AsyncTaskFn for LeftCall {
                         .expect("the code is a custom code"),
                 ),
                 Some(left) => {
-                    let ended = left_call(&left, &input).await;
+                    let ended = left_call(&left, &args).await;
                     RawTaskResult::Ok(ResultBlocks::from_vec(
                         json!({ "left_call": ended }).to_string().into_bytes(),
                     ))

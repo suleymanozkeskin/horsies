@@ -111,7 +111,7 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(self.run())
     }
 }
@@ -122,7 +122,7 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         tokio::runtime::Handle::current().block_on(self.run())
     }
 }

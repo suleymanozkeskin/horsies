@@ -290,7 +290,7 @@ async fn run_task_body(
 ) -> Result<Vec<u8>, InlineStepBodyError> {
     let raw = match task {
         RegisteredTask::Async { task, .. } => {
-            let run = with_async_attempt(attempt, async move { task.execute(&input).await });
+            let run = with_async_attempt(attempt, async move { task.execute(input).await });
             match crate::caught_future::caught(run).await {
                 Ok(raw) => raw,
                 Err(panicked) => return Err(unhandled(panicked.0)),
@@ -304,7 +304,7 @@ async fn run_task_body(
             let joined = tokio::task::spawn_blocking(move || {
                 // Ends with the body, also when the body panics.
                 let _held = held;
-                let run = move || with_blocking_attempt(attempt, runtime, || task.execute(&input));
+                let run = move || with_blocking_attempt(attempt, runtime, || task.execute(input));
                 match (scope_attempt, scope_cancel) {
                     (Some(run_attempt), Some(cancel)) => {
                         crate::worker::executor::child_host::with_blocking_inline_step_scope(

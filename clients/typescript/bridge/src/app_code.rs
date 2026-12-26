@@ -748,17 +748,11 @@ pub fn make_async_stand_in(
         let cb = Arc::clone(&callback);
         let name = task_name.clone();
         Box::pin(async move {
-            let input = view.input.clone();
             let attempt = CoreAttempt::from_test_view(&view, handle);
+            let input = view.input;
             let occupant = attempt.occupant();
-            let answer = body_answer(&cb, &name, |run_work_token| NativeTaskInvocation {
-                task_name: name.clone(),
-                attempt,
-                input: Uint8Array::new(input),
-                place: NativeBodyPlace {
-                    occupant,
-                    run_work_token,
-                },
+            let answer = body_answer(&cb, &name, |run_work_token| {
+                task_invocation(name.clone(), attempt, input, occupant, run_work_token)
             })
             .await;
             match answer {
@@ -780,14 +774,31 @@ pub fn make_db_step_stand_in(
     })
 }
 
+fn task_invocation(
+    task_name: String,
+    attempt: CoreAttempt,
+    input: Vec<u8>,
+    occupant: LoopOccupant,
+    run_work_token: Option<BigInt>,
+) -> NativeTaskInvocation {
+    NativeTaskInvocation {
+        task_name,
+        attempt,
+        input: Uint8Array::new(input),
+        place: NativeBodyPlace {
+            occupant,
+            run_work_token,
+        },
+    }
+}
+
 struct JsAsyncTask {
     task_name: String,
     dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
 }
 
 impl AsyncTaskFn for JsAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let Ok(attempt_handle) = current_attempt() else {
                 panic!("client defect: no AttemptHandle in task scope");
@@ -803,15 +814,13 @@ impl AsyncTaskFn for JsAsyncTask {
             let occupant = attempt.occupant();
             // The body reads a stop through its attempt; the core drops this future after the cancel grace.
             let answer = body_answer(&self.dispatcher, &self.task_name, |run_work_token| {
-                NativeTaskInvocation {
-                    task_name: self.task_name.clone(),
+                task_invocation(
+                    self.task_name.clone(),
                     attempt,
-                    input: Uint8Array::new(input),
-                    place: NativeBodyPlace {
-                        occupant,
-                        run_work_token,
-                    },
-                }
+                    args,
+                    occupant,
+                    run_work_token,
+                )
             })
             .await;
             match answer {
@@ -831,7 +840,7 @@ struct JsBlockingTask {
 }
 
 impl BlockingTaskFn for JsBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let Ok(attempt_handle) = current_attempt() else {
             panic!("client defect: no AttemptHandle in blocking task scope");
         };
@@ -844,15 +853,7 @@ impl BlockingTaskFn for JsBlockingTask {
             end_path_latch().ok(),
         );
         let occupant = attempt.occupant();
-        let inv = NativeTaskInvocation {
-            task_name: self.task_name.clone(),
-            attempt,
-            input: Uint8Array::new(args.to_vec()),
-            place: NativeBodyPlace {
-                occupant,
-                run_work_token: None,
-            },
-        };
+        let inv = task_invocation(self.task_name.clone(), attempt, args, occupant, None);
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
             Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
@@ -1648,6 +1649,85 @@ mod tests {
             counts.large_allocs <= 1,
             "TS-V9 (declared_error_data): expected <= 1 large (>=64 KiB) allocation, observed {} ({} total allocs, {} bytes)",
             counts.large_allocs, counts.allocs, counts.bytes
+        );
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn efficiency_ts_v9_task_fn_execute_moves_input_into_uint8_array_without_copy() {
+        use std::sync::Mutex;
+
+        struct CapturingTask {
+            captured: Mutex<Option<Uint8Array>>,
+        }
+
+        impl AsyncTaskFn for CapturingTask {
+            fn execute(
+                &self,
+                args: Vec<u8>,
+            ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+                Box::pin(async move {
+                    *self.captured.lock().expect("lock") = Some(Uint8Array::new(args));
+                    RawTaskResult::StopRequested
+                })
+            }
+        }
+
+        impl BlockingTaskFn for CapturingTask {
+            fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+                *self.captured.lock().expect("lock") = Some(Uint8Array::new(args));
+                RawTaskResult::StopRequested
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+
+        let async_input = vec![b'a'; 65_536];
+        let async_ptr = async_input.as_ptr();
+        let async_task = CapturingTask {
+            captured: Mutex::new(None),
+        };
+        let async_dyn: &dyn AsyncTaskFn = &async_task;
+        let (async_res, async_counts) =
+            crate::efficiency_alloc::measure_allocs(|| rt.block_on(async_dyn.execute(async_input)));
+        assert!(matches!(async_res, RawTaskResult::StopRequested));
+        let captured_async = async_task
+            .captured
+            .lock()
+            .expect("lock")
+            .take()
+            .expect("captured async input");
+        assert_eq!(captured_async.as_ptr(), async_ptr);
+        assert_eq!(captured_async.len(), 65_536);
+        assert_eq!(
+            async_counts.large_allocs, 0,
+            "TS-V9 (AsyncTaskFn::execute): expected 0 large (>=64 KiB) copies moving input to Uint8Array, observed {} ({} total allocs, {} bytes)",
+            async_counts.large_allocs, async_counts.allocs, async_counts.bytes
+        );
+
+        let blocking_input = vec![b'b'; 65_536];
+        let blocking_ptr = blocking_input.as_ptr();
+        let blocking_task = CapturingTask {
+            captured: Mutex::new(None),
+        };
+        let blocking_dyn: &dyn BlockingTaskFn = &blocking_task;
+        let (blocking_res, blocking_counts) =
+            crate::efficiency_alloc::measure_allocs(|| blocking_dyn.execute(blocking_input));
+        assert!(matches!(blocking_res, RawTaskResult::StopRequested));
+        let captured_blocking = blocking_task
+            .captured
+            .lock()
+            .expect("lock")
+            .take()
+            .expect("captured blocking input");
+        assert_eq!(captured_blocking.as_ptr(), blocking_ptr);
+        assert_eq!(captured_blocking.len(), 65_536);
+        assert_eq!(
+            blocking_counts.large_allocs, 0,
+            "TS-V9 (BlockingTaskFn::execute): expected 0 large (>=64 KiB) copies moving input to Uint8Array, observed {} ({} total allocs, {} bytes)",
+            blocking_counts.large_allocs, blocking_counts.allocs, blocking_counts.bytes
         );
     }
 }

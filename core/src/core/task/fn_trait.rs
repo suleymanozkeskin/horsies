@@ -45,7 +45,7 @@ pub enum RawTaskResult {
 ///   of the child). The body holds no state that must outlive the attempt.
 pub trait AsyncTaskFn: Send + Sync + 'static {
     /// Runs one attempt with the plain input `args`.
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
 }
 
 /// The body of a blocking task: as [`AsyncTaskFn`], for a body that blocks
@@ -53,7 +53,7 @@ pub trait AsyncTaskFn: Send + Sync + 'static {
 /// (`spawn_blocking`), or on the thread of its seat in a shared thread child.
 pub trait BlockingTaskFn: Send + Sync + 'static {
     /// Runs one attempt with the plain input `args`.
-    fn execute(&self, args: &[u8]) -> RawTaskResult;
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult;
 }
 
 /// What the core reads of a registered task besides its body.
@@ -133,8 +133,10 @@ mod tests {
     struct DummyAsync;
 
     impl AsyncTaskFn for DummyAsync {
-        fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-            let args = args.to_vec();
+        fn execute(
+            &self,
+            args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
         }
     }
@@ -142,8 +144,8 @@ mod tests {
     struct DummyBlocking;
 
     impl BlockingTaskFn for DummyBlocking {
-        fn execute(&self, args: &[u8]) -> RawTaskResult {
-            RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+        fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         }
     }
 
@@ -153,22 +155,30 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let result = rt.block_on(task.execute(b"hello"));
-        assert_eq!(ok_bytes(result), b"hello");
+        let input = b"hello".to_vec();
+        let ptr = input.as_ptr();
+        let result = rt.block_on(task.execute(input));
+        let out = ok_bytes(result);
+        assert_eq!(out, b"hello");
+        assert_eq!(out.as_ptr(), ptr);
     }
 
     #[test]
     fn blocking_task_executes() {
         let task = DummyBlocking;
-        let result = task.execute(b"world");
-        assert_eq!(ok_bytes(result), b"world");
+        let input = b"world".to_vec();
+        let ptr = input.as_ptr();
+        let result = task.execute(input);
+        let out = ok_bytes(result);
+        assert_eq!(out, b"world");
+        assert_eq!(out.as_ptr(), ptr);
     }
 
     #[test]
     fn blocking_task_can_return_error() {
         struct FailingTask;
         impl BlockingTaskFn for FailingTask {
-            fn execute(&self, _args: &[u8]) -> RawTaskResult {
+            fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
                 RawTaskResult::Err(TaskError::built_in(
                     OperationalCode::UnhandledException,
                     "something broke",
@@ -177,7 +187,7 @@ mod tests {
         }
 
         let task = FailingTask;
-        let result = task.execute(b"");
+        let result = task.execute(Vec::new());
         assert!(matches!(result, RawTaskResult::Err(_)));
     }
 }

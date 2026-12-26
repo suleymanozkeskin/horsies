@@ -485,8 +485,8 @@ fn kill_this_child_process() {
 struct AsyncAct;
 
 impl AsyncTaskFn for AsyncAct {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input: TaskInput = read_input(args);
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input: TaskInput = read_input(&args);
         Box::pin(async move {
             match begin(&input) {
                 Rest::Return => {}
@@ -517,8 +517,8 @@ fn leave(work: impl Future<Output = ()> + Send + 'static) {
 struct BlockingAct;
 
 impl BlockingTaskFn for BlockingAct {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        let input: TaskInput = read_input(args);
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        let input: TaskInput = read_input(&args);
         match begin(&input) {
             Rest::Return => {}
             Rest::FailWith(code) => return failed(code),

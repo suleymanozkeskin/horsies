@@ -109,9 +109,8 @@ pub enum OutsideAppRefused {
 struct Echo;
 
 impl AsyncTaskFn for Echo {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
-        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(output)) })
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
     }
 }
 

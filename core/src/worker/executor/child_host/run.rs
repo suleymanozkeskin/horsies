@@ -371,7 +371,7 @@ pub(super) fn checked_stop_return(
 /// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
-    input: &[u8],
+    input: Vec<u8>,
     task_name: &str,
     module: TaskModule,
     span: &tracing::Span,
@@ -401,7 +401,7 @@ pub(super) fn async_body_in(
     calls: AttemptHandle,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
-        with_async_attempt(calls, async move { task.execute(&input).await }).instrument(span),
+        with_async_attempt(calls, async move { task.execute(input).await }).instrument(span),
     )
 }
 

@@ -110,8 +110,8 @@ mod tests {
     struct DummyTask;
 
     impl BlockingTaskFn for DummyTask {
-        fn execute(&self, args: &[u8]) -> RawTaskResult {
-            RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(args.to_vec()))
+        fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+            RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(args))
         }
     }
 

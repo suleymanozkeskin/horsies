@@ -60,8 +60,8 @@ pub(super) fn register(registry: &mut TaskRegistry) {
 struct LateCall;
 
 impl AsyncTaskFn for LateCall {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input: Value = serde_json::from_slice(args).expect("the input is JSON");
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input: Value = serde_json::from_slice(&args).expect("the input is JSON");
         Box::pin(async move {
             let attempt = current_attempt().expect("the body has an attempt in scope");
             leave_the_call_in_a_thread(attempt, &input);

@@ -51,13 +51,13 @@ const CLOSE_PANIC: &str = "the client cannot close its span";
 struct ReturnsAtOnce;
 
 impl AsyncTaskFn for ReturnsAtOnce {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async { returns_one() })
     }
 }
 
 impl BlockingTaskFn for ReturnsAtOnce {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         returns_one()
     }
 }

@@ -224,7 +224,7 @@ struct SeeingAsync {
 }
 
 impl AsyncTaskFn for SeeingAsync {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             keep_seen(&self.seen);
             tokio::task::yield_now().await;
@@ -242,7 +242,7 @@ struct SeeingBlocking {
 }
 
 impl BlockingTaskFn for SeeingBlocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         keep_seen(&self.seen);
         (self.result)()
     }
@@ -707,7 +707,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
     });
     let result = run_blocking_body(
         &task,
-        b"{}",
+        b"{}".to_vec(),
         "app.tasks.scoped",
         TaskModule::default(),
         &span,
