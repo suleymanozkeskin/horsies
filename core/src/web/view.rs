@@ -82,19 +82,6 @@ fn value_of(value: Option<&DecodedValue>) -> Option<ValueView> {
     value.map(ValueView::of)
 }
 
-/// The text of a unit variant by its name, in SCREAMING_SNAKE_CASE, for the
-/// stored enums that have no serde form of their own.
-fn variant_text(name: &str) -> String {
-    let mut text = String::with_capacity(name.len() + 4);
-    for (index, character) in name.chars().enumerate() {
-        if character.is_ascii_uppercase() && index > 0 {
-            text.push('_');
-        }
-        text.push(character.to_ascii_uppercase());
-    }
-    text
-}
-
 fn form_text(form: WorkflowForm) -> &'static str {
     match form {
         WorkflowForm::Graph => "GRAPH",
@@ -855,14 +842,26 @@ impl StepTurnView {
             (None, Some(_) | None) => Self::Running,
         }
     }
+
+    fn of_indexed(
+        step: &StepFacts,
+        by_span: &std::collections::HashMap<Uuid, i64>,
+        newest_ended_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        match (by_span.get(&step.wake_up_span_id), newest_ended_at) {
+            (Some(&generation), _) => Self::Ended { generation },
+            (None, Some(newest)) if step.recorded_at < newest => Self::OlderThanListed,
+            (None, Some(_) | None) => Self::Running,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct StepView {
     pub step_seq: i32,
     pub node_id: Option<String>,
-    pub kind: String,
-    pub state: String,
+    pub kind: &'static str,
+    pub state: &'static str,
     /// The task of its task run, or the workflow of the run that it started
     /// or signalled.
     pub name: Option<String>,
@@ -894,7 +893,7 @@ pub(crate) struct StepView {
 impl StepView {
     /// The view of `step` in a run with the graph `shape`. `None`: the run is
     /// a durable function run, whose steps have no node.
-    fn of(step: &StepFacts, shape: Option<&DecodedGraphShape>, turns: &[WakeUpRow]) -> Self {
+    fn of_turn(step: &StepFacts, shape: Option<&DecodedGraphShape>, turn: StepTurnView) -> Self {
         Self {
             step_seq: step.step_seq,
             node_id: shape
@@ -905,7 +904,7 @@ impl StepView {
             name: step.name.clone(),
             published_name: step.published_name.clone(),
             segment: step.segment,
-            turn: StepTurnView::of(step, turns),
+            turn,
             wait_members: step.wait_members.clone(),
             child: step.child.map(|child| ChildRunView {
                 state: child.state,
@@ -932,9 +931,26 @@ pub(crate) fn step_views(
     shape: Option<&DecodedGraphShape>,
     turns: &[WakeUpRow],
 ) -> Vec<StepView> {
+    if turns.len() <= 8 || steps.len() <= 1 {
+        return steps
+            .iter()
+            .map(|step| StepView::of_turn(step, shape, StepTurnView::of(step, turns)))
+            .collect();
+    }
+    let mut by_span = std::collections::HashMap::with_capacity(turns.len());
+    for turn in turns {
+        let _existing = by_span.entry(turn.span_id).or_insert(turn.generation);
+    }
+    let newest_ended_at = turns.last().map(|turn| turn.ended_at);
     steps
         .iter()
-        .map(|step| StepView::of(step, shape, turns))
+        .map(|step| {
+            StepView::of_turn(
+                step,
+                shape,
+                StepTurnView::of_indexed(step, &by_span, newest_ended_at),
+            )
+        })
         .collect()
 }
 
@@ -977,7 +993,7 @@ pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
 pub(crate) enum CodeAtStepView {
     /// It makes this call. The fields are the ones of a recorded step.
     MakesCall {
-        kind: String,
+        kind: &'static str,
         name: Option<String>,
         /// The version of a child run that the code asks for.
         version: Option<i16>,
@@ -1029,12 +1045,63 @@ impl CodeAtStepView {
     }
 }
 
-pub(super) fn step_kind_text(kind: WorkflowStepKind) -> String {
-    variant_text(&format!("{kind:?}"))
+pub(super) const fn step_kind_text(kind: WorkflowStepKind) -> &'static str {
+    match kind {
+        WorkflowStepKind::QueuedTask => "QUEUED_TASK",
+        WorkflowStepKind::InlineTask => "INLINE_TASK",
+        WorkflowStepKind::DatabaseTask => "DATABASE_TASK",
+        WorkflowStepKind::ChildWorkflow => "CHILD_WORKFLOW",
+        WorkflowStepKind::Sleep => "SLEEP",
+        WorkflowStepKind::SignalWait => "SIGNAL_WAIT",
+        WorkflowStepKind::RecordedCommand => "RECORDED_COMMAND",
+        WorkflowStepKind::PublishedValue => "PUBLISHED_VALUE",
+        WorkflowStepKind::RecordedValue => "RECORDED_VALUE",
+        WorkflowStepKind::SignalReply => "SIGNAL_REPLY",
+        WorkflowStepKind::RecordedRead => "RECORDED_READ",
+        WorkflowStepKind::SignalOrStart => "SIGNAL_OR_START",
+        WorkflowStepKind::WaitForFirst => "WAIT_FOR_FIRST",
+        WorkflowStepKind::WaitForAll => "WAIT_FOR_ALL",
+        WorkflowStepKind::StopSteps => "STOP_STEPS",
+        WorkflowStepKind::Signal => "SIGNAL",
+        WorkflowStepKind::Join => "JOIN",
+        WorkflowStepKind::Send => "SEND",
+        WorkflowStepKind::Start => "START",
+    }
 }
 
-pub(super) fn step_state_text(state: WorkflowStepState) -> String {
-    variant_text(&format!("{state:?}"))
+pub(super) const fn step_state_text(state: WorkflowStepState) -> &'static str {
+    match state {
+        WorkflowStepState::Pending => "PENDING",
+        WorkflowStepState::Ready => "READY",
+        WorkflowStepState::Started => "STARTED",
+        WorkflowStepState::Succeeded => "SUCCEEDED",
+        WorkflowStepState::Failed => "FAILED",
+        WorkflowStepState::Skipped => "SKIPPED",
+        WorkflowStepState::Cancelled => "CANCELLED",
+        WorkflowStepState::Released => "RELEASED",
+    }
+}
+
+#[cfg(test)]
+mod wb02_view_tests {
+    use super::*;
+
+    #[test]
+    fn wb02_step_kind_and_state_text_allocate_zero_heap_blocks() {
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        for code in 1..=19 {
+            let kind = WorkflowStepKind::from_db_code(code).expect("valid kind");
+            let text = step_kind_text(kind);
+            assert!(!text.is_empty());
+        }
+        for code in 1..=8 {
+            let state = WorkflowStepState::from_db_code(code).expect("valid state");
+            let text = step_state_text(state);
+            assert!(!text.is_empty());
+        }
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(after - before, 0);
+    }
 }
 
 #[derive(Debug, Serialize)]

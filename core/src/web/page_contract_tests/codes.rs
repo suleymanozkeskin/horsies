@@ -206,14 +206,14 @@ fn step_and_wake_up_lists() -> Vec<CodeList> {
             "StepKind",
             (1..)
                 .map_while(WorkflowStepKind::from_db_code)
-                .map(step_kind_text),
+                .map(|kind| step_kind_text(kind).to_owned()),
         ),
         CodeList::texts(
             "STEP_STATES",
             "StepState",
             (1..)
                 .map_while(WorkflowStepState::from_db_code)
-                .map(step_state_text),
+                .map(|state| step_state_text(state).to_owned()),
         ),
         CodeList::serialized(
             "WAKE_UP_QUEUE_STATES",
