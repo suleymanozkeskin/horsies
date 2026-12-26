@@ -167,7 +167,7 @@ fn error_envelope_text(failed: &TaskResult<serde_json::Value>) -> String {
 }
 
 /// The envelope of a task error.
-fn error_envelope(error: TaskError) -> RunEnd {
+pub(super) fn error_envelope(error: TaskError) -> RunEnd {
     let failed = TaskResult::Err(error);
     let envelope = error_envelope_text(&failed);
     RunEnd::Result(ReportedResult::Error(ReportedError::written(envelope)))
