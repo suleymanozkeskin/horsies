@@ -120,6 +120,7 @@ Check each code in a retry policy. `BuiltInCode` holds only the codes that 0.9.0
 | `TASK_TIMEOUT` | `TASK_TIMEOUT`, and `TASK_STUCK` for a body in a shared child process that did not stop after its timeout. Write `on=(*TIMEOUT_CODES,)` for both: a policy with `TASK_TIMEOUT` alone does not run again after `TASK_STUCK`. |
 | `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
 | `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
+| `WORKER_SERIALIZATION_ERROR` | Split by cause: `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `RESULT_REFUSED_BY_VALUE_CODEC`, `RESULT_REFUSED_BY_DATABASE` |
 | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH` | The same names |
 
 ### Codes That Are Not Failure Codes Any More
