@@ -57,6 +57,7 @@ use crate::db::{
     runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, StatementProtocol,
     TypedStatement, WorkDeadline,
 };
+use crate::operations::wire::scalars::every_client_reads;
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The largest whole number up to which the server multiplies an interval exactly: it
@@ -332,6 +333,14 @@ struct Targets<'a> {
     of_item: Vec<i64>,
 }
 
+/// The longest delay, and the longest time from the call to a deadline, that
+/// this statement takes: 100 years. Engine tuning: the
+/// statement adds the delay to the clock of the database and does not compare
+/// the time with the latest one that every client reads
+/// (`operations::wire::scalars::every_client_reads`, the year 2255). A longer
+/// delay goes to the send transaction, which compares it.
+const DELAY_WITHOUT_A_CHECK: Duration = Duration::from_secs(100 * 365 * 86_400);
+
 /// `length` in whole microseconds, or [`NotAsked::OutOfRange`]. Pure.
 fn exact_micros(length: Duration) -> Result<i64, NotAsked> {
     i64::try_from(length.as_micros())
@@ -354,20 +363,27 @@ fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
         }
     };
     if let Some(delay) = after_call {
+        if delay > DELAY_WITHOUT_A_CHECK {
+            return Err(NotAsked::OutOfRange);
+        }
         times.due_after = Some(exact_micros(delay)?);
     }
     match (item.deadline, item.due, after_call) {
         (None, _, _) => {}
         (Some(TaskSendDeadline::At { instant, .. }), _, _) => times.deadline_at = Some(instant),
         (Some(TaskSendDeadline::AfterDue { duration, .. }), _, Some(delay)) => {
-            let length = delay.checked_add(duration).ok_or(NotAsked::OutOfRange)?;
+            let length = delay
+                .checked_add(duration)
+                .filter(|length| *length <= DELAY_WITHOUT_A_CHECK)
+                .ok_or(NotAsked::OutOfRange)?;
             times.deadline_after = Some(exact_micros(length)?);
         }
         (Some(TaskSendDeadline::AfterDue { duration, .. }), TaskSendDue::At(due), None) => {
             let instant = ChronoDuration::from_std(duration)
                 .ok()
                 .and_then(|length| due.checked_add_signed(length));
-            times.deadline_at = Some(instant.ok_or(NotAsked::OutOfRange)?);
+            let readable = instant.filter(|instant| every_client_reads(*instant));
+            times.deadline_at = Some(readable.ok_or(NotAsked::OutOfRange)?);
         }
         (
             Some(TaskSendDeadline::AfterDue { .. }),

@@ -53,7 +53,9 @@ fn signals(
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     let request = SignalSendRequest {
         target: at(h, peer),
-        expected_workflow_name: Some(DURABLE.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            DURABLE.to_owned(),
+        ),
         signal_name: GO.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

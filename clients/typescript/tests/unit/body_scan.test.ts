@@ -50,6 +50,10 @@ const CODE_CASES: ReadonlyArray<readonly [string, string, string]> = [
   ["DURABLE_BODY_READS_FILE", "Bun.file('x')", "await ctx.runStep(task, input)"],
   ["DURABLE_BODY_CONCURRENCY_PRIMITIVE", "await Promise.all([a, b])", "await ctx.waitAll([a, b])"],
   ["DURABLE_BODY_CONCURRENCY_PRIMITIVE", "setTimeout(() => {}, 1)", "await ctx.sleep(1)"],
+  ["DURABLE_BODY_CONCURRENCY_PRIMITIVE", "globalThis.setTimeout(() => {}, 1)", "await ctx.sleep(1)"],
+  ["DURABLE_BODY_CONCURRENCY_PRIMITIVE", "global.queueMicrotask(() => {})", "await ctx.sleep(1)"],
+  ["DURABLE_BODY_READS_CLOCK", "new globalThis.Date()", "ctx.now()"],
+  ["DURABLE_BODY_READS_ENVIRONMENT", "const url = globalThis.process.env.URL;", "const url = 'x';"],
   ["DURABLE_BODY_CONCURRENCY_PRIMITIVE", "new Worker('x')", "await ctx.sleep(1)"],
 ];
 

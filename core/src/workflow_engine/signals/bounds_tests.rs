@@ -41,7 +41,9 @@ fn request_with(match_key: SignalMatchKey, dedup: SignalDedup) -> SignalSendRequ
             workflow_run_id: mint_workflow_id().expect("an id"),
             retention_class_id: 1,
         },
-        expected_workflow_name: Some("dur.sig".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "dur.sig".to_owned(),
+        ),
         signal_name: "approved".to_owned(),
         payload: b"{}".to_vec(),
         match_key,

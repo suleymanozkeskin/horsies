@@ -281,7 +281,7 @@ async fn a_lost_signal_is_repaired_and_the_signal_is_in_the_buffer_once() {
     let run = h.start_graph(DURABLE, 1, b"{}").await;
     let payload = b"\"yes\"";
     let signal = json!({ "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } });
-    let args = json!({ "run": run.to_string(), "workflow": DURABLE, "signal": signal });
+    let args = json!({ "run": run.to_string(), "workflow": DURABLE, "form": "DURABLE_FUNCTION", "signal": signal });
     let text = lose_reply(
         &client,
         &hooks,
@@ -300,14 +300,14 @@ async fn a_lost_signal_is_repaired_and_the_signal_is_in_the_buffer_once() {
 }
 
 #[tokio::test]
-async fn a_lost_signal_or_start_is_repaired_and_the_first_call_made_one_run() {
+async fn a_lost_signal_or_start_with_no_dedup_key_is_repaired_and_the_first_call_made_one_run() {
     let h = harness().await;
     let hooks = hooks();
     let client = client_under(h.db.url(), seam_of(&hooks));
     let values = b"{}\"go\"";
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-77");
-    let signal = json!({ "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": "go-1" });
+    let signal = json!({ "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null } });
     let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
     let text = lose_reply(
         &client,
@@ -320,5 +320,9 @@ async fn a_lost_signal_or_start_is_repaired_and_the_first_call_made_one_run() {
     .await;
     let answer = repeated(&client, &text).await;
     assert_repaired(&answer, "signal_or_start_workflow", true);
+    assert_eq!(
+        answer["repaired"]["answer"]["kind"], "started_by_earlier_copy",
+        "{answer}"
+    );
     assert_eq!(workflow_runs_total(&h).await, 1);
 }

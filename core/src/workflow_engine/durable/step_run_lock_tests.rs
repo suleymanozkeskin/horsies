@@ -132,7 +132,9 @@ fn location(fx: &DurableFixture, run: Uuid) -> WorkflowRunLocation {
 fn approval_of(fx: &DurableFixture, run: Uuid) -> PreparedSignal {
     let request = SignalSendRequest {
         target: location(fx, run),
-        expected_workflow_name: Some("dur.parent".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "dur.parent".to_owned(),
+        ),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
