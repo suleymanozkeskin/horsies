@@ -473,15 +473,16 @@ Indexes:
 
 #### `horsies_signal_names`
 
-One signal name of a durable function workflow, with its buffer limit.
+One signal name of a durable function workflow, with its buffer limit and its match key rule.
 
-CHECK constraints: 2.
+CHECK constraints: 3.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `signal_name_id` | `integer` | no |  |
 | `workflow_id` | `integer` | no |  |
 | `buffer_limit` | `integer` | no | buffered signals of this name per workflow run; 1 for the reserved name of the end request |
+| `match_key_rule` | `smallint` | no | whether each send and each wait gives a match key: 1 no, 2 yes |
 | `name` | `text` | no |  |
 
 Foreign keys: `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.

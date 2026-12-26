@@ -236,6 +236,12 @@ async def let_finish_fail_run(app: horsies.AsyncHorsies, prog: pipeline.Program,
     causes_while_ending = await inv.state_causes(app, tree.root)
     # guarantee: R42p
     assert horsies.StateChangeCause.ENDING_BY_OPERATOR_FAIL in causes_while_ending, f'{label}: {causes_while_ending}'
+    # The end reaches each child after the root: a child whose gate opens before that completes.
+    for child, stage in ((tree.transform, 'transform'), (tree.normalize, 'normalize'), (tree.load, 'load')):
+        await wait_state(
+            app, child, horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING),
+            f'{label}: {stage} ENDING by parent before its gate opens',
+        )
     open_stage_gates(url, label)
     await wait_end(app, tree.root)
     return tree

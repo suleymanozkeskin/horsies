@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::workflow_engine::graph_runtime::{validate_graph_blueprint, GraphValidationProblem};
-use crate::workflow_engine::signals::MatchKeyRefused;
+use crate::workflow_engine::signals::{MatchKeyRefused, WaitMatchKey};
 
 fn node(step_seq: i32, node_id: &str, waits_for: Value, body: Value) -> Value {
     json!({
@@ -200,10 +200,10 @@ fn every_node_kind_parses_to_its_blueprint() {
     };
     assert_eq!(wait.signal_name, "approved");
     assert_eq!(
-        wait.match_key_digest,
-        Some(crate::workflow_engine::signals::signal_match_key_digest(
-            "order-7"
-        ))
+        wait.match_key,
+        WaitMatchKey::Given {
+            digest: crate::workflow_engine::signals::signal_match_key_digest("order-7"),
+        }
     );
     assert_eq!(
         wait.until,
@@ -309,10 +309,10 @@ fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
         panic!("node 2 is a signal wait");
     };
     assert_eq!(
-        wait.match_key_digest,
-        Some(crate::workflow_engine::signals::signal_match_key_digest(
-            "order-7"
-        ))
+        wait.match_key,
+        WaitMatchKey::Given {
+            digest: crate::workflow_engine::signals::signal_match_key_digest("order-7"),
+        }
     );
 
     let mut body = signal_wait_body();
@@ -322,7 +322,7 @@ fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
         panic!("node 2 is a signal wait");
     };
     assert_eq!(wait.match_key_rule, MatchKeyRule::NotTaken);
-    assert_eq!(wait.match_key_digest, None);
+    assert_eq!(wait.match_key, WaitMatchKey::NotGiven);
 
     let mut body = signal_wait_body();
     body["SIGNAL_WAIT"]["match_key_digest"] = json!("00000000-0000-0000-0000-0000000000aa");
@@ -361,6 +361,28 @@ fn a_signal_wait_of_the_wrong_match_key_form_is_a_problem_of_the_graph() {
         assert_eq!(expected.code(), code);
         assert_eq!(problems, vec![expected]);
     }
+}
+
+/// The size of a match key is 1 to 255 bytes, as for a send. A key of another
+/// size matches no signal, so the graph is refused; the sizes at both ends pass.
+#[test]
+fn a_signal_wait_with_a_match_key_of_a_wrong_size_is_a_problem_of_the_graph() {
+    let with_key = |key: String| {
+        let mut text = every_kind();
+        text["nodes"][2]["body"]["SIGNAL_WAIT"]["match_key"] =
+            json!({"declared": "REQUIRED", "key": key});
+        validate_graph_blueprint(&parse(&text).expect("the form is right"))
+    };
+    for bytes in [0, 256] {
+        let expected =
+            GraphValidationProblem::SignalWaitMatchKeySizeOutOfRange { step_seq: 3, bytes };
+        assert_eq!(expected.code(), "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE");
+        assert_eq!(with_key("k".repeat(bytes)), Err(vec![expected]));
+    }
+    // 128 characters of two bytes each: the bound counts bytes.
+    assert!(with_key("é".repeat(128)).is_err());
+    assert_eq!(with_key("k".to_owned()), Ok(()));
+    assert_eq!(with_key("k".repeat(255)), Ok(()));
 }
 
 /// A missing field is refused with its path, and a field that the form

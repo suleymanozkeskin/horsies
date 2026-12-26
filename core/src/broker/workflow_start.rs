@@ -147,6 +147,7 @@ mod tests {
                     signals: vec![SignalDeclaration {
                         name: "approved".to_owned(),
                         buffer_limit: 16,
+                        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     }],
                     published_value_names: vec!["status".to_owned()],
                 },
