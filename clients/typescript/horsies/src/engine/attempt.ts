@@ -15,7 +15,7 @@ import {
   encodeWriteOutput,
 } from "../_catalog/wire_ops.ts";
 import { makeOutcome } from "../api/outcomes.ts";
-import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
+import type { OutcomeLedger } from "../api/outcomes.ts";
 import { unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
@@ -233,22 +233,28 @@ function isStopRequested(nativeAttempt: NativeCoreAttempt): boolean {
 }
 
 class TaskAttemptRuntime implements Attempt {
-  readonly output: OutputWriter;
   readonly operationKey: string;
   readonly fencingToken: number;
-  readonly app: NoWaitApp;
-  readonly run: TaskRunId;
   readonly number: number;
-  readonly worker: WorkerId | RanOnTestRuntime;
 
   readonly #native: NativeCoreAttempt;
-  readonly #taskRunUuid: string;
+  readonly #rawTaskRunId: string;
+  readonly #workerId: number | null;
   readonly #valueCodec: ValueCodec | undefined;
-  readonly #ledger: LedgerSlot;
+  readonly #ledger: OutcomeLedger;
+  readonly #definitions: Definitions;
   readonly #retentionClassId: number | null;
-  readonly #origin: Origin | null;
-  readonly #rootOrigin: Origin | null;
+  readonly #originJson: string | null;
+  readonly #rootOriginJson: string | null;
   readonly #stop: StopSignalOfAttempt;
+
+  #run: TaskRunId | undefined;
+  #taskRunUuid: string | undefined;
+  #worker: WorkerId | RanOnTestRuntime | undefined;
+  #origin: Origin | undefined;
+  #rootOrigin: Origin | undefined;
+  #output: OutputWriter | undefined;
+  #app: NoWaitApp | undefined;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
@@ -264,34 +270,89 @@ class TaskAttemptRuntime implements Attempt {
     this.#native = nativeAttempt;
     this.#valueCodec = valueCodec;
     this.#ledger = ledger;
+    this.#definitions = definitions;
     this.#stop = stop;
     const meta = unwrapSync("CoreAttempt.metadata", () => nativeAttempt.metadata());
-    this.run = makeTaskRunIdFromWire(meta.taskRunId);
-    this.#taskRunUuid = taskRunIdToUuid(this.run);
+    this.#rawTaskRunId = meta.taskRunId;
     this.operationKey = meta.operationKey;
     this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
-    this.worker = meta.workerId === null || meta.workerId === undefined ? RAN_ON_TEST_RUNTIME : makeWorkerId(meta.workerId);
-    this.#origin =
-      typeof meta.originJson === "string" ? parseOriginJson(meta.originJson) : null;
-    this.#rootOrigin =
-      typeof meta.rootOriginJson === "string" ? parseOriginJson(meta.rootOriginJson) : null;
+    this.#workerId = meta.workerId ?? null;
+    this.#originJson = typeof meta.originJson === "string" ? meta.originJson : null;
+    this.#rootOriginJson = typeof meta.rootOriginJson === "string" ? meta.rootOriginJson : null;
     this.#retentionClassId = meta.retentionClassId ?? null;
-    this.output = new AttemptOutputWriter(nativeAttempt, this.#taskRunUuid, this.#retentionClassId);
-    this.app = noWaitAppFactory(nativeAttempt, ledger, { definitions, valueCodec });
+  }
+
+  get rawTaskRunId(): string {
+    return this.#rawTaskRunId;
+  }
+
+  #resolvedTaskRunUuid(): string {
+    if (this.#taskRunUuid === undefined) {
+      this.#taskRunUuid = taskRunIdToUuid(this.run);
+    }
+
+    return this.#taskRunUuid;
+  }
+
+  get run(): TaskRunId {
+    if (this.#run === undefined) {
+      this.#run = makeTaskRunIdFromWire(this.#rawTaskRunId);
+    }
+
+    return this.#run;
+  }
+
+  get worker(): WorkerId | RanOnTestRuntime {
+    if (this.#worker === undefined) {
+      this.#worker = this.#workerId === null ? RAN_ON_TEST_RUNTIME : makeWorkerId(this.#workerId);
+    }
+
+    return this.#worker;
+  }
+
+  get output(): OutputWriter {
+    if (this.#output === undefined) {
+      this.#output = new AttemptOutputWriter(this.#native, this.#resolvedTaskRunUuid(), this.#retentionClassId);
+    }
+
+    return this.#output;
+  }
+
+  get app(): NoWaitApp {
+    if (this.#app === undefined) {
+      if (noWaitAppFactory === undefined) {
+        throw new HorsiesDefect("attempt.app", "no factory of the attempt app is registered");
+      }
+
+      this.#app = noWaitAppFactory(this.#native, this.#ledger, {
+        definitions: this.#definitions,
+        valueCodec: this.#valueCodec,
+      });
+    }
+
+    return this.#app;
   }
 
   get origin(): Origin {
-    if (this.#origin === null) {
-      throw new HorsiesDefect("attempt.origin", "core fact missing: this attempt names no origin");
+    if (this.#origin === undefined) {
+      if (this.#originJson === null) {
+        throw new HorsiesDefect("attempt.origin", "core fact missing: this attempt names no origin");
+      }
+
+      this.#origin = parseOriginJson(this.#originJson);
     }
 
     return this.#origin;
   }
 
   get rootOrigin(): Origin {
-    if (this.#rootOrigin === null) {
-      throw new HorsiesDefect("attempt.rootOrigin", "core fact missing: this attempt names no root origin");
+    if (this.#rootOrigin === undefined) {
+      if (this.#rootOriginJson === null) {
+        throw new HorsiesDefect("attempt.rootOrigin", "core fact missing: this attempt names no root origin");
+      }
+
+      this.#rootOrigin = parseOriginJson(this.#rootOriginJson);
     }
 
     return this.#rootOrigin;
@@ -333,7 +394,7 @@ class TaskAttemptRuntime implements Attempt {
     const encodedValue = encoded.value;
 
     const call = encodePublishFromAttempt({
-      run: { id: this.#taskRunUuid, retentionClass },
+      run: { id: this.#resolvedTaskRunUuid(), retentionClass },
       name: pub.name,
       value: encodedValue,
     });
@@ -358,7 +419,7 @@ class TaskAttemptRuntime implements Attempt {
     const subject = "attempt.readPublished";
 
     const call = encodeReadPublishedFromAttempt({
-      run: { id: this.#taskRunUuid, retentionClass },
+      run: { id: this.#resolvedTaskRunUuid(), retentionClass },
       name: pub.name,
     });
 
@@ -410,6 +471,8 @@ class TaskAttemptRuntime implements Attempt {
 /** An attempt for its body, and what its runner calls when that body ended. */
 export interface AttemptOfBody {
   readonly attempt: Attempt;
+  /** The raw `taskRunId` string from `CoreAttempt.metadata()`, avoiding a second metadata crossing. */
+  readonly taskRunId: string;
   /** Ends the stop signal of the attempt. The runner calls it when the body ended, whatever way it ended. */
   readonly bodyEnded: () => void;
 }
@@ -428,6 +491,7 @@ export function createAttempt(
 
   return {
     attempt,
+    taskRunId: attempt.rawTaskRunId,
     bodyEnded: (): void => {
       stop.bodyEnded();
     },

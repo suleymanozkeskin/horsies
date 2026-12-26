@@ -1338,8 +1338,7 @@ export async function runTaskBodyAttempt(options: {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
-  const { attempt, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
-  const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
+  const { attempt, taskRunId, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
 
   try {
     const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
