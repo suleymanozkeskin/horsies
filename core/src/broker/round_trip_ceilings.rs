@@ -27,6 +27,52 @@ pub(crate) const SEND_ONE_UNKEYED: RoundTrips = 1;
 /// A send of one keyed item whose key is new: the same one statement. 0.8.2 needs 1.
 pub(crate) const SEND_ONE_KEYED: RoundTrips = 1;
 
+/// The statement of a send of one item, by its name.
+pub(crate) const SEND_ONE_ITEM_STATEMENT: &str = "enqueue_send_one_item";
+
+/// The read of the defaults of a task from the registry, by the name of its statement.
+pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
+
+/// The statements of a send of one item by a client whose pool remembers the options,
+/// each with its count: the one statement, and nothing else.
+pub(crate) const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 1] = [(SEND_ONE_ITEM_STATEMENT, 1)];
+
+/// The statements of the first send of a client after a deploy changed an option that
+/// its pool remembers, each with its count. The statement of the send goes twice: the
+/// first one compares the remembered options and writes nothing, and the second one
+/// writes the send that the call builds again. The read of the defaults goes twice: the
+/// first one shows that the registry gives other options, and the second one is the read
+/// of the new build. No statement of a transaction goes. The sends after it are
+/// [`SEND_OF_A_WARM_CLIENT`] again.
+pub(crate) const SEND_AFTER_A_DEPLOY: [(&str, RoundTrips); 2] =
+    [(SEND_ONE_ITEM_STATEMENT, 2), (TASK_DEFAULTS_READ, 2)];
+
+/// The statements of a send of one item by a client with remembered options, when the
+/// key of the item exists, each with its count; 13 in all.
+///
+/// The statement of the send writes nothing for the key. The read of the defaults of the
+/// task shows that the registry still gives the options, so the same send goes on to the
+/// transaction and the call builds no second one: each of these two goes once. The
+/// transaction answers with the run of the key: `BEGIN`; the clock and the settings; the
+/// period ranges; their admission; the task registration; the attempt route; the route
+/// priority; the insert of the key, which meets the key that exists; the lock of that
+/// key, which gives its run; the wait for replication; `COMMIT`. It writes no run.
+pub(crate) const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 13] = [
+    (SEND_ONE_ITEM_STATEMENT, 1),
+    (TASK_DEFAULTS_READ, 1),
+    ("begin", 1),
+    ("enqueue_read_clock_and_settings", 1),
+    ("enqueue_resolve_period_ranges", 1),
+    ("enqueue_admit_id_ranges", 1),
+    ("enqueue_load_task_registrations", 1),
+    ("enqueue_load_attempt_routes", 1),
+    ("enqueue_upsert_route_priorities", 1),
+    ("enqueue_insert_idempotency_keys", 1),
+    ("enqueue_lock_conflicting_keys", 1),
+    ("enqueue_commit_waits_for_replication", 1),
+    ("commit", 1),
+];
+
 /// What one send of an app writes to a table: rows, and entries in the indexes of the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Written {

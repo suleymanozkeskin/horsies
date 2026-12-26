@@ -160,9 +160,10 @@ pub(super) async fn send_one_item(
     let trace_id = trace.map(|trace| trace.trace_id);
     let carrier = trace.map(|trace| trace.trace_carrier.as_str());
     let scope = item.deadline.map(|deadline| deadline.scope().to_db_code());
-    let options_id = made_with.map(|made_with| made_with.options_id);
-    let queue_priority = made_with.map(|made_with| made_with.queue_priority(queue));
-    let class_id = made_with.and_then(|made_with| made_with.retention_class_id);
+    let compared = made_with.map(|made_with| made_with.compared_facts(queue));
+    let options_id = compared.map(|facts| facts.options_id);
+    let queue_priority = compared.map(|facts| facts.queue_priority);
+    let class_id = compared.and_then(|facts| facts.retention_class_id);
     let id_time = facts.id_times.map(|(oldest, _newest)| oldest);
     let bound = SEND_ONE_ITEM
         .bind()

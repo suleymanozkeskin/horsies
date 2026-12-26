@@ -870,7 +870,8 @@ fn send_refusal(
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_cause_end(
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }) => Err(deployment_cause_end(
             step_seq,
             StepCallKind::Send,
             deployment_code_of(step_seq, CallName::Send, deployment),

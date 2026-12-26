@@ -24,7 +24,8 @@ use uuid::Uuid;
 use crate::broker::ops::limits::LimitRunsCursor;
 use crate::broker::ops::list_runs::RunListCursor;
 use crate::broker::repeat::{
-    ChangeTokenText, FeedPositionText, OutcomeUnknownTaskSend, PageCursorText, WorkerIdText,
+    ChangeTokenText, FeedPositionText, OptionsOfLostSend, OutcomeUnknownTaskSend, PageCursorText,
+    WorkerIdText,
 };
 use crate::broker::schedules::{FireCursorEntry, ScheduleFiresCursor};
 use crate::broker::workflow_waits::ChangeToken;
@@ -221,7 +222,8 @@ fn special_slot(place: Place<'_>) -> Option<Vec<u8>> {
         ("repeat", "lost") => {
             let item = TaskSendItem::new("plain_task", 3, b"{}".to_vec());
             let send = prepare_task_send(&item, &PrepareSendConfig::default()).ok()?;
-            let text = OutcomeUnknownTaskSend { send }.to_text().ok()?;
+            let options = OptionsOfLostSend::AsTheCallReadThem;
+            let text = OutcomeUnknownTaskSend { send, options }.to_text().ok()?;
             Some(text.into_bytes())
         }
         _ => None,

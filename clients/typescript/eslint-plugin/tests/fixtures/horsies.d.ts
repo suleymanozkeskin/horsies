@@ -167,6 +167,9 @@ export type DeployCode =
   | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  /** The call left an option out, and the definition has another value for it now than when the call was made. The
+   * repeat wrote nothing. */
+  | "OPTIONS_OF_DEFINITION_DIFFER"
   | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "CLUSTER_SETTINGS_NOT_REGISTERED"

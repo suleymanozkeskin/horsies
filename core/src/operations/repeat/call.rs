@@ -320,13 +320,13 @@ impl RepeatedCall {
         match subtag {
             LostCallSubtag::TaskSend => {
                 let lost = OutcomeUnknownTaskSend::parse(text)?;
-                let call =
-                    SendTask::of_prepared(lost.send).map_err(|refusal| not_built_by(&refusal))?;
+                let call = SendTask::of_lost_call(lost.send, lost.options)
+                    .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSend(Box::new(call)))
             }
             LostCallSubtag::TaskSendBatch => {
                 let lost = OutcomeUnknownTaskSendBatch::parse(text)?;
-                let call = SendTaskBatch::of_prepared(lost.batch)
+                let call = SendTaskBatch::of_lost_call(lost.batch, lost.options)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSendBatch(Box::new(call)))
             }
