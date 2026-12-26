@@ -834,11 +834,11 @@ impl ArrivedReads<'_> {
     ) -> Result<(), BrokerError> {
         match read {
             ChangeMemberRead::Answered(answer) => {
-                let answer = self.answered.take(index, answer, self.room)?;
+                let (_answer, encoded) = self.answered.take_encoded(index, answer, self.room)?;
                 let member = MemberPosition::of_index(index)?;
                 let _stored_bytes = self
                     .inserts
-                    .add_in(tx, log, member, &answer, deadline)
+                    .add_encoded_in(tx, log, member, encoded, deadline)
                     .await?;
             }
             ChangeMemberRead::Waiting(token) => {
