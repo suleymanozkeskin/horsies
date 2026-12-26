@@ -33,7 +33,7 @@ impl serde_json::ser::Formatter for PythonFloats {
         writer: &mut W,
         value: f32,
     ) -> std::io::Result<()> {
-        writer.write_all(python_float_text(&format!("{value:e}")).as_bytes())
+        writer.write_all(python_float_text(&shortest_text(value)).as_bytes())
     }
 
     fn write_f64<W: ?Sized + std::io::Write>(
@@ -41,7 +41,24 @@ impl serde_json::ser::Formatter for PythonFloats {
         writer: &mut W,
         value: f64,
     ) -> std::io::Result<()> {
-        writer.write_all(python_float_text(&format!("{value:e}")).as_bytes())
+        writer.write_all(python_float_text(&shortest_text(value)).as_bytes())
+    }
+}
+
+/// The shortest `{:e}` text of a finite float, as Python picks its digits.
+///
+/// Where a float lies in the middle of two shortest texts, Rust's `{:e}` takes the upper one, and Python the one with the
+/// even last digit. Rust rounds to a given number of digits as Python does, so that text is the answer when it reads back.
+pub(super) fn shortest_text<F: std::fmt::LowerExp + std::str::FromStr + PartialEq + Copy>(
+    value: F,
+) -> String {
+    let shortest = format!("{value:e}");
+    let mantissa = shortest.split('e').next().unwrap_or_default();
+    let digits = mantissa.bytes().filter(u8::is_ascii_digit).count();
+    let nearest = format!("{value:.precision$e}", precision = digits - 1);
+    match nearest.parse::<F>() {
+        Ok(read) if read == value => nearest,
+        Ok(_) | Err(_) => shortest,
     }
 }
 
