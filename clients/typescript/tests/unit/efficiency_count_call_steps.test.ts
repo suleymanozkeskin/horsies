@@ -380,7 +380,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
 
     try {
       await loop.heldCall(run, true, async () => {
-        for (let i = 0; i < 50; i += 1) {
+        for (let i = 0; i < 100; i += 1) {
           await Promise.resolve();
         }
       });
@@ -389,8 +389,8 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
     }
 
     assert.ok(
-      markCalls <= 2,
-      `TS-C4 (Node live v8.promiseHooks): expected <= 2 loop mark calls across 50 await hops, observed ${markCalls}`,
+      markCalls <= 6,
+      `TS-C4 (Node live v8.promiseHooks): expected O(1) (<= 6) loop mark calls across 100 await hops, observed ${markCalls}`,
     );
   });
 

@@ -123,7 +123,7 @@ describe("the culprit method", () => {
     assert.ok(hooks() !== undefined);
   });
 
-  it("marks the occupant whose code made a Promise at each continuation, and no occupant for another Promise", () => {
+  it("marks the occupant whose code made a Promise at each continuation, and releases before a foreign Promise or after the microtask drain", async () => {
     const { native, marks } = recordingNative();
     const { method, hooks } = capturedHooks();
     const loop = loopMarksOn(native, method);
@@ -145,7 +145,15 @@ describe("the culprit method", () => {
       hooks().after(promise);
     }
 
-    assert.deepEqual(marks, [HOLD_RUN, "release", HOLD_WAKE_UP, "release"]);
+    assert.deepEqual(marks, [HOLD_RUN, HOLD_WAKE_UP, "release"]);
+
+    // After a single continuation with no foreign promise following, draining microtasks releases the occupant.
+    marks.length = 0;
+    hooks().before(ofTheRun);
+    hooks().after(ofTheRun);
+    assert.deepEqual(marks, [HOLD_RUN]);
+    await Promise.resolve();
+    assert.deepEqual(marks, [HOLD_RUN, "release"]);
   });
 });
 

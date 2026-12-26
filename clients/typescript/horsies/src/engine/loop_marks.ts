@@ -97,31 +97,77 @@ function applied(subject: string, envelope: NativeEnvelope<undefined>): void {
   }
 }
 
+/** Whether two loop holders name the same occupant (or both name none). */
+function sameHolder(left: LoopHolder, right: LoopHolder): boolean {
+  if (left.kind !== right.kind) {
+    return false;
+  }
+
+  switch (left.kind) {
+    case "NO_OCCUPANT":
+      return true;
+    case "taskRun":
+      return right.kind === "taskRun" && left.taskRunId === right.taskRunId;
+    case "wakeUp":
+      return right.kind === "wakeUp" && left.workflowRunId === right.workflowRunId;
+  }
+}
+
 /** The marks of a served child on the addon `native`, with the culprit method `method` of its runtime. */
 export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): LoopMarksOn {
+  /** Logical holder on the JS stack right now. */
   let current: LoopHolder = NO_OCCUPANT;
+  /** Last holder sent across N-API to the native host loop. */
+  let nativeHolder: LoopHolder = NO_OCCUPANT;
+  /** Number of pending deferred-release microtasks scheduled after async exits. */
+  let pendingReleaseChecks = 0;
   const occupantOfCode = new AsyncLocalStorage<NativeLoopOccupant>();
 
-  /** Marks `holder`, and gives the holder before it. */
-  const mark = (holder: LoopHolder): LoopHolder => {
-    const before = current;
-
-    current = holder;
+  /** Sends `holder` across N-API only when it differs from `nativeHolder`. */
+  const applyNative = (holder: LoopHolder): void => {
+    if (sameHolder(nativeHolder, holder)) {
+      return;
+    }
 
     switch (holder.kind) {
       case "NO_OCCUPANT":
         applied("loopMarks.release", native.loopRelease());
-
-        return before;
+        break;
       case "taskRun":
         applied("loopMarks.hold", native.loopHold(holder.taskRunId));
-
-        return before;
+        break;
       case "wakeUp":
         applied("loopMarks.holdWakeUp", native.loopHoldWakeUp(holder.workflowRunId));
-
-        return before;
+        break;
     }
+
+    nativeHolder = holder;
+  };
+
+  /** Marks `holder` immediately (updating both logical and native holder), and gives the logical holder before it. */
+  const markImmediate = (holder: LoopHolder): LoopHolder => {
+    const before = current;
+
+    current = holder;
+    applyNative(holder);
+
+    return before;
+  };
+
+  const checkDeferredRelease = (): void => {
+    pendingReleaseChecks -= 1;
+
+    if (pendingReleaseChecks === 0 && current.kind === "NO_OCCUPANT" && nativeHolder.kind !== "NO_OCCUPANT") {
+      applyNative(NO_OCCUPANT);
+    }
+  };
+
+  /** Sets logical holder to `NO_OCCUPANT` and defers the native `loopRelease` to the end of the current microtask chain
+   * so consecutive continuations of the same holder cross N-API zero times. */
+  const deferRelease = (): void => {
+    current = NO_OCCUPANT;
+    pendingReleaseChecks += 1;
+    queueMicrotask(checkDeferredRelease);
   };
 
   let culpritStarted = false;
@@ -150,7 +196,10 @@ export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): Loop
             const occupant = owners.get(promise);
 
             if (occupant !== undefined) {
-              before.push(mark(occupant));
+              before.push(markImmediate(occupant));
+            } else if (current.kind === "NO_OCCUPANT" && nativeHolder.kind !== "NO_OCCUPANT") {
+              // Flush any deferred release before a foreign Promise continuation runs so it never blames a Horsies body.
+              applyNative(NO_OCCUPANT);
             }
           },
           after: (promise) => {
@@ -161,7 +210,11 @@ export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): Loop
                 throw new HorsiesDefect("loopMarks.after", "a continuation ended that did not start");
               }
 
-              mark(holder);
+              if (holder.kind === "NO_OCCUPANT") {
+                deferRelease();
+              } else {
+                markImmediate(holder);
+              }
             }
           },
         });
@@ -179,12 +232,21 @@ export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): Loop
       }
 
       return occupantOfCode.run(occupant, () => {
-        const before = mark(occupant);
+        const before = markImmediate(occupant);
+        let returnedPromise = false;
 
         try {
-          return call();
+          const result = call();
+
+          returnedPromise = result instanceof Promise;
+
+          return result;
         } finally {
-          mark(before);
+          if (returnedPromise && before.kind === "NO_OCCUPANT" && culpritStarted && method.kind === "PROMISE_HOOKS") {
+            deferRelease();
+          } else {
+            markImmediate(before);
+          }
         }
       });
     },
