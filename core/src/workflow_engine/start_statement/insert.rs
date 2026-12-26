@@ -989,7 +989,7 @@ mod borrowed_insert_tests {
             raw.resize(64 * 1024 + 1, b'y');
             raw.push(b'"');
             let mut item = WorkflowStartItem::new("wf.borrowed", None, 1, raw);
-            item.once = Some(SendOnce::new(&format!("wf-key-{index}"), 60).expect("valid key"));
+            item.once = Some(SendOnce::new(format!("wf-key-{index}"), 60).expect("valid key"));
             item.trace = Some(WorkflowStartTrace {
                 trace_id: Uuid::new_v4(),
                 trace_carrier: format!(r#"{{"traceparent":"00-wf-{index:04}-01"}}"#),

@@ -3809,7 +3809,7 @@ mod borrowed_insert_tests {
             raw.resize(64 * 1024 + 1, b'x');
             raw.push(b'"');
             let mut item = TaskSendItem::new("plain_task", 1, raw);
-            item.once = Some(SendOnce::new(&format!("key-{index}"), 60).expect("valid send key"));
+            item.once = Some(SendOnce::new(format!("key-{index}"), 60).expect("valid send key"));
             item.trace = Some(TaskSendTrace {
                 trace_id: Uuid::new_v4(),
                 trace_carrier: format!(r#"{{"traceparent":"00-abc-{index:04}-01"}}"#),
@@ -3868,7 +3868,7 @@ mod borrowed_insert_tests {
             payload.resize(16 * 1024 + 1, b'a' + (index as u8));
             payload.push(b'"');
             let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, payload);
-            item.once = Some(SendOnce::new(&format!("borrowed-batch-{index}"), 60).expect("key"));
+            item.once = Some(SendOnce::new(format!("borrowed-batch-{index}"), 60).expect("key"));
             item.trace = Some(TaskSendTrace {
                 trace_id: Uuid::new_v4(),
                 trace_carrier: format!(r#"{{"traceparent":"00-borrowed-{index:04}-01"}}"#),
