@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use super::strict::{strict_text_of, RAW_VALUE_TOKEN};
-use super::strict_read::{text_shape, StrictJsonError, TextShape};
+use super::strict_read::{text_shape, StrictJsonError, TextRule, TextShape};
 
 /// A JSON value as the text that it was read or written with: a value that
 /// user code built, such as the output of a child workflow.
@@ -65,12 +65,13 @@ impl JsonText {
     /// ([`super::to_json_string`]): compact, each float as Python writes it,
     /// an integer of any width with all its digits.
     ///
-    /// The writer keeps the strict read rule while it writes, so the text is
-    /// not read again.
+    /// `rule`: what the text is, a value that user code built or a text of the
+    /// engine. The writer keeps the rule while it writes, so the text is not
+    /// read again.
     ///
     /// Errors: [`JsonTextRefused`]. Pure.
-    pub fn of<T: Serialize>(value: &T) -> Result<Self, JsonTextRefused> {
-        let (text, shape) = strict_text_of(value)?;
+    pub fn of<T: Serialize>(value: &T, rule: TextRule) -> Result<Self, JsonTextRefused> {
+        let (text, shape) = strict_text_of(value, rule)?;
         Ok(Self {
             text: Arc::new(into_trimmed(text)),
             shape,
@@ -84,7 +85,8 @@ impl JsonText {
     /// Panics: when the value does not write as strict JSON, a defect of the
     /// engine code that built it. Pure.
     pub(crate) fn of_engine_value(value: &serde_json::Value) -> Self {
-        Self::of(value).expect("a value that the engine builds writes as strict JSON")
+        Self::of(value, TextRule::Stored)
+            .expect("a value that the engine builds writes as strict JSON")
     }
 
     /// A member or an element of a text that passed the strict read rule:
@@ -202,7 +204,7 @@ fn trimmed(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{JsonText, JsonTextRefused};
+    use super::{JsonText, JsonTextRefused, TextRule};
 
     const U128_MAX_TEXT: &str = "340282366920938463463374607431768211455";
     const BELOW_I64_MIN_TEXT: &str = "-9223372036854775809";
@@ -234,13 +236,17 @@ mod tests {
 
     #[test]
     fn a_value_writes_with_every_digit_of_a_wide_integer() {
-        let written = JsonText::of(&(u128::MAX, i128::from(i64::MIN) - 1, 1e-5)).unwrap();
+        let written = JsonText::of(
+            &(u128::MAX, i128::from(i64::MIN) - 1, 1e-5),
+            TextRule::Stored,
+        )
+        .unwrap();
         assert_eq!(
             written.get(),
             format!("[{U128_MAX_TEXT},{BELOW_I64_MIN_TEXT},1e-05]")
         );
         assert!(matches!(
-            JsonText::of(&f64::NAN),
+            JsonText::of(&f64::NAN, TextRule::Stored),
             Err(JsonTextRefused::NotJsonNative(_))
         ));
         let mut deep = serde_json::json!(1);
@@ -248,7 +254,7 @@ mod tests {
             deep = serde_json::Value::Array(vec![deep]);
         }
         assert!(matches!(
-            JsonText::of(&deep),
+            JsonText::of(&deep, TextRule::Stored),
             Err(JsonTextRefused::NotStrictJson(_))
         ));
     }

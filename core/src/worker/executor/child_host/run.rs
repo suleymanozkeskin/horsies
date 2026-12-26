@@ -38,6 +38,7 @@ use crate::core::task::result_blocks::{
 };
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
+use crate::host::returned_output::output_refused_message;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
@@ -275,7 +276,7 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
     if output.is_above_the_result_bound() {
         return result_over_bound_end(task_name, &RefusedOutcome::Value);
     }
-    match output.check_json() {
+    match output.check_output() {
         Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
             output,
         )))),
@@ -283,7 +284,7 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
             task_name,
             TaskError::built_in(
                 OperationalCode::WorkerSerializationError,
-                format!("failed to parse task result JSON: {error}"),
+                output_refused_message(&error),
             ),
         ),
     }

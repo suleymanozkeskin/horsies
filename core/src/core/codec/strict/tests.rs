@@ -15,7 +15,7 @@ use crate::core::codec::{to_json_bytes, to_json_string, JsonText};
 fn assert_written<T: Serialize + ?Sized>(value: &T) {
     let expected = checked_text_of(value).expect("the oracle writes the value");
     assert_eq!(
-        strict_text_of(value).expect("the writer writes the value"),
+        strict_text_of(value, TextRule::Stored).expect("the writer writes the value"),
         expected
     );
 }
@@ -24,7 +24,8 @@ fn assert_written<T: Serialize + ?Sized>(value: &T) {
 #[track_caller]
 fn assert_refused<T: Serialize + ?Sized>(value: &T) {
     let expected = checked_text_of(value).expect_err("the oracle refuses the value");
-    let refused = strict_text_of(value).expect_err("the writer refuses the value");
+    let refused =
+        strict_text_of(value, TextRule::Stored).expect_err("the writer refuses the value");
     assert_eq!(refused.to_string(), expected.to_string());
 }
 
@@ -377,7 +378,7 @@ fn a_random_value_has_the_text_of_the_oracle_and_reads_back() {
     for _ in 0..3_000 {
         let value = random_value(&mut dice, 6);
         assert_written(&value);
-        let text = JsonText::of(&value).expect("strict JSON");
+        let text = JsonText::of(&value, TextRule::Stored).expect("strict JSON");
         assert_eq!(text.decode::<serde_json::Value>().expect("reads"), value);
     }
 }
@@ -408,20 +409,61 @@ fn of_two_faults_the_first_in_the_order_of_the_text_is_the_refusal() {
     let repeated = || Members(vec![("a", 1), ("a", 2)]);
     let deep = || nested(MAX_JSON_DEPTH);
 
-    let first = refusal(&|| strict_text_of(&(repeated(), f64::NAN)));
+    let first = refusal(&|| strict_text_of(&(repeated(), f64::NAN), TextRule::Stored));
     assert!(first.contains("repeats the key at byte 8"), "{first}");
-    let first = refusal(&|| strict_text_of(&(f64::NAN, repeated())));
+    let first = refusal(&|| strict_text_of(&(f64::NAN, repeated()), TextRule::Stored));
     assert!(first.contains("non-finite f64 float"), "{first}");
-    let first = refusal(&|| strict_text_of(&(deep(), f64::NAN)));
+    let first = refusal(&|| strict_text_of(&(deep(), f64::NAN), TextRule::Stored));
     assert!(first.contains("nested deeper than 300 levels"), "{first}");
-    let first = refusal(&|| strict_text_of(&(f64::NAN, deep())));
+    let first = refusal(&|| strict_text_of(&(f64::NAN, deep()), TextRule::Stored));
     assert!(first.contains("non-finite f64 float"), "{first}");
+}
+
+/// The two rules of a user value stand in the same order as every other fault: the writer gives what the check of the text
+/// gives for the same bytes.
+#[test]
+fn a_user_value_has_its_two_rules_in_the_order_of_the_text() {
+    use crate::core::codec::{check_json_text_with, from_json_str, MAX_VALUE_JSON_DEPTH};
+
+    let raw = |text: String| RawValue::from_string(text).expect("the text of a value");
+    let engine = || BTreeMap::from([("__h_x", 1)]);
+    let deep = || nested(MAX_VALUE_JSON_DEPTH);
+    let values = [
+        serde_json::json!([engine(), deep()]).to_string(),
+        serde_json::json!([deep(), engine()]).to_string(),
+        nested(MAX_VALUE_JSON_DEPTH).to_string(),
+        serde_json::json!({"a": {"__horsies_x": deep()}}).to_string(),
+    ];
+    for text in values {
+        let expected = check_json_text_with(&text, TextRule::UserValue);
+        let as_value: serde_json::Value = from_json_str(&text).expect("strict JSON");
+        let written = strict_text_of(&as_value, TextRule::UserValue);
+        let as_raw = strict_text_of(&raw(text.clone()), TextRule::UserValue);
+        for written in [written, as_raw] {
+            match (&expected, written) {
+                (Ok(()), Ok(_)) => {}
+                (Err(expected), Err(JsonTextRefused::NotStrictJson(refused))) => {
+                    assert_eq!(&refused, expected, "{text}");
+                }
+                (expected, written) => panic!("{text}: {expected:?}, {written:?}"),
+            }
+        }
+    }
+    let before_nan = strict_text_of(&(engine(), f64::NAN), TextRule::UserValue);
+    assert!(matches!(
+        before_nan,
+        Err(JsonTextRefused::NotStrictJson(StrictJsonError::EngineKey {
+            offset: 2
+        }))
+    ));
+    let after_nan = strict_text_of(&(f64::NAN, engine()), TextRule::UserValue);
+    assert!(matches!(after_nan, Err(JsonTextRefused::NotJsonNative(_))));
 }
 
 /// Two keys with equal hashes are no repeated key: a read of the object tells.
 #[test]
 fn a_key_with_the_hash_of_another_key_is_no_repeat() {
-    let mut writer = Writer::new();
+    let mut writer = Writer::new(TextRule::Stored);
     let mut object = Container::open(&mut writer, ContainerEnd::Object).expect("one level");
     object.key("first").expect("a new key");
     object.writer.text.push_str("1,\"second\":");
@@ -652,7 +694,7 @@ mod user_value_rules {
 
     /// The bytes of `value`, written and then judged by the rules of a user value.
     fn encoded<T: Serialize>(value: &T) -> Result<Vec<u8>, UserValueEncodeError> {
-        let text = JsonText::of(value).map_err(UserValueEncodeError::Encode)?;
+        let text = JsonText::of(value, TextRule::Stored).map_err(UserValueEncodeError::Encode)?;
         check_user_value_text(&text, MAX_VALUE_JSON_DEPTH).map_err(UserValueEncodeError::Rule)?;
         Ok(text.into_bytes())
     }

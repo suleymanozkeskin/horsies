@@ -4,7 +4,7 @@
 //! The strict JSON writer counts no nesting level for it and enforces every
 //! number rule of a stored value.
 
-use horsies_core::values::JsonText;
+use horsies_core::values::{JsonText, TextRule};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ const DEPTH_BOUND: usize = 300;
 const INTEGER_DIGITS_BOUND: usize = 4300;
 
 fn stored(returned: &Value) -> Result<Vec<u8>, String> {
-    JsonText::of(returned)
+    JsonText::of(returned, TextRule::UserValue)
         .map(|text| text.get().as_bytes().to_vec())
         .map_err(|error| error.to_string())
 }
@@ -105,6 +105,7 @@ fn a_float_is_written_in_python_notation_as_the_plain_path_writes_it() {
             "{text}"
         );
     }
-    let plain = JsonText::of(&vec![0.00001_f64, 0.1, 1.0]).expect("plain floats encode");
+    let plain = JsonText::of(&vec![0.00001_f64, 0.1, 1.0], TextRule::UserValue)
+        .expect("plain floats encode");
     assert_eq!(plain.get(), "[1e-05,0.1,1.0]");
 }

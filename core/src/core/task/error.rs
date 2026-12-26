@@ -882,7 +882,7 @@ mod tests {
 
     /// The text of a JSON value, as the `data` of an error.
     fn text(value: &serde_json::Value) -> JsonText {
-        JsonText::of(value).unwrap()
+        JsonText::of(value, crate::core::codec::TextRule::Stored).unwrap()
     }
 
     fn failed_summary() -> SubWorkflowSummary {
@@ -1313,7 +1313,13 @@ mod tests {
         .unwrap();
         assert_eq!(wide.data.unwrap().decode::<u128>().unwrap(), u128::MAX);
         let written = TaskError {
-            data: Some(JsonText::of(&(i128::from(i64::MIN) - 1)).unwrap()),
+            data: Some(
+                JsonText::of(
+                    &(i128::from(i64::MIN) - 1),
+                    crate::core::codec::TextRule::Stored,
+                )
+                .unwrap(),
+            ),
             ..TaskError::custom("RATE_LIMITED", "m").unwrap()
         };
         let envelope =

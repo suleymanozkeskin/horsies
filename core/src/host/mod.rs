@@ -24,6 +24,7 @@ pub mod code;
 pub mod context_calls;
 pub mod context_handle;
 pub mod hosted_steps;
+pub mod returned_output;
 pub mod step_statements;
 pub mod task_body_built_in_end;
 pub mod unhandled_failed_outcome;
@@ -63,6 +64,7 @@ pub use hosted_steps::{
     DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
     StepConnectionOpened, StepTxHandle, StepTxToken,
 };
+pub use returned_output::{returned_step_output, returned_workflow_output};
 pub use step_statements::{
     answer_step_statement, transaction_control_word, StepParam, StepRow, StepStatement,
     StepStatementFailure, StepStatementOutcome, StepStatementRefusal, StepValue,

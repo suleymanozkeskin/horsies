@@ -50,6 +50,10 @@ The core is the reference: its tests check that it writes each vector text.
   `envelope` (the shape is refused) or `ok value` (the decode of the `ok` slot
   is refused; the core's `read_task_result_text` keeps that slot as text, as
   Python's `validate_task_result_envelope` does).
+- `returned_outputs` (`result_envelope.json`): the text of the output that a body
+  returned, and `judged`: `stored` or `refused`. The core judges the output of
+  every client the same: of a task and an inline step, of a database step, and
+  of a workflow.
 - `stored_data`: the `data` that a writer stores in place of a value that it
   refuses (`{"data_refused": "<cause>"}`); the read gives it back.
 - `typed_refused_texts`: texts that read as JSON and do not decode under the

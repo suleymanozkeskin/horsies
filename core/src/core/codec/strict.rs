@@ -1,9 +1,9 @@
 //! The one writer of the JSON text of a value.
 //!
 //! The text of a value has to pass the strict read rule ([`super::check_json_text`]). The writer keeps that rule while it
-//! writes, so nobody reads its text again to check it: finite floats, at most [`MAX_JSON_DEPTH`] levels, no repeated key,
-//! no integer above the digit bound. It also gives the shape of the text, which the rules of a user value need
-//! ([`super::check_user_value_text`]).
+//! writes, so nobody reads its text again to check it: finite floats, no repeated key, no integer above the digit bound,
+//! and the levels and the keys that the [`TextRule`] of the text allows. It also gives the shape of the text, which a later
+//! judge of a user value needs ([`super::check_user_value_text`]).
 //!
 //! The text is compact, as `serde_json` writes it, with each float as Python's `json.dumps` writes it. Plain `serde_json`
 //! writes a float that is not finite as `null`, which would change the value; here it is refused (Python's
@@ -20,8 +20,8 @@ use serde::ser::{self, Error as _, Serialize, SerializeStruct, Serializer};
 
 use super::json_text::JsonTextRefused;
 use super::strict_read::{
-    check_number_token, text_shape, NumberKind, NumberTokenRefused, StrictJsonError, TextShape,
-    MAX_JSON_DEPTH,
+    check_json_text_with, check_number_token, text_shape, EngineKeyFound, NumberKind,
+    NumberTokenRefused, StrictJsonError, TextRule, TextShape,
 };
 use super::user_value::is_engine_key;
 
@@ -59,13 +59,14 @@ impl ser::Error for Refused {
     }
 }
 
-/// The text of `value`, and its shape.
+/// The text of `value` under `rule`, and its shape.
 ///
 /// Errors: [`JsonTextRefused`] for the first fault of the value. Pure apart from the `Serialize` of `value`.
 pub(super) fn strict_text_of<T: Serialize + ?Sized>(
     value: &T,
+    rule: TextRule,
 ) -> Result<(String, TextShape), JsonTextRefused> {
-    let mut writer = Writer::new();
+    let mut writer = Writer::new(rule);
     value
         .serialize(&mut writer)
         .map_err(|refused: Refused| *refused.0)?;
@@ -77,19 +78,21 @@ pub(super) fn strict_text_of<T: Serialize + ?Sized>(
 }
 
 struct Writer {
+    rule: TextRule,
     text: String,
     /// The arrays and objects that are open now.
     open_levels: usize,
     deepest: usize,
     /// The first key that only the engine writes.
-    engine_key: Option<String>,
+    engine_key: Option<EngineKeyFound>,
     /// The hashes of the keys of the open objects, the outermost object first.
     key_hashes: Vec<u64>,
 }
 
 impl Writer {
-    fn new() -> Self {
+    fn new(rule: TextRule) -> Self {
         Self {
+            rule,
             text: String::with_capacity(128),
             open_levels: 0,
             deepest: 0,
@@ -102,8 +105,8 @@ impl Writer {
     fn open(&mut self, levels: usize) -> Result<(), Refused> {
         self.open_levels += levels;
         self.deepest = self.deepest.max(self.open_levels);
-        match self.open_levels > MAX_JSON_DEPTH {
-            true => Err(too_deep()),
+        match self.open_levels > self.rule.max_depth() {
+            true => Err(too_deep(self.rule)),
             false => Ok(()),
         }
     }
@@ -132,13 +135,28 @@ impl Writer {
         }
     }
 
-    /// Notes the key that is written as `text[start..]`, when only the engine writes it and no such key came before.
-    fn note_engine_key(&mut self, start: usize) {
+    /// Judges the key that is written as `text[start..]`, after its quote: a key that only the engine writes is refused
+    /// in a user value, and the first one is noted in a stored text.
+    fn judge_key(&mut self, start: usize) -> Result<(), Refused> {
         // No character of an engine key has an escape, so the written text tells.
         let written = &self.text[start..];
-        if self.engine_key.is_none() && is_engine_key(written) {
-            let key = serde_json::from_str(&format!("\"{written}\""));
-            self.engine_key = Some(key.expect("a written key reads"));
+        if !is_engine_key(written) {
+            return Ok(());
+        }
+        match self.rule {
+            TextRule::UserValue => Err(Refused::not_strict(StrictJsonError::EngineKey {
+                offset: start - 1,
+            })),
+            TextRule::Stored => {
+                if self.engine_key.is_none() {
+                    let key = serde_json::from_str(&format!("\"{written}\""));
+                    self.engine_key = Some(EngineKeyFound {
+                        key: key.expect("a written key reads"),
+                        deepest_before: self.deepest,
+                    });
+                }
+                Ok(())
+            }
         }
     }
 
@@ -155,7 +173,7 @@ impl Writer {
         self.text.push_str("{\"");
         let start = self.text.len();
         push_escaped(&mut self.text, variant);
-        self.note_engine_key(start);
+        self.judge_key(start)?;
         self.text.push_str("\":");
         Ok(())
     }
@@ -170,13 +188,32 @@ impl Writer {
         let shape = text_shape(raw)
             .map_err(|refused| Refused::not_strict(moved_by(refused, self.text.len())))?;
         let deepest = self.open_levels + shape.deepest;
-        if deepest > MAX_JSON_DEPTH {
-            return Err(too_deep());
+        let engine_key = shape.engine_key.map(|found| EngineKeyFound {
+            deepest_before: self.deepest.max(self.open_levels + found.deepest_before),
+            ..found
+        });
+        match (self.rule, &engine_key) {
+            (TextRule::UserValue, Some(found)) if found.deepest_before <= self.rule.max_depth() => {
+                return Err(self.engine_key_in(raw));
+            }
+            (TextRule::Stored | TextRule::UserValue, _) if deepest > self.rule.max_depth() => {
+                return Err(too_deep(self.rule));
+            }
+            (TextRule::Stored | TextRule::UserValue, _) => {}
         }
         self.deepest = self.deepest.max(deepest);
-        self.engine_key = self.engine_key.take().or(shape.engine_key);
+        self.engine_key = self.engine_key.take().or(engine_key);
         self.text.push_str(raw);
         Ok(())
+    }
+
+    /// The refusal of the first key of the raw text `raw` that only the engine writes, with its place in the whole text.
+    #[cold]
+    fn engine_key_in(&self, raw: &str) -> Refused {
+        match check_json_text_with(raw, TextRule::UserValue) {
+            Err(refused) => Refused::not_strict(moved_by(refused, self.text.len())),
+            Ok(()) => unreachable!("the shape of the raw text names a key that the rule refuses"),
+        }
     }
 
     fn number_token(&mut self, token: &str, number: CheckedNumber) -> Result<(), Refused> {
@@ -190,9 +227,9 @@ impl Writer {
     }
 }
 
-fn too_deep() -> Refused {
+fn too_deep(rule: TextRule) -> Refused {
     Refused::not_strict(StrictJsonError::TooDeep {
-        limit: MAX_JSON_DEPTH,
+        limit: rule.max_depth(),
     })
 }
 
@@ -398,7 +435,7 @@ impl<'writer> Container<'writer> {
         self.writer.text.push('"');
         let start = self.writer.text.len();
         key.serialize(KeyWriter(&mut *self.writer))?;
-        self.writer.note_engine_key(start);
+        self.writer.judge_key(start)?;
         let hash = key_hash(&self.writer.text[start..]);
         self.writer.text.push_str("\":");
         match self.is_new_key(hash) {

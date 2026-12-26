@@ -126,8 +126,8 @@ pub fn check_user_value(
 }
 
 /// Check a user value from its text, with the rules of [`check_user_value`]: no engine key at any depth, and at
-/// most `depth_limit` levels of arrays and objects. An engine key is reported before a depth past
-/// `depth_limit`; of two engine keys, the first in text order. A [`JsonText`] passed the strict read rule, so it
+/// most `depth_limit` levels of arrays and objects. Of several faults, the first in the order of the text is
+/// the refusal. A [`JsonText`] passed the strict read rule, so it
 /// is never deeper than [`MAX_JSON_DEPTH`] levels and holds no integer of more than [`MAX_INT_DIGITS`] digits.
 ///
 /// Pure. Reads no byte of the text: a [`JsonText`] knows its shape.
@@ -144,10 +144,14 @@ pub(crate) fn check_checked_text(text: &str, depth_limit: usize) -> Result<(), U
 
 /// The rules of a user value for a text of the shape `shape`. Pure.
 fn check_shape(shape: &TextShape, depth_limit: usize) -> Result<(), UserValueRefused> {
-    match (&shape.engine_key, shape.deepest > depth_limit) {
-        (Some(key), _) => Err(UserValueRefused::EngineKey { key: key.clone() }),
-        (None, true) => Err(UserValueRefused::DeeperThanValueBound { limit: depth_limit }),
-        (None, false) => Ok(()),
+    match &shape.engine_key {
+        Some(found) if found.deepest_before <= depth_limit => Err(UserValueRefused::EngineKey {
+            key: found.key.clone(),
+        }),
+        Some(_) | None if shape.deepest > depth_limit => {
+            Err(UserValueRefused::DeeperThanValueBound { limit: depth_limit })
+        }
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -419,8 +423,18 @@ mod tests {
         for _ in 0..MAX_VALUE_JSON_DEPTH {
             deep_engine_key = serde_json::Value::Array(vec![deep_engine_key]);
         }
+        // The text reaches the level past the bound before it names the key.
         assert_eq!(
             check_user_value_text(&text(&deep_engine_key), MAX_VALUE_JSON_DEPTH),
+            Err(UserValueRefused::DeeperThanValueBound {
+                limit: MAX_VALUE_JSON_DEPTH
+            })
+        );
+        assert_eq!(
+            check_user_value_text(
+                &text(&json!([{"__h_x": 1}, deep_engine_key])),
+                MAX_VALUE_JSON_DEPTH
+            ),
             Err(UserValueRefused::EngineKey {
                 key: "__h_x".to_owned()
             })
