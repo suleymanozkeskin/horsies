@@ -29,7 +29,8 @@ use crate::workflow_engine::change_waiters::{
 };
 use crate::workflow_engine::durable::codec_failure::{deferred_by_codec, end_of_codec_refusal};
 use crate::workflow_engine::durable::frontier::{
-    held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, FenceCall, HeldRunState,
+    held_run_state, load_durable_run_fence_in, DurableContext, DurableRunFenceRow, FenceCall,
+    HeldRunState,
 };
 use crate::workflow_engine::durable::journal_state::{StoredChangeAnswer, StoredValueNotDecoded};
 use crate::workflow_engine::durable::observed_definitions::require_observed_receiver_in;
@@ -293,7 +294,7 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         targets: &[uuid::Uuid],
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         let shared: Vec<(uuid::Uuid, RunLockMode)> = targets
             .iter()
             .map(|id| (*id, RunLockMode::Shared))
@@ -310,7 +311,7 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         others: &[(uuid::Uuid, RunLockMode)],
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         self.fence_with_run_locks_for(tx, others, FenceCall::StartsNewWork, deadline)
             .await
     }
@@ -323,7 +324,7 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         others: &[(uuid::Uuid, RunLockMode)],
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         self.fence_with_run_locks_for(tx, others, FenceCall::ResolvesWhilePaused, deadline)
             .await
     }
@@ -334,15 +335,14 @@ impl DurableContext {
         others: &[(uuid::Uuid, RunLockMode)],
         call: FenceCall,
         deadline: WorkDeadline,
-    ) -> Result<DurableRunRow, DurableBodyError> {
+    ) -> Result<DurableRunFenceRow, DurableBodyError> {
         let location = self.own_location();
-        let load = load_durable_run_row_in(
+        let load = load_durable_run_fence_in(
             tx,
             self.log,
             &self.leaves.run_leaf,
             location.workflow_run_id,
             location.retention_class_id,
-            true,
             deadline,
         );
         let run = match load.await? {
