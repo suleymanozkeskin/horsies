@@ -21,7 +21,7 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
 | Runs | The unified run list with the filters of `ops.list_runs`. | |
 | Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. `Load over time` opens the [load of a worker](#the-load-of-a-worker). A box adds the stopped and dead workers. | Drain a worker. |
-| Health | The health checks of the database and the cluster. | |
+| Health | The health checks of the database and the cluster, and the held calls that horsies refused after the commit of their transaction, counted by code. | |
 
 The page and the API show what the read calls of the client show. See [Health Reads](/horsies/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Worker & Database Health](/horsies/monitoring/worker-health/).
 
