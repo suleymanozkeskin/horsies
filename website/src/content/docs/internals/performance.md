@@ -140,10 +140,10 @@ A connection that keeps its session holds the statements of the hot paths prepar
 |-------|-------|
 | Statement texts for the leaves of one period of one retention class | 27 |
 | Leaves of one class that take work at one time | 2 |
-| Retention classes whose statements one connection holds | 4 |
-| Leaf statements that one connection holds | 216 |
+| Retention classes whose statements one connection holds | 2 |
+| Leaf statements that one connection holds | 108 |
 
-When a connection holds 216 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+When a connection holds 108 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
 Memory of one prepared statement in its server process, measured with PostgreSQL 18:
 
@@ -164,7 +164,7 @@ The 27 texts of one leaf take 2.4 MB together. A connection holds only the state
 |-----------|--------|
 | For one leaf of a retention class of plain tasks: 1 text | 0.2 MB |
 | For one leaf of a retention class of workflows: 25 texts | 2.1 MB |
-| At the bound | 19 MB |
+| At the bound | 9.6 MB |
 
 After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
 
