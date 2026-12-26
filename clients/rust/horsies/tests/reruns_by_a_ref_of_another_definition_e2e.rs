@@ -10,8 +10,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef,
     Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, Once, RerunOutcome,
-    Retention, Retry, RunStop, SendOutcome, StartOutcome, Task, TaskRunId, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext, WorkflowRunId,
+    Retention, Retry, RunStop, SendOutcome, Signal, StartOutcome, Task, TaskRunId, TaskRunRef,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext, WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -290,6 +290,27 @@ async fn a_rerun_by_a_ref_of_the_other_workflow_form_names_the_workflow_of_the_r
             rt.app().rerun(&as_durable, "again").await,
             GRAPH,
         );
+    })
+    .await;
+}
+
+/// A signal checks the form that its ref names, also for a ref that was made from an id alone. The definition comes
+/// before the state of the run and before the declared signals of the workflow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signal_by_a_ref_of_the_other_form_names_the_workflow_of_the_run() {
+    const GO: Signal<String, std::convert::Infallible> = Signal::new("rerun_ref_go", 1);
+    with_runtime(async |rt: &TestRuntime, _database: &TestDatabase| {
+        let flow = failed_flow(rt).await;
+        let graph = failed_graph(rt).await;
+        let as_graph = GraphRunRef::of_id(flow.clone());
+        let as_function = DurableRunRef::of_id(graph.clone());
+        let to_flow = rt.app().signal(&as_graph, GO.with("x".to_owned())).await;
+        names_the_definition("a graph ref", to_flow, FLOW);
+        let to_graph = rt.app().signal(&as_function, GO.with("x".to_owned())).await;
+        names_the_definition("a durable-function ref", to_graph, GRAPH);
+        let own = DurableRunRef::of_id(flow);
+        let own_form = format!("{:?}", rt.app().signal(&own, GO.with("x".to_owned())).await);
+        assert!(!own_form.contains("RunOfAnotherDefinition"), "{own_form}");
     })
     .await;
 }

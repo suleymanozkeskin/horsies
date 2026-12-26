@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::broker::outbox::{
-    app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
+    app_outbox_insert_statement, check_call_id_skew, encode_held_values,
     encode_outbox_signal_payload, encode_signal_payload, held_caller_command_statement, AppOutbox,
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
@@ -420,10 +420,9 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
     check_call_id_skew(command_id, db_now)?;
     let bound = PayloadBound::Registered { limit_bytes };
     let values = encode_held_values(codec, prepared, command_id, bound)?;
-    let (_, expected_workflow_name) = declared_signal_of(prepared);
     let payload = encode_signal_payload(
         (prepared.target, prepared.target_knowledge),
-        expected_workflow_name,
+        &prepared.expected,
         &values,
         prepared.held_origin(),
     )?;
@@ -470,10 +469,9 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
 ) -> Result<DeferredCallRecord, SignalCallerError> {
     let command_id = prepared.request_id;
     let values = encode_held_values(codec, prepared, command_id, PayloadBound::StoredMaximum)?;
-    let (_, expected_workflow_name) = declared_signal_of(prepared);
     let payload = encode_outbox_signal_payload(
         (prepared.target, prepared.target_knowledge),
-        expected_workflow_name,
+        &prepared.expected,
         &values,
         prepared.held_origin(),
     )?;

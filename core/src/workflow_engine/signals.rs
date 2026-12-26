@@ -67,6 +67,7 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
 };
 use crate::refusal::{CallField, RegisteredName};
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 
 pub(crate) use apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
@@ -277,9 +278,9 @@ pub enum SignalSender {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalSendRequest {
     pub target: WorkflowRunLocation,
-    /// The workflow name of the caller's typed ref, when the ref names one; another run answers
-    /// [`SignalRefusal::RunOfAnotherDefinition`]. `None` for a ref made from an id alone.
-    pub expected_workflow_name: Option<String>,
+    /// What the caller's ref names; a run of another workflow or of the other workflow form
+    /// answers [`SignalRefusal::RunOfAnotherDefinition`].
+    pub expected: ExpectedWorkflowRun,
     pub signal_name: String,
     /// The plain canonical payload, before the value codec.
     pub payload: Vec<u8>,
@@ -330,7 +331,7 @@ pub enum SignalTargetKnowledge {
 pub struct PreparedSignal {
     pub(crate) target: WorkflowRunLocation,
     pub(crate) target_knowledge: SignalTargetKnowledge,
-    pub(crate) expected_workflow_name: Option<String>,
+    pub(crate) expected: ExpectedWorkflowRun,
     pub(crate) name: SignalNameKind,
     pub(crate) payload_plain: Vec<u8>,
     pub(crate) payload_digest: Uuid,
@@ -468,7 +469,7 @@ pub fn prepare_signal(
     Ok(PreparedSignal {
         target: request.target,
         target_knowledge: SignalTargetKnowledge::Located,
-        expected_workflow_name: request.expected_workflow_name,
+        expected: request.expected,
         name: SignalNameKind::Declared(request.signal_name),
         payload_digest: signal_payload_digest(&request.payload),
         payload_plain: request.payload,
@@ -487,7 +488,7 @@ pub fn prepare_signal(
 pub(crate) struct HeldSignalParts {
     pub target: WorkflowRunLocation,
     pub target_knowledge: SignalTargetKnowledge,
-    pub expected_workflow_name: Option<String>,
+    pub expected: ExpectedWorkflowRun,
     pub signal_name: String,
     pub payload_plain: Vec<u8>,
     pub match_key: PreparedMatchKey,
@@ -503,7 +504,7 @@ impl PreparedSignal {
         Self {
             target: parts.target,
             target_knowledge: parts.target_knowledge,
-            expected_workflow_name: parts.expected_workflow_name,
+            expected: parts.expected,
             name: SignalNameKind::Declared(parts.signal_name),
             payload_digest: signal_payload_digest(&parts.payload_plain),
             payload_plain: parts.payload_plain,

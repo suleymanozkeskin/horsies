@@ -232,8 +232,11 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   void (await app.history(task, { pageSize: 10 }));
   // @ts-expect-error NEG 86: a signal-or-start needs a key.
   void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { dedupKey: "d" }));
-  // @ts-expect-error NEG 119: a signal-or-start whose reply can be lost needs a dedup key.
-  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) }));
+  const deduped = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
+  // @ts-expect-error NEG 119: with a dedup key the same call again repairs a lost signal-or-start, never a repeat.
+  if (deduped.kind === "MAYBE_SIGNALED_OR_STARTED") void (await app.repeat(deduped));
+  const plain = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) });
+  if (plain.kind === "MAYBE_SIGNALED_OR_STARTED") void (await app.repeat(plain));
   void (await app.inTransaction(conn, async (tx) => {
     // @ts-expect-error NEG 87: a caller transaction signal has the signal's payload type.
     await tx.afterCommit.signal(workflow, Approval, { approved: "yes" });

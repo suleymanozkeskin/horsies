@@ -257,6 +257,23 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
             SignalOutcome::MaybeSignaled(maybe) => maybe_reason(maybe.reason),
         },
     }
+    let undeduped = NUDGE.with(Nudge {
+        text: "x".to_owned(),
+    });
+    let answer = app
+        .signal_or_start(Fulfill::call(order.clone()), once("r"), undeduped)
+        .await;
+    if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) = answer {
+        match app.repeat(maybe).await {
+            SignalOrStartOutcome::SignaledOpenRun(signaled) => read(signaled.run),
+            SignalOrStartOutcome::StartedWithSignal(started) => read(started.run),
+            SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
+            SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
+                reasons!(reason, RepeatSignalOrStartReason::{RepeatRefusedFirstCallNotCommitted, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
+            }
+            SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) => maybe_reason(maybe.reason),
+        }
+    }
     let nudge = NUDGE
         .with(Nudge {
             text: "x".to_owned(),

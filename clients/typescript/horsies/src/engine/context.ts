@@ -343,20 +343,21 @@ export class UnreadableRecordSignal extends Error {
   }
 }
 
-/** The ledger of one wake-up of a durable body: the failed outcomes of its calls, and the first record of its run that did
- * not read. The signal of that record is an `Error`, so a `catch` of the body takes it; the record here is the end of the
+/** The ledger of one wake-up of a durable body: the failed outcomes of its calls, and what ended the wake-up before the body
+ * did: a record of the run that did not read, or a call that this library refused before the core got it (a step input that
+ * does not fit its schema). Both are an `Error`, so a `catch` of the body takes them; the first one here is the end of the
  * wake-up, whatever the body does then. */
 export class DurableLedger extends OutcomeLedger {
-  #unreadable: UnreadableRecordSignal | undefined;
+  #endedBy: UnreadableRecordSignal | HorsiesDefect | undefined;
 
-  /** The first unreadable record, or `undefined` while every record read. */
-  get unreadable(): UnreadableRecordSignal | undefined {
-    return this.#unreadable;
+  /** The first unreadable record or refused call, or `undefined` while neither came. */
+  get endedBy(): UnreadableRecordSignal | HorsiesDefect | undefined {
+    return this.#endedBy;
   }
 
-  /** Keeps `signal` when no record failed before it. */
-  keepUnreadable(signal: UnreadableRecordSignal): void {
-    this.#unreadable ??= signal;
+  /** Keeps `end` when nothing ended the wake-up before it. */
+  keepEnd(end: UnreadableRecordSignal | HorsiesDefect): void {
+    this.#endedBy ??= end;
   }
 }
 
@@ -740,7 +741,7 @@ function decodedOrUnreadable<T>(
   if (!decoded.ok) {
     const signal = new UnreadableRecordSignal(record, declaredType, `${what} does not decode into its declared type: ${decoded.error.message}`);
 
-    ledger?.keepUnreadable(signal);
+    ledger?.keepEnd(signal);
 
     throw signal;
   }
@@ -770,27 +771,9 @@ function stepRetryOfTask(task: {
   return text === null ? { kind: "no_retry" } : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
 }
 
-function encodedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
-  if (!encoded.ok) {
-    throw new HorsiesDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
-  }
-
-  return encoded.value;
-}
-
 /** A value as the request of a call carries it. `above_stored_maximum` says only that its JSON is above the largest stored
  * value: the core then gives the refusal of the call. */
 type CarriedValue = { readonly kind: "json"; readonly value: Uint8Array } | { readonly kind: "above_stored_maximum" };
-
-/** The value of a step input or a carried input for its request. A value that does not encode for another cause than its
- * size is a defect, thrown before anything is written. */
-function carriedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): CarriedValue {
-  if (!encoded.ok && encoded.error.kind === "VALUE_TOO_LARGE") {
-    return { kind: "above_stored_maximum" };
-  }
-
-  return { kind: "json", value: encodedOrDefect(encoded, subject, what) };
-}
 
 function makeValueErased(call: CallName, detail: string): ValueErased {
   return { kind: "VALUE_ERASED", code: "VALUE_ERASED", retry: "NEVER", subject: makeSubject(call), detail };
@@ -1502,10 +1485,8 @@ function failedRunAnswer(
   );
 }
 
-/** The stored output of a run that gave none: the JSON `null`. */
-const NO_OUTPUT = UTF8_ENCODER.encode("null");
-
-/** `COMPLETED` of a run end: the stored value decoded with the schema of the member, or left encoded. */
+/** `COMPLETED` of a run end: the stored value decoded with the schema of the member, or left encoded. A completed run holds a
+ * stored value, also when that value is `null`: none is a broken contract of the core. */
 function completedValue(
   storedResult: Uint8Array | null,
   cm: ChangeMemberInternal<unknown>,
@@ -1517,7 +1498,7 @@ function completedValue(
   const schema = cm._isUntyped ? undefined : cm._schema;
 
   if (storedResult === null) {
-    return completed(waitedValue(NO_OUTPUT, schema, "the stored output of a run", ledger));
+    throw new HorsiesDefect("ctx.wait", `core contract broken: a completed end holds no stored value (${what})`);
   }
 
   const unwrapped = unwrapOrErased(storedResult, valueCodec, "OUTPUT", root, "WAIT", what, ledger);
@@ -2200,19 +2181,55 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return makeOutcome(kind, fields, this.ledger, subject);
   }
 
-  /** The first step of each call. A record of the run that did not read is the end of the wake-up, also when the body
-   * caught its signal: each later call throws that signal again, and the core gets no call. */
-  #requireReadableRecord(): void {
-    const { unreadable } = this.ledger;
+  /** The first step of each call. A record that did not read and a refused call end the wake-up, also when the body caught
+   * them: each later call throws the first one again, and the core gets no call. */
+  #requireOpenWakeUp(): void {
+    const { endedBy } = this.ledger;
 
-    if (unreadable !== undefined) {
-      throw unreadable;
+    if (endedBy !== undefined) {
+      throw endedBy;
+    }
+  }
+
+  /** The wire bytes of a value of a call that has no refusal. A value that does not fit its schema ends the wake-up. */
+  #encodedOrEnd(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
+    if (encoded.ok) {
+      return encoded.value;
+    }
+
+    const refused = new HorsiesDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
+
+    this.ledger.keepEnd(refused);
+
+    throw refused;
+  }
+
+  /** The value of a step input or a carried input for its request. For a value above the largest stored value the core
+   * gives the refusal of the call. Every other value that does not encode ends the wake-up. */
+  #carriedOrEnd(encoded: SchemaResult<Uint8Array>, subject: string, what: string): CarriedValue {
+    if (!encoded.ok && encoded.error.kind === "VALUE_TOO_LARGE") {
+      return { kind: "above_stored_maximum" };
+    }
+
+    return { kind: "json", value: this.#encodedOrEnd(encoded, subject, what) };
+  }
+
+  /** The run limit key of a step or a child run with `input`. An input with no key that fits ends the wake-up. */
+  #limitKeyOrEnd<I>(limit: RunLimitInternal | undefined, input: I, subject: string): Uint8Array | null {
+    try {
+      return stepLimitKey(limit, input, subject);
+    } catch (refused) {
+      if (refused instanceof HorsiesDefect) {
+        this.ledger.keepEnd(refused);
+      }
+
+      throw refused;
     }
   }
 
   /** Sends `call` to the core and gives its reply. */
   async #reply(call: WireCall): Promise<NativeWireReply> {
-    this.#requireReadableRecord();
+    this.#requireOpenWakeUp();
 
     return unwrapAsync("CoreDurableContext.dispatchWire", () => this.#native.dispatchWire(call.meta, call.values));
   }
@@ -2313,14 +2330,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunStep({
       taskName: def.name,
       plainInput,
       queueOverride: null,
       priorityOverride: options?.priority ?? null,
-      limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
+      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.runStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
@@ -2347,14 +2364,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartStep({
       taskName: def.name,
       plainInput,
       queueOverride: null,
       priorityOverride: options?.priority ?? null,
-      limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
+      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.startStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
@@ -2383,9 +2400,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
     const encoded = items.map((item, index) => ({
-      plainInput: carriedOrDefect(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
+      plainInput: this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
       priorityOverride: item.priority ?? null,
-      limitKey: stepLimitKey(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
+      limitKey: this.#limitKeyOrEnd(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
       endHooks: encodeEndHooks(item.endHooks),
       deadline: encodeStepDeadline(item.startBy),
     }));
@@ -2430,7 +2447,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunInlineStep({
       taskName: def.name,
@@ -2464,7 +2481,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunDatabaseStep({
       taskName: def.name,
@@ -2512,7 +2529,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunChild({
       workflowName: def.name,
@@ -2520,7 +2537,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       priorityOverride: options?.priority ?? null,
       whenParentEnds: "CANCEL",
-      limitKey: stepLimitKey(def._runLimit, input, "ctx.runChild"),
+      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.runChild"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline:
         options?.deadline !== undefined
@@ -2567,7 +2584,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartChild({
       workflowName: def.name,
@@ -2575,7 +2592,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       priorityOverride: options.priority ?? null,
       whenParentEnds: options.whenParentEnds,
-      limitKey: stepLimitKey(def._runLimit, input, "ctx.startChild"),
+      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.startChild"),
       endHooks: encodeEndHooks(options.endHooks),
       deadline:
         options.deadline !== undefined
@@ -2908,7 +2925,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowRunId: workflowRunIdToUuid(run.id),
         retention: PLACE_NOT_KNOWN,
       },
-      expectedWorkflowName: knownWorkflowName(run) ?? null,
+      expected: expectedWorkflowOf(run),
       signalName: sigDef.name,
       payload: payloadBytes,
       matchKey: matchKeyOnWire(sigDef, options?.matchKey),
@@ -3264,14 +3281,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    const encodedPlainValue = encodeSchemaBytes(pub._schema, value);
-
-    if (!encodedPlainValue.ok) {
-      throw new HorsiesDefect("ctx.publish", `the value of \`${pub.name}\` does not match its schema: ${encodedPlainValue.error.message}`);
-    }
-
-    const plainValue = encodedPlainValue.value;
-
+    const plainValue = this.#encodedOrEnd(encodeSchemaBytes(pub._schema, value), "ctx.publish", `the value of \`${pub.name}\``);
     const call = encodeCtxPublish({ name: pub.name, plainValue });
     const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
 
@@ -3291,7 +3301,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw new HorsiesDefect("ctx.reply", "signal does not declare a reply schema");
     }
 
-    const plainValue = encodedOrDefect(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
+    const plainValue = this.#encodedOrEnd(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
 
     const call = encodeCtxReply({
       received: {
@@ -3735,7 +3745,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   segmentStepsLeft(): number {
-    this.#requireReadableRecord();
+    this.#requireOpenWakeUp();
 
     const reply = unwrapSync("CoreDurableContext.segmentStepsLeft", () => this.#native.segmentStepsLeft());
 
@@ -3753,16 +3763,15 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
 
-    this.#requireReadableRecord();
+    this.#requireOpenWakeUp();
 
     if (def.name !== this.#workflowName) {
-      throw new HorsiesDefect(
-        "ctx.newSegment",
+      throw this.#refusedNewSegment(
         `newSegment names the workflow \`${def.name}\`; a segment continues the workflow \`${this.#workflowName}\` only`,
       );
     }
 
-    const carry = carriedOrDefect(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
+    const carry = this.#carriedOrEnd(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
     const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
 
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>
@@ -3781,10 +3790,19 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
 
     if (ans.kind !== "new_segment") {
-      throw new HorsiesDefect("ctx.newSegment", `the core answered with \`${ans.kind}\`, which the call does not take`);
+      throw this.#refusedNewSegment(`the core answered with \`${ans.kind}\`, which the call does not take`);
     }
 
     return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
+  }
+
+  /** The defect of a `newSegment` that makes no segment. It is the end of the wake-up. */
+  #refusedNewSegment(cause: string): HorsiesDefect {
+    const refused = new HorsiesDefect("ctx.newSegment", cause);
+
+    this.ledger.keepEnd(refused);
+
+    return refused;
   }
 
   origin(): Origin {
