@@ -1100,7 +1100,7 @@ fn encode_error_data(
 /// Whether the registered limit must be read before `prepared` is written: a
 /// value of it is above the limit of `options`, and that limit is not the last
 /// word. Pure.
-fn needs_the_registered_limit(options: EndBatchOptions, prepared: &[PreparedEndItem]) -> bool {
+fn needs_the_registered_limit(options: EndBatchOptions, prepared: &[PreparedEndItem<'_>]) -> bool {
     match options.above_limit {
         ValueAboveLimit::Refused => false,
         ValueAboveLimit::JudgedByTheRegisteredLimit => prepared
@@ -1115,13 +1115,13 @@ fn needs_the_registered_limit(options: EndBatchOptions, prepared: &[PreparedEndI
 /// the codec.
 ///
 /// Errors: as [`prepare_items`], and a row that does not decode.
-fn prepared_under_registered_limit(
+fn prepared_under_registered_limit<'item>(
     rows: &[tokio_postgres::Row],
     codec: Option<&dyn ValueCodec>,
-    items: &[EndTaskRunItem],
+    items: &'item [EndTaskRunItem],
     options: EndBatchOptions,
-    prepared: Vec<PreparedEndItem>,
-) -> Result<Vec<PreparedEndItem>, TerminalizationError> {
+    prepared: Vec<PreparedEndItem<'item>>,
+) -> Result<Vec<PreparedEndItem<'item>>, TerminalizationError> {
     let Some(row) = rows.first() else {
         return Ok(prepared);
     };

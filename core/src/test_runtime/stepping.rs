@@ -545,7 +545,7 @@ impl Stepper<'_> {
         if !unanswered.is_empty() {
             return Ok(worker
                 .coordinator
-                .begin_claimed_ahead(&unanswered, &worker.stop)
+                .begin_claimed_ahead(unanswered, &worker.stop)
                 .await);
         }
         let room = BeginRoom::for_direct_modes(1, 1, 1);
