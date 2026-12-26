@@ -82,6 +82,7 @@ impl EndBatchWriter for MockWriter {
                 .collect();
             Ok(EndTaskRunBatchOutcome {
                 results,
+                held: Vec::new(),
                 emitted_notices: true,
                 waited_for_replication: false,
             })
@@ -506,6 +507,7 @@ pub(super) fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
         .collect();
     EndTaskRunBatchOutcome {
         results,
+        held: Vec::new(),
         emitted_notices: true,
         waited_for_replication: false,
     }
@@ -1172,6 +1174,7 @@ impl EndBatchWriter for BadAnswerWriter {
         };
         Ok(EndTaskRunBatchOutcome {
             results,
+            held: Vec::new(),
             emitted_notices: false,
             waited_for_replication: false,
         })
@@ -1253,6 +1256,7 @@ impl EndBatchWriter for RecordingDeadlineWriter {
             .collect();
         Ok(EndTaskRunBatchOutcome {
             results,
+            held: Vec::new(),
             emitted_notices: true,
             waited_for_replication: false,
         })

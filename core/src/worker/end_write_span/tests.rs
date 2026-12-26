@@ -4,7 +4,7 @@
 //! bounds of the held end store, the end that takes the place of one that
 //! cannot be stored, and the answer of each batcher outcome.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
@@ -24,7 +24,7 @@ use crate::db::{
 };
 use crate::failure_cause::FailureCause;
 use crate::test_support::raised_server_error;
-use crate::worker::finalize_batch::EndBatch;
+use crate::worker::finalize_batch::{BatchLocks, EndBatch};
 use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
@@ -159,6 +159,7 @@ fn answered(batch: &EndBatch, outcome: &EndTaskRunItemOutcome) -> EndTaskRunBatc
             .iter()
             .map(|item| (item.task_run_id, outcome.clone()))
             .collect(),
+        held: Vec::new(),
         emitted_notices: false,
         waited_for_replication: false,
     }
@@ -723,6 +724,87 @@ async fn ends_that_queue_behind_sends_with_no_answer_ask_the_worker_to_stop() {
     assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
+/// How long a batch waits for a held lock in [`OneRunIsHeld`].
+const HELD_LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// A batch write in which another transaction holds the workflow run of the ends `held` until
+/// `lock_is_gone`. A batch with such an end that may wait takes [`HELD_LOCK_WAIT`]; one that only
+/// tries takes no time. The other rows are written.
+struct OneRunIsHeld {
+    held: HashSet<Uuid>,
+    lock_is_gone: Instant,
+}
+
+impl EndBatchWriter for OneRunIsHeld {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let mut outcome = answered(batch, &applied());
+        let ids = batch.items().iter().map(|item| item.task_run_id);
+        let held: Vec<Uuid> = ids.filter(|id| self.held.contains(id)).collect();
+        if Instant::now() >= self.lock_is_gone || held.is_empty() {
+            return Ok(outcome);
+        }
+        match batch.locks() {
+            BatchLocks::WaitShortly => tokio::time::sleep(HELD_LOCK_WAIT).await,
+            BatchLocks::OnlyTry => {}
+        }
+        outcome.results.retain(|(id, _)| !self.held.contains(id));
+        outcome.held = held;
+        Ok(outcome)
+    }
+}
+
+/// The run of 60 ends is held for five times `T_self`, and the worker has one flusher. Each held end
+/// waits for the lock with its first send only. So an end of another run that comes while they are sent
+/// again is written at once, at every moment of three times the longest wait between two sends. The
+/// held ends are sent again until the lock is gone, and each answer counts as an answer of the
+/// database, so the worker is not asked to stop.
+#[tokio::test(start_paused = true)]
+async fn many_ends_of_a_held_run_hold_up_no_end_of_another_run() {
+    let start = Instant::now();
+    let held: Vec<EndTaskRunItem> = (0..60).map(|_| item()).collect();
+    let lock_is_gone = start + SELF_STOP_AFTER * 5;
+    let write = OneRunIsHeld {
+        held: held.iter().map(|item| item.task_run_id).collect(),
+        lock_is_gone,
+    };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let free_ends = async {
+        // After the first sends of the held ends, which wait for the lock.
+        tokio::time::sleep(HELD_LOCK_WAIT * 3).await;
+        let mut longest = Duration::ZERO;
+        while start.elapsed() < HELD_LOCK_WAIT * 3 + END_RESEND_LONGEST_WAIT * 3 {
+            let sent = Instant::now();
+            let written = write_held_end(&batcher, &ends, item()).await;
+            assert_eq!(written, HeldEndWrite::Written(applied()));
+            longest = longest.max(sent.elapsed());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        longest
+    };
+    let held_ends = join_all(
+        held.into_iter()
+            .map(|item| write_held_end(&batcher, &ends, item)),
+    );
+    let (held_ends, longest_free_end) = tokio::join!(held_ends, free_ends);
+
+    assert_eq!(longest_free_end, Duration::ZERO);
+    assert_eq!(held_ends, vec![HeldEndWrite::Written(applied()); 60]);
+    assert!(Instant::now() >= lock_is_gone);
+    assert!(Instant::now() <= lock_is_gone + END_RESEND_LONGEST_WAIT);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
 /// A lock that lives for a while and a database that goes away after it: the
 /// self-stop time counts from the last send that waited.
 #[tokio::test(start_paused = true)]
@@ -1046,6 +1128,10 @@ fn each_batcher_outcome_has_its_answer() {
         };
         assert_eq!(may_clear(failed(error)), Some((RowBatching::Alone, left)));
     }
+    assert_eq!(
+        may_clear(SubmitOutcome::LockHeld { item: item() }),
+        Some((RowBatching::AfterHeldLock, SpanEndState::RowUnchanged))
+    );
     assert_eq!(
         may_clear(SubmitOutcome::QueueFull { item: item() }),
         Some((RowBatching::Batchable, SpanEndState::RowUnchanged))

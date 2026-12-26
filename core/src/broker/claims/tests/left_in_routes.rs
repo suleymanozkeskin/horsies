@@ -470,3 +470,40 @@ async fn a_permit_that_comes_back_after_the_snapshot_of_a_claim_is_told() {
     assert_eq!(notices().await, 1);
     assert_eq!(queues.claim(5).await.0, 1);
 }
+
+/// The one permit of the cluster keeps every queue, also one without a cap of its own. The queue
+/// with a cap says nothing about the cluster.
+#[tokio::test]
+async fn a_claim_tells_a_full_cluster_from_a_full_queue() {
+    let fx = setup_cap_fixture(Some(1)).await;
+    let queue_id = fx.ids.queues["capped_q"];
+    let request = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: route_id_for(&fx.client, queue_id, 1).await,
+            queue_id,
+            queue_priority: 10,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: ClaimLimit::from_constant(5),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    for _ in 0..2 {
+        let _sent = send_cap_task(&fx, "cap_task", b"{}").await;
+    }
+    for claimed in [1, 0] {
+        let outcome = claim_attempts(&fx.core, StatementLog::Off, &request)
+            .await
+            .expect("the claim");
+        assert_eq!(
+            (outcome.claimed.len(), outcome.left),
+            (
+                claimed,
+                LeftInRoutes::ClusterWithoutPermit(NextDue::NoneWaits)
+            ),
+            "the queue has two permits, the cluster one"
+        );
+    }
+}

@@ -28,7 +28,7 @@ This page lists the 68 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 40 worker metrics whose labels are all closed sets hold at most 280 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 40 worker metrics whose labels are all closed sets hold at most 281 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -225,18 +225,18 @@ Claimed tasks that the worker released or dropped before they ran, by reason.
 
 ### horsies.end_path.retries
 
-End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.
+End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.
 
 | Item | Value |
 | ---- | ----- |
 | Prometheus name | `horsies_end_path_retries_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 2 |
+| Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.end_path.resend_cause` | `send_failed`, `queue_full` |
+| `cause` / `horsies.end_path.resend_cause` | `send_failed`, `queue_full`, `lock_held` |
 
 ### horsies.end_path.held_bytes
 

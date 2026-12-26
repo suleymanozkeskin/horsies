@@ -3,3 +3,5 @@ corpus/
 target/
 artifacts/
 coverage/
+# cargo writes it at each build; the crate needs a nightly toolchain and takes the newest versions.
+Cargo.lock
