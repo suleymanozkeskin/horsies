@@ -92,7 +92,7 @@ async fn a_pause_that_waits_for_a_held_fire_applies_after_it_and_the_schedule_na
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let scheduler = pid_in(&mut tx, deadline).await;

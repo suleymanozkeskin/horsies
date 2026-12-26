@@ -115,7 +115,7 @@ pub(super) async fn drive_ending_drain(
     };
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
@@ -218,8 +218,9 @@ async fn drain_in(
     } = *wake_up;
     let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
     let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let Some(run) = load.await? else {
-        return Ok(DrainLock::RunAbsent);
+    let run = match load.await? {
+        LeafAnswer::Answered(Some(run)) => run,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(DrainLock::RunAbsent),
     };
     if !run.is_claimed_by(begun) {
         return Ok(DrainLock::LostClaim);

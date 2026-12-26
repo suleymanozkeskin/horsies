@@ -2381,7 +2381,7 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let _started = apply_start_items_on_tx(

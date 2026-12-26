@@ -16,8 +16,8 @@ use super::answer_fixtures::{at, SAMPLE_TASK_RUN, SAMPLE_WORKFLOW_RUN};
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart,
-    OutcomeUnknownWorkflowStartBatch,
+    LeftOutOptions, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::{
@@ -136,10 +136,23 @@ pub(super) fn lost_call_texts() -> Value {
         total_stored_bytes: start().encoded_input.len(),
         items: vec![start()],
     };
+    let lost_send = OutcomeUnknownTaskSend {
+        send: send(),
+        options: OptionsOfLostSend::AsTheCallReadThem,
+    };
+    let lost_sends = OutcomeUnknownTaskSendBatch {
+        batch: sends,
+        options: OptionsOfLostSend::AsTheCallReadThem,
+    };
+    let lost_start = OutcomeUnknownWorkflowStart {
+        start: start(),
+        form,
+        class: LeftOutOptions::AsTheCallReadThem,
+    };
     json!({
-        "send": OutcomeUnknownTaskSend { send: send() }.to_text().expect("a text"),
-        "send_batch": OutcomeUnknownTaskSendBatch { batch: sends }.to_text().expect("a text"),
-        "start": OutcomeUnknownWorkflowStart { start: start(), form }.to_text().expect("a text"),
+        "send": lost_send.to_text().expect("a text"),
+        "send_batch": lost_sends.to_text().expect("a text"),
+        "start": lost_start.to_text().expect("a text"),
         "start_batch": OutcomeUnknownWorkflowStartBatch { batch: starts, form }.to_text().expect("a text"),
         "signal": signal_text(),
         "rerun_task": task_rerun_text(),

@@ -73,6 +73,20 @@ impl WaitTry {
 /// The future of an operation: its answer, or the failure that ended it.
 pub type OperationFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Failure>> + Send + 'a>>;
 
+/// What one try of an operation gave to a call that can build its operation again
+/// ([`CoreOperation::apply_or_build_again`]).
+#[derive(Debug)]
+pub enum Tried<A> {
+    /// The answer of the call.
+    Answered(A),
+    /// The try wrote nothing, and this value must not run again. Its maker filled the
+    /// options that the call left out from what the process remembers of the registry,
+    /// and the registry gives other options now. No copy of the value is written or can
+    /// be. The call builds its operation again, with a read of the registry, and runs
+    /// that value as a new first copy with its own lost call record.
+    BuildAgain,
+}
+
 /// One call of the public API as a typed value. Sealed: only the core
 /// implements it.
 pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
@@ -128,6 +142,24 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// Runs the operation. It checks no guard, applies no test fault and
     /// builds no subject: `dispatch` does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer>;
+
+    /// Runs the operation as [`CoreOperation::apply`] does, for a call that can
+    /// build its operation again from its request.
+    ///
+    /// One call is made with one set of options: every copy of it writes these
+    /// or nothing, and its lost call record names them. So a value that was
+    /// made with options that the process remembers of the registry takes no
+    /// other options when the registry gives other ones. It writes nothing and
+    /// answers [`Tried::BuildAgain`], and the call builds a new value. Only such
+    /// a value gives that answer; the default never does.
+    fn apply_or_build_again<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<Self::Answer>> {
+        let applied = self.apply(on, mode);
+        Box::pin(async move { applied.await.map(Tried::Answered) })
+    }
 
     /// Whether this value is an outside wait, with its bound.
     fn outside_wait(&self) -> OutsideWait {

@@ -821,6 +821,8 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::SeatOccupantLeaseExpired
         | SeatEndCode::SeatDefect
         | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => {}
     }
 

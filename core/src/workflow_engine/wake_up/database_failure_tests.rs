@@ -22,7 +22,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{BegunWakeUp, WakeUpPolicy, WakeUpReleaseOutcome};
+use super::{BegunWakeUp, EngineStopCause, WakeUpPolicy, WakeUpReleaseOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{SeatEndCode, WakeUpEndCode};
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
@@ -60,8 +60,15 @@ async fn begun_run() -> (GraphTestHarness, BegunWakeUp) {
 
 /// The decision of an engine whose database call failed for a cause that can
 /// clear.
-const DATABASE_CALL_FAILED: WakeUpBodyDecision =
-    WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 };
+const DATABASE_CALL_FAILED: WakeUpBodyDecision = stopped_for(EngineStopCause::DatabaseCallFailed);
+
+/// The decision of an engine that stopped for `cause`.
+const fn stopped_for(cause: EngineStopCause) -> WakeUpBodyDecision {
+    WakeUpBodyDecision::EngineStopped {
+        cause,
+        steps_recorded: 0,
+    }
+}
 
 /// Runs the turn of `begun` on an isolated seat with the time limit `limit`
 /// and the engine `body`, and writes its end. Gives the seat end that the
@@ -272,6 +279,51 @@ async fn a_run_waits_longer_after_each_database_failure_in_a_row_and_is_never_qu
             .expect("the run");
     let (state, crashes, placement): (i16, i16, i16) = (row.get(0), row.get(1), row.get(2));
     assert_eq!((state, crashes, placement), (1, 0, 1));
+    h.teardown().await;
+}
+
+/// A failed database call, a refused statement and an unreadable record are one
+/// row of failures for the delay. Only the last two count toward the crash
+/// limit. The run keeps its route, and the release quarantines it for none of
+/// them, also when its count is above the crash limit of the turn.
+#[tokio::test]
+async fn each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count() {
+    let (h, run) = started_run().await;
+    let mut left = Vec::new();
+    for cause in [
+        EngineStopCause::DatabaseCallFailed,
+        EngineStopCause::DatabaseStatementRefused,
+        EngineStopCause::RecordUnreadable,
+        EngineStopCause::DatabaseCallFailed,
+    ] {
+        let delay = delay_after(&h, &stopped_for(cause)).await.num_seconds();
+        let row =
+            h.db.client()
+                .query_one(
+                    "SELECT state, wake_up_crash_count, wake_up_placement \
+                     FROM horsies.horsies_workflow_runs WHERE id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("the run");
+        let (state, count, placement): (i16, i16, i16) = (row.get(0), row.get(1), row.get(2));
+        left.push((delay, state, count, placement));
+    }
+
+    assert_eq!(
+        left,
+        vec![(0, 1, 0, 1), (1, 1, 1, 1), (2, 1, 2, 1), (4, 1, 2, 1)],
+        "(the delay, the state, the crash count, the placement) after each end"
+    );
+    assert_eq!(
+        ends_in_the_feed(&h, run).await,
+        vec![
+            WakeUpEndCode::DatabaseCallFailed,
+            WakeUpEndCode::DatabaseStatementRefused,
+            WakeUpEndCode::RecordUnreadable,
+            WakeUpEndCode::DatabaseCallFailed,
+        ]
+    );
     h.teardown().await;
 }
 

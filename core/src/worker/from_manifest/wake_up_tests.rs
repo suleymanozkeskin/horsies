@@ -436,7 +436,7 @@ const REFUSE_FIRST_RUN_END: &str = "\
         FOR EACH ROW EXECUTE FUNCTION public.test_refuse_first_run_end();";
 
 /// The server refuses the end write of a wake-up one time, for a cause that
-/// stays. The wake-up ends as a failed database call, which blames nobody. The
+/// stays. The wake-up ends with the refused statement, below the crash limit. The
 /// next wake-up, in the same child, ends the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_end_write_is_tried_again_in_the_same_child() {
@@ -463,7 +463,7 @@ async fn a_refused_end_write_is_tried_again_in_the_same_child() {
     assert_eq!(
         wake_up_records(&database, run).await,
         vec![
-            (SeatEndCode::DatabaseCallFailed, None),
+            (SeatEndCode::DatabaseStatementRefused, None),
             (SeatEndCode::WorkflowRunEnded, None),
         ]
     );

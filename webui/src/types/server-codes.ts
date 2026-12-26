@@ -219,6 +219,8 @@ export const WAKE_UP_ENDS = [
   'SEAT_OCCUPANT_LEASE_EXPIRED',
   'SEAT_DEFECT',
   'DATABASE_CALL_FAILED',
+  'DATABASE_STATEMENT_REFUSED',
+  'RECORD_UNREADABLE',
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 
