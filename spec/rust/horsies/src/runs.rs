@@ -1028,8 +1028,8 @@ pub enum StepKind {
     RecordedCommand,
 }
 
-/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
-/// (a child step whose run keeps running).
+/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or kept
+/// running (a child step whose run keeps running).
 #[derive(Debug, Clone)]
 pub enum StepFacts {
     Open(StepOpen),

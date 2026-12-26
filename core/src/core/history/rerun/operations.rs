@@ -241,12 +241,11 @@ pub(crate) async fn retention_class_of_rerun_in(
     match rerun_retention(source, outcome) {
         RerunRetention::OfSource(class) => Ok(class),
         RerunRetention::OfTask => {
-            let task_name = source.task_name.clone();
-            let read = READ_CLASS_OF_TASK.bind().value(&task_name).finish();
+            let read = READ_CLASS_OF_TASK.bind().value(&source.task_name).finish();
             let rows = query_in(tx, log, &read, deadline)
                 .await
                 .map_err(BrokerError::from)?;
-            class_of_registered_task(rows, task_name)
+            class_of_registered_task(rows, &source.task_name)
         }
     }
 }
@@ -263,24 +262,26 @@ async fn registered_class_of_task(
     let rows = query_on(&mut conn, log, &read, deadline)
         .await
         .map_err(BrokerError::from)?;
-    class_of_registered_task(rows, task_name)
+    class_of_registered_task(rows, &task_name)
 }
 
 /// The class of the task `task_name` from the rows of [`READ_CLASS_OF_TASK`].
 /// Pure.
-fn class_of_registered_task(rows: Vec<Row>, task_name: String) -> Result<i16, TaskRerunError> {
+fn class_of_registered_task(rows: Vec<Row>, task_name: &str) -> Result<i16, TaskRerunError> {
     let Some(row) = first_row(rows) else {
         return Err(TaskRerunError::Send(SendTaskError::TaskNotRegistered {
             item_index: 0,
-            task_name,
+            task_name: task_name.to_owned(),
         }));
     };
     let class: Option<i16> =
         column(&row, &READ_CLASS_OF_TASK, "retention_class_id").map_err(BrokerError::from)?;
-    class.ok_or(TaskRerunError::Send(SendTaskError::TaskNotQueued {
-        item_index: 0,
-        task_name,
-    }))
+    class.ok_or_else(|| {
+        TaskRerunError::Send(SendTaskError::TaskNotQueued {
+            item_index: 0,
+            task_name: task_name.to_owned(),
+        })
+    })
 }
 
 /// Executes a direct task rerun (`origin = 3`) in a single synchronous

@@ -585,7 +585,7 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
 
 
 def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_time() -> None:
-    """A `released` node outcome decodes to `ChildStepKeptRunning` with its child run and release time."""
+    """A `kept_running` node outcome decodes to `ChildStepKeptRunning` with its child run and the end time of its parent."""
     from horsies import ChildStepKeptRunning
 
     tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | NotCompleted[ChildStepKeptRunning]
