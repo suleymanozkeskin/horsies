@@ -73,7 +73,7 @@ fn definition_request(
         ));
     }
     let input = match &target.input {
-        Ok(bytes) => bytes.clone(),
+        Ok(text) => text.get().as_bytes(),
         Err(cause) => {
             return Err(wire::invalid_call(
                 call,
@@ -139,7 +139,7 @@ fn definition_request(
     let mut args = Args::new()
         .plain("name", json!(entry.name))
         .plain("target", target_member)
-        .user_value("input", &input)
+        .user_value("input", input)
         .plain("pattern", pattern_member)
         .plain("timezone", json!(entry.timezone.name()))
         .plain("catch_up", json!(entry.catch_up))

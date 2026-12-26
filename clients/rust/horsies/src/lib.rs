@@ -310,7 +310,7 @@ pub(crate) mod sealed {
         pub version: u16,
         /// Whether the workflow is a graph or a durable function: the core records it with the runs of a held call.
         pub form: horsies_core::definitions::WorkflowForm,
-        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub encoded_input: &'a crate::json_values::EncodedInput,
         pub options: &'a crate::registry::WorkflowCallOptions,
     }
 
@@ -327,7 +327,7 @@ pub(crate) mod sealed {
     pub struct ChildParts<'a> {
         pub name: &'static str,
         pub version: u16,
-        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub encoded_input: &'a crate::json_values::EncodedInput,
         pub deadline: Option<crate::RunDeadline>,
         pub priority: Option<u8>,
         /// The names that `among` gave.

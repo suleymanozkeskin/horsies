@@ -34,7 +34,7 @@ use crate::context::{SignalArrival, SignalKind, SignalReceived};
 use crate::definitions::{ChildCall, EndHook, Graph, HorsiesError, NodeCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
-use crate::json_values::value_of_json;
+use crate::json_values::{EncodedInput, value_of_json};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{
@@ -275,10 +275,10 @@ impl GraphBuilderInner {
     /// part keeps the text that the input was written with.
     fn extract_inputs(
         &mut self,
-        encoded: &Result<Vec<u8>, String>,
+        encoded: &EncodedInput,
     ) -> (Option<Vec<u8>>, Vec<NodeInputBinding>) {
         let bytes = match encoded {
-            Ok(bytes) => bytes,
+            Ok(text) => text.get().as_bytes(),
             Err(cause) => {
                 self.record_error(format!("node input does not encode as JSON: {cause}"));
                 return (None, Vec::new());

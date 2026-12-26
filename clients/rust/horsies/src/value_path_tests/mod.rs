@@ -7,11 +7,11 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use horsies_core::operations::wire::scalars::UserJson;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::json_values::{json_bytes_of, value_of_json};
-use crate::reasons::CallName;
+use crate::json_values::{json_bytes_of, json_text_of, value_of_json};
 
 mod allocations;
 mod corpus;
@@ -76,10 +76,9 @@ fn print_steps<T: Serialize + DeserializeOwned + PartialEq>(name: &str, value: &
     print(
         "send input",
         costs_of(|| {
-            let encoded = json_bytes_of(value).expect("encodes");
+            let encoded = json_text_of(value).expect("encodes");
             // The call keeps its text for a repeat, and the request owns another one.
-            crate::wire::user_json(CallName::Send, "input", encoded.clone())
-                .map(|sent| (encoded, sent))
+            UserJson::of_text(encoded.clone()).map(|sent| (encoded, sent))
         }),
     );
     print(

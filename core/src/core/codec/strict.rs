@@ -112,7 +112,7 @@ impl serde_json::ser::Formatter for PythonFloats {
         writer: &mut W,
         value: f32,
     ) -> std::io::Result<()> {
-        writer.write_all(python_float_text(&format!("{value:e}")).as_bytes())
+        with_float_text(value, |text| writer.write_all(text.as_bytes()))
     }
 
     fn write_f64<W: ?Sized + std::io::Write>(
@@ -120,8 +120,51 @@ impl serde_json::ser::Formatter for PythonFloats {
         writer: &mut W,
         value: f64,
     ) -> std::io::Result<()> {
-        writer.write_all(python_float_text(&format!("{value:e}")).as_bytes())
+        with_float_text(value, |text| writer.write_all(text.as_bytes()))
     }
+}
+
+/// A float that a stored text can hold: `f32` or `f64`.
+pub(super) trait FloatText: zmij::Float + std::fmt::LowerExp {
+    fn is_finite_float(self) -> bool;
+
+    /// Whether Python writes the float without an exponent
+    /// ([`PYTHON_FIXED_EXPONENTS`]).
+    fn is_written_fixed(self) -> bool;
+}
+
+macro_rules! float_text {
+    ($($ty:ty),+) => {$(
+        impl FloatText for $ty {
+            fn is_finite_float(self) -> bool {
+                self.is_finite()
+            }
+
+            fn is_written_fixed(self) -> bool {
+                self == 0.0 || (1e-4..1e16).contains(&self.abs())
+            }
+        }
+    )+};
+}
+
+float_text!(f32, f64);
+
+/// Give the text of a finite float, as Python's `repr` writes it, to
+/// `take`. The text of a float that has no exponent stands on the stack.
+fn with_float_text<F: FloatText, R>(value: F, take: impl FnOnce(&str) -> R) -> R {
+    let mut buffer = zmij::Buffer::new();
+    let text = buffer.format_finite(value);
+    // Both write a float in this range with the shortest digits and at
+    // least one digit after the point. Outside it the notations differ.
+    match value.is_written_fixed() && !text.contains('e') {
+        true => take(text),
+        false => take(&python_float_text(&format!("{value:e}"))),
+    }
+}
+
+/// Append a finite float as Python's `repr` writes it.
+pub(super) fn push_float(text: &mut String, value: impl FloatText) {
+    with_float_text(value, |float| text.push_str(float));
 }
 
 /// The decimal exponents that Python writes in fixed notation: `repr`
@@ -138,7 +181,7 @@ const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
 /// [`PYTHON_FIXED_EXPONENTS`] in fixed notation, with `.0` after an
 /// integral value; any other exponent as `d.ddde±XX`, with a sign and at
 /// least two exponent digits, and no `.` after a single digit. Pure.
-fn python_float_text(scientific: &str) -> String {
+pub(super) fn python_float_text(scientific: &str) -> String {
     let (negative, unsigned) = match scientific.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, scientific),
@@ -359,6 +402,23 @@ impl ser::Error for ProbeStop {
 /// A serializer that reads the text of a value and writes nothing: it gives
 /// the text to its rule. A value that is not text is [`ProbeStop::NotText`].
 struct TextProbe<'rule>(&'rule mut dyn FnMut(&str) -> Result<(), ProbeStop>);
+
+/// Give the text of `value` to `take`. `None` for a value that is not text.
+pub(super) fn text_of_token<T: ?Sized + Serialize, R>(
+    value: &T,
+    take: impl FnOnce(&str) -> R,
+) -> Option<R> {
+    let mut take = Some(take);
+    let mut taken: Option<R> = None;
+    let mut rule = |text: &str| {
+        taken = take.take().map(|take| take(text));
+        Ok(())
+    };
+    match value.serialize(TextProbe(&mut rule)) {
+        Ok(()) => taken,
+        Err(ProbeStop::EngineKey | ProbeStop::NumberToken(_) | ProbeStop::NotText) => None,
+    }
+}
 
 /// The rule of the probe of a map key: it stops with
 /// [`ProbeStop::EngineKey`] for a key that only the engine writes.
@@ -809,7 +869,7 @@ impl<S: SerializeMap> SerializeMap for RejectNonFinite<'_, S> {
 /// The name that `serde_json` gives the struct and the one field of a
 /// `serde_json::Number` when `arbitrary_precision` is on in any crate of the
 /// build graph (`serde_json::number::TOKEN`).
-const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+pub(super) const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 /// What `serde_json` writes for a struct of the name [`NUMBER_TOKEN`] that
 /// holds the text `1`.
@@ -856,7 +916,7 @@ pub(crate) fn token_form() -> TokenForm {
 
 /// A checked number token and how it is written.
 #[derive(Debug, Clone, Copy)]
-enum CheckedNumber {
+pub(super) enum CheckedNumber {
     /// A float: written with `serialize_f64`.
     Float(f64),
     /// An integer that an `i64` holds (`-0` is `0`).
@@ -967,7 +1027,7 @@ fn write_number_token<S: Serializer, T: ?Sized + Serialize>(
 /// Check the one field of a number token: its name is [`NUMBER_TOKEN`] and
 /// its value is the text of a number that a stored value may hold. Gives the
 /// number, sorted by how it is written.
-fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(
+pub(super) fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(
     key: &str,
     value: &T,
 ) -> Result<CheckedNumber, E> {

@@ -33,7 +33,7 @@ use crate::operations::wire::shape::{
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
 use crate::telemetry::trace_carrier::log_carrier_above_bound;
-use crate::values::STORED_VALUE_MAXIMUM;
+use crate::values::{JsonText, STORED_VALUE_MAXIMUM};
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.
@@ -762,6 +762,15 @@ impl PayloadWire {
     /// Errors: [`PayloadRefused`] for a text that [`UserJson::new`] refuses.
     pub fn new(text: String) -> Result<Self, PayloadRefused> {
         UserJson::new(text)
+            .map(|value| Self(value.into_bytes()))
+            .map_err(PayloadRefused)
+    }
+
+    /// The payload of the checked text `text`: [`UserJson::of_text`].
+    ///
+    /// Errors: [`PayloadRefused`] for a text that [`UserJson::of_text`] refuses.
+    pub fn of_text(text: JsonText) -> Result<Self, PayloadRefused> {
+        UserJson::of_text(text)
             .map(|value| Self(value.into_bytes()))
             .map_err(PayloadRefused)
     }

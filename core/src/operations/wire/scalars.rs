@@ -631,14 +631,18 @@ impl UserJson {
     /// Errors: [`UserJsonRefused`] for a text above the bound, a text that
     /// is not strict JSON, and JSON that is not a user value.
     pub fn new(text: String) -> Result<Self, UserJsonRefused> {
-        if text.len() > STORED_VALUE_MAXIMUM {
-            return Err(UserJsonRefused::AboveBound(BytesAboveBound {
-                bytes: text.len(),
-                maximum: STORED_VALUE_MAXIMUM,
-            }));
-        }
-        let checked = JsonText::parse(&text).map_err(UserJsonRefused::NotJson)?;
-        check_user_value_text(&checked, MAX_VALUE_JSON_DEPTH)
+        check_stored_length(text.len())?;
+        Self::of_text(JsonText::parse_owned(text).map_err(UserJsonRefused::NotJson)?)
+    }
+
+    /// The user value of the checked text `text`. Reads no byte of it and
+    /// copies none.
+    ///
+    /// Errors: [`UserJsonRefused`] for a text above the bound, and for JSON
+    /// that is not a user value.
+    pub fn of_text(text: JsonText) -> Result<Self, UserJsonRefused> {
+        check_stored_length(text.get().len())?;
+        check_user_value_text(&text, MAX_VALUE_JSON_DEPTH)
             .map_err(UserJsonRefused::NotUserValue)?;
         Ok(Self(text.into_bytes()))
     }
@@ -651,6 +655,17 @@ impl UserJson {
     /// The checked JSON text, as owned bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.0
+    }
+}
+
+/// Refuse a text of `bytes` bytes above [`STORED_VALUE_MAXIMUM`]. Pure.
+fn check_stored_length(bytes: usize) -> Result<(), UserJsonRefused> {
+    match bytes > STORED_VALUE_MAXIMUM {
+        true => Err(UserJsonRefused::AboveBound(BytesAboveBound {
+            bytes,
+            maximum: STORED_VALUE_MAXIMUM,
+        })),
+        false => Ok(()),
     }
 }
 

@@ -18,6 +18,7 @@ use crate::definitions::{
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::{InputShape, MemberKind};
+use crate::json_values::EncodedInput;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -246,7 +247,7 @@ pub(crate) struct GraphSpecData {
     pub(crate) scanned_targets: crate::definitions::ScannedTargets,
     /// How far the scan of the builder read it.
     pub(crate) body_read: crate::definitions::BodyRead,
-    pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
+    pub(crate) check_inputs: Vec<EncodedInput>,
 }
 
 /// A queued task of the app.
@@ -751,7 +752,7 @@ pub struct ScheduleTargetData {
     pub(crate) name: &'static str,
     pub(crate) workflow_version: Option<u16>,
     /// The input as the JSON the core stores, or the reason it does not encode.
-    pub(crate) input: Result<Vec<u8>, String>,
+    pub(crate) input: EncodedInput,
     pub(crate) forbidden_options: Vec<&'static str>,
 }
 
