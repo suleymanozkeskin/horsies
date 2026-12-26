@@ -16,7 +16,7 @@ use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
 use crate::stored_form_vectors::task_error_of;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, RefusalReason, ResultEnvelopeText,
+    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, RefusalReason, ReportedResult,
     ResultFrame, RssReading, RunEnd, StoredOptionsRefusal,
 };
 use uuid::Uuid;
@@ -35,7 +35,9 @@ fn the_child_host_writes_each_envelope_text() {
             },
         };
         match result_end("app.tasks.work", body_result) {
-            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => {
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}");
+            }
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }
@@ -83,8 +85,9 @@ fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
         };
         let (from_blocks, written_from_blocks) =
             frame_bytes_of(result_end("app.tasks.work", body_result));
-        let (from_text, written_from_text) =
-            frame_bytes_of(RunEnd::Result(ResultEnvelopeText::new(vector.text.clone())));
+        let (from_text, written_from_text) = frame_bytes_of(RunEnd::Result(
+            ReportedResult::of_envelope_text(&vector.text),
+        ));
 
         assert_eq!(from_blocks, from_text, "{name}");
         assert_eq!(written_from_blocks, from_text, "{name}");
@@ -116,14 +119,16 @@ fn refusal_of(vector: &ErrorVector) -> StoredOptionsRefusal {
 #[test]
 fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
     for name in [
-        "worker_serialization_error_stored_options_unreadable",
-        "worker_serialization_error_stored_timeout_invalid",
-        "worker_serialization_error_stored_cancel_grace_invalid",
+        "task_run_record_unreadable_stored_options_unreadable",
+        "task_run_record_unreadable_stored_timeout_invalid",
+        "task_run_record_unreadable_stored_cancel_grace_invalid",
     ] {
         let vector = vector(name);
         let end = refusal_end(input_text(&vector, "task_name"), &refusal_of(&vector));
         match end {
-            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => {
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}");
+            }
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }
@@ -137,7 +142,7 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
 /// `result_over_bound_error`.
 #[test]
 fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
-    let value_vector = vector("worker_serialization_error_result_over_bound");
+    let value_vector = vector("result_too_large_result_over_bound");
     let task_name = input_text(&value_vector, "task_name");
     assert_eq!(
         input_text(&value_vector, "refused_outcome"),
@@ -150,11 +155,11 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     );
     let over = ResultBlocks::with_bound(4).append(b"12345").unwrap_err();
     match result_end(task_name, RawTaskResult::OverBound(over)) {
-        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), value_vector.text),
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_envelope_text(), value_vector.text),
         other => panic!("the child host ended with {other:?}"),
     }
 
-    let error_vector = vector("worker_serialization_error_error_over_bound");
+    let error_vector = vector("result_too_large_error_over_bound");
     let code = input_text(&error_vector, "refused_error_code");
     assert_eq!(
         input_text(&error_vector, "refused_outcome"),
@@ -170,7 +175,7 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     );
     let refused_error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(64));
     match error_end_under(task_name, refused_error, 16) {
-        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), error_vector.text),
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_envelope_text(), error_vector.text),
         other => panic!("the child host ended with {other:?}"),
     }
 }
@@ -199,7 +204,7 @@ fn task_input_texts() -> TaskInputTexts {
 #[test]
 fn the_child_host_passes_each_stored_input_text_byte_for_byte() {
     for vector in task_input_texts().vectors {
-        let passed = build_task_input(&vector.text).unwrap_or_else(|refused| {
+        let passed = build_task_input(vector.text.clone()).unwrap_or_else(|refused| {
             panic!("{}: the child host refused: {refused:?}", vector.name)
         });
         assert_eq!(passed, vector.text.as_bytes(), "{}", vector.name);
@@ -216,21 +221,33 @@ fn an_input_value_has_room_for_the_object_of_a_node_outcome() {
 
     let of_the_most_levels = outcome_of(&lists(MAX_VALUE_JSON_DEPTH));
     assert_eq!(
-        build_task_input(&of_the_most_levels).expect("the outcome of a user value passes"),
+        build_task_input(of_the_most_levels.clone()).expect("the outcome of a user value passes"),
         of_the_most_levels.as_bytes()
     );
 
     // The outcome object is one of the levels of the input value.
     let at_the_bound = outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH - 1));
-    assert!(build_task_input(&at_the_bound).is_ok());
+    assert!(build_task_input(at_the_bound).is_ok());
     let refused = [
         outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH)),
         outcome_of(r#"{"__h_x":1}"#),
     ];
     for text in refused {
-        let error = build_task_input(&text).expect_err("the input value is refused");
+        let error = build_task_input(text).expect_err("the input value is refused");
         assert_eq!(error.error_code.to_string(), "STORED_INPUT_UNREADABLE");
     }
+}
+
+/// The input that the body gets is the buffer of the frame: the check copies no
+/// byte of it.
+#[test]
+fn a_checked_input_keeps_its_buffer() {
+    let text = r#"{"order":{"lines":[1,2,3]},"note":"é"}"#.to_owned();
+    let place = text.as_ptr();
+
+    let passed = build_task_input(text).expect("a user value passes");
+
+    assert_eq!(passed.as_ptr(), place);
 }
 
 /// A stored input text that the read rule refuses ends the attempt with
@@ -240,7 +257,7 @@ fn the_child_host_refuses_each_refused_input_text_as_an_unreadable_input() {
     let refused_texts = task_input_texts().refused_texts;
     assert!(!refused_texts.is_empty());
     for refused in refused_texts {
-        let error = build_task_input(&refused.text)
+        let error = build_task_input(refused.text)
             .expect_err(&format!("{}: the child host passed the text", refused.name));
         assert_eq!(
             error.error_code.to_string(),

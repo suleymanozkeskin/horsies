@@ -33,7 +33,7 @@ use crate::operations::wire::shape::{
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
 use crate::telemetry::trace_carrier::log_carrier_above_bound;
-use crate::values::STORED_VALUE_MAXIMUM;
+use crate::values::{JsonText, STORED_VALUE_MAXIMUM};
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.
@@ -734,7 +734,7 @@ impl WriteWire for CallerTrace {
 /// with the code of a payload (`PAYLOAD_REFUSED`). Only [`PayloadWire::new`]
 /// and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PayloadWire(pub(crate) Vec<u8>);
+pub struct PayloadWire(pub(crate) UserJson);
 
 /// Why a text is not the payload of a signal: the refusal of a user value,
 /// with the code of a payload.
@@ -761,14 +761,24 @@ impl PayloadWire {
     ///
     /// Errors: [`PayloadRefused`] for a text that [`UserJson::new`] refuses.
     pub fn new(text: String) -> Result<Self, PayloadRefused> {
-        UserJson::new(text)
-            .map(|value| Self(value.into_bytes()))
-            .map_err(PayloadRefused)
+        UserJson::new(text).map(Self).map_err(PayloadRefused)
+    }
+
+    /// The payload of the checked text `text`: [`UserJson::of_text`].
+    ///
+    /// Errors: [`PayloadRefused`] for a text that [`UserJson::of_text`] refuses.
+    pub fn of_text(text: &JsonText) -> Result<Self, PayloadRefused> {
+        UserJson::of_text(text).map(Self).map_err(PayloadRefused)
     }
 
     /// The checked JSON text, as bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        self.0.as_bytes()
+    }
+
+    /// The checked JSON text, as owned bytes: [`UserJson::into_bytes`].
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
     }
 }
 
@@ -778,6 +788,9 @@ impl WireShape for PayloadWire {
 
 impl ReadWire for PayloadWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        if let Some(checked) = from.kept_value() {
+            return Ok(Self(UserJson(checked.clone())));
+        }
         let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.to_owned())
@@ -787,6 +800,6 @@ impl ReadWire for PayloadWire {
 
 impl WriteWire for PayloadWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        out.slot(&self.0)
+        self.0.write(out)
     }
 }

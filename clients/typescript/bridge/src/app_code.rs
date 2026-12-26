@@ -13,7 +13,8 @@ use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
-    current_attempt, end_path_latch, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
+    current_attempt, end_path_latch, refused_return, returned_step_output,
+    returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
@@ -1241,7 +1242,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match ans.kind.as_str() {
-        "OK" => Ok(answer_bytes(
+        "OK" => returned_step_output(answer_bytes(
             ans.output,
             "database step answer OK",
             "output",
@@ -1293,6 +1294,13 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
 fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
     match ans.kind.as_str() {
         "SUSPENDED" => HostBodyEnd::Suspended,
+        "RETURN_REFUSED" => {
+            let subject = "durable answer RETURN_REFUSED";
+            refused_return(
+                &answer_text(ans.error_code, subject, "errorCode"),
+                &answer_text(ans.message, subject, "message"),
+            )
+        }
         "RAISED" => HostBodyEnd::Raised {
             error_type: BoundedText::new(&answer_text(
                 ans.error_type,
@@ -1329,11 +1337,11 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 )),
             }
         }
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(answer_bytes(
+        "COMPLETED" => returned_workflow_output(answer_bytes(
             ans.output,
             "durable answer COMPLETED",
             "output",
-        ))),
+        )),
         "FAILED" => HostBodyEnd::Returned(DurableBodyResult::Failed {
             error_code: answer_text(ans.error_code, "durable answer FAILED", "error_code"),
             error_message: ans.error_message,

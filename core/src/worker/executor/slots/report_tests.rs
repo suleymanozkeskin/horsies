@@ -26,12 +26,13 @@ use super::scripted::task;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::ExecutionMode;
-use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
+use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::core::config::payload::PayloadPolicy;
+use crate::core::value_codec::PlainStoredValue;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{ProcessId, ResultEnvelopeText, TaskTimeoutMicros};
+use crate::worker::executor::protocol::{ProcessId, ReportedResult, TaskTimeoutMicros};
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
 use crate::worker::retry::read_stored_options;
 
@@ -51,7 +52,7 @@ fn read(claimed: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
 
 fn reported_envelope(claimed: &ClaimedTask, text: &str) -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(text.to_owned()),
+        result: ReportedResult::of_envelope_text(text),
         start: AttemptStart::Reported {
             started_at: claimed.begun_at,
         },
@@ -113,7 +114,7 @@ fn a_returned_value_reads_as_completed_with_its_value_bytes() {
     assert_eq!(
         read,
         ReadEnd::Completed {
-            result_bytes: br#"{"n":7}"#.to_vec()
+            value: PlainStoredValue::of_plain(br#"{"n":7}"#)
         }
     );
 }
@@ -212,54 +213,20 @@ fn a_result_over_the_reject_limit_reads_as_result_too_large() {
     assert_eq!(failure.retry_delay, None);
 }
 
-/// A text that is not a task result envelope fails the task as
-/// `RETURN_NOT_A_TASK_RESULT`, and is never retried.
+/// An error code of 64 bytes, the longest one, reads as the code of the task.
 #[test]
-fn a_text_that_is_no_task_result_reads_as_return_not_a_task_result() {
+fn the_longest_error_code_reads_as_the_code_of_the_task() {
     let claimed = claimed_plain();
-    for text in ["not json", "[1]", r#"{"ok":1}"#] {
-        let end = reported_envelope(&claimed, text);
-
-        let failure = failure_of(&claimed, end, &PayloadPolicy::default());
-
-        assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{text}");
-        assert!(
-            failure
-                .message
-                .as_deref()
-                .is_some_and(|message| message.starts_with("Undecodable task result envelope")),
-            "{:?}",
-            failure.message
-        );
-        assert_eq!(failure.retry_delay, None, "{text}");
-    }
-}
-
-/// A child that reports an error whose code is not an error code text (empty,
-/// over 64 bytes, a character outside `A-Z`, `0-9`, `_`) fails the task as
-/// `RETURN_NOT_A_TASK_RESULT`: no registered code has that text. A code of 64
-/// bytes reads as the code of the task.
-#[test]
-fn an_error_code_outside_the_error_code_text_reads_as_return_not_a_task_result() {
-    let claimed = claimed_plain();
-    let envelope_of = |code: &str| {
-        format!(
-            r#"{{"__h_task_result__":true,"ok":null,"err":{{"exception":null,"error_code":"{code}","data":null,"message":"m"}}}}"#
-        )
-    };
-    for code in [
-        "".to_owned(),
-        "C".repeat(65),
-        "rate_limited".to_owned(),
-        "RATE-LIMITED".to_owned(),
-    ] {
-        let end = reported_envelope(&claimed, &envelope_of(&code));
-        let failure = failure_of(&claimed, end, &PayloadPolicy::default());
-        assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{code:?}");
-    }
     let longest = "C".repeat(64);
-    let end = reported_envelope(&claimed, &envelope_of(&longest));
+    let end = reported_envelope(
+        &claimed,
+        &format!(
+            r#"{{"__h_task_result__":true,"ok":null,"err":{{"exception":null,"error_code":"{longest}","data":null,"message":"m"}}}}"#
+        ),
+    );
+
     let failure = failure_of(&claimed, end, &PayloadPolicy::default());
+
     assert_eq!(failure.code, longest);
 }
 
@@ -308,7 +275,6 @@ fn the_read_of_an_end_is_the_same_for_the_same_end() {
             timed_out(RetryPlacement::SameClass, TimeoutCancel::NoSignal),
             reported_envelope(&claimed, ERROR_ENVELOPE),
             reported_envelope(&claimed, OK_ENVELOPE),
-            reported_envelope(&claimed, "not json"),
         ]
     };
 
@@ -452,33 +418,6 @@ async fn a_task_error_is_stored_with_its_code_message_and_data() {
     close(&writer).await;
 }
 
-/// A text that is no task result envelope fails the task as
-/// `RETURN_NOT_A_TASK_RESULT`; the live entry is gone.
-#[tokio::test]
-async fn an_undecodable_result_fails_the_task_as_return_not_a_task_result() {
-    let fx = TaskSendFixture::new().await;
-    seed_codes(&fx).await;
-    let writer = writer_of(&fx);
-    let claimed = make_claimed_task(&fx, 3, 1, None).await;
-
-    let settled = writer
-        .settle(&claimed, reported_envelope(&claimed, "not json"))
-        .await;
-
-    assert_eq!(
-        settled,
-        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
-    );
-    let stored = stored_end(&fx, &claimed).await.expect("an end row");
-    assert_eq!(stored.outcome, RunEndKind::Failed.to_db_code());
-    assert_eq!(
-        stored.code.as_deref(),
-        Some(BuiltInCode::ReturnNotATaskResult.as_str())
-    );
-    assert_eq!(attempt_entry_count(&fx, &claimed).await, 0);
-    close(&writer).await;
-}
-
 /// An end that a later claim of the row does not hold writes nothing,
 /// whichever end the old claim reports.
 #[tokio::test]
@@ -494,7 +433,6 @@ async fn an_end_on_a_later_claim_of_the_row_writes_nothing() {
     let ends = [
         reported_envelope(&stale, OK_ENVELOPE),
         reported_envelope(&stale, ERROR_ENVELOPE),
-        reported_envelope(&stale, "not json"),
     ];
     for end in ends {
         let label = format!("{end:?}");

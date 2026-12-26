@@ -25,6 +25,7 @@ from tests.e2e.generated.case import (
     JoinNode,
     Member,
     Node,
+    NodeQueue,
     OnFail,
     OnFailContinue,
     OnFailReturnErr,
@@ -164,13 +165,21 @@ def join_text(join: Join | None) -> str:
             return f'{k} of [' + ', '.join(map(ref_text, refs)) + ']'
 
 
+def node_queue_text(queue: NodeQueue) -> str:
+    match queue:
+        case 'of_the_task':
+            return ''
+        case 'not_in_definitions':
+            return ' on a queue that the definitions do not have'
+
+
 def node_lines(node: Node, depth: int) -> list[str]:
     pad = INDENT * depth
     match node:
-        case TaskNode(id=node_id, work=work, waits_for=join, bind=bind):
+        case TaskNode(id=node_id, work=work, waits_for=join, bind=bind, queue=queue):
             bound = ', '.join(f'value of {b.node}' if isinstance(b, ValueOf) else f'outcome of {b.node}' for b in bind)
             suffix = f'; binds [{bound}]' if bind else ''
-            return [f'{pad}node {node_id}: task {work_text(work)}; waits for {join_text(join)}{suffix}']
+            return [f'{pad}node {node_id}: task {work_text(work)}{node_queue_text(queue)}; waits for {join_text(join)}{suffix}']
         case ChildNode(id=node_id, child=child, waits_for=join):
             return [f'{pad}node {node_id}: child; waits for {join_text(join)}', *child_lines(child, depth + 1)]
         case SignalWaitNode(id=node_id, signal=signal, match_key=key, until=until, waits_for=join):

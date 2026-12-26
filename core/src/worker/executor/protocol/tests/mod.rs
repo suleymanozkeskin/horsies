@@ -213,8 +213,10 @@ fn isolated_kind() -> ChildKind {
     ChildKind::Isolated(IsolatedChild { pool: pool() })
 }
 
-fn envelope(text: &str) -> ResultEnvelopeText {
-    ResultEnvelopeText::new(text.to_owned())
+/// The value whose JSON text is `text`: the body of its frame is the byte 0
+/// and the text.
+fn value(text: &str) -> ReportedResult {
+    ReportedResult::value(text.as_bytes())
 }
 
 /// The start time of the attempts of these tests.
@@ -1044,7 +1046,7 @@ fn the_result_frame_carries_a_closed_run_end() {
     };
     assert_child_bytes(
         &frame(
-            RunEnd::Result(envelope(r#"{"ok":3}"#)),
+            RunEnd::Result(value(r#"{"ok":3}"#)),
             reported(),
             rss(30.5),
             NoLeftWork::NoTaskLoop,
@@ -1053,12 +1055,12 @@ fn the_result_frame_carries_a_closed_run_end() {
             &format!(
                 concat!(
                     r#"{{"kind":"result","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":30.5,"#,
+                    r#""end":{{"kind":"value"}},"started_at":{},"rss_mb":30.5,"#,
                     r#""task_loop":{{"kind":"none"}},"child":"serves_on"}}"#,
                 ),
                 REPORTED
             ),
-            br#"{"ok":3}"#,
+            b"\0{\"ok\":3}",
         ),
     );
     assert_child_bytes(
@@ -1109,7 +1111,7 @@ fn the_shared_result_frame_carries_a_seat_end() {
     assert_child_bytes(
         &ChildFrame::SharedResult(SharedResultFrame {
             run: run_ref(9, T5),
-            end: SeatEnd::Finished(RunEnd::Result(envelope("[1,2]"))),
+            end: SeatEnd::Finished(RunEnd::Result(value("[1,2]"))),
             started_at: reported(),
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
@@ -1119,12 +1121,12 @@ fn the_shared_result_frame_carries_a_seat_end() {
                 concat!(
                     r#"{{"kind":"shared_result","dispatch":9,"#,
                     r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":null,"#,
+                    r#""end":{{"kind":"value"}},"started_at":{},"rss_mb":null,"#,
                     r#""child":"serves_on"}}"#,
                 ),
                 REPORTED
             ),
-            b"[1,2]",
+            b"\0[1,2]",
         ),
     );
 }
@@ -1155,7 +1157,7 @@ fn a_result_frame_names_a_child_that_ends_itself() {
     assert_child_bytes(
         &ChildFrame::SharedResult(SharedResultFrame {
             run: run_ref(9, T5),
-            end: SeatEnd::Finished(RunEnd::Result(envelope("[1,2]"))),
+            end: SeatEnd::Finished(RunEnd::Result(value("[1,2]"))),
             started_at: reported(),
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::EndsItself,
@@ -1165,12 +1167,12 @@ fn a_result_frame_names_a_child_that_ends_itself() {
                 concat!(
                     r#"{{"kind":"shared_result","dispatch":9,"#,
                     r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":null,"#,
+                    r#""end":{{"kind":"value"}},"started_at":{},"rss_mb":null,"#,
                     r#""child":"ends_itself"}}"#,
                 ),
                 REPORTED
             ),
-            b"[1,2]",
+            b"\0[1,2]",
         ),
     );
 }
@@ -1202,7 +1204,7 @@ fn a_result_frame_without_a_known_child_value_is_refused() {
 
 #[test]
 fn reports_after_a_return_carry_what_the_body_returned() {
-    let returned = BodyEnd::Result(envelope(r#"{"ok":null}"#));
+    let returned = BodyEnd::Result(value(r#"{"ok":null}"#));
     let left = LoopHoldsTasks::new(NonZeroU64::new(1).unwrap(), names(&["poll"])).unwrap();
     assert_child_bytes(
         &ChildFrame::BodyReturned(BodyReturnedFrame {
@@ -1214,10 +1216,10 @@ fn reports_after_a_return_carry_what_the_body_returned() {
         &framed(
             concat!(
                 r#"{"kind":"body_returned","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                r#""returned":{"kind":"result"},"started_at":"2026-11-16T09:30:01.250Z","#,
+                r#""returned":{"kind":"value"},"started_at":"2026-11-16T09:30:01.250Z","#,
                 r#""left":{"count":1,"names":["poll"]}}"#,
             ),
-            br#"{"ok":null}"#,
+            b"\0{\"ok\":null}",
         ),
     );
     assert_child_bytes(
@@ -1230,9 +1232,9 @@ fn reports_after_a_return_carry_what_the_body_returned() {
             concat!(
                 r#"{"kind":"leftover_cancel","dispatch":2,"#,
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                r#""returned":{"kind":"result"},"started_at":"2026-11-16T09:30:01.250Z"}"#,
+                r#""returned":{"kind":"value"},"started_at":"2026-11-16T09:30:01.250Z"}"#,
             ),
-            br#"{"ok":null}"#,
+            b"\0{\"ok\":null}",
         ),
     );
     assert_child_bytes(
