@@ -91,6 +91,7 @@ serde = { version = "1", features = ["derive"] }
 # back as the float that was written; without it, serde_json gives the next
 # float for some texts.
 serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order", "float_roundtrip"] }
+memchr = "2"
 # The texts of integers and floats of the one-pass writer of a value
 # (`core::codec::proven_write`). serde_json depends on both already.
 itoa = "1"

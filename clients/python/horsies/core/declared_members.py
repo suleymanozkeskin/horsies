@@ -3,35 +3,46 @@ a durable function."""
 
 from __future__ import annotations
 
+import horsies._core as _core
 from horsies._outcomes import Err, Ok
-from horsies.core.codec import WalkWork, decode_in_pieces, encode_in_pieces
 from horsies.core.codec_failures import DecodeFailure, EncodeFailure, ReadsBackAsAnother
-from horsies.core.pieces import Pieces, at_once
-from horsies.core.read_back import difference_after_read_in_pieces
+from horsies.core.codec_plan import decode_plan_bytes_in_pieces, decode_typed_bytes, encode_plan_bytes_in_pieces, encode_typed_bytes, plan_of
+from horsies.core.pieces import Pieces
+from horsies.core.read_back import difference_after_read, difference_after_read_in_pieces, read_can_differ
 
 
-# SAFETY: `value` is a user value of any type and `declared` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it. The encoder and the decoder refuse what does not fit.
+# SAFETY: `value` is a user value of any type and `declared` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it. The native single-pass encoder refuses what does not fit.
 def encode_as_declared(value: object, declared: object) -> Ok[bytes] | Err[EncodeFailure | DecodeFailure | ReadsBackAsAnother]:
     """The wire bytes of `value`, or why it does not fit `declared`. Nothing is written.
 
-    The bytes must read back as `declared`. The encoder alone does not know the declared type: it writes a `dict` with a
-    key that the declared `TypedDict` does not name, and a text where the type wants an integer. The run would then fail at
-    its first read of the value, and the caller would not see why. A value that reads back as another one is refused too
-    (`difference_after_read`)."""
-    return at_once(encode_as_declared_in_pieces(value, declared), None)
+    The bytes must read back as `declared`. The native compiled plan checks the value against `declared` while writing
+    canonical UTF-8 JSON directly in one pass, with no intermediate tree. A value whose class runs its own code when read
+    (`read_can_differ`) is also checked to read back equal (`difference_after_read`)."""
+    encoded = encode_typed_bytes(value, declared)
+    if isinstance(encoded, Err) or not read_can_differ(declared):
+        return encoded
+    decoded = decode_typed_bytes(encoded.value, declared)
+    if isinstance(decoded, Err):
+        return Err(decoded.error)
+    difference = difference_after_read(encoded.value, decoded.value, declared)
+    return encoded if difference is None else Err(difference)
 
 
 # SAFETY: as in `encode_as_declared`.
 def encode_as_declared_in_pieces(
-    value: object, declared: object, *, text_limit: int | None = None
+    value: object,
+    declared: object,
+    *,
+    text_limit: int | None = None,
+    plan: _core.TypePlan | None = None,
 ) -> Pieces[Ok[bytes] | Err[EncodeFailure | DecodeFailure | ReadsBackAsAnother]]:
     """`encode_as_declared`, with a pause after a few milliseconds of work. A value whose JSON text is above `text_limit` bytes
     gives `TextAboveLimit`."""
-    work = WalkWork(limit=text_limit)
-    encoded = yield from encode_in_pieces(value, work)
-    if isinstance(encoded, Err):
-        return Err(encoded.error)
-    decoded = yield from decode_in_pieces(encoded.value, declared, work)
+    resolved = plan_of(declared) if plan is None else plan
+    encoded = yield from encode_plan_bytes_in_pieces(resolved, value, limit=text_limit)
+    if isinstance(encoded, Err) or not read_can_differ(declared):
+        return encoded
+    decoded = yield from decode_plan_bytes_in_pieces(resolved, encoded.value)
     if isinstance(decoded, Err):
         return Err(decoded.error)
     difference = yield from difference_after_read_in_pieces(encoded.value, decoded.value, declared)

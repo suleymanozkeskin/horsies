@@ -36,21 +36,19 @@ from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_plan import decode_plan_bytes_in_pieces, encode_plan_output_in_pieces, plan_of
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.body_log import AppCode, log_raised, task_body
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
-    declared_error_classes,
     WalkWork,
-    decode_bytes,
-    decode_in_pieces,
-    encode_in_pieces,
-    encode_value,
+    declared_error_classes,
     declared_error_payload_in_pieces,
+    encode_value,
 )
 from horsies.core.pieces import Pieces, at_once, in_turns
-from horsies.core.read_back import difference_after_read_in_pieces, error_difference_after_read_in_pieces
+from horsies.core.read_back import difference_after_read_in_pieces, error_difference_after_read_in_pieces, read_can_differ
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.import_path import words_before_the_module
 from horsies.core.worker.child_entry import (
@@ -598,7 +596,7 @@ def _compile_code_schedule(
     }
 
 
-# SAFETY: a task body has the signature `(Attempt, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them; `inspect.iscoroutinefunction` and `decode_bytes` then tell the call apart.
+# SAFETY: a task body has the signature `(Attempt, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them; `inspect.iscoroutinefunction` and the compiled type plans then tell the call apart.
 def wrap_task_body(
     task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int = STORED_VALUE_MAXIMUM
 ) -> tuple[Callable[..., Any], bool]:
@@ -612,13 +610,18 @@ def wrap_task_body(
     is_async = inspect.iscoroutinefunction(fn)
     in_tp = task._input_type
     ok_tp = task._ok_type
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
 
     if is_async:
 
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
+            nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
             try:
-                decoded_in = await in_turns(decode_in_pieces(raw_input, in_tp, WalkWork(limit=None)), None)
+                if in_plan is None:
+                    in_plan = plan_of(in_tp)
+                decoded_in = await in_turns(decode_plan_bytes_in_pieces(in_plan, raw_input), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
                 try:
@@ -628,7 +631,11 @@ def wrap_task_body(
                     core_attempt.end_stop_waits()
                 if _was_stopped_first(core_attempt, res):
                     return {'kind': 'STOP_REQUESTED'}
-                return await in_turns(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), core_attempt)
+                if ok_plan is None:
+                    ok_plan = plan_of(ok_tp)
+                return await in_turns(
+                    _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
+                )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(task_body(core_attempt), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -638,15 +645,23 @@ def wrap_task_body(
         return _async_runner, False
 
     def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
         try:
-            decoded_in = decode_bytes(raw_input, in_tp)
-            if isinstance(decoded_in, Err):
-                return _stored_input_unreadable_end(decoded_in.error)
-            res = fn(Attempt(core_attempt), decoded_in.value)
+            if in_plan is None:
+                in_plan = plan_of(in_tp)
+            ok_in, val_in = in_plan.decode_bytes(raw_input)
+            if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+                return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
+            res = fn(Attempt(core_attempt), val_in)
             if _was_stopped_first(core_attempt, res):
                 return {'kind': 'STOP_REQUESTED'}
-            return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), core_attempt)
+            if ok_plan is None:
+                ok_plan = plan_of(ok_tp)
+            return at_once(
+                _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
+            )
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             log_raised(task_body(core_attempt), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -669,13 +684,18 @@ def wrap_database_step_body(
     is_async = inspect.iscoroutinefunction(fn)
     in_tp = task._input_type
     ok_tp = task._ok_type
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
 
     if is_async:
 
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
+            nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
             try:
-                decoded_in = await in_turns(decode_in_pieces(raw_input, in_tp, WalkWork(limit=None)), None)
+                if in_plan is None:
+                    in_plan = plan_of(in_tp)
+                decoded_in = await in_turns(decode_plan_bytes_in_pieces(in_plan, raw_input), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
                 work = StepWork(core_tx)
@@ -684,7 +704,11 @@ def wrap_database_step_body(
                     res = await fn(tx, decoded_in.value)
                 finally:
                     await work.end()
-                return await in_turns(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), None)
+                if ok_plan is None:
+                    ok_plan = plan_of(ok_tp)
+                return await in_turns(
+                    _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None
+                )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -694,14 +718,20 @@ def wrap_database_step_body(
         return _async_runner, False
 
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
         try:
-            decoded_in = decode_bytes(raw_input, in_tp)
-            if isinstance(decoded_in, Err):
-                return _stored_input_unreadable_end(decoded_in.error)
+            if in_plan is None:
+                in_plan = plan_of(in_tp)
+            ok_in, val_in = in_plan.decode_bytes(raw_input)
+            if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+                return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
             tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
-            res = fn(tx, decoded_in.value)
-            return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), None)
+            res = fn(tx, val_in)
+            if ok_plan is None:
+                ok_plan = plan_of(ok_tp)
+            return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -716,7 +746,7 @@ def _built_in_failure_end(code: BuiltInCode, message: str) -> BridgeDict:
     return {'kind': 'DECLARED_ERROR', 'error_code': code.value, 'error_message': message, 'error_data': None}
 
 
-def _code_of_encode_failure(failure: EncodeFailure) -> BuiltInCode:
+def _code_of_encode_failure(failure: EncodeFailure | DecodeFailure) -> BuiltInCode:
     """The code of a body whose returned value, or the data of whose declared error, does not encode."""
     return BuiltInCode.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else BuiltInCode.RETURN_TYPE_MISMATCH
 
@@ -740,8 +770,14 @@ def _was_stopped_first(core_attempt: _core.CoreAttempt, res: object) -> bool:
     return not isinstance(res, StopRequested) and core_attempt.enter_end_path() == 'ALREADY_STOPPED'
 
 
-# SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_task_result_in_pieces` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
-def _task_end_in_pieces(res: object, ledger: LookedAtLedger, ok_tp: object, work: WalkWork) -> Pieces[BridgeDict]:
+# SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_task_result_in_pieces` test it before use, and `ok_tp` is a type form read by `plan_of`.
+def _task_end_in_pieces(
+    res: object,
+    ledger: LookedAtLedger,
+    ok_tp: object,
+    work: WalkWork,
+    ok_plan: _core.TypePlan | None = None,
+) -> Pieces[BridgeDict]:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
     unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -754,42 +790,58 @@ def _task_end_in_pieces(res: object, ledger: LookedAtLedger, ok_tp: object, work
         case FailedOutcomeReturned() as returned:
             return returned_outcome_end(res, returned)
         case BodyEndClean():
-            return (yield from _task_result_in_pieces(res, ok_tp, work))
+            return (yield from _task_result_in_pieces(res, ok_tp, work, ok_plan))
 
 
-# SAFETY: `res` is what a user body returned, of any type; the isinstance checks below test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
-def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces[BridgeDict]:
+# SAFETY: `res` is what a user body returned, of any type; the isinstance checks below test it before use, and `ok_tp` is a type form read by `plan_of`.
+def _task_result_in_pieces(
+    res: object,
+    ok_tp: object,
+    work: WalkWork,
+    ok_plan: _core.TypePlan | None = None,
+) -> Pieces[BridgeDict]:
     """The end of a body that returned `res`.
 
-    `Ok(value)`: the value must encode and must read back as the declared type, or the end is
+    `Ok(value)`: the value must encode and fit the declared type in one native pass, or the end is
     `RETURN_VALUE_NOT_STORABLE` or `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work`
     is not encoded to its end: the end is `RESULT_TOO_LARGE`. A value that reads back as another one ends
     `RESULT_DOES_NOT_READ_BACK`, and so does the data of an error. `Err(error)`: a declared error whose data must encode.
     Anything else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
-        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_in_pieces` takes any value, so `object` is the type read.
-        encoded = yield from encode_in_pieces(cast('Ok[object]', res).value, work)
-        if isinstance(encoded, Err) and isinstance(encoded.error, TextAboveLimit):
-            return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, encoded.error.message)
-        if isinstance(encoded, Err):
-            if isinstance(encoded.error, AboveStoredMaximum):
-                return _result_too_large('the return value', encoded.error)
+        plan = plan_of(ok_tp) if ok_plan is None else ok_plan
+        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; the compiled plan takes any value.
+        encoded = yield from encode_plan_output_in_pieces(plan, cast('Ok[object]', res).value, limit=work.limit)
+        if isinstance(encoded, Ok):
+            if read_can_differ(ok_tp):
+                written = encoded.value.to_bytes()
+                read_back = yield from decode_plan_bytes_in_pieces(plan, written)
+                if isinstance(read_back, Err):
+                    return _built_in_failure_end(
+                        BuiltInCode.RETURN_TYPE_MISMATCH,
+                        f'the return value does not fit the declared type: {read_back.error.message}',
+                    )
+                difference = yield from difference_after_read_in_pieces(written, read_back.value, ok_tp)
+                if difference is not None:
+                    return _built_in_failure_end(
+                        BuiltInCode.RESULT_DOES_NOT_READ_BACK,
+                        f'the return value does not read back as it was returned: {difference.message}',
+                    )
+            return {'kind': 'OK', 'output': encoded.value}
+        phase, failure = encoded.error
+        if phase == 'over_bound':
+            if isinstance(failure, TextAboveLimit):
+                return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, failure.message)
+            if isinstance(failure, AboveStoredMaximum):
+                return _result_too_large('the return value', failure)
+        if phase == 'encode':
             return _built_in_failure_end(
-                _code_of_encode_failure(encoded.error), f'the return value cannot be encoded: {encoded.error.message}'
+                _code_of_encode_failure(failure), f'the return value cannot be encoded: {failure.message}'
             )
-        read_back = yield from decode_in_pieces(encoded.value, ok_tp, work)
-        if isinstance(read_back, Err):
-            return _built_in_failure_end(
-                BuiltInCode.RETURN_TYPE_MISMATCH,
-                f'the return value does not fit the declared type: {read_back.error.message}',
-            )
-        difference = yield from difference_after_read_in_pieces(encoded.value, read_back.value, ok_tp)
-        if difference is not None:
-            return _built_in_failure_end(
-                BuiltInCode.RESULT_DOES_NOT_READ_BACK, f'the return value does not read back as it was returned: {difference.message}'
-            )
-        return {'kind': 'OK', 'output': encoded.value}
+        return _built_in_failure_end(
+            BuiltInCode.RETURN_TYPE_MISMATCH,
+            f'the return value does not fit the declared type: {failure.message}',
+        )
     if isinstance(res, Err):
         # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `declared_error_payload_in_pieces` takes the error as `object`.
         payload = yield from declared_error_payload_in_pieces(cast('Err[object]', res).error, work)
@@ -828,19 +880,26 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
     fit the declared input type is a defect of the builder, and nothing of the graph is stored."""
     from horsies._context import GraphBuilder
 
+    in_plan: _core.TypePlan | None = None
+
     def _run_builder(
         _name: str, _version: int, raw_input: bytes, origin: BridgeDict, root_origin: BridgeDict
     ) -> BridgeDict:
-        decoded_in = decode_bytes(raw_input, wf._input_type)
-        if isinstance(decoded_in, Err):
+        nonlocal in_plan
+        if in_plan is None:
+            in_plan = plan_of(wf._input_type)
+        ok_in, val_in = in_plan.decode_bytes(raw_input)
+        if not ok_in:
+            # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+            failure = cast('DecodeFailure', val_in)
             return {
                 'kind': 'INPUT_UNREADABLE',
                 'declared_type': type_text(wf._input_type),
-                'cause': decoded_in.error.message,
+                'cause': failure.message,
             }
         state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
         try:
-            end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+            end_obj = wf._builder(GraphBuilder(state), val_in)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             log_raised(AppCode(f'the builder of the graph {wf.name!r}'), exc)
             raise
@@ -852,12 +911,18 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
     return _run_builder
 
 
-# SAFETY: `tp` is the declared type of a task or workflow value, in any annotation form; `decode_bytes` resolves the form and refuses one it cannot read.
+# SAFETY: `tp` is the declared type of a task or workflow value, in any annotation form; `plan_of` compiles it once and refuses one it cannot read.
 def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
+    plan: _core.TypePlan | None = None
+
     def _check(raw: bytes) -> str | None:
-        decoded = decode_bytes(raw, tp)
-        if isinstance(decoded, Err):
-            return decoded.error.message
+        nonlocal plan
+        if plan is None:
+            plan = plan_of(tp)
+        ok, payload = plan.decode_bytes(raw)
+        if not ok:
+            # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+            return cast('DecodeFailure', payload).message
         return None
 
     return _check

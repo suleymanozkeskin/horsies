@@ -692,6 +692,7 @@ dependencies = [
  "itoa",
  "libc",
  "log",
+ "memchr",
  "mime_guess",
  "opentelemetry",
  "opentelemetry-otlp",
