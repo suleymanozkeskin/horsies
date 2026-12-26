@@ -470,6 +470,7 @@ fn defect_of(what: ContractDefect) -> Failure {
 /// Splits the stored refusal `refusal` of the call kind `kind` into the class
 /// that it names alone, or the read that its class needs. Pure.
 fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
+    use RefusalKind as Kind;
     let ready = |class: RefusalKind| Stored::Ready(Ok(class));
     match refusal {
         CallRefusedAtApply::KeyConflict {
@@ -498,15 +499,15 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
             item_index,
             run_limit_id,
         },
-        CallRefusedAtApply::IdRangeClosed { .. } => ready(RefusalKind::IdRangeClosed),
+        CallRefusedAtApply::IdRangeClosed { .. } => ready(Kind::IdRangeClosed),
         CallRefusedAtApply::TaskRunIdConflict { .. }
         | CallRefusedAtApply::WorkflowRunIdConflict { .. } => {
             Stored::Ready(Err(defect_of(ContractDefect::RunIdAlreadyExists)))
         }
-        CallRefusedAtApply::DeployRefused { code, .. } => ready(RefusalKind::ApplyRefused {
+        CallRefusedAtApply::DeployRefused { code, .. } => ready(Kind::ApplyRefused {
             cause: ApplyRefusedCause::Deploy(code),
         }),
-        CallRefusedAtApply::InvalidCallRefused { code, .. } => ready(RefusalKind::ApplyRefused {
+        CallRefusedAtApply::InvalidCallRefused { code, .. } => ready(Kind::ApplyRefused {
             cause: ApplyRefusedCause::InvalidCall {
                 code,
                 field: CallField::Call,
@@ -516,30 +517,30 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
             Stored::Ready(Err(defect_of(ContractDefect::HeldCommandPayloadMalformed)))
         }
         CallRefusedAtApply::RerunSourceCompleted { .. } => {
-            ready(RefusalKind::RerunRefusedSourceCompleted)
+            ready(Kind::RerunRefusedSourceCompleted)
         }
         CallRefusedAtApply::RerunSourceNotEnded { .. } => {
-            ready(RefusalKind::RerunRefusedSourceNotEnded)
+            ready(Kind::RerunRefusedSourceNotEnded)
         }
         CallRefusedAtApply::RerunSourceIsChild {
             root_workflow_run_id,
-        } => ready(RefusalKind::RerunSourceIsChild {
+        } => ready(Kind::RerunSourceIsChild {
             root: WorkflowRunId::new(root_workflow_run_id),
         }),
-        CallRefusedAtApply::RunNotFound { .. } => ready(RefusalKind::RunNotFound),
+        CallRefusedAtApply::RunNotFound { .. } => ready(Kind::RunNotFound),
         CallRefusedAtApply::RunDroppedByRetention { .. } => {
-            ready(RefusalKind::RunDroppedByRetention)
+            ready(Kind::RunDroppedByRetention)
         }
         CallRefusedAtApply::RunDroppedOutsideRetention { .. } => {
-            ready(RefusalKind::RunDroppedOutsideRetention)
+            ready(Kind::RunDroppedOutsideRetention)
         }
         CallRefusedAtApply::RunNotFoundMayStillCommit { .. } => {
-            ready(RefusalKind::RunNotFoundMayStillCommit)
+            ready(Kind::RunNotFoundMayStillCommit)
         }
         CallRefusedAtApply::RunOfAnotherDefinition { target_id } => {
             Stored::OtherDefinition { target_id }
         }
-        CallRefusedAtApply::ValueErased { .. } => ready(RefusalKind::ValueErased),
+        CallRefusedAtApply::ValueErased { .. } => ready(Kind::ValueErased),
         CallRefusedAtApply::Signal(refusal) => Stored::Signal(refusal),
     }
 }

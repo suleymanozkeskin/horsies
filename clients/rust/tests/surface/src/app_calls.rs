@@ -247,12 +247,12 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
     match app.signal(&run, approval).await {
         SignalOutcome::Signaled(signaled) => reply(app, &signaled).await,
         SignalOutcome::NotSignaled(reason) => {
-            reasons!(reason, SignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
+            reasons!(reason, SignalReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
         }
         SignalOutcome::MaybeSignaled(maybe) => match app.repeat(maybe).await {
             SignalOutcome::Signaled(signaled) => read(signaled.run),
             SignalOutcome::NotSignaled(reason) => {
-                reasons!(reason, RepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
+                reasons!(reason, RepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
             }
             SignalOutcome::MaybeSignaled(maybe) => maybe_reason(maybe.reason),
         },
@@ -288,7 +288,7 @@ async fn reply(app: &Client, signaled: &Signaled<Ack>) {
         },
         Ok(ReplyWaitAnswer::StillOpen(open)) => read(open.state),
         Err(reason) => {
-            reasons!(reason, ReplyWaitReason::{RunDroppedByRetention, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, ReplyWaitReason::{RunDroppedByRetention, RunDroppedOutsideRetention, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
 }
@@ -305,12 +305,12 @@ pub async fn reruns(
                 (rerun.run, rerun.already_rerun);
         }
         RerunOutcome::NotRerun(reason) => {
-            reasons!(reason, TaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, TaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
             RerunOutcome::Rerun(rerun) => read(rerun.run),
             RerunOutcome::NotRerun(reason) => {
-                reasons!(reason, RepeatTaskRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+                reasons!(reason, RepeatTaskRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
             }
             RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
         },
@@ -319,19 +319,19 @@ pub async fn reruns(
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
         KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedRerunOutcome::NotRerun(reason) => {
-            reasons!(reason, KeyedTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, KeyedTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         KeyedRerunOutcome::MaybeRerun(maybe) => read(maybe.run),
     }
     match app.rerun(&workflow_run, "retry by hand").await {
         RerunOutcome::Rerun(rerun) => read(rerun.run),
         RerunOutcome::NotRerun(reason) => {
-            reasons!(reason, WorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, WorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
             RerunOutcome::Rerun(rerun) => read(rerun.run),
             RerunOutcome::NotRerun(reason) => {
-                reasons!(reason, RepeatWorkflowRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+                reasons!(reason, RepeatWorkflowRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
             }
             RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
         },
@@ -340,7 +340,7 @@ pub async fn reruns(
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
         KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedRerunOutcome::NotRerun(reason) => {
-            reasons!(reason, KeyedWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, KeyedWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         KeyedRerunOutcome::MaybeRerun(maybe) => read(maybe.run),
     }
@@ -383,13 +383,13 @@ pub async fn transaction_now(
     match tx.now().rerun(&task_run, "again").await {
         Ok(rerun) => read(rerun.run),
         Err(reason) => {
-            reasons!(reason, TxTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+            reasons!(reason, TxTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
     match tx.now().rerun(&workflow_run, "again").await {
         Ok(rerun) => read(rerun.run),
         Err(reason) => {
-            reasons!(reason, TxWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+            reasons!(reason, TxWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
 }
@@ -462,7 +462,7 @@ pub async fn transaction_after_commit(
     {
         Ok(held) => read((held.run, held.call.to_string())),
         Err(reason) => {
-            reasons!(reason, TxKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+            reasons!(reason, TxKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
 }
@@ -542,7 +542,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
             None => {}
             Some(SignalOutcome::Signaled(signaled)) => read(signaled.run),
             Some(SignalOutcome::NotSignaled(reason)) => {
-                reasons!(reason, HeldSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused})
+                reasons!(reason, HeldSignalReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused})
             }
             Some(SignalOutcome::MaybeSignaled(maybe)) => read(maybe.reason.run_ids),
         },
@@ -562,7 +562,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
             None => {}
             Some(RerunOutcome::Rerun(rerun)) => read(rerun.run),
             Some(RerunOutcome::NotRerun(reason)) => {
-                reasons!(reason, HeldRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused})
+                reasons!(reason, HeldRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused})
             }
             Some(RerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
         },
@@ -572,7 +572,7 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
             Some(KeyedRerunOutcome::Rerun(rerun)) => read(rerun.run),
             Some(KeyedRerunOutcome::KeyConflict(conflict)) => read(conflict.run),
             Some(KeyedRerunOutcome::NotRerun(reason)) => {
-                reasons!(reason, HeldKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused})
+                reasons!(reason, HeldKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused})
             }
             Some(KeyedRerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
         },
@@ -657,7 +657,7 @@ pub async fn waits(
             reasons!(end.reason, TaskRunEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed})
         }
         Err(WaitError::NotRead(reason)) => {
-            reasons!(reason, WaitReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, WaitReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     match app.wait(&durable_run, bound).await {
@@ -694,13 +694,13 @@ pub async fn change_waits(
         Ok(ChangeWaitAnswer::Seen(seen)) => read((seen.value.state, seen.token, seen.skipped)),
         Ok(ChangeWaitAnswer::NoChangeYet { state }) => read(format!("{state:?}")),
         Err(reason) => {
-            reasons!(reason, ChangeWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, ChangeWaitReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.wait_change_after(&run, &token, bound).await {
         Ok(_answer) => {}
         Err(reason) => {
-            reasons!(reason, TokenChangeWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, TokenChangeWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.wait_published(&task_run, PROGRESS, bound).await {
@@ -710,13 +710,13 @@ pub async fn change_waits(
         Ok(PublishedWaitAnswer::NoMoreValues { end }) => read(format!("{end:?}")),
         Ok(PublishedWaitAnswer::NoNewValueYet { state }) => read(format!("{state:?}")),
         Err(reason) => {
-            reasons!(reason, PublishedWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, PublishedWaitReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     match app.wait_published_after(&run, STAGE, &token, bound).await {
         Ok(_answer) => {}
         Err(reason) => {
-            reasons!(reason, TokenPublishedWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, TokenPublishedWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     let after = OutputPosition {
@@ -735,7 +735,7 @@ pub async fn change_waits(
         Ok(OutputWaitAnswer::OutputDone { end }) => read(format!("{end:?}")),
         Ok(OutputWaitAnswer::NoOutputYet { state }) => read(format!("{state:?}")),
         Err(reason) => {
-            reasons!(reason, OutputWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, OutputWaitReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
 }
@@ -749,7 +749,7 @@ pub async fn run_reads(
     match app.state(&task_run).await {
         Ok(facts) => read(task_facts(&facts)),
         Err(reason) => {
-            reasons!(reason, ReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, ReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.state(&run).await {
@@ -759,14 +759,14 @@ pub async fn run_reads(
     match app.input(&run).await {
         Ok(order) => read(order.account),
         Err(reason) => {
-            reasons!(reason, InputReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, InputReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     match app.published(&task_run, PROGRESS).await {
         Ok(PublishedReadAnswer::Published(percent)) => read(percent),
         Ok(PublishedReadAnswer::NotPublishedYet) => {}
         Err(reason) => {
-            reasons!(reason, PublishedReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, PublishedReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     if let Ok(attempts) = app.attempts(&task_run).await {
@@ -776,7 +776,7 @@ pub async fn run_reads(
         Ok(EncodedWorkflowRunRef::DurableFunction(found)) => read(found.id().to_string()),
         Ok(EncodedWorkflowRunRef::Graph(found)) => read(found.id().to_string()),
         Err(reason) => {
-            reasons!(reason, WorkflowRunReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, DeployError, TransientError})
+            reasons!(reason, WorkflowRunReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, DeployError, TransientError})
         }
     }
     match app.run_for_key(Charge::definition(), "c").await {
@@ -920,13 +920,13 @@ pub async fn step_reads(
             page.next_page,
         )),
         Err(reason) => {
-            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.steps(&graph, page()).await {
         Ok(page) => read(page.items),
         Err(reason) => {
-            reasons!(reason, GraphStepsReadReason::{GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, GraphStepsReadReason::{GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.step(&durable, 1_u32, Ledger::definition()).await {
@@ -934,13 +934,13 @@ pub async fn step_reads(
             let _outcome: Option<Result<u64, StepError<NoError, NodeEndReason>>> = step.outcome;
         }
         Err(reason) => {
-            reasons!(reason, DurableStepReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, DurableStepReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     match app.step(&graph, "charge_0", Charge::definition()).await {
         Ok(step) => read((step.facts, step.outcome)),
         Err(reason) => {
-            reasons!(reason, GraphStepReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, GraphStepReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
     if let Ok(step) = app.step(&graph, "nudge", NUDGE).await
@@ -966,13 +966,13 @@ pub async fn step_reads(
     match app.step_end_hooks(&durable, 3_u32).await {
         Ok(_answer) => {}
         Err(reason) => {
-            reasons!(reason, DurableStepEndHooksReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, DurableStepEndHooksReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
     match app.step_end_hooks(&graph, "charge_0").await {
         Ok(_answer) => {}
         Err(reason) => {
-            reasons!(reason, GraphStepEndHooksReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, GraphStepEndHooksReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
     }
 }
@@ -1005,7 +1005,7 @@ pub async fn history(app: &Client, run: DurableRunRef<Order, Receipt, OrderError
             .map(|row| format!("{} {}", row.at, workflow_event(&row.event)))
             .collect(),
         Err(reason) => {
-            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
             Vec::new()
         }
     }
@@ -1115,7 +1115,7 @@ pub async fn commands(
         CommandOutcome::Applied { applied_at } => read(applied_at.to_string()),
         CommandOutcome::AlreadyInTargetState => {}
         CommandOutcome::NotApplied(reason) => {
-            reasons!(reason, TaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, TaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         CommandOutcome::MaybeApplied(maybe) => read(maybe.reason.retry()),
     }
@@ -1125,7 +1125,7 @@ pub async fn commands(
     {
         CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
         CommandOutcome::NotApplied(reason) => {
-            reasons!(reason, WorkflowCommandReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, WorkflowCommandReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         CommandOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
     }
@@ -1135,7 +1135,7 @@ pub async fn commands(
         .fail(&run, RunningSteps::StopRunningSteps, "give up")
         .await;
     if let CommandOutcome::NotApplied(reason) = app.unblock(&run, &quarantine, "fixed").await {
-        reasons!(reason, UnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, UnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     match app
         .request_end(&run, Duration::from_secs(600), "shutdown")
@@ -1146,14 +1146,14 @@ pub async fn commands(
             read(window_ends_at.to_string());
         }
         RequestEndOutcome::NotApplied(reason) => {
-            reasons!(reason, RequestEndReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, RequestEndReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         RequestEndOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
     }
     match app.move_to_version(&run, 2, "migrate").await {
         VersionMoveOutcome::VersionMoveRecorded(moved) => read(moved.version),
         VersionMoveOutcome::NotApplied(reason) => {
-            reasons!(reason, VersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+            reasons!(reason, VersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
         VersionMoveOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
     }

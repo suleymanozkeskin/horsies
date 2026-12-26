@@ -430,9 +430,9 @@ fn rerun_site(lost: LostReplyRepair) -> CallSite {
     }
 }
 
-#[test]
-fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
-    let cases: Vec<(WorkflowRerunRefusal, RefusalCode)> = vec![
+/// The refusals of a rerun whose source is absent, each with its code.
+fn refusals_of_an_absent_source() -> [(WorkflowRerunRefusal, RefusalCode); 4] {
+    [
         (
             WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunNotFound),
             RefusalCode::RunNotFound,
@@ -449,6 +449,12 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
             WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit),
             RefusalCode::RunNotFoundMayStillCommit,
         ),
+    ]
+}
+
+#[test]
+fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
+    let cases: Vec<(WorkflowRerunRefusal, RefusalCode)> = vec![
         (
             WorkflowRerunRefusal::SourceIsChild {
                 root_workflow_run_id: Uuid::from_u128(3),
@@ -498,7 +504,7 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
             RefusalCode::IdRangeNotOpen,
         ),
     ];
-    for (refusal, expected) in cases {
+    for (refusal, expected) in cases.into_iter().chain(refusals_of_an_absent_source()) {
         let shown = format!("{refusal:?}");
         let error = WorkflowRerunError::Refused(refusal);
         let failure = error.failure(&rerun_site(LostReplyRepair::ReadOnly));

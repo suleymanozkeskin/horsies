@@ -110,20 +110,23 @@ pub fn classify_covering_ranges(ranges: &[RangeAbsenceObservation]) -> TaskAbsen
     absence_of_ranges(ranges.iter())
 }
 
-/// [`classify_covering_ranges`] for ranges that stand in no slice of their own. Pure.
+/// [`classify_covering_ranges`] for ranges that stand in no slice of their own, in one
+/// walk. Pure.
 pub(crate) fn absence_of_ranges<'a>(
-    ranges: impl Iterator<Item = &'a RangeAbsenceObservation> + Clone,
+    ranges: impl Iterator<Item = &'a RangeAbsenceObservation>,
 ) -> TaskAbsenceReason {
-    let any = |holds: fn(&RangeAbsenceObservation) -> bool| ranges.clone().any(holds);
-    if any(RangeAbsenceObservation::lost_its_run_rows) {
-        TaskAbsenceReason::RunDroppedOutsideRetention
-    } else if any(RangeAbsenceObservation::is_reached_by_retention) {
-        TaskAbsenceReason::RunDroppedByRetention
-    } else if any(|range| range.state == 1) {
-        TaskAbsenceReason::RunNotFoundMayStillCommit
-    } else {
-        TaskAbsenceReason::RunNotFound
+    let mut reason = TaskAbsenceReason::RunNotFound;
+    for range in ranges {
+        if range.lost_its_run_rows() {
+            return TaskAbsenceReason::RunDroppedOutsideRetention;
+        }
+        if range.is_reached_by_retention() {
+            reason = TaskAbsenceReason::RunDroppedByRetention;
+        } else if range.state == 1 && reason == TaskAbsenceReason::RunNotFound {
+            reason = TaskAbsenceReason::RunNotFoundMayStillCommit;
+        }
     }
+    reason
 }
 
 /// Decoded user value returned by a read path after passing through
