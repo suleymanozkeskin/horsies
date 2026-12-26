@@ -155,7 +155,7 @@ pub(crate) async fn apply_start_batch_inline_in_caller<T: CallerTransaction>(
         false => read_ranges(run, items, &entries).await?,
     };
     let versions = read_version(run, workflow_name, version).await?;
-    let resolved = resolve_items(items, versions, timings)?;
+    let resolved = resolve_items(items, &versions, timings)?;
     admit_ranges(run, items, &ranges).await?;
     let rows = inline_rows(&resolved, db_now.transaction_start);
     let routes: Vec<i32> = rows

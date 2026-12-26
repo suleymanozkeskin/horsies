@@ -117,7 +117,7 @@ pub(crate) async fn lock_start_items_on_tx<'items>(
     let timings = resolve_timings(items, db_now, limit, mode)?;
     let ranges = run.load_ranges(tx, items).await?;
     let versions = run.load_versions(tx, items).await?;
-    let resolved = resolve_items(items, versions, timings)?;
+    let resolved = resolve_items(items, &versions, timings)?;
     run.lock_root_ids(tx, items).await?;
     run.admit_ranges(tx, items, &ranges).await?;
     run.lock_limit_keys(tx, &resolved).await?;

@@ -579,13 +579,13 @@ fn limit_of(
 /// fails.
 pub(super) fn resolve_items(
     items: &[PreparedWorkflowStart],
-    rows: Vec<VersionRow>,
+    rows: &[VersionRow],
     timings: Vec<ResolvedTiming>,
 ) -> Result<Vec<ResolvedWorkflowItem>, StartWorkflowError> {
     let mut by_name_version: HashMap<(&str, i16), &RegisteredVersionMeta> =
         HashMap::with_capacity(rows.len());
     let mut latest_by_name: HashMap<&str, &RegisteredVersionMeta> = HashMap::new();
-    for row in &rows {
+    for row in rows {
         latest_by_name
             .entry(row.workflow_name.as_str())
             .or_insert(&row.meta);
@@ -856,7 +856,7 @@ mod tests {
             );
         }
 
-        let resolved = resolve_items(&items, rows, timings).expect("500 items resolve");
+        let resolved = resolve_items(&items, &rows, timings).expect("500 items resolve");
         assert_eq!(resolved.len(), 500);
         for (index, item) in resolved.iter().enumerate() {
             assert_eq!(item.workflow_version_id, 100 + (index % 10) as i32);
