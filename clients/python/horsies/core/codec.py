@@ -901,6 +901,7 @@ def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     ok, payload = _core.parse_json_bytes(raw)
     if ok:
         return Ok(payload)
+    # SAFETY: `_core.parse_json_bytes` returns `(False, detail_str)` when `ok` is `False`.
     return Err(BytesNotJson(cast('str', payload)))
 
 
@@ -3684,6 +3685,7 @@ class CodecPlanSupport:
     place_of_non_utf8: Callable[[object], str]
 
 
+# SAFETY: `raw_obj` is a parsed JSON object dict handed from the Rust decoder for graph outcome union decoding.
 def _decode_graph_outcome_or_none(
     raw_obj: dict[str, object],
     members: tuple[object, ...],

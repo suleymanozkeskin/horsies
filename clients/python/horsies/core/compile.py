@@ -651,6 +651,7 @@ def wrap_task_body(
                 in_plan = plan_of(in_tp)
             ok_in, val_in = in_plan.decode_bytes(raw_input)
             if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
             res = fn(Attempt(core_attempt), val_in)
             if _was_stopped_first(core_attempt, res):
@@ -723,6 +724,7 @@ def wrap_database_step_body(
                 in_plan = plan_of(in_tp)
             ok_in, val_in = in_plan.decode_bytes(raw_input)
             if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
             tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
             res = fn(tx, val_in)
@@ -800,8 +802,8 @@ def _task_result_in_pieces(
     else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
-        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; the compiled plan takes any value.
         plan = plan_of(ok_tp) if ok_plan is None else ok_plan
+        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; the compiled plan takes any value.
         encoded = yield from encode_plan_output_in_pieces(plan, cast('Ok[object]', res).value, limit=work.limit)
         if isinstance(encoded, Ok):
             return {'kind': 'OK', 'output': encoded.value}
@@ -860,10 +862,12 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
             in_plan = plan_of(wf._input_type)
         ok_in, val_in = in_plan.decode_bytes(raw_input)
         if not ok_in:
+            # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+            failure = cast('DecodeFailure', val_in)
             return {
                 'kind': 'INPUT_UNREADABLE',
                 'declared_type': type_text(wf._input_type),
-                'cause': cast('DecodeFailure', val_in).message,
+                'cause': failure.message,
             }
         state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
         try:
@@ -889,6 +893,7 @@ def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
             plan = plan_of(tp)
         ok, payload = plan.decode_bytes(raw)
         if not ok:
+            # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
             return cast('DecodeFailure', payload).message
         return None
 

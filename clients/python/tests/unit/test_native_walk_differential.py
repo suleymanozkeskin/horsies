@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict, cast
+from typing import Annotated, Literal, NotRequired, Protocol, Required, TypedDict, cast
 
 import pydantic
 
@@ -51,6 +51,7 @@ from horsies.core.declared_members import encode_as_declared
 # --- Reference pure-Python oracle (mirrors pre-native behavior) ---
 
 
+# SAFETY: `value` is any test value passed into the reference codec oracle.
 def _ref_encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
@@ -64,6 +65,7 @@ def _ref_encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
         return Err(CoreRefusedValue(str(err), path=support.place_of_non_utf8(value)))
 
 
+# SAFETY: `target_type` is a Python type expression under test in the reference codec oracle.
 def _ref_decode_bytes(raw: bytes, target_type: object) -> Ok[object] | Err[DecodeFailure]:
     unwrapped = _codec.unwrap_type(target_type)
     if unwrapped is EncodedValue:
@@ -85,6 +87,7 @@ def _ref_decode_bytes(raw: bytes, target_type: object) -> Ok[object] | Err[Decod
     return decoded
 
 
+# SAFETY: `value` is any test value and `declared` is a Python type expression under test.
 def _ref_encode_as_declared(value: object, declared: object) -> Ok[bytes] | Err[EncodeFailure | DecodeFailure]:
     encoded = _ref_encode_value(value)
     if isinstance(encoded, Err):
@@ -117,6 +120,7 @@ class CustomMissingEnum(enum.Enum):
     NO = 'no'
 
     @classmethod
+    # SAFETY: `enum.Enum._missing_` takes an arbitrary lookup value from Python's enum machinery.
     def _missing_(cls, value: object) -> CustomMissingEnum | None:
         if isinstance(value, str) and value.lower() == 'y':
             return cls.YES
@@ -412,11 +416,11 @@ def test_differential_all_valid_types_and_roundtrips() -> None:
             _assert_same_decode_result(got_dp, ref_dec, f'decode_parsed({name})')
 
     # Verify opaque IDs round-trip identically
-    task_id = TaskRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    wf_id = WorkflowRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    q_id = QuarantineId._from_parts(42, sample_uuid)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    w_id = WorkerId._from_int(7)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
-    ci_id = ChildProcessIncidentId._from_int(19)  # pyright: ignore[reportPrivateUsage] -- constructing test ID fixture without a live DB
+    task_id = TaskRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage]  # SAFETY: constructing test ID fixture without a live DB
+    wf_id = WorkflowRunId._from_uuid(sample_uuid)  # pyright: ignore[reportPrivateUsage]  # SAFETY: constructing test ID fixture without a live DB
+    q_id = QuarantineId._from_parts(42, sample_uuid)  # pyright: ignore[reportPrivateUsage]  # SAFETY: constructing test ID fixture without a live DB
+    w_id = WorkerId._from_int(7)  # pyright: ignore[reportPrivateUsage]  # SAFETY: constructing test ID fixture without a live DB
+    ci_id = ChildProcessIncidentId._from_int(19)  # pyright: ignore[reportPrivateUsage]  # SAFETY: constructing test ID fixture without a live DB
     opaque_cases: tuple[tuple[str, object, object], ...] = (
         ('TaskRunId', task_id, TaskRunId),
         ('WorkflowRunId', wf_id, WorkflowRunId),
@@ -430,6 +434,9 @@ def test_differential_all_valid_types_and_roundtrips() -> None:
         _assert_same_encode_result(got_enc, ref_enc, name)
         assert isinstance(got_enc, Ok)
         _assert_same_decode_result(decode_bytes(got_enc.value, tp), _ref_decode_bytes(got_enc.value, tp), name)
+
+
+type _NestedList = int | list[_NestedList]
 
 
 def test_differential_all_refusal_cases_and_no_value_leakage() -> None:
@@ -515,7 +522,7 @@ def test_differential_all_refusal_cases_and_no_value_leakage() -> None:
     assert isinstance(dup_res, Err) and isinstance(dup_res.error, BytesNotJson)
 
     # Nesting depth bounds: 200 accepted on encode, 201 refused
-    deep_ok: Any = 1
+    deep_ok: _NestedList = 1
     for _ in range(200):
         deep_ok = [deep_ok]
     deep_bad = [deep_ok]
@@ -568,6 +575,7 @@ def test_reentrant_user_property_and_destructor_do_not_deadlock() -> None:
     stepper = plan_of(dict[str, int]).start_encode(m)
     res = stepper.step(5_000)
     assert res is not None
+    # SAFETY: `EncodeStepper.step` with `as_output=False` returns `(bool, bytes)` when finished.
     ok, payload = cast('tuple[bool, bytes]', res)
     assert ok and payload == b'{"a":1,"b":2}'
     assert len(reentered) >= 1
@@ -579,6 +587,7 @@ def test_time_sliced_encode_and_decode_steppers_match_one_shot() -> None:
 
     one_shot_ok, one_shot_bytes = plan.encode_bytes(items)
     assert one_shot_ok
+    # SAFETY: `TypePlan.encode_bytes` returns `(True, bytes)` on success.
     expected_bytes = cast('bytes', one_shot_bytes)
 
     # Tiny 1-microsecond budget forces multiple Pause yields across the 10k items
@@ -589,6 +598,7 @@ def test_time_sliced_encode_and_decode_steppers_match_one_shot() -> None:
         if stepped is None:
             enc_pauses += 1
             continue
+        # SAFETY: `EncodeStepper.step` with `as_output=False` returns `(bool, bytes)` when finished.
         ok, payload = cast('tuple[bool, bytes]', stepped)
         assert ok
         assert payload == expected_bytes
@@ -601,6 +611,7 @@ def test_time_sliced_encode_and_decode_steppers_match_one_shot() -> None:
         stepped = out_stepper.step(50)
         if stepped is None:
             continue
+        # SAFETY: `EncodeStepper.step` with `as_output=True` returns `(bool, EncodedOutput)` when finished.
         ok, output_handle = cast('tuple[bool, _core.EncodedOutput]', stepped)
         assert ok
         assert len(output_handle) == len(expected_bytes)
@@ -615,6 +626,7 @@ def test_time_sliced_encode_and_decode_steppers_match_one_shot() -> None:
         if stepped is None:
             dec_pauses += 1
             continue
+        # SAFETY: `DecodeStepper.step` returns `(True, list[SlottedPoint])` for `plan_of(list[SlottedPoint])`.
         ok, decoded = cast('tuple[bool, list[SlottedPoint]]', stepped)
         assert ok
         assert decoded == items
@@ -632,11 +644,27 @@ def test_size_limit_stops_walk_immediately() -> None:
     elapsed_ms = (time_mod.perf_counter() - t0) * 1_000.0
 
     assert not ok
+    # SAFETY: `TypePlan.encode_bytes` returns `(False, (phase, failure))` on refusal.
     phase, failure = cast('tuple[str, EncodeFailure]', payload)
     assert phase == 'over_bound'
     assert isinstance(failure, AboveStoredMaximum)
     assert failure.limit_bytes == 1_024
     assert elapsed_ms < 50.0, f'size-limit walk took {elapsed_ms:.1f} ms; should stop immediately'
+
+
+class _CorpusGenModule(Protocol):
+    TARGET_SIZES: dict[str, int]
+    DEFAULT_SEED: int
+
+    def generate_order_batch(self, target_bytes: int, seed: int) -> bytes: ...
+    def generate_document(self, target_bytes: int, seed: int) -> bytes: ...
+    def generate_event_batch(self, target_bytes: int, seed: int) -> bytes: ...
+
+
+class _CorpusModelsModule(Protocol):
+    OrderBatch: type[object]
+    Document: type[object]
+    EventBatch: type[object]
 
 
 def _load_module(name: str, path: Path) -> object:
@@ -651,22 +679,21 @@ def _load_module(name: str, path: Path) -> object:
 def test_shared_realistic_corpus_round_trip() -> None:
     """Verify the shared realistic corpus models decode and re-encode byte-for-byte."""
     corpus_dir = Path(__file__).resolve().parents[4] / 'crossclient' / 'bench_corpus'
-    gen = _load_module('_horsies_bench_generate', corpus_dir / 'generate.py')
-    models = _load_module('_horsies_bench_models_py', corpus_dir / 'models_py.py')
+    # SAFETY: `crossclient/bench_corpus/generate.py` exposes the `_CorpusGenModule` protocol attributes.
+    gen = cast('_CorpusGenModule', _load_module('_horsies_bench_generate', corpus_dir / 'generate.py'))
+    # SAFETY: `crossclient/bench_corpus/models_py.py` exposes the `_CorpusModelsModule` dataclass types.
+    models = cast('_CorpusModelsModule', _load_module('_horsies_bench_models_py', corpus_dir / 'models_py.py'))
 
-    target_sizes = cast('dict[str, int]', getattr(gen, 'TARGET_SIZES'))
-    default_seed = cast('int', getattr(gen, 'DEFAULT_SEED'))
+    datasets: tuple[tuple[str, type[object], Callable[[int, int], bytes]], ...] = (
+        ('order_batch', models.OrderBatch, gen.generate_order_batch),
+        ('document', models.Document, gen.generate_document),
+        ('event_batch', models.EventBatch, gen.generate_event_batch),
+    )
 
     for size_name in ('1kb', '100kb'):
-        target = target_sizes[size_name]
-        for dataset, cls_name, fn_name in (
-            ('order_batch', 'OrderBatch', 'generate_order_batch'),
-            ('document', 'Document', 'generate_document'),
-            ('event_batch', 'EventBatch', 'generate_event_batch'),
-        ):
-            model_cls: object = getattr(models, cls_name)
-            builder = cast('Callable[[int, int], bytes]', getattr(gen, fn_name))
-            raw_bytes = builder(target, default_seed)
+        target = gen.TARGET_SIZES[size_name]
+        for dataset, model_cls, builder in datasets:
+            raw_bytes = builder(target, gen.DEFAULT_SEED)
             decoded = decode_bytes(raw_bytes, model_cls)
             assert isinstance(decoded, Ok), f'{dataset}_{size_name} decode failed: {decoded}'
             reencoded = encode_as_declared(decoded.value, model_cls)
@@ -813,7 +840,7 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     # Flat typed & untyped: extra int, extra None, extra aliased field, extra class object
     for extra_val in (99, None, 1, _UnslottedFive):
         obj = _UnslottedFive(1, 2, 3, 4, 5)
-        setattr(obj, 'extra', extra_val)
+        object.__setattr__(obj, 'extra', extra_val)
         r_typed = encode_as_declared(obj, _UnslottedFive)
         assert r_typed == Err(MemberNotInType('[entry 5]')), (extra_val, r_typed)
         r_untyped = encode_value(obj)
@@ -821,7 +848,7 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
 
     # Compound typed & untyped
     comp = _UnslottedCompound('ok', _UnslottedFive(1, 2, 3, 4, 5), [])
-    setattr(comp, 'extra', 1)
+    object.__setattr__(comp, 'extra', 1)
     assert encode_as_declared(comp, _UnslottedCompound) == Err(MemberNotInType('[entry 3]'))
     assert encode_value(comp) == Err(MemberNotInType('[entry 3]'))
 
@@ -836,13 +863,13 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     assert encode_value(box_mat) == Ok(b'{"d":{"k":2}}')
 
     box_dirty = _UnslottedDictBox(d={'k': 3})
-    setattr(box_dirty, 'extra', 1)
+    object.__setattr__(box_dirty, 'extra', 1)
     assert encode_as_declared(box_dirty, _UnslottedDictBox) == Err(MemberNotInType('[entry 1]'))
     assert encode_value(box_dirty) == Err(MemberNotInType('[entry 1]'))
 
     box_self = _UnslottedDictBox(d={})
     box_self.d = box_self.__dict__  # type: ignore[assignment]  # SAFETY: deliberate cyclic self-dict edge case
-    setattr(box_self, 'extra', 1)
+    object.__setattr__(box_self, 'extra', 1)
     assert encode_as_declared(box_self, _UnslottedDictBox) == Err(MemberNotInType('[entry 1]'))
     assert encode_value(box_self) == Err(MemberNotInType('[entry 1]'))
 
@@ -851,7 +878,7 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     assert encode_as_declared(empty_clean, _UnslottedEmpty) == Ok(b'{}')
     assert encode_value(empty_clean) == Ok(b'{}')
     empty_dirty = _UnslottedEmpty()
-    setattr(empty_dirty, 'extra', 1)
+    object.__setattr__(empty_dirty, 'extra', 1)
     assert encode_as_declared(empty_dirty, _UnslottedEmpty) == Err(MemberNotInType('[entry 0]'))
     assert encode_value(empty_dirty) == Err(MemberNotInType('[entry 0]'))
 
@@ -860,21 +887,21 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     assert encode_as_declared(hybrid_clean, _HybridSubclass) == Ok(b'{"x":1,"y":2}')
     assert encode_value(hybrid_clean) == Ok(b'{"x":1,"y":2}')
     hybrid_dirty = _HybridSubclass(x=1, y=2)
-    setattr(hybrid_dirty, 'extra', 3)
+    object.__setattr__(hybrid_dirty, 'extra', 3)
     assert encode_as_declared(hybrid_dirty, _HybridSubclass) == Err(MemberNotInType('[entry 1]'))
     assert encode_value(hybrid_dirty) == Err(MemberNotInType('[entry 1]'))
 
     # Deleted required field + extra member -> MemberNotInType must precede AttributeError
     del_req = _UnslottedFive(1, 2, 3, 4, 5)
     del del_req.a
-    setattr(del_req, 'extra', 99)
+    object.__setattr__(del_req, 'extra', 99)
     assert encode_as_declared(del_req, _UnslottedFive) == Err(MemberNotInType('[entry 4]'))
     assert encode_value(del_req) == Err(MemberNotInType('[entry 4]'))
 
     # Deleted non-trailing defaulted field + extra with identical value -> caught by exact-order check
     del_def = _UnslottedWithDefaults()
     del del_def.a
-    setattr(del_def, 'extra', 42)
+    object.__setattr__(del_def, 'extra', 42)
     assert encode_as_declared(del_def, _UnslottedWithDefaults) == Err(MemberNotInType('[entry 1]'))
     assert encode_value(del_def) == Err(MemberNotInType('[entry 1]'))
 
@@ -887,7 +914,7 @@ def test_unslotted_dataclass_undeclared_member_edge_cases() -> None:
     ooo_clean.a = 1
     assert encode_as_declared(ooo_clean, _UnslottedFive) == Ok(b'{"a":1,"b":2,"c":3,"d":4,"e":5}')
     assert encode_value(ooo_clean) == Ok(b'{"a":1,"b":2,"c":3,"d":4,"e":5}')
-    setattr(ooo_clean, 'extra', 6)
+    object.__setattr__(ooo_clean, 'extra', 6)
     assert encode_as_declared(ooo_clean, _UnslottedFive) == Err(MemberNotInType('[entry 5]'))
     assert encode_value(ooo_clean) == Err(MemberNotInType('[entry 5]'))
 

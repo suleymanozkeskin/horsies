@@ -112,6 +112,7 @@ def _codec_helpers() -> _core.CodecHelpers:
     base_model: object = getattr(pydantic_mod, 'BaseModel', None) if pydantic_mod is not None else None
     _helpers_have_pydantic = base_model is not None
 
+    # SAFETY: boundary configuration dictionary mapping helper names to Python classes/callables, read once by `_core.CodecHelpers`.
     cfg: dict[str, object] = {
         'datetime': datetime,
         'date': date,
@@ -188,8 +189,8 @@ def plan_of(declared: object) -> _core.TypePlan:
         return _compile_plan(declared)
 
 
-# SAFETY: `declared` is a hashable Python type expression.
 @functools.lru_cache(maxsize=_PLANS_KEPT)
+# SAFETY: `declared` is a hashable Python type expression.
 def _cached_plan_of(declared: object) -> _core.TypePlan:
     return _compile_plan(declared)
 
@@ -231,6 +232,7 @@ def _refresh_helpers_for_pydantic() -> None:
     _cached_plan_of.cache_clear()
 
 
+# SAFETY: `native` is a parsed JSON primitive returned by `_core.parse_json_bytes`.
 def _json_kind_bit(native: object) -> int:
     if native is None:
         return _KIND_NONE
@@ -256,11 +258,11 @@ def _is_slots_only(cls: type[object]) -> bool:
             continue
         if '__slots__' not in base.__dict__:
             return False
-        slots = base.__dict__['__slots__']
+        slots = base.__dict__.get('__slots__')
         if isinstance(slots, str):
             if slots == '__dict__':
                 return False
-        elif '__dict__' in slots:
+        elif slots is not None and '__dict__' in slots:
             return False
     return True
 
@@ -270,6 +272,7 @@ def _has_any_slots(cls: type[object]) -> bool:
     return any('__slots__' in base.__dict__ for base in cls.__mro__ if base is not object)
 
 
+# SAFETY: `origin` and `tp` are Python type expressions from `get_origin`/`unwrap_type`.
 def _as_runtime_class(origin: object, tp: object) -> type[object] | None:
     """Return `origin` if it is a runtime class, else `tp` if it is one, else `None`."""
     if isinstance(origin, type):
@@ -308,7 +311,7 @@ def _dataclass_plain_dict_access(cls: type[object], field_names: Sequence[str], 
     for name in field_names:
         for base in cls.__mro__:
             if name in base.__dict__:
-                attr = base.__dict__[name]
+                attr = base.__dict__.get(name)
                 if hasattr(attr, '__get__'):
                     return False
     return True
@@ -319,10 +322,13 @@ def _pydantic_has_custom_validation(cls: type[object]) -> bool:
     if bool(getattr(cls, '__pydantic_root_model__', False)):
         return True
     decs = getattr(cls, '__pydantic_decorators__', None)
-    if decs is not None:
-        for attr in ('field_validators', 'model_validators', 'root_validators', 'validators'):
-            if getattr(decs, attr, None):
-                return True
+    if decs is not None and (
+        getattr(decs, 'field_validators', None)
+        or getattr(decs, 'model_validators', None)
+        or getattr(decs, 'root_validators', None)
+        or getattr(decs, 'validators', None)
+    ):
+        return True
     raw_config: object = getattr(cls, 'model_config', None)
     if isinstance(raw_config, Mapping):
         # SAFETY: pydantic's `model_config` is a string-keyed mapping (`ConfigDict`).
@@ -344,9 +350,11 @@ class _PlanBuilder:
     __slots__ = ('nodes', '_seen')
 
     def __init__(self) -> None:
+        # SAFETY: tagged node-description dicts lowered once across the PyO3 `_core.TypePlan` boundary.
         self.nodes: list[dict[str, object]] = []
         self._seen: dict[object, int] = {}
 
+    # SAFETY: `desc` is a tagged node-description dict passed to `_core.TypePlan`.
     def _add(self, desc: dict[str, object]) -> int:
         idx = len(self.nodes)
         self.nodes.append(desc)
@@ -512,6 +520,7 @@ class _PlanBuilder:
             }
         )
 
+    # SAFETY: `key_tp` is a Python type expression (may be parameterized generic) passed to `_codec.type_key`.
     def _compile_dataclass(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
@@ -535,6 +544,7 @@ class _PlanBuilder:
         )
         all_init_positional = (not has_custom) and all(not f.kw_only for f in declared if f.init)
 
+        # SAFETY: field-description dicts passed across the PyO3 `_core.TypePlan` boundary.
         field_descs: list[dict[str, object]] = []
         for f in declared:
             ft: object = hints.get(f.name, object)
@@ -573,6 +583,7 @@ class _PlanBuilder:
         }
         return node_id
 
+    # SAFETY: `key_tp` is a Python type expression passed to `_codec.type_key`.
     def _compile_typed_dict(self, cls: type[object], args: tuple[object, ...], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
@@ -585,6 +596,7 @@ class _PlanBuilder:
 
         hints = support.types_of_fields(cls, args).by_name
         req = _codec.required_members(cls)
+        # SAFETY: field-description dicts passed across the PyO3 `_core.TypePlan` boundary.
         field_descs: list[dict[str, object]] = []
         for fname, ft in hints.items():
             f_node = self.compile(ft)
@@ -603,6 +615,7 @@ class _PlanBuilder:
         }
         return node_id
 
+    # SAFETY: `key_tp` is a Python type expression passed to `_codec.type_key`.
     def _compile_pydantic(self, cls: type[object], key_tp: object) -> int:
         from horsies.core import codec as _codec
 
@@ -624,6 +637,7 @@ class _PlanBuilder:
         has_aliases = not simple_places
         has_custom = _pydantic_has_custom_validation(cls) or has_aliases
 
+        # SAFETY: field-description dicts passed across the PyO3 `_core.TypePlan` boundary.
         field_descs: list[dict[str, object]] = []
         marks_known: list[str] = list(dict.fromkeys(keys))
         marks_needed: list[list[str]] = [
@@ -679,6 +693,7 @@ class _PlanBuilder:
             return self.compile(named[0])
 
         forms = support.union_forms_of(named)
+        # SAFETY: union member-description dicts passed across the PyO3 `_core.TypePlan` boundary.
         member_descs: list[dict[str, object]] = []
         record_count = 0
         for m in named:
@@ -733,7 +748,9 @@ def encode_typed_bytes(
     """Single-pass native typed encode returning canonical UTF-8 JSON `bytes`."""
     ok, payload = plan_of(declared).encode_bytes(value, limit)
     if ok:
+        # SAFETY: `TypePlan.encode_bytes` returns `(True, bytes)` on success.
         return Ok(cast('bytes', payload))
+    # SAFETY: `TypePlan.encode_bytes` returns `(False, (phase, failure))` on refusal.
     _phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
     return Err(failure)
 
@@ -754,7 +771,9 @@ def encode_any_bytes(value: object, *, limit: int | None = None) -> Ok[bytes] | 
     """Single-pass native untyped encode returning canonical UTF-8 JSON `bytes`."""
     ok, payload = any_plan().encode_bytes(value, limit)
     if ok:
+        # SAFETY: `TypePlan.encode_bytes` returns `(True, bytes)` on success.
         return Ok(cast('bytes', payload))
+    # SAFETY: `any_plan().encode_bytes` returns `(False, (phase, EncodeFailure))` on refusal.
     _phase, failure = cast('tuple[str, EncodeFailure]', payload)
     return Err(failure)
 
@@ -770,6 +789,7 @@ def decode_typed_bytes(
     ok, payload = plan_of(target_type).decode_bytes(raw, error_map)
     if ok:
         return Ok(payload)
+    # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
     return Err(cast('DecodeFailure', payload))
 
 
@@ -784,6 +804,7 @@ def decode_typed_parsed(
     ok, payload = plan_of(target_type).decode_parsed(value, error_map)
     if ok:
         return Ok(payload)
+    # SAFETY: `TypePlan.decode_parsed` returns `(False, DecodeFailure)` on refusal.
     return Err(cast('DecodeFailure', payload))
 
 
@@ -808,7 +829,9 @@ def encode_plan_bytes_in_pieces(
             continue
         ok, payload = stepped
         if ok:
+            # SAFETY: `EncodeStepper.step` with `as_output=False` returns `(True, bytes)` on success.
             return Ok(cast('bytes', payload))
+        # SAFETY: `EncodeStepper.step` returns `(False, (phase, failure))` on refusal.
         phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
         if phase == 'over_bound':
             if limit is not None:
@@ -834,7 +857,9 @@ def encode_plan_output_in_pieces(
             continue
         ok, payload = stepped
         if ok:
+            # SAFETY: `EncodeStepper.step` with `as_output=True` returns `(True, EncodedOutput)` on success.
             return Ok(cast('_core.EncodedOutput', payload))
+        # SAFETY: `EncodeStepper.step` returns `(False, (phase, failure))` on refusal.
         phase, failure = cast('tuple[str, EncodeFailure | DecodeFailure]', payload)
         if phase == 'over_bound':
             if limit is not None:
@@ -859,7 +884,9 @@ def encode_any_bytes_in_pieces(
             continue
         ok, payload = stepped
         if ok:
+            # SAFETY: `EncodeStepper.step` with `as_output=False` returns `(True, bytes)` on success.
             return Ok(cast('bytes', payload))
+        # SAFETY: `any_plan()` stepper returns `(False, (phase, EncodeFailure))` on refusal.
         phase, failure = cast('tuple[str, EncodeFailure]', payload)
         if phase == 'over_bound':
             if limit is not None:
@@ -885,6 +912,7 @@ def decode_plan_bytes_in_pieces(
         ok, payload = stepped
         if ok:
             return Ok(payload)
+        # SAFETY: `DecodeStepper.step` returns `(False, DecodeFailure)` on refusal.
         return Err(cast('DecodeFailure', payload))
 
 

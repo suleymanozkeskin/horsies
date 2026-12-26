@@ -2919,8 +2919,8 @@ def durable_return_in_pieces(
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and the native plan checks that it fits `ok_type`.
         plan = plan_of(ok_type) if ok_plan is None else ok_plan
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and the native plan checks that it fits `ok_type`.
         encoded = yield from encode_plan_bytes_in_pieces(plan, cast('Ok[object]', result).value, limit=text_limit)
         if isinstance(encoded, Ok):
             return {'kind': 'COMPLETED', 'output': encoded.value}
@@ -3024,7 +3024,9 @@ def wrap_blocking_durable_body(
                 in_plan = plan_of(wf._input_type)
             ok_in, val_in = in_plan.decode_bytes(core_ctx.input_bytes)
             if not ok_in:
-                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {cast("DecodeFailure", val_in).message}')
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+                failure = cast('DecodeFailure', val_in)
+                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {failure.message}')
             res = wf._body(ctx, val_in)
             if ok_plan is None:
                 ok_plan = plan_of(wf._ok_type)
