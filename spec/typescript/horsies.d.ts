@@ -3564,6 +3564,7 @@ export declare function defineError<const C extends string, D>(
  *
  * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
  * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `RESULT_TOO_LARGE`: the body completed, and the next attempt would do its work again.
  * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
  *   of a workflow ends with them, and no attempt of a task does.
  *
@@ -3574,6 +3575,7 @@ export type RetryableBuiltInCode = Exclude<
   | "UNHANDLED_MAYBE_OUTCOME"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
+  | "RESULT_TOO_LARGE"
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
   | "CHILD_DEPTH_LIMIT_REACHED"
@@ -5479,6 +5481,12 @@ export interface StatementAnswer {
  *   `SAVEPOINT`). It did not run.
  * - `TRANSACTION_ABORTED`: an earlier statement of the transaction failed, or an earlier call in it was refused, so the
  *   transaction can only roll back. The statement did not run.
+ * - `STEP_TIMEOUT_PASSED`: the `timeout` of the step passed before the statement. It did not run, and the attempt ends
+ *   with `TASK_TIMEOUT`.
+ * - `WAKE_UP_STOPPED`: the wake-up that runs the step passed its time limit, or its worker stopped it. The statement did
+ *   not run. The next wake-up runs the body again, and this uses no attempt.
+ * - `WORKFLOW_RUN_ENDING`: the run ends with its running steps (a cancel, a fail or its deadline). The statement did not
+ *   run.
  * - `ANSWER_TOO_LARGE`: the statement ran and answered more than 10,000 rows.
  * - `COLUMN_TYPE_NOT_SUPPORTED`: the statement ran and answered a column of a type that no value holds. Cast the column in
  *   the statement (`ids::text`).
@@ -5487,6 +5495,9 @@ export type StatementRefusalCode =
   | "NO_OPEN_STEP"
   | "TRANSACTION_CONTROL"
   | "TRANSACTION_ABORTED"
+  | "STEP_TIMEOUT_PASSED"
+  | "WAKE_UP_STOPPED"
+  | "WORKFLOW_RUN_ENDING"
   | "ANSWER_TOO_LARGE"
   | "COLUMN_TYPE_NOT_SUPPORTED"
   | "PARAMETER_REFUSED";
@@ -5494,7 +5505,7 @@ export type StatementRefusalCode =
 /** Why a statement of a database step failed.
  * - `REFUSED_BY_DATABASE`: the database refused the statement. The transaction of the step can only roll back. `sqlstate`:
  *   the SQLSTATE that the database gave.
- * - `CONNECTION_LOST`: the connection of the step was lost, or the statement was not sent on it. Nothing of the
+ * - `CONNECTION_LOST`: the connection of the step was lost. Nothing of the
  *   transaction of the step commits, whatever the body does next. The step is not recorded and uses no attempt of its
  *   retry policy: the next wake-up runs its body again.
  * - `REFUSED_BY_HORSIES`: horsies refused the statement, or the answer of a statement that ran. `code`: the rule that it

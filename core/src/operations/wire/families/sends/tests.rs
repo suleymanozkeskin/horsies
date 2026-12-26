@@ -863,7 +863,7 @@ async fn a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_
 async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its_chain_root() {
     use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
     use crate::broker::core_rows::StatementLog;
-    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptOrigin, RerunEpoch};
     use crate::refusal::{RunId, TaskRunId};
 
     let fixture = TaskSendFixture::new().await;
@@ -885,10 +885,7 @@ async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its
     let of_source = &read.found[&source].lineage;
     assert_eq!(of_source.rerun_epoch(), RerunEpoch::NotARerun);
     assert_eq!(of_source.origin(), &AttemptOrigin::SentByCaller);
-    assert_eq!(
-        of_source.root_origin(),
-        &RootOrigin::Known(AttemptOrigin::SentByCaller)
-    );
+    assert_eq!(of_source.root_origin(), &AttemptOrigin::SentByCaller);
     let of_rerun = &read.found[&rerun].lineage;
     let stored = rerun_epoch_of(&fixture, rerun).await;
     assert_eq!(
@@ -904,9 +901,9 @@ async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its
     );
     assert_eq!(
         of_rerun.root_origin(),
-        &RootOrigin::Known(AttemptOrigin::RerunOf {
+        &AttemptOrigin::RerunOf {
             source: RunId::Task(TaskRunId::new(source))
-        }),
+        },
         "a rerun starts a new tree: its root origin is RerunOf its direct source"
     );
 }

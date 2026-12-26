@@ -277,14 +277,15 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
-    /// never retried by a task retry policy. A passed deadline is no
+    /// Unreadable stored inputs and records, workflow-step pre-execution refusals and a
+    /// result over the stored value limit are never retried by a task retry policy. A passed deadline is no
     /// failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
         !matches!(
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
                 | Self::ChildDepthLimitReached
@@ -451,7 +452,19 @@ const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
 /// registration declares them all, so no app declares a code that only the
 /// engine writes. Pure.
 pub fn engine_written_error_codes() -> Vec<&'static str> {
-    let every = BuiltInCode::ALL
+    let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
+    for code in each_engine_written_error_code() {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// The codes of [`engine_written_error_codes`] in the same order, with no list:
+/// a code that two enums name comes twice. For a search of one code. Pure.
+pub(crate) fn each_engine_written_error_code() -> impl Iterator<Item = &'static str> {
+    BuiltInCode::ALL
         .iter()
         .map(|code| code.as_str())
         .chain(OperationalCode::ALL.iter().map(|code| code.wire_value()))
@@ -461,14 +474,7 @@ pub fn engine_written_error_codes() -> Vec<&'static str> {
         .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(WorkflowFailureCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(DURABLE_STEP_ERROR_CODES)
-        .chain(std::iter::once(TASK_CANCELLED_CODE));
-    let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
-    for code in every {
-        if !codes.contains(&code) {
-            codes.push(code);
-        }
-    }
-    codes
+        .chain(std::iter::once(TASK_CANCELLED_CODE))
 }
 
 // ---------------------------------------------------------------------------
@@ -3726,6 +3732,7 @@ mod tests {
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());

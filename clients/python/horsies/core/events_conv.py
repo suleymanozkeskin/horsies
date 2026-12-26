@@ -178,8 +178,6 @@ def decode_origin_dict(raw: BridgeDict) -> Origin:
     match kind:
         case 'SENT_BY_CALLER':
             return SentByCaller()
-        case 'NO_LONGER_STORED':
-            raise HorsiesDefect('origin.decode', 'the core gave the origin kind NO_LONGER_STORED, which this client has no Origin form for')
         case 'SCHEDULED_FIRE':
             fire_us = required_field(raw, 'fire_time_us', 'origin.decode')
             if not isinstance(fire_us, int) or isinstance(fire_us, bool):

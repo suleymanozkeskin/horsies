@@ -278,16 +278,34 @@ const READ_STOP_ACCEPTED_TYPES: [ParameterType; 2] = [ParameterType::Uuid, Param
 
 /// Whether the run has accepted a stop that its wake-up has not applied: a
 /// cancel or a fail command in its inbox (commands 3 and 5), or a deadline in
-/// the past. `run_leaf` is the leaf that holds the row of the run. Pure.
+/// the past. `run_leaf` is the leaf that holds the row of the run.
+///
+/// The select is written here once. It writes itself into the text of the
+/// statement that holds it, so the look has no text of its own.
+#[derive(Debug, Clone, Copy)]
+struct StopAcceptedSelect<'leaf> {
+    run_leaf: &'leaf str,
+}
+
+impl std::fmt::Display for StopAcceptedSelect<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let run_leaf = self.run_leaf;
+        write!(
+            text,
+            "SELECT (EXISTS ( \
+                         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                         WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
+                     OR coalesce((SELECT deadline <= horsies.horsies_now() \
+                                  FROM horsies.{run_leaf} \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )
+    }
+}
+
+/// The text of the look for an accepted stop as a statement of its own, over the
+/// leaf `run_leaf` of the run. Pure.
 fn read_stop_accepted_sql(run_leaf: &str) -> String {
-    format!(
-        "SELECT (EXISTS ( \
-                     SELECT 1 FROM horsies.horsies_workflow_run_inbox \
-                     WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
-                 OR coalesce((SELECT deadline <= horsies.horsies_now() \
-                              FROM horsies.{run_leaf} \
-                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
-    )
+    StopAcceptedSelect { run_leaf }.to_string()
 }
 
 /// Whether the inbox of a run holds a cancel or a fail command (commands 3 and
@@ -302,15 +320,42 @@ static READ_STOP_COMMAND_IN_THE_INBOX: TypedStatement = TypedStatement::new(
 );
 
 /// The look for an accepted stop as one value in the text of another statement:
-/// the text of [`read_stop_accepted_sql`] as a subquery, so the rule is written
-/// once. In the text of that statement `$1` is the run and `$2` its class, and
-/// the column with the value has the name `stop_accepted` ([`StopLook::of_row`]).
+/// [`StopAcceptedSelect`] as a subquery. It writes itself into the text of that
+/// statement and builds no text of its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StopAcceptedValue<'leaf> {
+    select: StopAcceptedSelect<'leaf>,
+}
+
+impl std::fmt::Display for StopAcceptedValue<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "({})", self.select)
+    }
+}
+
+/// The look for an accepted stop as one value in the text of another statement,
+/// so the rule is written once. In the text of that statement `$1` is the run and
+/// `$2` its class, and the column with the value has the name `stop_accepted`
+/// ([`StopLook::of_row`]).
 ///
 /// The statement must start after its transaction has its last lock: a statement
 /// takes its snapshot before it waits, so it does not see a stop that commits
 /// while it waits. Pure.
-pub(super) fn stop_accepted_expression(run_leaf: &str) -> String {
-    format!("({})", read_stop_accepted_sql(run_leaf))
+pub(super) fn stop_accepted_expression(run_leaf: &str) -> StopAcceptedValue<'_> {
+    StopAcceptedValue {
+        select: StopAcceptedSelect { run_leaf },
+    }
+}
+
+/// The text of the statement of a record: the clock of the database and the look
+/// for an accepted stop, in one row with the columns `db_now` and `stop_accepted`.
+/// Parameters: the run and its class. `run_leaf` is the leaf of the row of the
+/// run. Pure.
+fn record_clock_and_look_sql(run_leaf: &str) -> String {
+    format!(
+        "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
+        stop_accepted_expression(run_leaf),
+    )
 }
 
 /// What a look for an accepted stop of a run found.
@@ -1429,6 +1474,10 @@ pub struct DurableContext {
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
+    /// The text of the statement of a record that reads the clock and looks for an
+    /// accepted stop ([`record_clock_and_look_sql`]). It depends only on the leaf of
+    /// the run, so the first record of the wake-up builds it, once.
+    pub(super) record_clock_and_look_text: std::sync::OnceLock<String>,
     pub(super) wake_up: ContextWakeUp,
     pub(super) version_meta: VersionMeta,
     pub(super) root_workflow_run_id: Uuid,
@@ -4211,7 +4260,7 @@ impl DurableContext {
             config,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
-            root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
+            root_origin: self.root_origin().attempt_origin(),
             end_hooks,
         };
 
@@ -5571,8 +5620,10 @@ impl DurableContext {
         encoded: Result<Vec<u8>, RecordFailure>,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let stop = StopCheck::WithTheLock { step_seq };
-        let write = self.persist_record(step_seq, stop, meta, plain_bytes, encoded);
-        match Box::pin(write).await {
+        let written = self
+            .persist_record(step_seq, stop, meta, plain_bytes, encoded)
+            .await;
+        match written {
             Ok(recorded) => Ok(recorded),
             Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
         }
@@ -5610,15 +5661,16 @@ impl DurableContext {
     ) -> Result<(DateTime<Utc>, StopLook), BrokerError> {
         const STATEMENT: &str = "durable_record_read_clock_and_stop";
         let run = self.wake_up.location();
-        let sql = format!(
-            "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
-            stop_accepted_expression(&self.leaves.run_leaf),
-        );
+        // The text depends only on the leaf of the run: the first record of the
+        // wake-up builds it, and each later one takes it as it is.
+        let sql = self
+            .record_clock_and_look_text
+            .get_or_init(|| record_clock_and_look_sql(&self.leaves.run_leaf));
         let rows = query_leaf_in(
             tx,
             self.log,
             STATEMENT,
-            &sql,
+            sql,
             &READ_STOP_ACCEPTED_TYPES,
             &[&run.workflow_run_id, &run.retention_class_id],
             deadline,
@@ -6712,6 +6764,7 @@ async fn run_and_write_end(
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),
+        record_clock_and_look_text: std::sync::OnceLock::new(),
         wake_up: ContextWakeUp::Claimed {
             begun: begun.clone(),
             claimed_at: wake_up_claimed_at,
@@ -8784,5 +8837,32 @@ mod end_write_and_held_state_tests {
             held_run_state(run(), 7, 0),
             Err(BrokerError::ClaimContract(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod stop_look_text_tests {
+    use super::{read_stop_accepted_sql, record_clock_and_look_sql, stop_accepted_expression};
+
+    /// The look has one text: as a value it is the statement of the look in
+    /// parentheses, and the statement of a record holds that value.
+    #[test]
+    fn the_look_as_a_value_is_the_statement_of_the_look_in_parentheses() {
+        let leaf = "horsies_workflow_runs_c1_p7";
+        let statement = read_stop_accepted_sql(leaf);
+        assert!(
+            statement.contains("FROM horsies.horsies_workflow_runs_c1_p7 WHERE id = $1"),
+            "{statement}"
+        );
+        assert_eq!(
+            stop_accepted_expression(leaf).to_string(),
+            format!("({statement})")
+        );
+        assert_eq!(
+            record_clock_and_look_sql(leaf),
+            format!(
+                "SELECT horsies.horsies_clock_timestamp() AS db_now, ({statement}) AS stop_accepted"
+            )
+        );
     }
 }

@@ -189,6 +189,9 @@ __all__ = [
     'CtxStepStatementAnsRefusedRefusalNoOpenStep',
     'CtxStepStatementAnsRefusedRefusalTransactionControl',
     'CtxStepStatementAnsRefusedRefusalTransactionAborted',
+    'CtxStepStatementAnsRefusedRefusalStepTimeoutPassed',
+    'CtxStepStatementAnsRefusedRefusalWakeUpStopped',
+    'CtxStepStatementAnsRefusedRefusalWorkflowRunEnding',
     'CtxStepStatementAnsRefusedRefusalAnswerTooLarge',
     'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported',
     'CtxStepStatementAnsRefusedRefusal',
@@ -1345,6 +1348,18 @@ class CtxStepStatementAnsRefusedRefusalTransactionAborted(WireRecord):
     pass
 
 
+class CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(WireRecord):
+    pass
+
+
+class CtxStepStatementAnsRefusedRefusalWakeUpStopped(WireRecord):
+    pass
+
+
+class CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(WireRecord):
+    pass
+
+
 class CtxStepStatementAnsRefusedRefusalAnswerTooLarge(WireRecord):
     rows: int
 
@@ -1354,7 +1369,7 @@ class CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(WireRecord):
     type_name: str
 
 
-type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalTransactionAborted | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
+type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalTransactionAborted | CtxStepStatementAnsRefusedRefusalStepTimeoutPassed | CtxStepStatementAnsRefusedRefusalWakeUpStopped | CtxStepStatementAnsRefusedRefusalWorkflowRunEnding | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
 
 
 class CtxStepStatementAnsRefused(WireRecord):
@@ -4294,6 +4309,21 @@ def _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(raw: object, dec: W
     return CtxStepStatementAnsRefusedRefusalTransactionAborted()
 
 
+def _dec_CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalStepTimeoutPassed:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalStepTimeoutPassed')
+    return CtxStepStatementAnsRefusedRefusalStepTimeoutPassed()
+
+
+def _dec_CtxStepStatementAnsRefusedRefusalWakeUpStopped(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalWakeUpStopped:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalWakeUpStopped')
+    return CtxStepStatementAnsRefusedRefusalWakeUpStopped()
+
+
+def _dec_CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalWorkflowRunEnding:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalWorkflowRunEnding')
+    return CtxStepStatementAnsRefusedRefusalWorkflowRunEnding()
+
+
 def _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalAnswerTooLarge:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalAnswerTooLarge')
     if 'rows' not in obj:
@@ -4330,6 +4360,12 @@ def _dec_CtxStepStatementAnsRefusedRefusal(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(obj, dec)
     elif tag_val == 'transaction_aborted':
         return _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(obj, dec)
+    elif tag_val == 'step_timeout_passed':
+        return _dec_CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(obj, dec)
+    elif tag_val == 'wake_up_stopped':
+        return _dec_CtxStepStatementAnsRefusedRefusalWakeUpStopped(obj, dec)
+    elif tag_val == 'workflow_run_ending':
+        return _dec_CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(obj, dec)
     elif tag_val == 'answer_too_large':
         return _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec)
     elif tag_val == 'column_type_not_supported':

@@ -25,7 +25,7 @@ use super::{
     check_error_code_text, BuiltInTaskCode, CodeTextRefusal, TaskErrorCode,
     RESERVED_DECLARED_ERROR_CODES,
 };
-use crate::catalog::CodeEnum;
+use crate::catalog::{each_engine_written_error_code, CodeEnum};
 use crate::core::error::HorsiesErrorCode;
 
 /// The label value of a custom code that the task does not declare.
@@ -198,7 +198,9 @@ fn refusal_of(text: &str, accepted: &BTreeSet<String>) -> Option<DeclaredCodeRef
     if let Some(code) = BuiltInTaskCode::parse(text) {
         return Some(DeclaredCodeRefusal::BuiltInName { code });
     }
-    if RESERVED_DECLARED_ERROR_CODES.contains(&text) {
+    if RESERVED_DECLARED_ERROR_CODES.contains(&text)
+        || each_engine_written_error_code().any(|code| code == text)
+    {
         return Some(DeclaredCodeRefusal::Text {
             code: text.to_owned(),
             refusal: CodeTextRefusal::ReservedName,
