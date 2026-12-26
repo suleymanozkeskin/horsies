@@ -184,19 +184,19 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
             end=horsies.RunEndKind.COMPLETED
         ), feed_state
         assert await app.published(feed, QUOTE) == horsies.Published(QUOTE_COUNT)
-        await inv.check_origin(app, feed, horsies.SentByRun(run=run.id, step=feed_steps[0].number))
+        await inv.check_origin(app, feed, horsies.SentByRun(run_id=run.id, step=feed_steps[0].number))
         feed_attempts = await inv.attempts(app, feed)
         assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], horsies.AttemptEnded), feed_attempts
         assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
         peers = await inv.every_workflow_run(app, prog.peer)
         assert len(peers) == 1, peers
-        peer_run = peers[0].run
+        peer_run = peers[0].run_id
         assert isinstance(peer_run, horsies.WorkflowRunId), peers
         peer = prog.peer.ref(peer_run)
         peer_end = await app.wait(peer, max_wait=timedelta(0))
         assert peer_end == horsies.Completed(PeerOut(sku=SKU)), peer_end
         await inv.check_workflow_end(app, peer, horsies.RunEndKind.COMPLETED, peer_end)
-        await inv.check_origin(app, peer, horsies.SentByRun(run=run.id, step=9))
+        await inv.check_origin(app, peer, horsies.SentByRun(run_id=run.id, step=9))
 
         # crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
         lost_ref = prog.persist.ref(inv.task_run_id_of_step(lost_step.value.facts))

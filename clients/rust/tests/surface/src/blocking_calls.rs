@@ -268,7 +268,7 @@ pub fn attempt_calls(
         KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
     }
     read((
-        attempt.run(),
+        attempt.run_id(),
         attempt.number(),
         attempt.operation_key().to_owned(),
     ));
@@ -416,7 +416,7 @@ pub fn recorded_calls(
 ) -> Result<String, RunStop<OrderError>> {
     read(ctx.send(Charge::call(order.clone()))?.run);
     read(ctx.start(Fulfill::call(order.clone()))?.run);
-    read(ctx.signal(&run, NUDGE.with(nudge()))?.run);
+    read(ctx.signal(&run, NUDGE.with(nudge()))?.run_id);
     read(ctx.state(&run)?.state);
     let _stage = ctx.published(&run, STAGE)?;
     let _paused = ctx.pause(&run, "pause")?;

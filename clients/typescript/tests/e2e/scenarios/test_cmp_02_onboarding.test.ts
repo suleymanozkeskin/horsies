@@ -298,7 +298,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
                   TENANT.tenantId,
                   prog.validateTenant.ref(made as TaskRunId),
                   { kind: "COMPLETED", value: { tenantId: TENANT.tenantId } },
-                  { kind: "SENT_BY_RUN", run: root.id, step: step.number },
+                  { kind: "SENT_BY_RUN", runId: root.id, step: step.number },
                 );
               } else {
                 addTask(
@@ -306,7 +306,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
                   TENANT.tenantId,
                   prog.notifyOwner.ref(made as TaskRunId),
                   { kind: "COMPLETED", value: { tenantId: TENANT.tenantId } },
-                  { kind: "SENT_BY_RUN", run: root.id, step: step.number },
+                  { kind: "SENT_BY_RUN", runId: root.id, step: step.number },
                 );
               }
             }
@@ -333,7 +333,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             TENANT.tenantId,
             prog.allocateDns.ref(dnsId as TaskRunId),
             { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, host: hostOf(TENANT.tenantId) } },
-            { kind: "SENT_BY_RUN", run: provision.id, step: dnsStep.value.facts.number },
+            { kind: "SENT_BY_RUN", runId: provision.id, step: dnsStep.value.facts.number },
           );
           const smokeStep = await app.step(provision, "smoke", prog.smokeTest);
 
@@ -356,7 +356,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             TENANT.tenantId,
             prog.smokeTest.ref(smokeId as TaskRunId),
             EXPECTED_PROVISION,
-            { kind: "SENT_BY_RUN", run: provision.id, step: smokeStep.value.facts.number },
+            { kind: "SENT_BY_RUN", runId: provision.id, step: smokeStep.value.facts.number },
           );
 
           for (const [name, run] of services) {
@@ -387,7 +387,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
                 serviceLabel,
                 taskRun,
                 spec.outcome,
-                { kind: "SENT_BY_RUN", run: run.id, step: spec.number },
+                { kind: "SENT_BY_RUN", runId: run.id, step: spec.number },
               );
               const facts = await invariants.attempts(app, taskRun);
 
@@ -435,7 +435,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
                 serviceLabel,
                 spec.task.ref(made as TaskRunId),
                 { kind: "COMPLETED", value: { tenantId: TENANT.tenantId, name } },
-                { kind: "SENT_BY_RUN", run: migrate.id, step: node.value.facts.number },
+                { kind: "SENT_BY_RUN", runId: migrate.id, step: node.value.facts.number },
               );
             }
           }
@@ -492,7 +492,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
 
           // lineage: each level names the step or node that made it.
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
-          await invariants.checkOrigin(app, provision, { kind: "SENT_BY_RUN", run: root.id, step: 3 });
+          await invariants.checkOrigin(app, provision, { kind: "SENT_BY_RUN", runId: root.id, step: 3 });
 
           for (const [name, run] of services) {
             const node = await app.step(provision, `svc_${name}`, prog.configureService);
@@ -504,23 +504,23 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             assert.notEqual(serviceFacts, undefined, `${name}: a FOUND node read has no facts`);
             await invariants.checkOrigin(app, run, {
               kind: "SENT_BY_RUN",
-              run: provision.id,
+              runId: provision.id,
               step: (serviceFacts as { readonly number: number }).number,
             });
 
             const migrate = migrates.get(name);
 
             assert.ok(migrate !== undefined, `missing migrate run of ${name}`);
-            await invariants.checkOrigin(app, migrate, { kind: "SENT_BY_RUN", run: run.id, step: 4 });
+            await invariants.checkOrigin(app, migrate, { kind: "SENT_BY_RUN", runId: run.id, step: 4 });
             const created = await helpers.childRun(app, run, 1, prog.createSchema, { what: "create_schema run" });
 
-            await invariants.checkOrigin(app, created, { kind: "SENT_BY_RUN", run: run.id, step: 1 });
+            await invariants.checkOrigin(app, created, { kind: "SENT_BY_RUN", runId: run.id, step: 1 });
 
             const firstNode = await helpers.childRun(app, migrate, "migrate_up", prog.migrateUp, {
               what: "migrate_up run",
             });
 
-            await invariants.checkOrigin(app, firstNode, { kind: "SENT_BY_RUN", run: migrate.id, step: 1 });
+            await invariants.checkOrigin(app, firstNode, { kind: "SENT_BY_RUN", runId: migrate.id, step: 1 });
           }
 
           for (const [label, taskRun] of taskRuns) {
@@ -919,12 +919,12 @@ test("cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_and_every_
       const position = new Map([...await invariants.steps(app, root), ...visitSteps].map((step) => [step.node, step.number]));
 
       const parents: readonly Origin[] = [
-        { kind: "SENT_BY_RUN", run: root.id, step: helpersH.must(position.get("visits"), "no node visits") },
-        { kind: "SENT_BY_RUN", run: visits.id, step: helpersH.must(position.get("report"), "no node report") },
-        { kind: "SENT_BY_RUN", run: report.id, step: 1 },
+        { kind: "SENT_BY_RUN", runId: root.id, step: helpersH.must(position.get("visits"), "no node visits") },
+        { kind: "SENT_BY_RUN", runId: visits.id, step: helpersH.must(position.get("report"), "no node report") },
+        { kind: "SENT_BY_RUN", runId: report.id, step: 1 },
       ];
 
-      const startedBy: Origin = { kind: "SENT_BY_RUN", run: opener.run.id };
+      const startedBy: Origin = { kind: "SENT_BY_RUN", runId: opener.run.id };
 
       await invariants.checkOrigin(app, root, startedBy);
       assert.deepEqual(survey.value.readBy.map((read) => read.origin), parents.map(originText), JSON.stringify(survey.value.readBy));

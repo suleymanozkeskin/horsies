@@ -110,7 +110,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),
         ], steps
         rollups = await inv.every_workflow_run(app, prog.rollup)
-        assert [r.run for r in rollups] == [rollup.id], rollups
+        assert [r.run_id for r in rollups] == [rollup.id], rollups
 
         # The three emails ended COMPLETED, each read through the step of the digest; the rollup failed by its node.
         emails: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -127,14 +127,14 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             email_attempts = await inv.attempts(app, email)
             assert len(email_attempts) == 1 and isinstance(email_attempts[0], horsies.AttemptEnded), (number, email_attempts)
             assert isinstance(email_attempts[0].end, horsies.AttemptCompleted), (number, email_attempts[0])
-            await inv.check_origin(app, email, horsies.SentByRun(run=root.id, step=number))
+            await inv.check_origin(app, email, horsies.SentByRun(run_id=root.id, step=number))
             reads.append((email, done))
         assert isinstance(rollup_end, horsies.NotCompleted) and isinstance(rollup_end.reason, horsies.EndJoinNotMet), rollup_end
         await inv.check_end_reads(
             app, rollup, horsies.RunEndKind.FAILED,
             lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet), subject='rollup',
         )
-        await inv.check_origin(app, rollup, horsies.SentByRun(run=root.id, step=ROLLUP_STEP))
+        await inv.check_origin(app, rollup, horsies.SentByRun(run_id=root.id, step=ROLLUP_STEP))
         await inv.check_origin(app, root, horsies.SentByCaller())
         await check_fresh_app_reads(prog.definitions, scenario.url, reads)
 
@@ -165,7 +165,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         assert isinstance(archive_state, horsies.Found) and archive_state.value.state == horsies.RunEnded(
             end=horsies.RunEndKind.COMPLETED
         ), archive_state
-        await inv.check_origin(app, archive, horsies.SentByRun(run=aggregate_run.id, step=None))
+        await inv.check_origin(app, archive, horsies.SentByRun(run_id=aggregate_run.id, step=None))
         archive_attempts = await inv.attempts(app, archive)
         assert len(archive_attempts) == 1 and isinstance(archive_attempts[0], horsies.AttemptEnded), archive_attempts
         assert isinstance(archive_attempts[0].end, horsies.AttemptCompleted), archive_attempts[0]
@@ -175,7 +175,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         # root origin is the caller that started the digest.
         cleanups = await inv.every_workflow_run(app, prog.cleanup)
         assert len(cleanups) == 1, cleanups
-        cleanup_run = cleanups[0].run
+        cleanup_run = cleanups[0].run_id
         assert isinstance(cleanup_run, horsies.WorkflowRunId), cleanups
         cleanup = prog.cleanup.ref(cleanup_run)
         cleanup_end = await app.wait(cleanup, max_wait=timedelta(0))
@@ -186,16 +186,16 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         ), cleanup_state
         cleanup_steps = await inv.steps(app, cleanup)
         assert len(cleanup_steps) == 1 and isinstance(cleanup_steps[0], horsies.StepEnded), cleanup_steps
-        await inv.check_origin(app, cleanup, horsies.SentByRun(run=aggregate_run.id, step=None))
+        await inv.check_origin(app, cleanup, horsies.SentByRun(run_id=aggregate_run.id, step=None))
         reads.append((archive, archive_end))
         reads.append((cleanup, cleanup_end))
         reads.append((rollup, rollup_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, reads)
-        origin = repr(horsies.SentByRun(run=aggregate_run.id, step=None))
+        origin = repr(horsies.SentByRun(run_id=aggregate_run.id, step=None))
         # A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the root
         # origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its rollup.
-        node_origin = repr(horsies.SentByRun(run=rollup.id, step=1))
-        rollup_origin = repr(horsies.SentByRun(run=root.id, step=ROLLUP_STEP))
+        node_origin = repr(horsies.SentByRun(run_id=rollup.id, step=1))
+        rollup_origin = repr(horsies.SentByRun(run_id=root.id, step=ROLLUP_STEP))
 
         # effects_once and bodies_bounded: one apply of each effect; the step of mark_sent started twice (the kill ended its
         # first attempt) and applied once; no email, archive or cleanup ran a second time.

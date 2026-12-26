@@ -133,7 +133,7 @@ function stepRunOf(read: unknown, subject: string): { readonly run: H.TaskRunId;
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
-  return { run: facts.run.run as H.TaskRunId, number: facts.number };
+  return { run: facts.run.runId as H.TaskRunId, number: facts.number };
 }
 
 describe("CMP-05 children quarantined by a deploy bug hold their parents until a bulk unblock", () => {
@@ -221,7 +221,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
           if (listed.kind === "FOUND") {
             invariants.assertSameIds(
-              listed.value.items.map((row) => row.run),
+              listed.value.items.map((row) => row.runId),
               Object.keys(QUARANTINED).map((name) => childOf(children, name).id),
               "quarantined runs",
             );
@@ -236,7 +236,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
               throw new Error(JSON.stringify(found));
             }
 
-            return found.value.items.map((row) => row.run.toText()).sort();
+            return found.value.items.map((row) => row.runId.toText()).sort();
           };
 
           const refused = Object.keys(QUARANTINED)
@@ -427,7 +427,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
               ref,
               { kind: "COMPLETED", value: { sku, text: `normalized:${sku}` } },
             ]);
-            taskOrigins.push([ref, { kind: "SENT_BY_RUN", run: child.id, step: 1 }]);
+            taskOrigins.push([ref, { kind: "SENT_BY_RUN", runId: child.id, step: 1 }]);
           }
 
           for (const [graphName, label, count] of [
@@ -450,7 +450,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
               taskRuns.set(K("shard", key), ref);
               taskOutcomes.push([ref, { kind: "COMPLETED", value: { label, number } }]);
-              taskOrigins.push([ref, { kind: "SENT_BY_RUN", run: graph.id, step: made.number }]);
+              taskOrigins.push([ref, { kind: "SENT_BY_RUN", runId: graph.id, step: made.number }]);
             }
 
             const collectMade = stepRunOf(
@@ -465,7 +465,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
               collectRef,
               { kind: "COMPLETED", value: { label, parts: Array.from({ length: count }, (_, index) => index) } },
             ]);
-            taskOrigins.push([collectRef, { kind: "SENT_BY_RUN", run: graph.id, step: collectMade.number }]);
+            taskOrigins.push([collectRef, { kind: "SENT_BY_RUN", runId: graph.id, step: collectMade.number }]);
           }
 
           const reportMade = stepRunOf(
@@ -477,7 +477,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
           taskRuns.set(K("report", CATALOG_ID), reportRef);
           taskOutcomes.push([reportRef, EXPECTED_IMPORT]);
-          taskOrigins.push([reportRef, { kind: "SENT_BY_RUN", run: importRun.id, step: reportMade.number }]);
+          taskOrigins.push([reportRef, { kind: "SENT_BY_RUN", runId: importRun.id, step: reportMade.number }]);
           await helpers.checkAttemptsMatchLedger(app, url, taskRuns);
 
           for (const [ref, outcome] of taskOutcomes) {
@@ -589,12 +589,12 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
               const position = importPositions[label];
 
               assert.ok(position !== undefined, `no position of ${name}`);
-              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", run: importRun.id, step: position });
+              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", runId: importRun.id, step: position });
             } else {
               const position = rebuildPositions[label];
 
               assert.ok(position !== undefined, `no position of ${name}`);
-              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", run: rebuildRun.id, step: position });
+              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", runId: rebuildRun.id, step: position });
             }
           }
 
@@ -680,7 +680,7 @@ describe("CMP-05 an escaping exception keeps open steps and children until a lat
               throw new Error(JSON.stringify(read));
             }
 
-            const ref = prog.frontierStep.ref(facts.run.run as H.TaskRunId);
+            const ref = prog.frontierStep.ref(facts.run.runId as H.TaskRunId);
 
             return { facts, ref, attempts: await invariants.attempts(app, ref) };
           };

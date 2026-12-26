@@ -58,7 +58,7 @@ class Program:
 def _body(effect: str, execution: horsies.Execution, name: str) -> horsies.Task[OrderIn, Charged, Never]:
     @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
     async def body(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Charged]:
-        key = effect_key(value.ref, attempt.run)
+        key = effect_key(value.ref, attempt.run_id)
         await ledger.record_start_async(effect, key, facts_of(attempt))
         if value.hold:
             closed = await ledger.wait_gate_async(hold_gate(value.ref))

@@ -113,7 +113,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         refusal = await wait_until(refused, bound=STEP_BOUND, what='a refused fire of quota')
         places = await app.limits.list_runs(QUOTA_LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
         # guarantee: T06p
-        assert isinstance(places, horsies.Found) and [p.run for p in places.value.items] == [held.run.id], places
+        assert isinstance(places, horsies.Found) and [p.run_id for p in places.value.items] == [held.run.id], places
         ledger.open_gate(scenario.url, QUOTA_HOLD_GATE)
         # guarantee: T07p
         assert await app.wait(held.run, max_wait=STEP_BOUND) == horsies.Completed(Done(label='holder'))
@@ -133,8 +133,8 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             return next((f for f in await fires_of(app, 'rollup') if f.fire_time > paused_at), None)
 
         unbuilt_fire = await wait_until(fired_while_paused, bound=STEP_BOUND, what='a rollup fire while its queue is paused')
-        assert isinstance(unbuilt_fire.run, horsies.WorkflowRunId), unbuilt_fire
-        unbuilt_ref = prog.daily_rollup.ref(unbuilt_fire.run)
+        assert isinstance(unbuilt_fire.run_id, horsies.WorkflowRunId), unbuilt_fire
+        unbuilt_ref = prog.daily_rollup.ref(unbuilt_fire.run_id)
         builds_while_paused = len(rollup_build_pids(scenario.url))
         unbuilt_step = await app.step(unbuilt_ref, 'roll', prog.rollup_node)
         # guarantee: T06p
@@ -191,27 +191,27 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         fresh_reads: list[tuple[Any, object]] = [(held.run, horsies.Completed(Done(label='holder')))]
         for name, target in (('rollup', prog.daily_rollup), ('sync', prog.sync_accounts), ('quota', prog.quota_check)):
             for fire in fired[name]:
-                assert isinstance(fire.run, horsies.WorkflowRunId), fire
-                ref = target.ref(fire.run)
+                assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
+                ref = target.ref(fire.run_id)
                 await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
                 expected = horsies.Completed(Done(label=name))
                 await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
                 fresh_reads.append((ref, expected))
-        ended_quota_map = {f.run.to_text(): f.run for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
+        ended_quota_map = {f.run_id.to_text(): f.run_id for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
         ended_quota_runs = set(ended_quota_map)
         assert applied['report'] == ended_quota_runs, (applied['report'], ended_quota_runs)
         hooks = await inv.every_workflow_run(app, prog.quota_report)
         assert len(hooks) == len(ended_quota_runs), (len(hooks), len(ended_quota_runs))
         origins = set()
         for item in hooks:
-            assert isinstance(item.run, horsies.WorkflowRunId), item
-            ref = prog.quota_report.ref(item.run)
+            assert isinstance(item.run_id, horsies.WorkflowRunId), item
+            ref = prog.quota_report.ref(item.run_id)
             state = await app.state(ref)
             assert isinstance(state, horsies.Found) and isinstance(state.value.origin, horsies.EndHookOf), state
             origin = state.value.origin
-            run_id = origin.run.to_text() if hasattr(origin.run, 'to_text') else str(origin.run)
+            run_id = origin.run_id.to_text() if hasattr(origin.run_id, 'to_text') else str(origin.run_id)
             assert run_id in ended_quota_map, origin
-            assert origin == horsies.EndHookOf(run=ended_quota_map[run_id], step=None), origin
+            assert origin == horsies.EndHookOf(run_id=ended_quota_map[run_id], step=None), origin
             origins.add(run_id)
             hook_end = await app.wait(ref, max_wait=STEP_BOUND)
             assert hook_end == horsies.Completed(Done(label=run_id)), (run_id, hook_end)

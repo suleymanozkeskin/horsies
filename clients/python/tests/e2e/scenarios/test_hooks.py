@@ -230,7 +230,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         assert inv.events_of(await inv.history(app, o1), horsies.EndHookNotStartedEvent) == []
         not_started = [e for e in await feed_since(app, 'hok01', feed_start) if isinstance(e, horsies.EndHookNotStartedEvent)]
         # guarantee: E11p
-        assert [(e.run, e.step, e.code) for e in not_started] == [(o2.id, None, 'RUN_LIMIT_FULL')], not_started
+        assert [(e.run_id, e.step, e.code) for e in not_started] == [(o2.id, None, 'RUN_LIMIT_FULL')], not_started
 
         # The attempts of the hooks: the graph end hook retried after its first attempt raised; the label hook
         # failed with the unhandled exception; the charge and audit hooks each completed in one attempt.
@@ -261,14 +261,14 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
 
         # lineage: each hook run names its subject and its step.
         for order_id, run in (('g1', g1), ('g2', g2)):
-            await inv.check_origin(app, prog.notify_graph_end.ref(graph_hooks[order_id][0]), horsies.EndHookOf(run=run.id, step=None))
+            await inv.check_origin(app, prog.notify_graph_end.ref(graph_hooks[order_id][0]), horsies.EndHookOf(run_id=run.id, step=None))
             await inv.check_origin(
-                app, prog.notify_label.ref(label_hooks[order_id][0]), horsies.EndHookOf(run=run.id, step=label_step[order_id])
+                app, prog.notify_label.ref(label_hooks[order_id][0]), horsies.EndHookOf(run_id=run.id, step=label_step[order_id])
             )
         for order_id, run in (('o1', o1), ('o2', o2)):
-            await inv.check_origin(app, prog.notify_charge.ref(charge_hooks[order_id][0]), horsies.EndHookOf(run=run.id, step=1))
-            await inv.check_origin(app, prog.audit_trail.ref(audit_hooks[order_id]), horsies.EndHookOf(run=run.id, step=None))
-        await inv.check_origin(app, slow, horsies.EndHookOf(run=o1.id, step=None))
+            await inv.check_origin(app, prog.notify_charge.ref(charge_hooks[order_id][0]), horsies.EndHookOf(run_id=run.id, step=1))
+            await inv.check_origin(app, prog.audit_trail.ref(audit_hooks[order_id]), horsies.EndHookOf(run_id=run.id, step=None))
+        await inv.check_origin(app, slow, horsies.EndHookOf(run_id=o1.id, step=None))
 
         # o3: deadline passes at the Release wait; its run end hook starts on DEADLINE_PASSED.
         started_o3 = await app.start(prog.order_flow, OrderIn(order_id='o3'), deadline=timedelta(seconds=2))
@@ -287,7 +287,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         o3_audit_ref = prog.audit_trail.ref(workflow_hook_id(o3_hooks[0]))
         o3_audit_end = await app.wait(o3_audit_ref, max_wait=STEP_BOUND)
         assert o3_audit_end == horsies.Completed(Audited(order_id='o3')), o3_audit_end
-        await inv.check_origin(app, o3_audit_ref, horsies.EndHookOf(run=o3.id, step=None))
+        await inv.check_origin(app, o3_audit_ref, horsies.EndHookOf(run_id=o3.id, step=None))
 
         # Trigger graphs g3/g4: late_label ends DEADLINE_PASSED while its queue is paused; boom_label raises.
         paused_late = await app.queues.pause(LATE_QUEUE.name, reason='hok01: hold late_label past its deadline')
@@ -405,7 +405,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             assert isinstance(label_read, horsies.Found)
             await inv.check_origin(
                 app, prog.label_task.ref(inv.task_run_id_of_step(label_read.value.facts)),
-                horsies.SentByRun(run=g.id, step=label_read.value.facts.number),
+                horsies.SentByRun(run_id=g.id, step=label_read.value.facts.number),
             )
             dispatch_read = await app.step(g, 'dispatch', prog.dispatch_task)
             assert isinstance(dispatch_read, horsies.Found), dispatch_read
@@ -415,14 +415,14 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             else:
                 await inv.check_origin(
                     app, prog.dispatch_task.ref(inv.task_run_id_of_step(dispatch_read.value.facts)),
-                    horsies.SentByRun(run=g.id, step=dispatch_read.value.facts.number),
+                    horsies.SentByRun(run_id=g.id, step=dispatch_read.value.facts.number),
                 )
         for order_id, o in (('o1', o1), ('o2', o2)):
             charge_read = await app.step(o, 1, prog.charge_task)
             assert isinstance(charge_read, horsies.Found)
             await inv.check_origin(
                 app, prog.charge_task.ref(inv.task_run_id_of_step(charge_read.value.facts)),
-                horsies.SentByRun(run=o.id, step=charge_read.value.facts.number),
+                horsies.SentByRun(run_id=o.id, step=charge_read.value.facts.number),
             )
         await check_fresh_app_reads(prog.definitions, url, fresh_reads)
         await inv.check_no_stuck_run(app)

@@ -112,7 +112,7 @@ async fn step_refs(
         match step {
             horsies::StepFacts::Ended(ended) => match ended.run {
                 StepRun::StepHasRun(made) => {
-                    let id = task_id(made.run, &format!("step {key}"));
+                    let id = task_id(made.run_id, &format!("step {key}"));
                     let _previous = refs.insert((*key).to_owned(), program::step_ref(key, id));
                 }
                 StepRun::StepHasNoRun => panic!("step {key} has no run: {ended:?}"),

@@ -182,8 +182,8 @@ async def test_a_rerun_of_a_run_that_is_the_step_of_a_graph_is_refused(db_url: s
         assert isinstance(step, horsies.Found), step
         facts = step.value.facts
         assert isinstance(facts, horsies.StepEnded) and isinstance(facts.run, horsies.StepHasRun), step
-        assert isinstance(facts.run.run, horsies.TaskRunId), step
-        step_run = horsies.TaskRunRef.of_id(facts.run.run)
+        assert isinstance(facts.run.run_id, horsies.TaskRunId), step
+        step_run = horsies.TaskRunRef.of_id(facts.run.run_id)
         refused = await rt.app.rerun(step_run, reason='a step is not a plain task')
     assert isinstance(refused, horsies.NotRerun), refused
 

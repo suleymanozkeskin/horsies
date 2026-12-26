@@ -508,7 +508,7 @@ async fn scenario(mode: Mode) {
         .zip(price_refs.iter())
     {
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(run.id().clone()),
+            run_id: RunId::Workflow(run.id().clone()),
             step: Some(*number),
         };
         invariants::check_task_origin(&app, price_ref, &expected).await;

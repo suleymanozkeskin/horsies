@@ -142,7 +142,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
 
         await wait_until(holder_at_gate, bound=STEP_BOUND, what='the holder body at its gate')
         held = await places_held(app)
-        assert [h.run for h in held] == [holder.id], f'places held: {held}'
+        assert [h.run_id for h in held] == [holder.id], f'places held: {held}'
         limit_state = await app.limits.state(LIMIT_NAME)
         assert isinstance(limit_state, horsies.Found) and limit_state.value.max_open == LIMIT_MAX_OPEN, limit_state
 
@@ -167,7 +167,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         assert isinstance(delayed_end.reason, horsies.Cancelled), delayed_end
         assert delayed_end.reason.code is horsies.CancelCause.REFUSED_BY_RUN_LIMIT, delayed_end
         await wait_suspended_waiting(app, orchestrated.run)
-        assert [h.run for h in await places_held(app)] == [holder.id], 'a refused call took the place'
+        assert [h.run_id for h in await places_held(app)] == [holder.id], 'a refused call took the place'
 
         # The place frees; the worker dies while the orchestrating run waits; a fresh worker replays it.
         ledger.open_gate(scenario.url, VENDOR_GATE)
@@ -221,19 +221,19 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         # run of vendor_session exists (the caller start, the child step and the child node were all refused).
         not_completed = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS), page_size=inv.PAGE_SIZE)
         assert isinstance(not_completed, horsies.Found), not_completed
-        assert [r.run for r in not_completed.value.items] == [delayed.run.id], not_completed.value.items
+        assert [r.run_id for r in not_completed.value.items] == [delayed.run.id], not_completed.value.items
         for workflow, wanted_runs in (
             (prog.vendor_session, set()),
             (prog.orchestrate, {orchestrated.run.id}),
             (prog.vendor_graph, {graphed.run.id}),
         ):
             found_runs = await inv.every_workflow_run(app, workflow)
-            assert {item.run for item in found_runs} == wanted_runs, (workflow, found_runs)
+            assert {item.run_id for item in found_runs} == wanted_runs, (workflow, found_runs)
         refused_tasks = await app.ops.list_runs(
             horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.call_vendor), page_size=inv.PAGE_SIZE
         )
         assert isinstance(refused_tasks, horsies.Found)
-        assert [item.run for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items
+        assert [item.run_id for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items
         with psycopg.connect(scenario.url, autocommit=True) as connection:
             task_rows = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchone()
         assert task_rows is not None and task_rows[0] == 2, f'task run rows written: {task_rows} (only holder and delayed)'
@@ -302,7 +302,7 @@ async def test_lim_01_the_feed_holds_the_end_of_a_refused_task_step(scenario: Sc
         recorded = [
             (e.step, e.kind, e.state)
             for e in fed
-            if isinstance(e, horsies.StepRecordedEvent) and e.run == run.id and e.step in (1, 2)
+            if isinstance(e, horsies.StepRecordedEvent) and e.run_id == run.id and e.step in (1, 2)
         ]
         # guarantee: E11p
         assert recorded == [(2, horsies.StepKind.TASK, horsies.StepStateCode.FAILED)], f'feed end of the refused step: {recorded}'

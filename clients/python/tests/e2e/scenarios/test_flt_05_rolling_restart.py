@@ -104,8 +104,8 @@ async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[
         assert isinstance(step.run, horsies.StepHasRun), f'step of {key}: {step}'
         definition = prog.held if key in HELD_KEYS else prog.quick
         # guarantee: D55p
-        assert isinstance(step.run.run, horsies.TaskRunId), f'step of {key}: {step}'
-        refs[key] = definition.ref(step.run.run)
+        assert isinstance(step.run.run_id, horsies.TaskRunId), f'step of {key}: {step}'
+        refs[key] = definition.ref(step.run.run_id)
     return refs
 
 

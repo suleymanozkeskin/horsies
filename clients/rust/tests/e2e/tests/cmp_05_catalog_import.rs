@@ -184,11 +184,11 @@ impl Child {
 fn task_run_id_of_step(facts: &StepFacts, subject: &str) -> horsies::TaskRunId {
     let run = match facts {
         StepFacts::Open(open) => match &open.run {
-            horsies::OpenStepRun::StepHasRun(made) => made.run.clone(),
+            horsies::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("{subject}: step run {other:?}"),
         },
         StepFacts::Ended(ended) => match &ended.run {
-            horsies::StepRun::StepHasRun(made) => made.run.clone(),
+            horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("{subject}: step run {other:?}"),
         },
         other => panic!("{subject}: step has no run: {other:?}"),
@@ -369,7 +369,7 @@ async fn scenario(mode: Mode) {
         .items
         .iter()
         .map(|item| match item {
-            RunSummary::Workflow(row) => row.run.clone(),
+            RunSummary::Workflow(row) => row.run_id.clone(),
             other => panic!("quarantined list row: {other:?}"),
         })
         .collect();
@@ -388,7 +388,7 @@ async fn scenario(mode: Mode) {
         page.items
             .into_iter()
             .map(|item| match item {
-                RunSummary::Workflow(row) => row.run,
+                RunSummary::Workflow(row) => row.run_id,
                 other => panic!("quarantined list row: {other:?}"),
             })
             .collect()
@@ -708,7 +708,7 @@ async fn scenario(mode: Mode) {
             &app,
             task_ref,
             &Origin::SentByRun {
-                run: parent.clone(),
+                run_id: parent.clone(),
                 step: Some(*step_number),
             },
         )
@@ -724,7 +724,7 @@ async fn scenario(mode: Mode) {
             &app,
             task_ref,
             &Origin::SentByRun {
-                run: parent.clone(),
+                run_id: parent.clone(),
                 step: Some(*step_number),
             },
         )
@@ -740,7 +740,7 @@ async fn scenario(mode: Mode) {
             &app,
             task_ref,
             &Origin::SentByRun {
-                run: parent.clone(),
+                run_id: parent.clone(),
                 step: Some(*step_number),
             },
         )
@@ -755,7 +755,7 @@ async fn scenario(mode: Mode) {
         &app,
         &report_ref,
         &Origin::SentByRun {
-            run: RunId::Workflow(import_run.id().clone()),
+            run_id: RunId::Workflow(import_run.id().clone()),
             step: Some(report_step.facts.number()),
         },
     )
@@ -915,7 +915,7 @@ async fn scenario(mode: Mode) {
             other => panic!("the scenario has no child {other}"),
         };
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(parent_id.clone()),
+            run_id: RunId::Workflow(parent_id.clone()),
             step: Some(position),
         };
         child.check_origin(&app, &expected).await;

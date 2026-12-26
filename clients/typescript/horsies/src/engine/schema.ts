@@ -2111,7 +2111,7 @@ function reviveStepEndHookInput(
     return runText;
   }
 
-  const run = makeWorkflowRunIdFromWire(runText.value);
+  const runId = makeWorkflowRunIdFromWire(runText.value);
 
   if (!("input" in obj)) {
     return hookMalformed("end hook input: no member input: the start of the step was refused, and no row could hold its input");
@@ -2132,7 +2132,7 @@ function reviveStepEndHookInput(
         : "";
 
     return schemaOk({
-      run,
+      runId,
       step,
       input: input.value,
       end: notCompleted({
@@ -2155,7 +2155,7 @@ function reviveStepEndHookInput(
   }
 
   return schemaOk({
-    run,
+    runId,
     step,
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],

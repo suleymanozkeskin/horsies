@@ -1350,7 +1350,7 @@ export async function runTaskBodyAttempt(options: {
       unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
     });
   } catch (err) {
-    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
+    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.runId.toText()}, attempt ${attempt.number})`, err);
 
     return {
       kind: "UNHANDLED",
@@ -1804,8 +1804,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
           : makeWorkflowRunIdFromUuid(origin.run.id);
 
       return origin.step !== null
-        ? { kind: "SENT_BY_RUN", run, step: origin.step }
-        : { kind: "SENT_BY_RUN", run };
+        ? { kind: "SENT_BY_RUN", runId: run, step: origin.step }
+        : { kind: "SENT_BY_RUN", runId: run };
     }
 
     case "rerun_of": {
@@ -1821,8 +1821,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
       return origin.step !== null
-        ? { kind: "END_HOOK_OF", run, step: origin.step }
-        : { kind: "END_HOOK_OF", run };
+        ? { kind: "END_HOOK_OF", runId: run, step: origin.step }
+        : { kind: "END_HOOK_OF", runId: run };
     }
   }
 }
@@ -2547,7 +2547,7 @@ function buildSignalAnswer<R>(
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
   const base: SignalSent = {
-    run: runId,
+    runId,
     delivery,
     ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
   };
@@ -4605,7 +4605,7 @@ export function createHorsiesApp(
       const call = encodeWaitReply({
         sent: {
           receiver: {
-            workflowRunId: workflowRunIdToUuid(sent.run),
+            workflowRunId: workflowRunIdToUuid(sent.runId),
             retentionClassId: internal._retentionClassId,
           },
           dedupDigest: internal._dedupDigest,

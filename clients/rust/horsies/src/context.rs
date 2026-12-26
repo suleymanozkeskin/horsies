@@ -384,14 +384,14 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
             fire_time: *fire_time,
         },
         Core::SentByRun { run, step } => Origin::SentByRun {
-            run: crate::refusal_map::run_id_of(*run),
+            run_id: crate::refusal_map::run_id_of(*run),
             step: step.and_then(|number| u32::try_from(number).ok()),
         },
         Core::RerunOf { source } => Origin::RerunOf {
             source: crate::refusal_map::run_id_of(*source),
         },
         Core::EndHookOf { run, step } => Origin::EndHookOf {
-            run: match run {
+            run_id: match run {
                 horsies_core::refusal::RunId::Workflow(id) => WorkflowRunId::of_core(*id),
                 horsies_core::refusal::RunId::Task(id) => crate::link::defect(
                     "attempt origin".to_owned(),
@@ -434,7 +434,7 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
+    pub fn run_id(&self) -> &TaskRunId {
         &self.facts.run
     }
     /// 1-based attempt number.
@@ -2180,7 +2180,7 @@ attempt_keyed_maybe_from!(
     MaybeBatchSent<R: RunRef> => MaybeBatchSent, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
     MaybeStarted<R: RunRef> => MaybeStarted, runs: |maybe| vec![maybe.run.to_run_id()],
     MaybeBatchStarted<R: RunRef> => MaybeBatchStarted, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
-    MaybeSignaled<R: Send> => MaybeSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run.clone())],
+    MaybeSignaled<R: Send> => MaybeSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run_id.clone())],
 );
 
 impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>>>
@@ -2975,7 +2975,7 @@ pub enum StepEnd<T, E, N> {
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub step: u32,
     pub input: In,
     pub end: StepEnd<T, E, N>,
@@ -3053,7 +3053,7 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     /// input `input`, that ended with `end`.
     pub fn for_check(input: In, end: StepEnd<T, E, N>) -> StepEndHookInput<In, T, E, N> {
         StepEndHookInput {
-            run: run_of_a_sample(),
+            run_id: run_of_a_sample(),
             step: 1,
             input,
             end,
@@ -3169,7 +3169,7 @@ impl<
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::error_codec::serialize_step_end_hook(
-            &self.run,
+            &self.run_id,
             self.step,
             &self.input,
             &self.end,
@@ -3189,7 +3189,7 @@ impl<
         let (run, step, input, end) =
             crate::error_codec::deserialize_step_end_hook::<In, T, E, N, D>(deserializer)?;
         Ok(StepEndHookInput {
-            run,
+            run_id: run,
             step,
             input,
             end,
@@ -3327,7 +3327,7 @@ mod end_kind_tests {
 
     fn step_end(end: StepEnd<u32, NoError, StepEndReason>) -> StepEndKind {
         StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: (),
             end,
@@ -3361,7 +3361,7 @@ mod end_kind_tests {
         #[derive(Debug)]
         struct Declined;
         let input = StepEndHookInput::<(), u32, Declined, StepEndReason> {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: (),
             end: StepEnd::Ended(Err(StepError::Failed(Declined))),

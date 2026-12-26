@@ -204,7 +204,7 @@ The first argument of a body is the attempt.
 |---|---|
 | `attempt.operationKey` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencingToken` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
+| `attempt.number`, `attempt.runId`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
 | `attempt.origin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |

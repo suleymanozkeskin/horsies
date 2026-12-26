@@ -573,7 +573,7 @@ async fn scenario(mode: Mode) {
             .expect("the body is in the layout");
         let number = task_steps[order_id][position];
         let origin = Origin::SentByRun {
-            run: RunId::Workflow(runs[order_id].id().clone()),
+            run_id: RunId::Workflow(runs[order_id].id().clone()),
             step: Some(number),
         };
         task_origin(&app, body, id.clone(), &origin).await;

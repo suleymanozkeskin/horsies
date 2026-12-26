@@ -484,7 +484,7 @@ class ChangeOf:
         return _ChangeMember(
             kind='REPLY',
             is_workflow=True,
-            run_uuid=sent.run._uuid,
+            run_uuid=sent.run_id._uuid,
             value_type=sent._reply_type_hint,
             sent=sent,
         )
@@ -927,8 +927,8 @@ class StepEndHookInput[In, T, E]:
     (`NotCompleted(ChildStepKeptRunning)` when the parent ended and left the child run of the step).
     """
 
-    __slots__ = ('_run', '_step', '_input', '_end', '_end_kind', '_stored_text')
-    _run: WorkflowRunId
+    __slots__ = ('_run_id', '_step', '_input', '_end', '_end_kind', '_stored_text')
+    _run_id: WorkflowRunId
     _step: int
     _input: In
     _end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
@@ -938,13 +938,13 @@ class StepEndHookInput[In, T, E]:
     def __init__(
         self,
         *,
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         step: int,
         input: In,
         end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning],
         end_kind: StepEndKind,
     ) -> None:
-        self._run = run
+        self._run_id = run_id
         self._step = step
         self._input = input
         self._end = end
@@ -960,11 +960,11 @@ class StepEndHookInput[In, T, E]:
         A sample is no input of a call.
         """
         ended_as = step_end_kind_of(end, 'StepEndHookInput.for_check')
-        return StepEndHookInput(run=WorkflowRunId(UUID(int=0)), step=1, input=input, end=end, end_kind=ended_as)
+        return StepEndHookInput(run_id=WorkflowRunId(UUID(int=0)), step=1, input=input, end=end, end_kind=ended_as)
 
     @property
-    def run(self) -> WorkflowRunId:
-        return self._run
+    def run_id(self) -> WorkflowRunId:
+        return self._run_id
 
     @property
     def step(self) -> int:

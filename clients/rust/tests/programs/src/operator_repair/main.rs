@@ -24,7 +24,7 @@ pub async fn repair_quarantined_runs(
     for summary in page.items {
         match summary {
             RunSummary::Workflow(row) => {
-                let run_id_text = row.run.to_string();
+                let run_id_text = row.run_id.to_string();
                 let state = &row.state;
                 let quarantine = match state {
                     WorkflowRunState::Quarantined(quarantined) => Some(&quarantined.quarantine),
@@ -45,7 +45,7 @@ pub async fn repair_quarantined_runs(
                             QuarantineReason::WorkflowCodeRaised => {
                                 unblock_run(
                                     app,
-                                    row.run,
+                                    row.run_id,
                                     &quarantine.id,
                                     "workflow code fix deployed",
                                 )
@@ -54,7 +54,7 @@ pub async fn repair_quarantined_runs(
                             QuarantineReason::StepInputChanged => {
                                 move_run_to_version(
                                     app,
-                                    row.run,
+                                    row.run_id,
                                     TARGET_VERSION,
                                     "move run to version 2 after step input change",
                                 )
@@ -98,7 +98,7 @@ pub async fn repair_quarantined_runs(
                 });
             }
             RunSummary::Task(row) => {
-                let run_id_text = row.run.to_string();
+                let run_id_text = row.run_id.to_string();
                 println!(
                     "run {run_id_text}: state={:?}, not a workflow run; leaving alone",
                     row.state

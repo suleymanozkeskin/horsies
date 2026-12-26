@@ -89,7 +89,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
-- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
+- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run_id)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
 ## Event Feed
 
@@ -115,8 +115,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
     match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
-                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
-                    println!("{} {} {:?}", item.at.to_rfc3339(), run, end);
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {
+                    println!("{} {} {:?}", item.at.to_rfc3339(), run_id, end);
                 }
             }
             Ok(last_position)

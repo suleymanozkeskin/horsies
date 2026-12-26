@@ -167,7 +167,7 @@ async def test_surface_02_ending_run_refuses_signal_fail_and_keyed_calls(scenari
         assert isinstance(late_keyed, horsies.NotSignaledOrStarted), late_keyed
         assert isinstance(late_keyed.reason, horsies.KeyRunEnding), late_keyed
         assert late_keyed.reason.code is horsies.ReasonCode.KEY_RUN_ENDING, late_keyed
-        assert late_keyed.reason.run == run.id, late_keyed
+        assert late_keyed.reason.run_id == run.id, late_keyed
 
         worker_gate = gate_name('keyed:step')
         ledger.open_gate(scenario.url, worker_gate)
@@ -499,7 +499,7 @@ async def test_surface_02_schedule_ownership_and_fire_time_reasons(scenario: Sce
         assert isinstance(again, horsies.NotFired), again
         assert isinstance(again.reason, horsies.FireTimeTakenByAnotherRun), again
         assert again.reason.code is horsies.ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN, again
-        assert again.reason.run == fired.run.id, again
+        assert again.reason.run_id == fired.run.id, again
         assert again.reason.subject.call is horsies.CallName.FIRE_SCHEDULE, again
         fired_ref = prog.sr_echo.ref(fired.run.id)
         fired_end = await app.wait(fired_ref, max_wait=BOUND)
@@ -1207,7 +1207,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
             horsies.WorkflowCommand.MOVE_TO_VERSION,
         }), paused_state.allowed_commands
         rows = await list_run_rows(app, horsies.RunFilter.open_workflow_runs(workflow=prog.sr_wait_go))
-        paused_rows = [row for row in rows if row.run == paused_run.id]
+        paused_rows = [row for row in rows if row.run_id == paused_run.id]
         assert len(paused_rows) == 1, paused_rows
         paused_row = paused_rows[0]
         assert isinstance(paused_row, horsies.WorkflowRunSummary), paused_row
@@ -1258,7 +1258,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         failed_end = await app.wait(failed_task.run, max_wait=BOUND)
         assert isinstance(failed_end, horsies.NotCompleted), failed_end
         task_rows = await list_run_rows(app, horsies.RunFilter.ended_task_runs(task=prog.sr_raise_task))
-        failed_rows = [row for row in task_rows if row.run == failed_task.run.id]
+        failed_rows = [row for row in task_rows if row.run_id == failed_task.run.id]
         assert len(failed_rows) == 1, failed_rows
         failed_row = failed_rows[0]
         assert isinstance(failed_row, horsies.TaskRunSummary), failed_row
@@ -1338,7 +1338,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         assert isinstance(graph_state_read, horsies.Found), graph_state_read
         assert graph_state_read.value.form is horsies.RunForm.GRAPH, graph_state_read
         graph_rows = await list_run_rows(app, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=prog.sr_graph))
-        graph_summary = [row for row in graph_rows if row.run == graph_run.id]
+        graph_summary = [row for row in graph_rows if row.run_id == graph_run.id]
         assert len(graph_summary) == 1, graph_summary
         row = graph_summary[0]
         assert isinstance(row, horsies.WorkflowRunSummary), row
@@ -1578,7 +1578,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
         called(await app.history(unknown_wf, page_size=10), horsies.CallName.HISTORY)
 
         fake_reply: horsies.SignalAwaitingReply[Done] = horsies.SignalAwaitingReply(
-            run=unknown_wf.id,
+            run_id=unknown_wf.id,
             delivery=horsies.SignalDelivery.DELIVERED,
             buffered=None,
             reply_type_hint=Done,

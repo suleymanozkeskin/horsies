@@ -185,7 +185,7 @@ async function checkCompletedDispatch(
   await invariants.checkSignalsOnce(app, order, [["DELIVERED", invariants.SignalResolution.CONSUMED]]);
   await invariants.checkOrigin(app, order, {
     kind: "SENT_BY_RUN",
-    run: root.id,
+    runId: root.id,
     step: node.value.facts.number,
   });
   await invariants.checkNoStuckRun(app);

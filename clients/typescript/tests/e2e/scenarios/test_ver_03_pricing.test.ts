@@ -150,14 +150,14 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         const moves = (await feedSince(app, "ver03", feedStart)).filter((event) => event.kind === "VERSION_MOVED_EVENT");
 
         // guarantee: E11p
-        assert.deepEqual(comparable(moves), [{ kind: "VERSION_MOVED_EVENT", run: pRun.id.toText(), version: 2 }], `feed version moves: ${JSON.stringify(moves)}`);
+        assert.deepEqual(comparable(moves), [{ kind: "VERSION_MOVED_EVENT", runId: pRun.id.toText(), version: 2 }], `feed version moves: ${JSON.stringify(moves)}`);
         const pEvents = await invariants.history(app, pRun);
         const movedEvents = invariants.eventsOf(pEvents, "VERSION_MOVED_EVENT");
 
         assert.equal(movedEvents.length, 1, JSON.stringify(pEvents));
         const movedEvent = helpersH.must(movedEvents[0], "missing version moved event");
 
-        assert.ok(invariants.isSameId(movedEvent.run, pRun.id), JSON.stringify(movedEvent));
+        assert.ok(invariants.isSameId(movedEvent.runId, pRun.id), JSON.stringify(movedEvent));
         assert.equal(movedEvent.version, 2, JSON.stringify(movedEvent));
         const moveIndex = pEvents.findIndex((entry) => entry.event.kind === "VERSION_MOVED_EVENT");
         const afterMove = pEvents.slice(moveIndex);
@@ -247,7 +247,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         assert.equal(refused.length, 1, JSON.stringify(qEvents));
         const refusedEvent = helpersH.must(refused[0], "missing version move refused event");
 
-        assert.ok(invariants.isSameId(refusedEvent.run, qRun.id), JSON.stringify(refusedEvent));
+        assert.ok(invariants.isSameId(refusedEvent.runId, qRun.id), JSON.stringify(refusedEvent));
         assert.equal(refusedEvent.version, 3, JSON.stringify(refusedEvent));
         assert.deepEqual(invariants.eventsOf(qEvents, "VERSION_MOVED_EVENT"), []);
 
@@ -327,7 +327,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           assert.equal(row.kind, "WORKFLOW", JSON.stringify(row));
 
           if (row.kind === "WORKFLOW") {
-            assert.ok(invariants.isSameId(row.run, rRun.id), JSON.stringify(row));
+            assert.ok(invariants.isSameId(row.runId, rRun.id), JSON.stringify(row));
           }
         }
 
@@ -370,7 +370,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
         }
 
-        await invariants.checkOrigin(app, childRef, { kind: "SENT_BY_RUN", run: fRun.id, step: childNumber });
+        await invariants.checkOrigin(app, childRef, { kind: "SENT_BY_RUN", runId: fRun.id, step: childNumber });
 
         // effects_once and bodies_bounded: the steps of each run ran once, whatever the version moves did.
         const everyone = new Set(["P", "V2", "Q", "F-child", "R"]);

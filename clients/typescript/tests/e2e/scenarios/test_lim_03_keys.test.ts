@@ -482,7 +482,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
       if (listed.kind === "FOUND") {
         invariants.assertSameIds(
-          listed.value.items.map((item) => item.run),
+          listed.value.items.map((item) => item.runId),
           runs.map(([, run]) => run.id),
           `${form.name} listed workflow runs`,
         );
@@ -504,7 +504,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
 
   assert.equal(taskSent.length, expectedTaskRuns.length, `TaskRunSent events: ${JSON.stringify(taskSent)}`);
   assert.ok(
-    invariants.sameIdSet(taskSent.map((event) => event.run), expectedTaskRuns),
+    invariants.sameIdSet(taskSent.map((event) => event.runId), expectedTaskRuns),
     JSON.stringify({ taskSent, expectedTaskRuns: expectedTaskRuns.map((id) => id.toText()) }),
   );
 

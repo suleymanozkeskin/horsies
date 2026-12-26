@@ -20,7 +20,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const FIRE_LOCK_BOUND: Duration = Duration::from_secs(30);
 
 fn task_run(fire: &FiredFire) -> TaskRunId {
-    match &fire.run {
+    match &fire.run_id {
         RunId::Task(id) => id.clone(),
         RunId::Workflow(id) => panic!("a fire of a task schedule made a workflow run: {id}"),
     }

@@ -52,7 +52,7 @@ async function checkStoppedStep(
 
   // guarantee: D16p
   assert.equal(facts.end, "CANCELLED", `step stopped by the returned parent: ${JSON.stringify(facts)}`);
-  const attempts = await invariants.attempts(app, task.ref(facts.run.run as H.TaskRunId));
+  const attempts = await invariants.attempts(app, task.ref(facts.run.runId as H.TaskRunId));
   const attempt = attempts[0];
 
   // guarantee: D16p
@@ -121,7 +121,7 @@ function endedTaskRun(
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
-  return { run: task.ref(facts.run.run as never), number: facts.number };
+  return { run: task.ref(facts.run.runId as never), number: facts.number };
 }
 
 describe("CMP-06 a returning parent cancels its cancel children and releases its keep children", () => {
@@ -277,7 +277,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             KEPT.map((label) => `${String(STEP_OF[label])} ${childOf(children, label).id.toText()}`).sort(),
             `feed kept child steps: ${JSON.stringify(released)}`,
           );
-          assert.deepEqual(new Set(released.map((event) => event.run.toText())), new Set([root.id.toText()]), JSON.stringify(released));
+          assert.deepEqual(new Set(released.map((event) => event.runId.toText())), new Set([root.id.toText()]), JSON.stringify(released));
           const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_KEPT_RUNNING_EVENT");
 
           const orderedReleases = [...releaseEvents].sort((left, right) => left.step - right.step);
@@ -347,7 +347,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               { kind: "COMPLETED", value: { hook: hookKey(stepNumber, child.id.toText()) } },
               `${label}: ${JSON.stringify(hookEnd)}`,
             );
-            await invariants.checkOrigin(app, hookRef, { kind: "END_HOOK_OF", run: root.id, step: stepNumber });
+            await invariants.checkOrigin(app, hookRef, { kind: "END_HOOK_OF", runId: root.id, step: stepNumber });
             finished.push([hookRef, hookEnd]);
           }
 
@@ -374,7 +374,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             );
             await invariants.checkOrigin(app, made.run, {
               kind: "SENT_BY_RUN",
-              run: child.id,
+              runId: child.id,
               step: made.number,
             });
           }
@@ -407,7 +407,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           );
           await invariants.checkOrigin(app, announceMade.run, {
             kind: "SENT_BY_RUN",
-            run: root.id,
+            runId: root.id,
             step: announceStepInfo.number,
           });
 
@@ -479,7 +479,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           for (const label of WAVE_LABELS) {
             await invariants.checkOrigin(app, childOf(children, label), {
               kind: "SENT_BY_RUN",
-              run: root.id,
+              runId: root.id,
               step: STEP_OF[label] ?? 0,
             });
           }

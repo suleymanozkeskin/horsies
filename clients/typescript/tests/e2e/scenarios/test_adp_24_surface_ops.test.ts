@@ -147,7 +147,7 @@ describe("ADP-24 the feature surface", () => {
 
           assert.ok(
             invariants.sameIdSet(
-              listed.value.items.map((row) => row.run),
+              listed.value.items.map((row) => row.runId),
               batchRuns.map((run) => run.id),
             ),
             JSON.stringify(listed.value.items),

@@ -179,7 +179,7 @@ async def check_catch_up[In, T, E](
     follow the pass at once, when the pass ran just before a fire time. `fires_after` are the fires of
     the workflow `target` with a fire time after `last_before`, oldest first."""
     assert len(fires_after) >= catch_up, f'{subject}: {len(fires_after)} fires after {last_before}, catch-up {catch_up}'
-    first_run = fires_after[0].run
+    first_run = fires_after[0].run_id
     assert isinstance(first_run, horsies.WorkflowRunId), fires_after[0]
     first = await app.state(target.ref(first_run))
     assert isinstance(first, horsies.Found), first

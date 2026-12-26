@@ -1006,7 +1006,7 @@ class Attempt:
     def app(self) -> NoWaitApp:
         """The calls that a task body may make (no waits)."""
     @property
-    def run(self) -> TaskRunId: ...
+    def run_id(self) -> TaskRunId: ...
     @property
     def number(self) -> int:
         """The 1-based attempt number (1 to 32,767)."""

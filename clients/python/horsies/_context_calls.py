@@ -60,11 +60,11 @@ from horsies.core.text_refusal import text_refusal
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
     if text is None:
-        raise HorsiesDefect('attempt.run', 'core fact missing: this attempt names no task run')
+        raise HorsiesDefect('attempt.run_id', 'core fact missing: this attempt names no task run')
     try:
         return UUID(text)
     except ValueError as err:
-        raise HorsiesDefect('attempt.run', f'the core gave the task run id {text!r}, which is not a UUID') from err
+        raise HorsiesDefect('attempt.run_id', f'the core gave the task run id {text!r}, which is not a UUID') from err
 
 
 def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
@@ -427,7 +427,7 @@ class AsyncAttempt:
         return self._app
 
     @property
-    def run(self) -> TaskRunId:
+    def run_id(self) -> TaskRunId:
         return self._run
 
     @property
@@ -1439,7 +1439,7 @@ class Attempt:
         return self._app
 
     @property
-    def run(self) -> TaskRunId:
+    def run_id(self) -> TaskRunId:
         return self._run
 
     @property

@@ -77,7 +77,7 @@ export function endedStepRun(columns: StepRunColumns): StepRun {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
     case "MAY_MAKE_A_RUN":
-      return run === undefined ? { kind: "NO_RUN" } : { kind: "RUN", run };
+      return run === undefined ? { kind: "NO_RUN" } : { kind: "RUN", runId: run };
   }
 }
 
@@ -89,7 +89,7 @@ export function openStepRun(columns: StepRunColumns): OpenStepRun {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
     case "MAY_MAKE_A_RUN":
-      return run === undefined ? { kind: "NOT_MADE_YET" } : { kind: "RUN", run };
+      return run === undefined ? { kind: "NOT_MADE_YET" } : { kind: "RUN", runId: run };
   }
 }
 

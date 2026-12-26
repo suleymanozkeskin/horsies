@@ -427,7 +427,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
     assert.ok("run" in echoFacts && echoFacts.run.kind === "RUN", JSON.stringify(echoFacts));
 
     if ("run" in echoFacts && echoFacts.run.kind === "RUN") {
-      echoChild = prog.echoAll.ref(echoFacts.run.run as H.WorkflowRunId);
+      echoChild = prog.echoAll.ref(echoFacts.run.runId as H.WorkflowRunId);
       const echoChildEnd = await app.wait(echoChild, { maxWait: RUN_BOUND });
 
       assertValuesEqual(echoChildEnd, { kind: "COMPLETED", value: EXPECTED_ECHO }, "echo child end");
@@ -493,7 +493,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
     assert.ok("run" in reportFacts && reportFacts.run.kind === "RUN", JSON.stringify(reportFacts));
 
     if ("run" in reportFacts && reportFacts.run.kind === "RUN") {
-      const reportTask = prog.reportTask.ref(reportFacts.run.run as H.TaskRunId);
+      const reportTask = prog.reportTask.ref(reportFacts.run.runId as H.TaskRunId);
       const reportTaskEnd = await app.wait(reportTask, { maxWait: RUN_BOUND });
 
       assertValuesEqual(reportTaskEnd, { kind: "COMPLETED", value: EXPECTED_REPORT }, "report task end");

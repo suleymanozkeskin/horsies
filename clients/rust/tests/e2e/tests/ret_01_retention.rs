@@ -222,7 +222,7 @@ async fn held_child_ref(app: &Client) -> Option<program::RetRef> {
         .ok()?;
     let first = listed.items.first()?;
     let run = match first {
-        RunSummary::Workflow(row) => row.run.clone(),
+        RunSummary::Workflow(row) => row.run_id.clone(),
         RunSummary::Task(_) => return None,
     };
     Some(program::hold_ref(run))

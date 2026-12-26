@@ -79,7 +79,7 @@ function bodyOf(effect: string, name: string): {
   });
 
   const body = implement(definition, async (attempt: Attempt, value) => {
-    const key = effectKey(value.ref, attempt.run);
+    const key = effectKey(value.ref, attempt.runId);
     const facts = factsOf(attempt);
 
     await ledger.recordStart(effect, key, facts);

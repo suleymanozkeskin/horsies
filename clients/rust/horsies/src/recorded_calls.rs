@@ -763,7 +763,7 @@ fn signal_or_start_refusal_any(
     match refusal {
         RecordedSignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
             Ok(AnyRefusal::KeyRunEnding(KeyRunEnding {
-                run: workflow_id_of_core(workflow_run_id),
+                run_id: workflow_id_of_core(workflow_run_id),
                 subject,
                 detail: "the workflow run of the key is ending".to_owned(),
             }))

@@ -266,7 +266,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
             state = await app.state(task_run)
             assert isinstance(state, horsies.Found), state
             number = task_steps[order_id][[b for b, _ in layout[order_id]].index(body)]
-            assert state.value.origin == horsies.SentByRun(run=runs[order_id].id, step=number), (body, order_id, state.value.origin)
+            assert state.value.origin == horsies.SentByRun(run_id=runs[order_id].id, step=number), (body, order_id, state.value.origin)
         await inv.check_no_stuck_run(app)
 
 
