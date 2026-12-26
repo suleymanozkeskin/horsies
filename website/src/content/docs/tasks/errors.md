@@ -26,7 +26,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `STORED_INPUT_UNREADABLE` | The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
 | `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
-| `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
+| `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. The limit is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
@@ -172,9 +172,9 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `StepNotInGraph` | `STEP_NOT_IN_GRAPH` | `NEVER` | The built graph of the run has no node with this id. |
 | `StepNotRecordedYet` | `STEP_NOT_RECORDED_YET` | `AFTER_TARGET_STATE_CHANGE` | The durable function has not recorded a step with this number yet. |
 | `GraphNotBuiltYet` | `GRAPH_NOT_BUILT_YET` | `AFTER_TARGET_STATE_CHANGE` | The graph waits for its first wake-up to build its nodes. |
-| `FeedGap` | `FEED_GAP` | `NEVER` | feed.read: retention dropped unread events; resume from lowest_position. |
+| `FeedGap` | `FEED_GAP` | `NEVER` | feed.acknowledge_and_read: retention dropped unread events; resume from lowest_position. |
 | `FeedReaderNotRegistered` | `FEED_READER_NOT_REGISTERED` | `AFTER_TARGET_STATE_CHANGE` | No feed reader has this name. |
-| `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
+| `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.acknowledge_and_read: acknowledge_to is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
 | `ItemLimitReached` | `ITEM_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_items items and work is still due. |

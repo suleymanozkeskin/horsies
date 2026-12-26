@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
-    EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
-    TestRunPlace,
+    end_path_step, enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause,
+    EndPathEntry, EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest,
+    TaskAttempt, TestRunPlace,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::operations::CallOrigin;
@@ -406,6 +406,19 @@ impl CoreAttempt {
             Ok(EndPathEntry::Latched) | Err(EndPathRefused::NotInARun) => "ENTERED",
             Ok(EndPathEntry::AlreadyStopped { cause: _ }) => "ALREADY_STOPPED",
         }
+    }
+
+    /// Count one piece of the end path, the encode of the result, which
+    /// `enter_end_path` let run. The parent sees the count grow, so a run
+    /// whose encode takes long keeps its seat. A stop of the run changes nothing
+    /// here: the core drops what the encode gives. A stand-in of a queued task
+    /// has no run, and nothing is counted.
+    fn end_path_step(&self) {
+        const ONE_PIECE: u64 = 1;
+        let _stop_or_no_run = match &self.async_run {
+            Some(run) => Ok(run.end_path_step(ONE_PIECE)),
+            None => end_path_step(ONE_PIECE),
+        };
     }
 
     fn run_wire_async<'py>(

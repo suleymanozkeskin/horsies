@@ -75,7 +75,7 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
         'wait_output': _TooLong(lambda: app.wait_output(task_run, max_wait=longest), 'max_wait'),
         'request_end': _TooLong(lambda: app.request_end(flow_run, window=longest, reason='r'), 'window'),
         'feed.register': _TooLong(lambda: app.feed.register('r', start=horsies.FeedStart.NOW, max_lag=longest), 'max_lag'),
-        'feed.read': _TooLong(lambda: app.feed.read('r', after=position, max_wait=longest), 'max_wait'),
+        'feed.acknowledge_and_read': _TooLong(lambda: app.feed.acknowledge_and_read('r', acknowledge_to=position, max_wait=longest), 'max_wait'),
         'schedules.create': _TooLong(
             lambda: app.schedules.create(
                 's',
@@ -108,7 +108,7 @@ def open_app() -> Iterator[horsies.Horsies]:
     'name',
     [
         'send delay', 'send start_by', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
-        'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.read', 'schedules.create',
+        'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.acknowledge_and_read', 'schedules.create',
     ],
 )
 def test_a_length_above_the_wire_count_is_refused_with_its_argument(app: horsies.Horsies, name: str) -> None:

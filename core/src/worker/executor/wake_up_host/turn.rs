@@ -19,6 +19,9 @@
 //!   clean yield, unless its engine stopped with an error at its stop: the
 //!   wake-up then ends as that failure, because the body can have left an
 //!   attempt in flight. A panic of the engine at the stop commits nothing.
+//! - The turn reads the control channel while its body runs and while it
+//!   lingers. It closes the channel when it stops its body, and before the
+//!   final commit: the wake-up ends then, and no signal changes that.
 //! - Effects: it starts the body through the body factory, reads the control
 //!   channel, and calls the committer once (with a reconciliation after an
 //!   unknown outcome). It writes nothing else.
@@ -139,6 +142,7 @@ where
             RunEnd::Returns(outcome) => return Ok(outcome),
         }
     };
+    control_rx.close();
     turn.commit(committer, ending).await
 }
 
@@ -280,6 +284,7 @@ impl<'a> Turn<'a> {
             }
             StepExit::Panicked(cause) => self.engine_panicked(cause),
             StepExit::TimeLimitFired(task) => {
+                control_rx.close();
                 let fired_in = self.phase.current();
                 let grace = self.hosted.policy.cancel_grace;
                 match self.stop_body(task, &control, grace).await {
@@ -293,6 +298,7 @@ impl<'a> Turn<'a> {
                 }
             }
             StepExit::ExternalCancel(task) => {
+                control_rx.close();
                 let cancelled_in = self.phase.current();
                 let time = self.time_to_stop_for_the_worker();
                 match self.stop_body(task, &control, time).await {

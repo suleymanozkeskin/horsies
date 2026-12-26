@@ -61,7 +61,7 @@ BUILT_IN = {
     "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part.",
     "TASK_RUN_BEGIN_REFUSED": "The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses).",
-    "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it.",
+    "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. The limit is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",

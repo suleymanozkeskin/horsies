@@ -1006,7 +1006,7 @@ ALTER TABLE horsies_sweep_marks
 COMMENT ON CONSTRAINT horsies_sweep_marks_row_rules ON horsies_sweep_marks IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_attempt_queue: 15 rules
+-- horsies_attempt_queue: 16 rules
 CREATE FUNCTION horsies_attempt_queue_row_rules(
     "workflow_run_id" uuid,
     "limit_key_digest" uuid,
@@ -1021,6 +1021,7 @@ CREATE FUNCTION horsies_attempt_queue_row_rules(
     "stop_requested_at" timestamptz,
     "worker_id" integer,
     "run_limit_id" integer,
+    "step_seq" integer,
     "priority" smallint,
     "state" smallint,
     "attempt" smallint,
@@ -1048,6 +1049,7 @@ BEGIN
        AND (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
        AND (state IN (1, 2, 3, 4, 5, 6, 7)) IS NOT FALSE
+       AND ((origin = 4) = (step_seq IS NOT NULL)) IS NOT FALSE
        AND ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)) IS NOT FALSE
        AND ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)) IS NOT FALSE
     THEN
@@ -1118,6 +1120,11 @@ BEGIN
             CONSTRAINT = 'horsies_attempt_queue_state_known',
             MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_state_known"';
     END IF;
+    IF NOT ((origin = 4) = (step_seq IS NOT NULL)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
+            CONSTRAINT = 'horsies_attempt_queue_step_by_origin',
+            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_step_by_origin"';
+    END IF;
     IF NOT ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
             CONSTRAINT = 'horsies_attempt_queue_stop_by_state',
@@ -1146,11 +1153,12 @@ ALTER TABLE horsies_attempt_queue
     DROP CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun,
     DROP CONSTRAINT horsies_attempt_queue_priority_range,
     DROP CONSTRAINT horsies_attempt_queue_state_known,
+    DROP CONSTRAINT horsies_attempt_queue_step_by_origin,
     DROP CONSTRAINT horsies_attempt_queue_stop_by_state,
     DROP CONSTRAINT horsies_attempt_queue_worker_by_state,
-    ADD CONSTRAINT horsies_attempt_queue_row_rules CHECK (horsies_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
+    ADD CONSTRAINT horsies_attempt_queue_row_rules CHECK (horsies_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
 COMMENT ON CONSTRAINT horsies_attempt_queue_row_rules ON horsies_attempt_queue IS
-    'the 15 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 16 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_wake_up_queue: 11 rules
 CREATE FUNCTION horsies_wake_up_queue_row_rules(

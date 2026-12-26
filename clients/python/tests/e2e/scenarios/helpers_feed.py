@@ -25,7 +25,7 @@ async def feed_since(app: horsies.AsyncHorsies, name: str, after: horsies.FeedPo
     """Every event after `after`, window by window, until one read answers empty."""
     events: list[horsies.FeedEvent] = []
     while True:
-        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        window = await app.feed.acknowledge_and_read(name, acknowledge_to=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return events
         assert isinstance(window, horsies.FeedWindow), window
