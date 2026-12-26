@@ -79,11 +79,12 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         # guarantee: E08p
         assert set(p_workers) <= {a_id, b_id} and p_workers[0] == a_id, p_workers
 
-        # move: recorded now; the version of the run changes when the next wake-up replays on version 2.
+        # move: recorded now, and it wakes the run: the version changes when that wake-up replays on version 2, which can be
+        # before the next read.
         moved = await app.move_to_version(p_run, version=2, reason='P moves to version 2')
         assert moved == horsies.VersionMoveRecorded(version=2), moved
         state = await app.state(p_run)
-        assert isinstance(state, horsies.Found) and (state.value.workflow_version, state.value.pending_version_move) == (1, 2), state
+        assert isinstance(state, horsies.Found) and (state.value.workflow_version, state.value.pending_version_move) in ((1, 2), (2, None)), state
         started = await app.start(everything.price_runs[1], Label(label='Q'))
         assert isinstance(started, horsies.Started), started
         q_run = started.run
