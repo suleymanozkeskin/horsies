@@ -106,19 +106,25 @@ function keyedThreshold(logger: LoggerName, keyed: Readonly<Partial<Record<Logge
   return longest === undefined ? undefined : keyed[longest];
 }
 
+const EMPTY_LOG_FIELDS: LogRecord["fields"] = Object.freeze([]);
+const UNKNOWN_LOG_SOURCE: LogRecord["source"] = Object.freeze({ kind: "UNKNOWN" as const });
+
 /** The public form of one record of the addon. Pure. */
 export function publicRecord(record: NativeLogRecord): LogRecord {
   return {
     logger: record.logger,
     level: record.level,
     message: record.message,
-    fields: record.fields.map((field) => ({ name: field.name, value: publicFieldValue(field.value) })),
+    fields:
+      record.fields.length === 0
+        ? EMPTY_LOG_FIELDS
+        : record.fields.map((field) => ({ name: field.name, value: publicFieldValue(field.value) })),
     time: Instant.fromEpochMicroseconds(record.epochMicros),
     thread: record.thread,
     source:
       record.source.kind === "known"
         ? { kind: "KNOWN", file: record.source.file, line: record.source.line }
-        : { kind: "UNKNOWN" },
+        : UNKNOWN_LOG_SOURCE,
   };
 }
 
