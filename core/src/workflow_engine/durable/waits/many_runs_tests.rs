@@ -242,7 +242,7 @@ async fn wake_up<F>(
     body: F,
 ) -> Result<DurableTurnOutcome, String>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = h.begin_next_wake_up_of(WAITER).await;
     let options = DurableRunOptions::for_test_url(h.db.url());
@@ -256,7 +256,7 @@ where
 /// A wake-up of the waiter that ends with its wait open.
 pub(super) async fn suspends<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let outcome = wake_up(h, StatementLog::Off, body).await;
     assert!(
@@ -268,7 +268,7 @@ where
 /// A wake-up of the waiter whose wait has its answer.
 pub(super) async fn completes<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let outcome = wake_up(h, StatementLog::Off, body).await;
     assert!(

@@ -184,7 +184,7 @@ fn limited(
 
 async fn run_begun<F>(h: &GraphTestHarness, begun: &BegunWakeUp, body: F) -> DurableWakeUpReport
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     run_durable_wake_up(
         Arc::clone(&h.pool),

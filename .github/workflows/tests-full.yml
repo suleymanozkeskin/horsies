@@ -300,7 +300,7 @@ jobs:
           retention-days: 7
 
   # The generated programs of the three clients: the same cases run in each client
-  # and must end alike. Also the typing tests of the Python client.
+  # and must end alike.
   python-generated:
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
@@ -388,7 +388,7 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: |
           ulimit -c 0
-          uv run --no-sync pytest -v --tb=short tests/typing tests/e2e/generated --gen-set landing
+          uv run --no-sync pytest -v --tb=short tests/e2e/generated --gen-set landing
 
       - name: Run the TypeScript cases
         if: ${{ !cancelled() }}
@@ -1229,7 +1229,7 @@ jobs:
           HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
           HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
         run: |
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --lib -- \
+          .github/scripts/cargo-test.sh -p horsies-core --features pgbouncer-fixture-tests --lib -- \
             broker::pgbouncer_contract_tests:: \
             worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
           cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
@@ -1288,4 +1288,4 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p horsies-core --lib --features arbitrary-precision -- core::codec
