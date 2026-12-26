@@ -35,60 +35,80 @@ const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
 /// a kill of its child ends it.
 const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 
-/// A blocking task that runs in an isolated child past its timeout cannot
-/// be stopped from inside: the worker kills the child at the deadline, the
-/// end of the attempt is `TASK_TIMEOUT`, and the worker offers the facts of
-/// the span that the killed child never ended. The span maker of the handler
-/// child records them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_killed_at_its_deadline_has_its_span_offered_by_the_settlement_of_its_attempt() {
-    let tasks = [(BLOCKING_TASK, ExecutionMode::Isolated)];
-    let mut definitions = app_definitions(&tasks, Vec::new());
-    for task in &mut definitions.tasks {
-        task.options = TaskOptionsSpec::from_encoded(TIMEOUT_OF_ONE_SECOND.as_bytes().to_vec());
-    }
-    let children = Children {
-        isolated: 1,
-        shared_async: 0,
-        shared_thread: 0,
-    };
-    let database = TestDatabase::create_empty().await;
-    let pid_directory = TestDir::new();
-    let command = super::test_child::core_test_child_command(pid_directory.path());
-    let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
-    document["worker_ended_spans"] =
-        json!({"kind": "MAKE_SPANS", "endpoint": "http://127.0.0.1:4318/v1/traces"});
-    let worker = RunningWorker::start(parsed(&document), definitions);
-    let class = registered_class(&database).await;
-    let pool = session_core_pool_for_test_url(database.url(), 2);
-    let input = json!({ "micros": BLOCKING_PAST_EVERY_BOUND_MICROS }).to_string();
-    let run = send_attempts_when_open(&pool, BLOCKING_TASK, class, input.as_bytes(), 1).await;
+/// The worker of the test exports spans, so its boot installs a span sink, which is one for the whole
+/// process: the test runs in its own.
+mod span_sink_tests {
+    use super::*;
+    use crate::test_support::own_process::OwnProcess;
 
-    let record = ended_run(&pool, run).await;
-    assert_eq!(record.outcome, RunEndKind::Failed);
-    assert_eq!(record.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    let expected = format!(
-        "{run} {} TASK_TIMEOUT",
-        SeatEndCode::TimeLimitAloneInOwnCode.as_str()
+    const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
+        "worker::from_manifest::settle_call_site_tests::span_sink_tests",
+        "ks_",
     );
-    until("the handler child records the span", END_WAIT, || async {
-        recorded_handler_spans(pid_directory.path()).contains(&expected)
-    })
-    .await;
-    let spans = recorded_handler_spans(pid_directory.path());
-    assert_eq!(
-        spans
-            .iter()
-            .filter(|line| line.starts_with(&run.to_string()))
-            .count(),
-        1,
-        "one span for the attempt: {spans:?}"
-    );
-    pool.close();
-    let stopped = worker.stop().await;
-    assert_stopped_clean(&stopped);
-    let _children = assert_nothing_left(pid_directory.path(), &database).await;
-    database.drop().await;
+
+    #[test]
+    fn the_test_with_a_span_sink_runs_in_a_process_of_its_own() {
+        OWN_PROCESS.run_module();
+    }
+
+    /// A blocking task that runs in an isolated child past its timeout cannot
+    /// be stopped from inside: the worker kills the child at the deadline, the
+    /// end of the attempt is `TASK_TIMEOUT`, and the worker offers the facts of
+    /// the span that the killed child never ended. The span maker of the handler
+    /// child records them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_task_killed_at_its_deadline_has_its_span_offered_by_the_settlement_of_its_attempt() {
+        if !OWN_PROCESS.runs_here() {
+            return;
+        }
+        let tasks = [(BLOCKING_TASK, ExecutionMode::Isolated)];
+        let mut definitions = app_definitions(&tasks, Vec::new());
+        for task in &mut definitions.tasks {
+            task.options = TaskOptionsSpec::from_encoded(TIMEOUT_OF_ONE_SECOND.as_bytes().to_vec());
+        }
+        let children = Children {
+            isolated: 1,
+            shared_async: 0,
+            shared_thread: 0,
+        };
+        let database = TestDatabase::create_empty().await;
+        let pid_directory = TestDir::new();
+        let command = super::super::test_child::core_test_child_command(pid_directory.path());
+        let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
+        document["worker_ended_spans"] =
+            json!({"kind": "MAKE_SPANS", "endpoint": "http://127.0.0.1:4318/v1/traces"});
+        let worker = RunningWorker::start(parsed(&document), definitions);
+        let class = registered_class(&database).await;
+        let pool = session_core_pool_for_test_url(database.url(), 2);
+        let input = json!({ "micros": BLOCKING_PAST_EVERY_BOUND_MICROS }).to_string();
+        let run = send_attempts_when_open(&pool, BLOCKING_TASK, class, input.as_bytes(), 1).await;
+
+        let record = ended_run(&pool, run).await;
+        assert_eq!(record.outcome, RunEndKind::Failed);
+        assert_eq!(record.error_code.as_deref(), Some("TASK_TIMEOUT"));
+        let expected = format!(
+            "{run} {} TASK_TIMEOUT",
+            SeatEndCode::TimeLimitAloneInOwnCode.as_str()
+        );
+        until("the handler child records the span", END_WAIT, || async {
+            recorded_handler_spans(pid_directory.path()).contains(&expected)
+        })
+        .await;
+        let spans = recorded_handler_spans(pid_directory.path());
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|line| line.starts_with(&run.to_string()))
+                .count(),
+            1,
+            "one span for the attempt: {spans:?}"
+        );
+        pool.close();
+        let stopped = worker.stop().await;
+        assert_stopped_clean(&stopped);
+        let _children = assert_nothing_left(pid_directory.path(), &database).await;
+        database.drop().await;
+    }
 }
 
 /// The wake-ups that the worker on `port` counted under `seat_end`.

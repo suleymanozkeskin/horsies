@@ -80,7 +80,7 @@ async fn logged_turn<F>(
     body: F,
 ) -> (DurableTurnOutcome, LogCapture)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = h.begin_next_wake_up_of(workflow).await;
     let options = DurableRunOptions {
@@ -112,7 +112,7 @@ async fn counted_turn<F>(
     body: F,
 ) -> (DurableTurnOutcome, Statements)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let (outcome, capture) = logged_turn(h, workflow, body).await;
     let mut statements = Statements::new();

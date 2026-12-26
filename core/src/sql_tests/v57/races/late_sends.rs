@@ -141,9 +141,41 @@ async fn call_locks(observer: &Client) -> i64 {
     count(observer, locks, &[&class]).await
 }
 
-/// The first copy waits behind a row while its repeat is refused, and commits after that.
+/// Waits until `waiting` sessions wait for a call lock.
+async fn until_call_locks_are_waited_for(observer: &Client, waiting: i64) {
+    let class = i64::from(LOCK_NS_CALL);
+    let locks = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+                 WHERE d.datname = current_database() AND l.locktype = 'advisory' \
+                   AND l.classid::bigint = $1 AND l.objsubid = 2 AND NOT l.granted";
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count(observer, locks, &[&class]).await != waiting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the sessions wait for the call lock");
+}
+
+/// Whether the repeat of `batch` found a first copy that committed.
+fn first_copy_had_committed(
+    answer: Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError>,
+) -> bool {
+    match answer.expect("the repeat answers") {
+        RepeatOutcome::Repaired {
+            first_call_committed,
+            ..
+        } => first_call_committed,
+        other @ (RepeatOutcome::RefusedFirstCallNotCommitted { .. }
+        | RepeatOutcome::OutcomeUnknowable { .. }) => {
+            panic!("the repeat gives the runs of the call: {other:?}")
+        }
+    }
+}
+
+/// The first copy waits behind a row, and the registry changes so that a repeat would be refused.
+/// The repeat waits for the end of the first copy and gives its run: a refusal would be false.
 #[tokio::test]
-async fn a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_nothing_is_written() {
+async fn a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run() {
     let fx = warm_fixture().await;
     let observer = crate::test_support::connect(fx.pool.url()).await;
     for (form, priority) in ROUNDS {
@@ -161,32 +193,82 @@ async fn a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_no
             .batch_execute(&renamed(PLAIN_TASK, "gone"))
             .await
             .expect("the task leaves the registry");
-
-        assert_eq!(
-            refused_repeat(&fx, &batch).await,
-            UnsettledFirstCopy::StillRuns
-        );
+        let mut repeat = pin!(repeated(&fx, &batch));
+        tokio::select! {
+            biased;
+            answer = &mut repeat => panic!("the repeat waits for the first copy: {answer:?}"),
+            () = until_call_locks_are_waited_for(&observer, 1) => {}
+        }
 
         holder.rollback().await;
-        let answer = first.await;
-        assert!(matches!(answer, OneStatementSend::Sent(_)), "{answer:?}");
-        assert!(is_written(&observer, run).await, "the late commit");
-        let found = repeated(&fx, &batch).await.expect("the run answers");
-        assert!(
-            matches!(
-                found,
-                RepeatOutcome::Repaired {
-                    first_call_committed: true,
-                    ..
-                }
-            ),
-            "{found:?}"
-        );
+        let (sent, found) = tokio::join!(first, repeat);
+        assert!(matches!(sent, OneStatementSend::Sent(_)), "{sent:?}");
+        assert!(is_written(&observer, run).await, "the first copy committed");
+        assert!(first_copy_had_committed(found));
         observer
             .batch_execute(&renamed("gone", PLAIN_TASK))
             .await
             .expect("the task comes back for the next round");
     }
+}
+
+/// Another copy holds the call lock and ends without a commit, while two repeats of the call come.
+/// The first repeat writes the run. The second one meets a registry without the task, and the id is
+/// too old for a late first copy, so its own refusal would be final: it must wait for the first
+/// repeat and give its run.
+#[tokio::test]
+async fn two_repeats_of_one_call_give_one_run_and_no_false_refusal() {
+    let fx = warm_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let first = Holder::connect(fx.pool.url()).await;
+    let row = Holder::connect(fx.pool.url()).await;
+    let (run, batch) = call_of_one(&fx, 37).await;
+    let _now = fx.advance_clock(Duration::from_secs(301)).await;
+    fx.ensure_coverage_now().await;
+    first.begin().await;
+    let _locked = first
+        .query(
+            "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))",
+            &[&LOCK_NS_CALL, &run],
+        )
+        .await;
+    row.begin().await;
+    row.batch(&hold_the_route_pair(37)).await;
+
+    let mut writes = pin!(repeated(&fx, &batch));
+    tokio::select! {
+        biased;
+        answer = &mut writes => panic!("the repeat waits for the first copy: {answer:?}"),
+        () = until_call_locks_are_waited_for(&observer, 1) => {}
+    }
+    first.rollback().await;
+    tokio::select! {
+        biased;
+        answer = &mut writes => panic!("the repeat waits for the row: {answer:?}"),
+        _blocked = wait_until_blocked_by(&observer, row.pid(), LockWait::AnyLock) => {}
+    }
+    observer
+        .batch_execute(&renamed(PLAIN_TASK, "gone"))
+        .await
+        .expect("the task leaves the registry");
+    let mut refused = pin!(repeated(&fx, &batch));
+    tokio::select! {
+        biased;
+        answer = &mut refused => panic!("a refusal beside a repeat that writes: {answer:?}"),
+        () = until_call_locks_are_waited_for(&observer, 1) => {}
+    }
+
+    row.rollback().await;
+    let (written, found) = tokio::join!(writes, refused);
+    assert!(
+        !first_copy_had_committed(written),
+        "the first copy wrote nothing"
+    );
+    assert!(
+        first_copy_had_committed(found),
+        "the run of the other repeat"
+    );
+    assert!(is_written(&observer, run).await);
 }
 
 /// The first copy did not start yet. It can until its id is too old; after that it writes
@@ -268,10 +350,10 @@ async fn a_send_by_a_transaction_holds_the_call_lock_until_it_ends() {
     }
 }
 
-/// Another copy holds the lock, so the repeat only tried it. It waits before its commit: a
-/// copy that commits without the lock would be hidden from the next repeat.
+/// Another copy holds the lock, so the repeat waits for it before it locks or writes a row: then no
+/// two copies of a call can wait for each other.
 #[tokio::test]
-async fn a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits() {
+async fn a_repeat_waits_for_the_call_lock_before_it_touches_a_row() {
     let fx = warm_fixture().await;
     let observer = crate::test_support::connect(fx.pool.url()).await;
     let holder = Holder::connect(fx.pool.url()).await;
@@ -289,7 +371,13 @@ async fn a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits(
         answer = &mut repeat => panic!("the repeat waits for the lock: {answer:?}"),
         _blocked = wait_until_blocked_by(&observer, holder.pid(), LockWait::Advisory) => {}
     }
-    assert!(!is_written(&observer, run).await, "nothing is committed");
+    let class = i64::from(LOCK_NS_CALL);
+    let locks_of_rows = "SELECT count(*) FROM pg_locks l \
+         JOIN pg_locks w ON w.pid = l.pid AND w.locktype = 'advisory' AND NOT w.granted \
+         JOIN pg_database d ON d.oid = w.database \
+         WHERE d.datname = current_database() AND w.classid::bigint = $1 AND w.objsubid = 2 \
+           AND l.locktype = 'relation' AND l.mode IN ('RowShareLock', 'RowExclusiveLock')";
+    assert_eq!(count(&observer, locks_of_rows, &[&class]).await, 0);
     holder.rollback().await;
     let answer = repeat.await.expect("the repeat sends");
     assert!(

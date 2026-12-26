@@ -706,9 +706,10 @@ impl Look {
 
     /// What kept the served queues that were not read. Pure.
     fn refusal(&self) -> PermitRefusal {
-        match self.cluster_is_full || !self.full_queue_ids.is_empty() {
-            true => PermitRefusal::NoneFree,
-            false => PermitRefusal::NoQueue,
+        match (self.cluster_is_full, self.full_queue_ids.is_empty()) {
+            (true, _) => PermitRefusal::NoneFreeInCluster,
+            (false, false) => PermitRefusal::NoneFree,
+            (false, true) => PermitRefusal::NoQueue,
         }
     }
 
@@ -717,9 +718,9 @@ impl Look {
     fn left_with_nothing_to_claim(&self) -> LeftInRoutes {
         match self.refusal() {
             PermitRefusal::NoQueue => LeftInRoutes::NoneDue(self.next_due),
-            kept @ (PermitRefusal::NoneFree | PermitRefusal::FreeButHeld) => {
-                kept.left(self.next_due)
-            }
+            kept @ (PermitRefusal::NoneFree
+            | PermitRefusal::NoneFreeInCluster
+            | PermitRefusal::FreeButHeld) => kept.left(self.next_due),
         }
     }
 
@@ -822,15 +823,16 @@ fn left_under_permits<C>(
 ) -> LeftInRoutes {
     let next_due =
         NextDue::from_seconds_away(taken.flags.next_due_seconds, answered_at).earlier(look);
-    match (taken.claimed.len(), free.all_used_by(taken.claimed.len())) {
-        (0, _) => {}
-        (1.., true) => return LeftInRoutes::QueueWithoutPermit(next_due),
-        (1.., false) => return LeftInRoutes::MoreCanBeDue,
+    if !taken.claimed.is_empty() {
+        return free.left_after(taken.claimed.len(), next_due);
     }
     match (refusal, taken.flags.saw_due) {
         (PermitRefusal::NoQueue, false) => LeftInRoutes::NoneDue(next_due),
         (PermitRefusal::NoQueue, true) => LeftInRoutes::QueueWithoutPermit(next_due),
-        (PermitRefusal::NoneFree | PermitRefusal::FreeButHeld, _) => refusal.left(next_due),
+        (
+            PermitRefusal::NoneFree | PermitRefusal::NoneFreeInCluster | PermitRefusal::FreeButHeld,
+            _,
+        ) => refusal.left(next_due),
     }
 }
 
@@ -839,14 +841,24 @@ fn left_under_permits<C>(
 enum PermitRefusal {
     /// It left out none.
     NoQueue,
-    /// The permits of the queue, or of the cluster, are all taken. The return of one is told.
+    /// The permits of the queue are all taken. The return of one is told.
     NoneFree,
+    /// The permits of the cluster are all taken. The return of one is told.
+    NoneFreeInCluster,
     /// A permit is free in a stripe that another session has locked.
     FreeButHeld,
 }
 
 impl PermitRefusal {
-    /// The refusal by a pool of which the pass holds no permit. Pure.
+    /// The refusal by the pool of the cluster, of which the pass holds no permit. Pure.
+    const fn by_the_cluster(stripes: &LockedPoolStripes) -> Self {
+        match stripes.free_in_pool {
+            1.. => Self::FreeButHeld,
+            0 => Self::NoneFreeInCluster,
+        }
+    }
+
+    /// The refusal by the pool of a queue, of which the pass holds no permit. Pure.
     const fn by(stripes: &LockedPoolStripes) -> Self {
         match stripes.free_in_pool {
             1.. => Self::FreeButHeld,
@@ -854,9 +866,11 @@ impl PermitRefusal {
         }
     }
 
-    /// The refusal that asks for the sooner claim. Pure.
+    /// The refusal that decides for both: a full cluster keeps every entry, whatever a queue
+    /// has; else the one that asks for the sooner claim. Pure.
     const fn and(self, other: Self) -> Self {
         match (self, other) {
+            (Self::NoneFreeInCluster, _) | (_, Self::NoneFreeInCluster) => Self::NoneFreeInCluster,
             (Self::FreeButHeld, _) | (_, Self::FreeButHeld) => Self::FreeButHeld,
             (Self::NoneFree, _) | (_, Self::NoneFree) => Self::NoneFree,
             (Self::NoQueue, Self::NoQueue) => Self::NoQueue,
@@ -867,6 +881,7 @@ impl PermitRefusal {
     const fn left(self, next_due: NextDue) -> LeftInRoutes {
         match self {
             Self::FreeButHeld => LeftInRoutes::FreePermitHeld(next_due),
+            Self::NoneFreeInCluster => LeftInRoutes::ClusterWithoutPermit(next_due),
             Self::NoneFree | Self::NoQueue => LeftInRoutes::QueueWithoutPermit(next_due),
         }
     }
@@ -922,13 +937,15 @@ impl FreeInPools {
         }
     }
 
-    /// Whether a take of `claimed` entries left no permit for one more. No queue gives more
-    /// entries than it has free permits, so the sum over the queues is enough. Pure.
-    fn all_used_by(self, claimed: usize) -> bool {
-        [self.cluster, self.queues]
-            .into_iter()
-            .flatten()
-            .any(|free| free <= claimed)
+    /// What a take of `claimed` entries, at least one, left. No queue gives more entries than
+    /// it has free permits, so the sum over the queues is enough. Pure.
+    fn left_after(self, claimed: usize, next_due: NextDue) -> LeftInRoutes {
+        let all_used = |free: Option<usize>| free.is_some_and(|free| free <= claimed);
+        match (all_used(self.cluster), all_used(self.queues)) {
+            (true, _) => LeftInRoutes::ClusterWithoutPermit(next_due),
+            (false, true) => LeftInRoutes::QueueWithoutPermit(next_due),
+            (false, false) => LeftInRoutes::MoreCanBeDue,
+        }
     }
 }
 
@@ -956,7 +973,7 @@ async fn plan_permits(
             return Ok(PermitPlan::NothingToClaim {
                 cluster_permits_exhausted: true,
                 exhausted_queue_ids: Vec::new(),
-                refusal: PermitRefusal::by(cluster),
+                refusal: PermitRefusal::by_the_cluster(cluster),
             });
         }
         Some(cluster) => ClaimLimit::try_from(want.min(cluster.total_free))
