@@ -119,6 +119,8 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 | `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL` | `ctx.new_segment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal. |
 | `NEW_SEGMENT_CHANGES_RUN_LIMIT` | `ctx.new_segment` names a version with another run limit than the version of the run. A run keeps its limit place. |
 
+A cancel, a fail or a passed deadline of the run is no quarantine reason. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The function of `ctx.record` can run after such a stop, and its value is dropped.
+
 ## Reasons of Calls
 
 Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `retry`, `subject` and `detail`. See [Outcomes](/horsies/concepts/result-handling/). The reasons:
