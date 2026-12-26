@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use horsies_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
-    DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
@@ -376,6 +376,7 @@ fn echo_task() -> DeclaredTask {
             run_limit: None,
             cancel_grace: DeclaredCancelGrace::NotSet,
             on_stop_request: DeclaredOnStopRequest::NotSet,
+            output_limit: DeclaredOutputLimit::NotSet,
             retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
         },
         timeout_micros: ECHO_TIMEOUT_MICROS.into(),

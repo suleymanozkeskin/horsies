@@ -4533,6 +4533,11 @@ export function createHorsiesApp(
         return makeOutcome("OUTPUT_DONE", { end: ans.end.outcome }, undefined, "app.waitOutput") as never;
       }
 
+      if (ans.kind === "cut") {
+        // SAFETY: the answer is `OUTPUT_CUT` of the call.
+        return makeOutcome("OUTPUT_CUT", { position: { attempt: ans.attempt, number: ans.seq } }, undefined, "app.waitOutput") as never;
+      }
+
       const chunks: OutputChunk[] = [];
 
       for (const item of ans.chunks) {
@@ -4549,7 +4554,7 @@ export function createHorsiesApp(
       // SAFETY: the answer is `OUTPUT_READ` of the call.
       return makeOutcome(
         "OUTPUT_READ",
-        { attempt: ans.attempt, chunks, ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}) },
+        { attempt: ans.attempt, chunks },
         undefined,
         "app.waitOutput",
       ) as never;

@@ -19,10 +19,9 @@ export default defineConfig({
     },
   },
   build: {
-    // The committed build that horsies-core embeds and serves for both
-    // clients. It lives outside the Vite root, hence the explicit empty.
-    outDir: '../core/webui-dist',
-    emptyOutDir: true,
+    // Ignored by git. `scripts/write-core-dist.mjs` brings the committed build
+    // that horsies-core embeds, `core/webui-dist`, to the same content.
+    outDir: 'dist',
   },
   server: {
     port: 5273,
