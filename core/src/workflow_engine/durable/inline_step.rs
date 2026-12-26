@@ -101,8 +101,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx, DirectStepTaskEnd,
-    EndBatchTime, EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
+    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
+    end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
+    EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
@@ -1509,8 +1510,8 @@ async fn begin_and_lock_run<'c>(
     let (tx, rows) = conn
         .begin_and_query_leaf(
             IsolationLevel::ReadCommitted,
+            LOCK_RUN_STATEMENT,
             (
-                LOCK_RUN_STATEMENT,
                 &sql,
                 &[
                     ParameterType::Uuid,
@@ -2894,21 +2895,26 @@ async fn end_success_in(
         }
     }
     let sql = success_writes_sql(begun);
-    let writes = WritesWithTheEnd {
-        statement: END_SUCCESS_STATEMENT,
-        sql: &sql,
-        parameter_types: &SUCCESS_WRITES_TYPES,
-        values: &[
-            &req.workflow_run_id,
-            &req.retention_class_id,
-            &req.step_seq,
-            &ended_rank,
-            &result.stored,
-        ],
-    };
-    end_direct_step_task_with_writes_in_tx(tx, log, &begun.completed_end(), &writes, deadline)
-        .await
-        .map_err(BrokerError::from)
+    end_direct_step_task_with_writes_unnamed_in_tx(
+        tx,
+        log,
+        &begun.completed_end(),
+        "durable_inline_end_success_fallback",
+        (
+            &sql,
+            &SUCCESS_WRITES_TYPES,
+            &[
+                &req.workflow_run_id,
+                &req.retention_class_id,
+                &req.step_seq,
+                &ended_rank,
+                &result.stored,
+            ],
+        ),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)
 }
 
 /// The name of the one write statement of the end of an attempt that failed

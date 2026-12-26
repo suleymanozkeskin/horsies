@@ -436,8 +436,8 @@ impl PooledConnection {
     pub(crate) async fn begin_and_query_leaf(
         &mut self,
         isolation: IsolationLevel,
-        (name, sql, parameter_types, values): (
-            &'static str,
+        name: &'static str,
+        (sql, parameter_types, values): (
             &str,
             &[ParameterType],
             &[&(dyn tokio_postgres::types::ToSql + Sync)],

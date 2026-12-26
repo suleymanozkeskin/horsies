@@ -1583,6 +1583,39 @@ pub(crate) async fn end_direct_step_task_with_writes_in_tx(
     direct_end_outcome(item.task_run_id, &rows)
 }
 
+/// As [`end_direct_step_task_with_writes_in_tx`], sent as an unnamed statement
+/// so a rare fallback path (such as lost-reply classification) does not hold a
+/// second prepared leaf plan on the connection.
+pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &DirectStepTaskEnd,
+    statement: &'static str,
+    (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&(dyn ToSql + Sync)]),
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    let columns = DirectEndColumns::of(item)?;
+    let end = columns.statement();
+    let sql = format!(
+        "WITH ended AS MATERIALIZED ( {call} ), {writes_sql} \
+         SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at FROM ended",
+        call = end.statement().sql(),
+    );
+    let parameter_types = [end.statement().parameter_types(), write_types].concat();
+    let values = [end.values(), write_values].concat();
+    let rows = crate::broker::core_rows::query_unnamed_in(
+        tx,
+        log,
+        statement,
+        &sql,
+        &parameter_types,
+        &values,
+        deadline,
+    )
+    .await?;
+    direct_end_outcome(item.task_run_id, &rows)
+}
+
 /// The outcome of the end of the direct step task run `task_run_id` from the
 /// rows that the end function answered. Pure.
 ///
