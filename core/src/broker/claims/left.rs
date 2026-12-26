@@ -63,10 +63,13 @@ pub enum LeftInRoutes {
     MoreCanBeDue,
     /// The pass claimed every due entry that it could lock.
     NoneDue(NextDue),
-    /// The pass claimed nothing, and a due entry can wait: its queue or the cluster has no
-    /// free permit, or another session held the entry locked. The time is the first later
-    /// due time in the queues that it read.
+    /// A due entry can wait: its queue has no free permit, or another session held the entry
+    /// locked. The time is the first later due time in the queues that the pass read.
     QueueWithoutPermit(NextDue),
+    /// The cluster has no free permit, or the pass used the last one. So no other claim can take
+    /// an entry of any queue before a permit comes back, and its return is told. The time is as
+    /// for [`LeftInRoutes::QueueWithoutPermit`].
+    ClusterWithoutPermit(NextDue),
     /// The pass claimed nothing for a due entry, although a permit is free: another session
     /// held the row of the permit locked, and a pass never waits for it. No notice tells when
     /// that session lets go without a use of the permit. The time is as for

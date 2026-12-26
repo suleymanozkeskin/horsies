@@ -574,7 +574,7 @@ static END_PATH_RETRIES: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.",
+    help: "End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.",
     labels: &[
         LabelSpec {
             name: LabelName::ResendCause,

@@ -36,6 +36,12 @@
 //!   stored, a refusal for good) goes back to the front of the queue, each row
 //!   marked [`RowBatching::Alone`]: the other rows are written, and only a row
 //!   that fails alone is answered with the error.
+//! - A row whose workflow run or limit key another transaction holds does not
+//!   hold up the other rows: the writer waits a short time, and what is still
+//!   held then comes back to its submitter ([`SubmitOutcome::LockHeld`]). The
+//!   other rows are written. A row that came back once is sent again only with
+//!   rows of its kind ([`RowBatching::AfterHeldLock`]), and that batch waits for
+//!   no lock: a run that is held for long costs the other rows one wait.
 //! - A failed write and a full queue give each item back to its submitter
 //!   ([`SubmitOutcome::Failed`], [`SubmitOutcome::QueueFull`]), so a resend
 //!   of a held end needs no copy of its payload.
@@ -96,6 +102,7 @@ const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndBatch {
     items: Vec<EndTaskRunItem>,
+    locks: BatchLocks,
 }
 
 /// Validation failure constructing [`EndBatch`].
@@ -111,7 +118,14 @@ impl EndBatch {
     /// Validates batch size (`1..=64`) and unique `task_run_id`s.
     pub fn new(items: Vec<EndTaskRunItem>) -> Result<Self, EndBatchError> {
         check_batch(&items)?;
-        Ok(Self { items })
+        Ok(Self {
+            items,
+            locks: BatchLocks::WaitShortly,
+        })
+    }
+
+    pub fn locks(&self) -> BatchLocks {
+        self.locks
     }
 
     pub fn items(&self) -> &[EndTaskRunItem] {
@@ -157,6 +171,28 @@ pub enum RowBatching {
     /// Sent with no other row: a multi-row batch that held it hit its
     /// deadline, or failed for what may be one of its rows.
     Alone,
+    /// Shares a batch only with rows of its kind: its last send found a lock
+    /// that another transaction holds. The batch only tries its locks.
+    AfterHeldLock,
+}
+
+/// What a batch does at a lock that another transaction holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchLocks {
+    /// It waits a short time for all of them together.
+    WaitShortly,
+    /// It waits for none: each of its rows waited before.
+    OnlyTry,
+}
+
+impl BatchLocks {
+    /// What a batch of rows that are batched by `batching` does. Pure.
+    const fn of(batching: RowBatching) -> Self {
+        match batching {
+            RowBatching::Batchable | RowBatching::Alone => Self::WaitShortly,
+            RowBatching::AfterHeldLock => Self::OnlyTry,
+        }
+    }
 }
 
 /// What of one row the server or the core refuses.
@@ -281,6 +317,10 @@ pub enum SubmitOutcome {
         next_batching: RowBatching,
         item: EndTaskRunItem,
     },
+    /// The batch transaction committed without this item: another transaction
+    /// still held the lock of its workflow run or of its limit key. The item
+    /// comes back for a resend.
+    LockHeld { item: EndTaskRunItem },
     /// The queue held `max_queued_rows`: the item was not queued and comes
     /// back.
     QueueFull { item: EndTaskRunItem },
@@ -730,16 +770,22 @@ async fn flush_rows<W: EndBatchWriter>(shared: &Arc<Shared<W>>, rows: Vec<Queued
     let deadline = batch_deadline(&shared.writer, &rows);
     let (items, sent): (Vec<EndTaskRunItem>, Vec<SentRow>) =
         rows.into_iter().map(QueuedRow::into_sent).unzip();
-    let (written, items) = write_items(&shared.writer, items, deadline).await;
+    let locks = sent
+        .first()
+        .map_or(BatchLocks::WaitShortly, |row| BatchLocks::of(row.batching));
+    let (written, items) = write_items(&shared.writer, items, locks, deadline).await;
     match written {
-        Ok(outcomes) => {
+        Ok(answers) => {
             let mut guard = lock_state(&shared.state);
             guard.left_flight(sent.len());
             guard.last_answer = LastAnswer::At(Instant::now());
             drop(guard);
-            for (row, outcome) in sent.into_iter().zip(outcomes) {
-                // The submitter may have gone away; its outcome is then not needed.
-                let _ = row.reply.send(SubmitOutcome::Written(outcome));
+            for ((row, item), answer) in sent.into_iter().zip(items).zip(answers) {
+                // The submitter may have gone away; its answer is then not needed.
+                let _ = row.reply.send(match answer {
+                    RowAnswer::Ended(outcome) => SubmitOutcome::Written(outcome),
+                    RowAnswer::LockHeld => SubmitOutcome::LockHeld { item },
+                });
             }
         }
         Err(error) if error.splits_a_batch_of(sent.len()) => {
@@ -766,14 +812,23 @@ fn batch_deadline<W: EndBatchWriter>(writer: &W, rows: &[QueuedRow]) -> WorkDead
     writer.end_write_deadline(remaining.max(Duration::from_millis(1)))
 }
 
+/// What the writer says of one row of a batch that it committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowAnswer {
+    Ended(EndTaskRunItemOutcome),
+    /// Not written: another transaction still holds a lock that its end needs.
+    LockHeld,
+}
+
 /// Sends `items` as one batch and checks the answers of the writer: one
-/// outcome per item, in their order. Gives the items back in each case.
+/// answer per item, in their order. Gives the items back in each case.
 async fn write_items<W: EndBatchWriter>(
     writer: &W,
     items: Vec<EndTaskRunItem>,
+    locks: BatchLocks,
     deadline: WorkDeadline,
 ) -> (
-    Result<Vec<EndTaskRunItemOutcome>, EndBatchWriteError>,
+    Result<Vec<RowAnswer>, EndBatchWriteError>,
     Vec<EndTaskRunItem>,
 ) {
     if let Err(refused) = check_batch(&items) {
@@ -782,7 +837,7 @@ async fn write_items<W: EndBatchWriter>(
             items,
         );
     }
-    let batch = EndBatch { items };
+    let batch = EndBatch { items, locks };
     let written = writer.write_batch(&batch, deadline).await;
     let items = batch.into_items();
     let checked = match written {
@@ -798,14 +853,15 @@ async fn write_items<W: EndBatchWriter>(
     (checked, items)
 }
 
-/// Verifies that the writer answered every item in `items` in order, with exact
-/// count and matching `task_run_id` at every slot. A mismatch is a non-retryable
-/// contract defect naming its subject and cause.
+/// Verifies that the writer answered every item in `items` once: with its outcome, in the order of
+/// the items, or among the held ones. A mismatch is a non-retryable contract defect naming its
+/// subject and cause.
 fn check_batch_answers(
     items: &[EndTaskRunItem],
     outcome: EndTaskRunBatchOutcome,
-) -> Result<Vec<EndTaskRunItemOutcome>, EndBatchWriteError> {
-    if outcome.results.len() != items.len() {
+) -> Result<Vec<RowAnswer>, EndBatchWriteError> {
+    let answered = outcome.results.len().saturating_add(outcome.held.len());
+    if answered != items.len() {
         let first_task = items
             .first()
             .map(|item| item.task_run_id.to_string())
@@ -816,26 +872,36 @@ fn check_batch_answers(
                 items.len()
             ),
             cause: format!(
-                "writer returned {} answers, expected {}",
-                outcome.results.len(),
+                "writer returned {answered} answers, expected {}",
                 items.len()
             ),
         });
     }
+    let held: HashSet<Uuid> = outcome.held.into_iter().collect();
+    let mut ended = outcome.results.into_iter();
     let mut checked = Vec::with_capacity(items.len());
-    for (index, (item, (answered_id, item_outcome))) in
-        items.iter().zip(outcome.results).enumerate()
-    {
-        if answered_id != item.task_run_id {
-            return Err(EndBatchWriteError::ContractBroken {
-                subject: format!("task {} at batch position {index}", item.task_run_id),
-                cause: format!(
-                    "writer answered task {answered_id} instead of task {}",
-                    item.task_run_id
-                ),
-            });
+    for (index, item) in items.iter().enumerate() {
+        if held.contains(&item.task_run_id) {
+            checked.push(RowAnswer::LockHeld);
+            continue;
         }
-        checked.push(item_outcome);
+        match ended.next() {
+            Some((answered_id, item_outcome)) if answered_id == item.task_run_id => {
+                checked.push(RowAnswer::Ended(item_outcome));
+            }
+            other => {
+                return Err(EndBatchWriteError::ContractBroken {
+                    subject: format!("task {} at batch position {index}", item.task_run_id),
+                    cause: match other {
+                        Some((answered_id, _)) => format!(
+                            "writer answered task {answered_id} instead of task {}",
+                            item.task_run_id
+                        ),
+                        None => "writer gave no answer for it".to_owned(),
+                    },
+                });
+            }
+        }
     }
     Ok(checked)
 }
@@ -1013,6 +1079,8 @@ enum NextRow {
 /// The rows that a flusher took for one batch: one row at least.
 struct TakenRows {
     rows: Vec<QueuedRow>,
+    /// How every row of the batch is batched.
+    batching: RowBatching,
     /// The task runs of `rows`, and of the rows that the take left queued: an
     /// end of one of them that comes later in the queue is not sent before it.
     task_run_ids: HashSet<Uuid>,
@@ -1025,6 +1093,7 @@ impl TakenRows {
     fn starting_with(first: QueuedRow, own: Duration) -> Self {
         Self {
             task_run_ids: HashSet::from([first.item.task_run_id]),
+            batching: first.batching,
             bytes: first.estimated_bytes,
             times: SendTimes::of(own),
             rows: vec![first],
@@ -1034,18 +1103,25 @@ impl TakenRows {
     /// What the take does with `row`, the next one in the queue, whose send
     /// alone may take `own`. A row that is sent alone, a second end of one
     /// task run, and a row that takes the batch above the byte cap end the
-    /// batch. A row that cannot share the send stays queued, and the rows
-    /// after it still join. Pure.
+    /// batch. A row that cannot share the send, or that is batched in another
+    /// way than the rows of this batch, stays queued, and the rows after it
+    /// still join. Pure.
     fn rule_for(&self, row: &QueuedRow, own: Duration) -> NextRow {
         let repeated = self.task_run_ids.contains(&row.item.task_run_id);
-        let shares_send = self.times.with(own).share_one_send();
+        let shares_send = row.batching == self.batching && self.times.with(own).share_one_send();
         let fits = self.bytes.saturating_add(row.estimated_bytes) <= batch_byte_cap();
         match (row.batching, repeated, shares_send, fits) {
             (RowBatching::Alone, _, _, _)
-            | (RowBatching::Batchable, true, _, _)
-            | (RowBatching::Batchable, false, true, false) => NextRow::EndBatch,
-            (RowBatching::Batchable, false, false, _) => NextRow::LeaveQueued,
-            (RowBatching::Batchable, false, true, true) => NextRow::Take,
+            | (RowBatching::Batchable | RowBatching::AfterHeldLock, true, _, _)
+            | (RowBatching::Batchable | RowBatching::AfterHeldLock, false, true, false) => {
+                NextRow::EndBatch
+            }
+            (RowBatching::Batchable | RowBatching::AfterHeldLock, false, false, _) => {
+                NextRow::LeaveQueued
+            }
+            (RowBatching::Batchable | RowBatching::AfterHeldLock, false, true, true) => {
+                NextRow::Take
+            }
         }
     }
 

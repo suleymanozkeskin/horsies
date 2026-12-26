@@ -83,7 +83,7 @@ use crate::workflow_engine::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
 use crate::workflow_engine::durable::body_panic::{
-    run_body_to_its_end, settle_ended_body, CaughtBody,
+    run_body_to_its_end, settle_ended_body, BodyFuture, BodyStart, CaughtBody,
 };
 use crate::workflow_engine::durable::codec_failure::end_of_codec_refusal;
 use crate::workflow_engine::durable::database_step::{
@@ -5754,32 +5754,37 @@ async fn read_claim_of_turn_in(
 ///    `STEP_INPUT_CHANGED`, `SEGMENT_FULL`, `new_segment`, completion/failure,
 ///    and clean wake-up release ([`EndOrder`] beside the work that the body
 ///    left).
-pub(crate) async fn run_durable_wake_up<F>(
+///
+/// The type of the body ends here: everything behind it takes a [`BodyStart`], so the build holds
+/// one copy of the driver and not one for each body.
+pub(crate) fn run_durable_wake_up<'turn, F>(
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    begun: &'turn BegunWakeUp,
+    options: &'turn DurableRunOptions,
+    body: F,
+) -> impl Future<Output = Result<DurableWakeUpReport, BrokerError>> + 'turn
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send + 'turn,
+{
+    let start: BodyStart<'turn> = Box::new(move |handle: DurableContextHandle| {
+        Box::pin(async move {
+            let mut context = handle.context().lock().await;
+            body(&mut context).await
+        })
+    });
+    run_wake_up_with_no_code(pool, log, begun, options, start)
+}
+
+/// [`run_durable_wake_up`] for the start of a body.
+async fn run_wake_up_with_no_code(
     pool: Arc<CorePool>,
     log: StatementLog,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
-    body: F,
-) -> Result<DurableWakeUpReport, BrokerError>
-where
-    F: for<'a> FnOnce(
-        &'a mut DurableContext,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
-    >,
-{
-    let driven = run_driven_wake_up(
-        pool,
-        log,
-        begun,
-        options,
-        CodeAccess::NoCode,
-        move |handle: DurableContextHandle| async move {
-            let mut context = handle.context().lock().await;
-            body(&mut context).await
-        },
-    )
-    .await;
+    start: BodyStart<'_>,
+) -> Result<DurableWakeUpReport, BrokerError> {
+    let driven = run_driven_wake_up(pool, log, begun, options, CodeAccess::NoCode, start).await;
     after_the_left_work(driven, options).await
 }
 
@@ -5837,31 +5842,27 @@ pub(crate) async fn drive_hosted_wake_up(
         begun,
         options,
         CodeAccess::Hosted(Arc::new(hosted)),
-        |handle| body.run(handle),
+        Box::new(|handle| body.run(handle)),
     )
     .await
 }
 
 /// The wake-up driver: everything of a wake-up except the way that the body
-/// runs. `drive` starts the body over the handle of the wake-up's context.
+/// runs. `start` starts the body over the handle of the wake-up's context.
 ///
 /// It gives its report when nothing of the code of the body runs any more, nor
 /// the work that this code left: the caller gives the seat to another run then.
 ///
 /// Errors: [`StoppedEngine`], when the cancel rounds of that work are over. The
 /// caller writes the end of the wake-up and waits for the rest of the work.
-async fn run_driven_wake_up<F, Body>(
+async fn run_driven_wake_up(
     pool: Arc<CorePool>,
     log: StatementLog,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
     code: CodeAccess,
-    drive: F,
-) -> Result<DurableWakeUpReport, StoppedEngine>
-where
-    F: FnOnce(DurableContextHandle) -> Body,
-    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
-{
+    start: BodyStart<'_>,
+) -> Result<DurableWakeUpReport, StoppedEngine> {
     let work = Arc::new(WakeUpBodyScope::new(
         begun.workflow_run_id,
         WakeUpTime {
@@ -5871,7 +5872,7 @@ where
         options.cancel.clone(),
     ));
     let written = Box::pin(run_and_write_end(
-        pool, log, begun, options, code, drive, &work,
+        pool, log, begun, options, code, start, &work,
     ));
     let written = written.await;
     // A time limit that passes in this wait passed in the code of the run.
@@ -6016,19 +6017,15 @@ fn refuse_early_return(
 /// ([`EndOrder`]).
 ///
 /// Errors: as [`run_durable_wake_up`].
-async fn run_and_write_end<F, Body>(
+async fn run_and_write_end(
     pool: Arc<CorePool>,
     log: StatementLog,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
     code: CodeAccess,
-    drive: F,
+    start: BodyStart<'_>,
     work: &Arc<WakeUpBodyScope>,
-) -> Result<DurableWakeUpReport, BrokerError>
-where
-    F: FnOnce(DurableContextHandle) -> Body,
-    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
-{
+) -> Result<DurableWakeUpReport, BrokerError> {
     // The clock of the timers that stop the body: each reader of the deadline
     // reads the same one.
     let turn_started = tokio::time::Instant::now().into_std();
@@ -6401,7 +6398,7 @@ where
     let handle = DurableContextHandle::with_code(context, code);
     let ended = {
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
-        let body = CaughtBody::watching(async { drive(handle.clone()).await }, handle.clone());
+        let body = CaughtBody::watching(start, handle.clone());
         run_body_to_its_end(body, &handle, work).await
     };
     // The engine writes the end of the turn: a time limit that passes from here
