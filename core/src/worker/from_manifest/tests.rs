@@ -569,7 +569,7 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
     let attempt = begun_attempt();
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
 
-    let ChildRun::Ready(claimed) = child_run_of(&attempt, br#"{"n":1}"#, &queues) else {
+    let ChildRun::Ready(claimed) = child_run_of(&attempt, br#"{"n":1}"#.to_vec(), &queues) else {
         panic!("a UTF-8 input reaches a child");
     };
     assert_eq!(claimed.input.as_str(), r#"{"n":1}"#);
@@ -584,7 +584,7 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
         StoredOptions::Readable { .. }
     ));
     assert_eq!(
-        child_run_of(&attempt, &[0xff, 0xfe], &queues),
+        child_run_of(&attempt, vec![0xff, 0xfe], &queues),
         ChildRun::InputNotText
     );
 }
@@ -771,7 +771,7 @@ fn options_that_are_not_text_read_as_unreadable() {
         ..begun_attempt()
     };
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
-    let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+    let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}".to_vec(), &queues) else {
         panic!("a UTF-8 input reaches a child");
     };
     assert!(matches!(
@@ -794,7 +794,7 @@ fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
             trace_carrier: Some(stored),
             ..begun_attempt()
         };
-        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}".to_vec(), &queues) else {
             panic!("a UTF-8 input reaches a child");
         };
         claimed.task.trace
@@ -833,7 +833,7 @@ fn a_stored_carrier_that_is_not_an_object_of_texts_gives_no_parent_and_logs_the_
             trace_carrier: Some(stored.to_owned()),
             ..begun_attempt()
         };
-        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}".to_vec(), &queues) else {
             panic!("a UTF-8 input reaches a child");
         };
         assert_eq!(claimed.task.trace, RunTrace::NoCarrier, "{stored}");
@@ -921,7 +921,6 @@ fn begun_attempt() -> PreparedBegunAttempt {
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
         key: crate::broker::terminalization::RunKey::NotRead,
-        decoded_input: Some(b"{}".to_vec()),
         options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
         stop_requested_before_launch: None,
     }

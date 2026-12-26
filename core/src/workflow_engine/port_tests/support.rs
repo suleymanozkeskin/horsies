@@ -1291,7 +1291,7 @@ impl GraphTestHarness {
         };
         let kind = match outcome {
             TaskHandlerOutcome::Completed(bytes) => EndTaskRunKind::Completed {
-                result: Some(bytes),
+                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(&bytes)),
             },
             TaskHandlerOutcome::Failed {
                 code,

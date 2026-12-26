@@ -22,8 +22,11 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use uuid::Uuid;
 
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_pass::ClaimedAheadAttempt;
@@ -44,6 +47,41 @@ pub(super) struct HeldAhead {
 pub(super) struct TakenAhead {
     pub(super) to_begin: Vec<HeldAhead>,
     pub(super) to_release: Vec<NotBegunAhead>,
+}
+
+/// How long each attempt of one begin has waited, in the order in which they
+/// waited. The attempts themselves are in the begin.
+#[derive(Debug)]
+pub(super) struct WaitsOfABegin(Vec<(Uuid, Instant)>);
+
+impl WaitsOfABegin {
+    /// The attempts `entries` for their begin, and their waits.
+    pub(super) fn of(entries: Vec<HeldAhead>) -> (Vec<ClaimedAheadAttempt>, Self) {
+        let waits = entries
+            .iter()
+            .map(|entry| (entry.attempt.read.claimed.task_run_id, entry.held_since))
+            .collect();
+        let attempts = entries.into_iter().map(|entry| entry.attempt).collect();
+        (attempts, Self(waits))
+    }
+
+    /// The attempts `unanswered`, whose begin gave no answer, as they waited
+    /// before it.
+    pub(super) fn waiting_again(self, unanswered: Vec<ClaimedAheadAttempt>) -> Vec<HeldAhead> {
+        let mut by_run: HashMap<Uuid, ClaimedAheadAttempt> = unanswered
+            .into_iter()
+            .map(|attempt| (attempt.read.claimed.task_run_id, attempt))
+            .collect();
+        self.0
+            .into_iter()
+            .filter_map(|(run, held_since)| {
+                by_run.remove(&run).map(|attempt| HeldAhead {
+                    attempt,
+                    held_since,
+                })
+            })
+            .collect()
+    }
 }
 
 /// A claimed attempt that waited in the worker and that the worker releases

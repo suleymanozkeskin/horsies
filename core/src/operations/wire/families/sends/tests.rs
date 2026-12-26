@@ -687,7 +687,7 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         },
         trace: None,
         item: TaskItem {
-            input: UserJson(b"{}".to_vec()),
+            input: UserJson(b"{}".to_vec().into()),
             priority: Some(Int(50)),
             queue: None,
             retention: Some(RetentionWire::Days(SmallInt(14))),
