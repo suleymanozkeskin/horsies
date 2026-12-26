@@ -21,12 +21,13 @@ use uuid::Uuid;
 
 use super::{
     RoundTrips, Written, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED,
-    END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, ONE_SEND_WRITES,
-    PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY, SEND_BY_TRANSACTION_KEYED,
-    SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT, SEND_ONE_KEYED, SEND_ONE_UNKEYED,
-    SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, TYPED_WAIT_ENDED,
-    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
-    WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
+    END_BATCH_ONE_ITEM, INPUT_READ_PLAIN, INPUT_READ_STEP, NOTICE_OWED_BY_ONE_SEND,
+    NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ, SEND_AFTER_A_DEPLOY,
+    SEND_BY_TRANSACTION_KEYED, SEND_BY_TRANSACTION_UNKEYED, SEND_OF_A_WARM_CLIENT,
+    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, SEND_WHOSE_KEY_EXISTS,
+    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE,
+    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
+    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -37,6 +38,8 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::owed_notices::PumpPool;
+use crate::broker::pools::transaction_mode_core_pool_for_test_url;
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
@@ -235,6 +238,10 @@ async fn a_send_of_one_item_or_of_a_thousand_takes_one_round_trip() {
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let _knows_the_class = send_item(&fx, &item).await;
+    // The first send of one item on a connection reads the answer of its statement before it
+    // prepares the statement of the doorbell. Each later one goes in one round trip.
+    let first = counted_short_send(&fx, vec![item.clone()]).await;
+    assert_eq!(first, 2, "the first send of one item on its connection");
     for size in [1, 1_000] {
         let count = counted_short_send(&fx, vec![item.clone(); size]).await;
         within("send, unkeyed", count, SEND_ONE_UNKEYED);
@@ -275,16 +282,26 @@ async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) 
     (*rows, entries.iter().sum())
 }
 
-/// What `send` writes to the tables of [`ONE_SEND_WRITES`].
+/// The writes of one send with the notice `notice`: [`ONE_SEND_WRITES`], then the notice.
+fn writes_with(notice: Written) -> Vec<Written> {
+    ONE_SEND_WRITES.into_iter().chain([notice]).collect()
+}
+
+/// What `send` writes to the tables of [`ONE_SEND_WRITES`] and to the outbox of the
+/// notices, in the order of [`writes_with`].
 async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec<Written> {
     let client = crate::test_support::connect(fx.pool.url()).await;
+    let tables: Vec<&'static str> = writes_with(NOTICE_OWED_BY_ONE_SEND)
+        .into_iter()
+        .map(|written| written.table)
+        .collect();
     let mut before = Vec::new();
-    for Written { table, .. } in ONE_SEND_WRITES {
+    for table in tables.iter().copied() {
         before.push(rows_and_entries(&client, table).await);
     }
     send.await;
     let mut written = Vec::new();
-    for (Written { table, .. }, (rows, entries)) in ONE_SEND_WRITES.into_iter().zip(before) {
+    for (table, (rows, entries)) in tables.into_iter().zip(before) {
         let (rows_now, entries_now) = rows_and_entries(&client, table).await;
         written.push(Written {
             table,
@@ -295,6 +312,7 @@ async fn written_by(fx: &TaskSendFixture, send: impl Future<Output = ()>) -> Vec
     written
 }
 
+/// The statement for one item owes no notice row; the transaction owes one.
 #[tokio::test]
 async fn a_send_writes_exactly_the_rows_and_index_entries_that_its_promises_need() {
     let fx = TaskSendFixture::new().await;
@@ -304,18 +322,158 @@ async fn a_send_writes_exactly_the_rows_and_index_entries_that_its_promises_need
         let _count = counted_short_send(&fx, vec![item.clone()]).await;
     })
     .await;
-    assert_eq!(one, ONE_SEND_WRITES);
+    assert_eq!(one, writes_with(NOTICE_RUNG_WITH_ONE_SEND));
     let by_transaction = written_by(&fx, async {
         let _sent = send_item(&fx, &item).await;
     })
     .await;
-    assert_eq!(by_transaction, ONE_SEND_WRITES, "the transaction");
+    assert_eq!(
+        by_transaction,
+        writes_with(NOTICE_OWED_BY_ONE_SEND),
+        "the transaction"
+    );
 }
 
-/// The sends of a client, with the read of the defaults and the drains of the notices: a
-/// send that silently took the transaction would show as 11 more.
+/// One send of one item on a warm pool: its two statements by name, in one round trip. No
+/// transaction command is in the count, so each of the two is a transaction of its own.
 #[tokio::test]
-async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
+async fn a_send_of_one_item_is_its_two_statements_in_one_round_trip() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _knows_the_class = send_item(&fx, &item).await;
+    let _warm = counted_short_send(&fx, vec![item.clone()]).await;
+    let config = PrepareSendConfig::default();
+    let batch = prepare_task_send_batch(&TaskSendBatch::new(vec![item]), &config).expect("a send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+
+    let sent = send_in_one_statement(&fx.core, LOG, NoticeDrain::LeaveInOutbox, request);
+    let (round_trips, statements, answer) = counted_named(&fx.core, sent).await;
+
+    assert!(
+        matches!(answer, Ok(OneStatementSend::Sent(_))),
+        "{answer:?}"
+    );
+    assert_eq!(statements, SEND_OF_ONE_ITEM_STATEMENTS);
+    assert_eq!(round_trips, SEND_ONE_UNKEYED);
+}
+
+/// One send of the item `item` with the statement for one item on `pool`, with `drain`.
+async fn send_one_with_the_statement(
+    pool: &CorePool,
+    drain: NoticeDrain<'_>,
+    item: &TaskSendItem,
+) -> (RoundTrips, Vec<String>) {
+    let config = PrepareSendConfig::default();
+    let batch =
+        prepare_task_send_batch(&TaskSendBatch::new(vec![item.clone()]), &config).expect("a send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+    let sent = send_in_one_statement(pool, LOG, drain, request);
+    let (round_trips, statements, answer) = counted_named(pool, sent).await;
+    assert!(
+        matches!(answer, Ok(OneStatementSend::Sent(_))),
+        "{answer:?}"
+    );
+    (round_trips, statements)
+}
+
+/// A pool for a transaction pooler on the database of `fx` that made one send by the
+/// transaction, so it knows the retention class of `item`.
+async fn pool_for_a_transaction_pooler(fx: &TaskSendFixture, item: &TaskSendItem) -> CorePool {
+    let pool = transaction_mode_core_pool_for_test_url(fx.pool.url(), 2);
+    let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare send");
+    let drain = NoticeDrain::LeaveInOutbox;
+    let _knows_the_class = send_task(&pool, LOG, drain, &prepared, SendMode::Fresh)
+        .await
+        .expect("send");
+    pool
+}
+
+/// Through a transaction pooler a send of one item is its first statement alone, in one
+/// round trip: no second statement is written, and the commit owes the notice.
+#[tokio::test]
+async fn a_send_of_one_item_for_a_transaction_pooler_is_one_statement_that_owes_its_notice() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let pool = pool_for_a_transaction_pooler(&fx, &item).await;
+    let _warm = send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+
+    let written = written_by(&fx, async {
+        let (round_trips, statements) =
+            send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+        assert_eq!(statements, [SEND_OF_ONE_ITEM_STATEMENTS[0]]);
+        assert_eq!(round_trips, SEND_ONE_UNKEYED);
+    })
+    .await;
+
+    assert_eq!(written, writes_with(NOTICE_OWED_BY_ONE_SEND));
+    pool.close();
+}
+
+/// A send of one item starts a drain of the owed notices exactly when its commit owes
+/// one: through a transaction pooler it pokes the pump of its process, and on a pool that
+/// keeps its sessions it does not.
+#[tokio::test]
+async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let client = wire::client_on(fx.pool.url());
+    // The first send of a client goes by the transaction, and its pool then knows the class.
+    for _warm in 0..2 {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+        });
+        let opened = wire::call(&client, "send_task", args, b"1").await;
+        assert!(matches!(opened, WireReply::Answered { .. }));
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let pooled = pool_for_a_transaction_pooler(&fx, &item).await;
+    crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+
+    let before = pools.pump().counts();
+    let _rung = send_one_with_the_statement(pools.main(), NoticeDrain::Pump(&pools), &item).await;
+    let after_the_pair = pools.pump().counts();
+    assert_eq!(
+        (after_the_pair.pokes, after_the_pair.runs),
+        (before.pokes, before.runs),
+        "a send that rings its doorbell starts no drain"
+    );
+
+    let _owed = send_one_with_the_statement(&pooled, NoticeDrain::Pump(&pools), &item).await;
+    assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    let after_the_drain = pools.pump().counts();
+    assert!(
+        after_the_drain.drains > before.drains,
+        "{after_the_drain:?}"
+    );
+    let reader = crate::test_support::connect(fx.pool.url()).await;
+    assert_eq!(
+        rows_and_entries(&reader, "horsies_notice_outbox").await.0,
+        0
+    );
+    pooled.close();
+}
+
+/// The sends of a client, with the read of the defaults: each send is one round trip, and
+/// no drain of owed notices follows it. A send that silently took the transaction would
+/// show as 11 more round trips and one drain.
+#[tokio::test]
+async fn a_warm_client_sends_with_one_round_trip_and_no_drain() {
     const SENDS: RoundTrips = 20;
     let fx = TaskSendFixture::new().await;
     let client = wire::client_on(fx.pool.url());
@@ -331,19 +489,32 @@ async fn a_warm_client_sends_with_one_statement_and_at_most_one_drain() {
             }
         }
     };
+    // The first send goes by the transaction, and its commit starts a drain on the main pool.
+    send().await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    crate::test_support::owed_notices::pump_until_idle(pools.pump()).await;
+    // The first send by the statement prepares the statement of the doorbell on its
+    // connection. The pool gives the connection that came back last, so each later send has
+    // that connection.
     for _warm in 0..2 {
         send().await;
     }
-    let on = client.connected_in_test();
-    let pools = on.open_pools().expect("the pools of the client");
+    let pump_before = pools.pump().counts();
     let (count, ()) = counted(pools.main(), async {
         for _send in 0..SENDS {
             send().await;
         }
     })
     .await;
-    assert!(count >= SENDS, "{count} statements for {SENDS} sends");
-    within("sends of a client with their drains", count, 2 * SENDS + 2);
+    let pump_after = pools.pump().counts();
+    eprintln!("ROUND_TRIPS sends of a warm client = {count} for {SENDS} sends");
+    assert_eq!(count, SENDS, "one round trip for each send");
+    assert_eq!(
+        (pump_after.runs, pump_after.drains),
+        (pump_before.runs, pump_before.drains),
+        "no drain follows a send of one item"
+    );
 }
 
 /// One send of `plain_task` by `client` that names no priority and no retention.

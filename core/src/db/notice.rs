@@ -10,7 +10,13 @@
 //!   statement, so the mark exists when the reply reaches the client.
 //! - The client clears the slot before it sends a statement and reads it
 //!   after the reply. A connection runs one statement at a time, so a mark
-//!   belongs to the statement that is read.
+//!   belongs to the statement that is read. A statement with a follower
+//!   (`PooledConnection::query_with_follower`) is read after both, so the
+//!   commit of a follower must wait for no standby: then a mark belongs to
+//!   the statement. A read can write WAL (it prunes a page), and a
+//!   `pg_notify` gives its transaction an id at the commit; such a commit
+//!   waits. So a follower sets `synchronous_commit` off for its own
+//!   transaction.
 //! - The slot is one fixed-size value per connection. Other notices are
 //!   logged at debug level and not kept.
 
