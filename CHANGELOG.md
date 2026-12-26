@@ -159,9 +159,13 @@ before you upgrade a 0.8 deployment.
   child process, and by the `ATTEMPT_LOST_...` codes, when the attempt did
   not cause the loss. `TASK_BLOCKED_EVENT_LOOP` replaces `TASK_BLOCKED_LOOP`.
   A body in a shared child process that does not stop after its timeout ends
-  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. A stored input that cannot
-  be read ends with `STORED_INPUT_UNREADABLE`, in place of
-  `WORKER_SERIALIZATION_ERROR`. `BuiltInCode` holds only the codes that 0.9.0
+  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. `WORKER_SERIALIZATION_ERROR`
+  is split by cause. A stored input that cannot be read ends with
+  `STORED_INPUT_UNREADABLE`, and any other unreadable part of the record with
+  `TASK_RUN_RECORD_UNREADABLE`. A result that cannot be stored ends with
+  `RESULT_TOO_LARGE`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`,
+  `RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`.
+  `BuiltInCode` holds only the codes that 0.9.0
   writes, so a type checker reports an old code in a retry policy.
   Migration: name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and
   `PROCESS_LOSS_CODES` in the retry policy of a task that may run again after
@@ -620,8 +624,7 @@ before you upgrade a 0.8 deployment.
   `RETURN_TYPE_MISMATCH`. The retry policy treats both codes the same.
 - **A workflow with a bad return is quarantined with a precise reason.** The
   reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH`,
-  `RETURN_NOT_A_TASK_RESULT` and `RESULT_REFUSED_BY_STORAGE`. The last one is
-  for a text that is no JSON. The run keeps its recorded steps, so a corrected
+  `RETURN_NOT_A_TASK_RESULT` and `RETURN_TEXT_NOT_JSON`. The run keeps its recorded steps, so a corrected
   build and an unblock complete it.
 
 ### Changed
