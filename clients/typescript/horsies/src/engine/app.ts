@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import type { SeatRunner } from "./seat_pool.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { unknownConfigKeys } from "./config_keys.ts";
@@ -162,6 +163,7 @@ import type {
   NativeGraphInvocation,
   NativeHostCallbacks,
   NativeTaskAnswer,
+  NativeSeatStartAnswer,
   NativeTaskInvocation,
   NativeTypeCheckAnswer,
   NativeTypeCheckArg,
@@ -1384,14 +1386,14 @@ function raisedFacts(thrown: unknown): { readonly errorType: string; readonly me
 }
 
 /** The callbacks of the app code for the core. `loopMarks`: the marks of the host-loop watch (`ON` in a served
- * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
+ * child, `OFF` where the process has no loop). `seats`: starts the seats of a child, and runs a `SHARED_THREAD` task body in a worker-thread seat
  * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
   definitions: Definitions,
   loopMarks: LoopMarks,
   valueCodec?: ValueCodec,
   childStartHook?: () => Promise<void>,
-  seatRunner?: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>,
+  seats?: Pick<SeatRunner, "run" | "start">,
 ): NativeHostCallbacks {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
@@ -1447,8 +1449,8 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
-          if (def._execution._mode === "SHARED_THREAD" && seatRunner !== undefined) {
-            return seatRunner(inv);
+          if (def._execution._mode === "SHARED_THREAD" && seats !== undefined) {
+            return seats.run(inv);
           }
 
           return runTaskBodyAttempt({
@@ -1622,6 +1624,8 @@ export function createHostCallbacks(
         }))
       : null;
 
+  const startSeatCb = seats !== undefined ? wrapNativeCallback<undefined, NativeSeatStartAnswer>(seats.start) : null;
+
   const typeCheckCb =
     schemaMap.size > 0
       ? wrapNativeCallback<NativeTypeCheckArg, NativeTypeCheckAnswer>((arg) => {
@@ -1653,6 +1657,7 @@ export function createHostCallbacks(
     ...(childStartHookCb !== null ? { childStartHook: childStartHookCb } : {}),
     ...(valueCodecCb !== null ? { valueCodec: valueCodecCb } : {}),
     ...(typeCheckCb !== null ? { typeCheck: typeCheckCb } : {}),
+    ...(startSeatCb !== null ? { startSeat: startSeatCb } : {}),
   };
 }
 

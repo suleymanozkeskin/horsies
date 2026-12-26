@@ -55,6 +55,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost to seat defect",
         ),
+        BuiltInCode::AttemptLostSeatStartTimedOut | BuiltInCode::AttemptLostSeatStartFailed => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost because its seat did not start",
+        ),
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
         | BuiltInCode::TaskBlockedEventLoop

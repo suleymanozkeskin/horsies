@@ -72,6 +72,7 @@ mod host;
 mod host_core;
 mod host_link;
 mod host_link_queue;
+mod host_seat;
 mod in_process_child;
 mod link;
 mod panic;

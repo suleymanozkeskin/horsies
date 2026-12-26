@@ -64,6 +64,7 @@ clients/typescript/bridge/src/child/exit.rs	CHILD_READY_TIMEOUT	Duration	Duratio
 clients/typescript/bridge/src/child/exit.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
 clients/typescript/bridge/src/child/exit.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/typescript/bridge/src/child/exit.rs	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
+clients/typescript/bridge/src/child/host_seats.rs	FREE_SEATS	AtomicUsize	AtomicUsize::new(0)	no
 clients/typescript/bridge/src/declared_number.rs	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
 clients/typescript/bridge/src/declared_number.rs	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
 clients/typescript/bridge/src/logging/bridge.rs	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
@@ -780,6 +781,7 @@ core/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2	no
 core/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/child_host/host_link.rs	HANDLER_LINK_FRAME_BOUND	usize	1	no
 core/src/worker/executor/child_host/host_link.rs	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
+core/src/worker/executor/child_host/host_seat.rs	SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/in_process.rs	IN_PROCESS_PID	i32	4242	no
 core/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
 core/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
