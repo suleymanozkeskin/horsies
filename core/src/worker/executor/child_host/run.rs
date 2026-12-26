@@ -36,6 +36,7 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
+use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
@@ -171,7 +172,7 @@ fn error_envelope(error: TaskError) -> RunEnd {
 
 /// The end of a run of task `task_name` whose stored options the worker
 /// cannot use: no task code runs, and the task fails with
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `TASK_RUN_RECORD_UNREADABLE`.
 pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
     let (reason, data) = match refusal {
         StoredOptionsRefusal::OptionsUnreadable(reason) => (
@@ -197,7 +198,8 @@ pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> Ru
             }),
         ),
     };
-    let mut error = TaskError::built_in(OperationalCode::WorkerSerializationError, reason.as_str());
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::TaskRunRecordUnreadable, reason.as_str());
     error.data = Some(JsonText::of_engine_value(&data));
     error_envelope(error)
 }
@@ -263,7 +265,7 @@ fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
 }
 
 /// The end of a run whose result is above the bound of a result:
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `RESULT_TOO_LARGE`.
 fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
     RunEnd::Result(ResultEnvelopeText::new(result_over_bound_envelope_text(
         task_name, refused,
@@ -282,8 +284,8 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
         Err(error) => error_end(
             task_name,
             TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                format!("failed to parse task result JSON: {error}"),
+                OperationalCode::ResultRefusedByStorage,
+                StorageRefusedBy::JsonCheck.message(error),
             ),
         ),
     }
