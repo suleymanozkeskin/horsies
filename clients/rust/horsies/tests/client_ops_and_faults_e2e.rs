@@ -12,8 +12,8 @@ use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
-    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
-    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
+    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, Reason,
+    RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
     SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
 };
@@ -715,12 +715,23 @@ async fn a_typed_parse_call_reads_a_text_of_its_own_kind_and_refuses_the_other_w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_repeat_of_a_keyed_send_names_the_run_that_has_its_key_or_the_conflict_with_it() {
+    let key = Once::keep("repeat-of-a-keyed-send", Duration::from_secs(3600));
+    let other_db = TestDatabase::create().await;
+    let other_key = key.clone();
+    let another_input: horsies::MaybeKeyedSent<horsies::TaskRunRef<i64, i64, NoError>> =
+        TestRuntime::run(
+            defs(),
+            TestSettings::new(other_db.url().to_owned()).give_up_after(Duration::from_millis(300)),
+            async |rt| Ok::<_, TestRuntimeReason>(lost_keyed_send(rt, 4, &other_key).await),
+        )
+        .await
+        .expect("other scope");
+
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
         TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
         async |rt| {
-            let key = Once::keep("repeat-of-a-keyed-send", Duration::from_secs(3600));
             let first = match rt.app().send_keyed(DoubleTask::call(3), key.clone()).await {
                 horsies::KeyedSendOutcome::Sent(sent) => sent.run,
                 other => panic!("the first send: {other:?}"),
@@ -737,10 +748,15 @@ async fn the_repeat_of_a_keyed_send_names_the_run_that_has_its_key_or_the_confli
                 }
             }
 
-            let another_input = lost_keyed_send(rt, 4, &key).await;
-            match rt.app().repeat(another_input).await {
-                horsies::KeyedSendOutcome::KeyConflict(conflict) => assert_eq!(conflict.run, first),
-                other => panic!("the repeat of a send with another input: {other:?}"),
+            let parsed_conflict =
+                DoubleTask::parse_lost_keyed_send(&another_input.to_text()).expect("reads back");
+            for maybe in [another_input, parsed_conflict] {
+                match rt.app().repeat(maybe).await {
+                    horsies::KeyedSendOutcome::KeyConflict(conflict) => {
+                        assert_eq!(conflict.run, first);
+                    }
+                    other => panic!("the repeat of a send with another input: {other:?}"),
+                }
             }
             Ok(())
         },

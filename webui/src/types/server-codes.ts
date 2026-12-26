@@ -141,7 +141,7 @@ export const QUARANTINE_REASONS = [
   'RETURN_TYPE_MISMATCH',
   'RETURN_NOT_A_TASK_RESULT',
   'RETURN_VALUE_NOT_STORABLE',
-  'RESULT_REFUSED_BY_STORAGE',
+  'RETURN_TEXT_NOT_JSON',
 ] as const;
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
 

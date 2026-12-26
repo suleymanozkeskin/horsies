@@ -288,7 +288,10 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "app.rerun.workflow": (app) => app.rerun(FLOW_RUN, REASON),
     "app.rerun_keyed.workflow": (app) => app.rerunKeyed(GRAPH_RUN, { reason: "r", key: KEY }),
   },
-  signal_workflow: { "app.signal": (app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }) },
+  signal_workflow: {
+    "app.signal": (app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }),
+    "app.signal (with dedup_key)": (app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }, { dedupKey: "sample" }),
+  },
   signal_or_start_workflow: {
     "app.signal_or_start": (app) => app.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY, dedupKey: "sample" }),
   },

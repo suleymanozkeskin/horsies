@@ -14,6 +14,7 @@ from typing import Any, Never, cast
 import pytest
 
 import horsies
+from tests.conftest import create_temp_database, drop_temp_database
 from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
 Q = horsies.Queue('lost_parse', priority=1)
@@ -363,19 +364,26 @@ async def test_the_repeat_of_a_keyed_call_whose_key_another_run_has_gives_that_r
 @pytest.mark.asyncio
 async def test_the_repeat_of_a_keyed_call_whose_key_a_run_with_another_input_has_is_a_key_conflict(db_url: str) -> None:
     key = horsies.Once.forever('lost-parse-conflict')
+    other_admin, other_name, other_url = create_temp_database()
+    try:
+        async with await _open_rt(other_url) as other_rt:
+            other_rt.lose_reply_until_give_up(horsies.CallName.SEND)
+            lost = await other_rt.app.send_keyed(_echo, 'another input', key=key)
+            assert isinstance(lost, horsies.MaybeKeyedSent) and isinstance(lost.reason, horsies.LostReply), lost
+
+            other_rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
+            batch = await other_rt.app.send_batch_keyed(_echo, (horsies.KeyedSendItem('another input', key=key),))
+            assert isinstance(batch, horsies.MaybeKeyedBatchSent) and isinstance(batch.reason, horsies.LostReply), batch
+    finally:
+        drop_temp_database(other_admin, other_name)
+
     async with await _open_rt(db_url) as rt:
         first = _lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.Sent).run
-        rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        lost = await rt.app.send_keyed(_echo, 'another input', key=key)
-        assert isinstance(lost, horsies.MaybeKeyedSent) and isinstance(lost.reason, horsies.LostReply), lost
         parsed = _echo.parse_lost_keyed_send(lost.to_text())
         assert isinstance(parsed, horsies.Ok), parsed
         for repeated in (await rt.app.repeat(lost), await rt.app.repeat(parsed.value)):
             assert _lost(repeated, horsies.KeyConflict).run == first
 
-        rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
-        batch = await rt.app.send_batch_keyed(_echo, (horsies.KeyedSendItem('another input', key=key),))
-        assert isinstance(batch, horsies.MaybeKeyedBatchSent) and isinstance(batch.reason, horsies.LostReply), batch
         refused = _lost(await rt.app.repeat(batch), horsies.NotSent)
         assert isinstance(refused.reason, horsies.BatchItemKeyConflict), refused
         assert refused.reason.item == 0

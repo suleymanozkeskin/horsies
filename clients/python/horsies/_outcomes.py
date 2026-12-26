@@ -105,7 +105,7 @@ class NotSent[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
+class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The send may have committed. `run` is the run it has if it exists. `app.repeat(maybe)` repairs it. `to_text()`
     stores it (it holds the input: private data)."""
     __match_args__ = ('reason',)
@@ -173,7 +173,7 @@ class KeyedBatchSent[R = AnyTaskRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason]:
+class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -239,7 +239,7 @@ class NotStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason]:
+class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The start may have committed. `run` is the run it has if it exists."""
     __match_args__ = ('reason',)
     reason: M
@@ -297,7 +297,7 @@ class KeyedBatchStarted[R = AnyWorkflowRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason]:
+class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -354,7 +354,7 @@ class NotSignaled[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason]:
+class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The signal may have committed. It had no dedup key: `app.repeat(maybe)` repairs it."""
     __match_args__ = ('reason',)
     reason: M

@@ -333,7 +333,10 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         'app.rerun.workflow': lambda s: s.app.rerun(FLOW_RUN, reason='r'),
         'app.rerun_keyed.workflow': lambda s: s.app.rerun_keyed(GRAPH_RUN, reason='r', key=_KEY),
     },
-    'signal_workflow': {'app.signal': lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1))},
+    'signal_workflow': {
+        'app.signal': lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1)),
+        'app.signal (with dedup_key)': lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1), dedup_key='sample'),
+    },
     'signal_or_start_workflow': {
         'app.signal_or_start': lambda s: s.app.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY, dedup_key='sample')
     },
