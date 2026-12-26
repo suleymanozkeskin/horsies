@@ -2393,43 +2393,67 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
     requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
-    items.forEach((item) => requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
+    const inputSchema = def._signature.input;
+    const runLimit = def._runLimit;
+
+    // Validate option keys before encoding so an unknown key on a later item still wins over encode errors.
+    for (let index = 0; index < items.length; index += 1) {
+      requireKnownOptions("ctx.startSteps", items[index], STEP_ITEM_KEYS);
+    }
 
     // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
-    const encoded = items.map((item, index) => ({
-      plainInput: this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
-      priorityOverride: item.priority ?? null,
-      limitKey: this.#limitKeyOrEnd(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
-      endHooks: encodeEndHooks(item.endHooks),
-      deadline: encodeStepDeadline(item.startBy),
-    }));
+    const encoded: Array<{
+      readonly plainInput: CarriedValue;
+      readonly priorityOverride: number | null;
+      readonly limitKey: Uint8Array | null;
+      readonly endHooks: ReturnType<typeof encodeEndHooks>;
+      readonly deadline: ReturnType<typeof encodeStepDeadline>;
+    }> = [];
+
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+
+      if (item === undefined) {
+        continue;
+      }
+
+      const encodedInput = encodeSchemaBytes(inputSchema, item.input);
+
+      encoded.push({
+        plainInput: encodedInput.ok
+          ? { kind: "json", value: encodedInput.value }
+          : this.#carriedOrEnd(encodedInput, "ctx.startSteps", `the input of item ${index}`),
+        priorityOverride: item.priority ?? null,
+        limitKey: runLimit === undefined ? null : this.#limitKeyOrEnd(runLimit, item.input, `ctx.startSteps, item ${index}`),
+        endHooks: encodeEndHooks(item.endHooks),
+        deadline: encodeStepDeadline(item.startBy),
+      });
+    }
 
     const pending: Pending<StepOutcome<O, E>>[] = [];
+    const among = namesOf(options?.among);
+    // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+    const outputSchema = def._signature.output as Schema<unknown>;
+    const errors = def._signature.errors ?? [];
     let start = 0;
 
     // A list that the core refuses (empty, or too long) goes to it as it is.
     do {
       const end = start + BATCH_ITEM_MAXIMUM;
+      const chunk = start === 0 && encoded.length <= BATCH_ITEM_MAXIMUM ? encoded : encoded.slice(start, end);
 
       const call = encodeCtxStartSteps({
         taskName: def.name,
-        items: encoded.slice(start, end),
+        items: chunk,
         itemsAfter: Math.max(0, encoded.length - end),
-        among: namesOf(options?.among),
+        among,
       });
 
       for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
-        pending.push(
-          this.#makePending<StepOutcome<O, E>>(
-            ans,
-            // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-            def._signature.output as Schema<unknown>,
-            def._signature.errors ?? [],
-          ),
-        );
+        pending.push(this.#makePending<StepOutcome<O, E>>(ans, outputSchema, errors));
       }
 
       start = end;
