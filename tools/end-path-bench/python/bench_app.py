@@ -629,10 +629,10 @@ def append_event(line: dict[str, Any]) -> None:
 def install_notice_handler(app: AsyncHorsies) -> None:
     def on_notice(event: FeedEvent) -> None:
         match event:
-            case TaskRunEndedEvent(run=run, end=end, cause=cause):
+            case TaskRunEndedEvent(run_id=run_id, end=end, cause=cause):
                 decided = end in (RunEndKind.DEADLINE_PASSED, RunEndKind.CANCELLED)
                 end_text = 'DecidedByWorker' if decided else f'{end.value} {cause!r}'
-                append_event({'ev': 'ended', 'task_id': run.to_text(), 'at': time.time(), 'end': end_text})
+                append_event({'ev': 'ended', 'task_id': run_id.to_text(), 'at': time.time(), 'end': end_text})
             case ChildProcessIncidentEvent(execution=execution, exit_kind=exit_kind, exit_value=exit_value):
                 append_event({
                     'ev': 'replaced',
