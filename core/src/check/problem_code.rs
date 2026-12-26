@@ -727,6 +727,9 @@ pub enum CheckProblemCode {
     /// The configuration lists one app database name twice.
     #[code_catalog(remedy = "List each app database name once.")]
     AppDatabaseNameRepeated,
+    /// The configuration has a key that it does not take.
+    #[code_catalog(remedy = "Remove the key, or write the name that the configuration has.")]
+    ConfigKeyUnknown,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member.
     #[code_catalog(
         remedy = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."

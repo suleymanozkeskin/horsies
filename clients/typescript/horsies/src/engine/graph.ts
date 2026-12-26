@@ -2,6 +2,7 @@
 // and `GraphBuilder`) emitting `GRAPH_BLUEPRINT_DATA_VERSION` JSON.
 
 import { HorsiesDefect } from "../defect.ts";
+import { NODE_CHILD_KEYS, NODE_SIGNAL_KEYS, NODE_SLEEP_KEYS, NODE_TASK_KEYS, requireKnownOptions } from "./option_keys.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
 import { writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
@@ -15,6 +16,7 @@ import { startByFact, matchKeyOnWire } from "./definitions.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import type {
+  Queue,
   StartBy,
   Duration,
   EndHook,
@@ -59,7 +61,10 @@ interface JoinTreeJson {
 }
 
 /** The mistakes of a graph builder that the check names with a code. */
-export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "TEXT_NOT_UTF8";
+export type GraphBuildMistakeCode =
+  | "NODE_OF_ANOTHER_BUILDER"
+  | "NODE_VALUE_USED_OUTSIDE_INPUT"
+  | "TEXT_NOT_UTF8";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
 export class GraphBuildMistake extends HorsiesDefect {
@@ -70,6 +75,25 @@ export class GraphBuildMistake extends HorsiesDefect {
     this.name = "GraphBuildMistake";
     this.code = code;
   }
+}
+
+/** The whole numbers that the blueprint carries as the priority of a node: the 16-bit signed integer that the core
+ * reads. The core judges the bound of a priority (1 to 100). */
+const NODE_PRIORITY_CARRIED_MINIMUM = -32_768;
+const NODE_PRIORITY_CARRIED_MAXIMUM = 32_767;
+
+/** The priority of a node as the blueprint carries it: `null` for a node that names none. A value that the blueprint
+ * cannot carry is a `HorsiesDefect`. */
+function nodePriority(nodeId: string, priority: number | undefined): number | null {
+  if (priority === undefined) {
+    return null;
+  }
+
+  if (!Number.isInteger(priority) || priority < NODE_PRIORITY_CARRIED_MINIMUM || priority > NODE_PRIORITY_CARRIED_MAXIMUM) {
+    throw new HorsiesDefect("GraphBuilder", `the priority of the node ${JSON.stringify(nodeId)} is ${String(priority)}, not 1 to 100`);
+  }
+
+  return priority;
 }
 
 /** The identity of one run of a graph builder. A node holds the identity of the run that made it. */
@@ -705,11 +729,15 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly startBy?: StartBy | undefined;
+        readonly queue?: Queue | undefined;
+        readonly priority?: number | undefined;
         readonly publishAs?: PublishedValue<NoInfer<TO>> | undefined;
         readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<TI>, NoInfer<TO>, NoInfer<TE>>>[] | undefined;
         readonly among?: readonly TaskDefinition<TI, TO, TE>[] | undefined;
       },
     ): WorkNode<TO, TE> {
+      requireKnownOptions(`g.task ${JSON.stringify(nodeId)}`, options, NODE_TASK_KEYS);
+
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
@@ -723,8 +751,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         body: {
           TASK: {
             task_name: task.name,
-            queue_override: null,
-            priority_override: null,
+            queue_override: options?.queue?.name ?? null,
+            priority_override: nodePriority(nodeId, options?.priority),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: options?.publishAs?.name ?? null,
@@ -759,10 +787,13 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Duration | undefined;
+        readonly priority?: number | undefined;
         readonly endHooks?: readonly EndHook<unknown>[] | undefined;
         readonly among?: readonly WorkflowDefinition<CI, CO, CE>[] | undefined;
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
+      requireKnownOptions(`g.child ${JSON.stringify(nodeId)}`, options, NODE_CHILD_KEYS);
+
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
@@ -777,7 +808,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
           CHILD_WORKFLOW: {
             workflow_name: workflow.name,
             version: encodeVersion(workflow.name, workflow.version),
-            priority_override: null,
+            priority_override: nodePriority(nodeId, options?.priority),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: null,
@@ -817,6 +848,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly matchKey?: string | undefined;
       },
     ): SignalWaitNode<P> {
+      requireKnownOptions(`g.signalWait ${JSON.stringify(nodeId)}`, options, NODE_SIGNAL_KEYS);
+
       const stepSeq = nextStepSeq++;
 
       nodes.push({
@@ -851,6 +884,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       until: Duration | Date | Instant,
       options?: { readonly waitsFor?: Node | Join | undefined },
     ): SleepNode {
+      requireKnownOptions(`g.sleep ${JSON.stringify(nodeId)}`, options, NODE_SLEEP_KEYS);
+
       const stepSeq = nextStepSeq++;
 
       nodes.push({

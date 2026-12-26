@@ -296,6 +296,11 @@ A `signal_or_start` of an app takes a required `dedup_key`, so its lost reply ha
 - `InvalidCall` ({len(r.InvalidCallCode)} codes, retry `AFTER_CALL_CHANGE`): {code_list(r.InvalidCallCode)}.
 - `CallerTransactionFailed` carries one more family: {code_list(r.CallerTransactionCode)}.
 
+Two codes of `DeployError` say that a login failed before the server answered:
+
+- `DATABASE_PASSWORD_MISSING`: the server asks for a password, and the connection has none. Set the password in the URL, in `PGPASSWORD` or in `~/.pgpass`.
+- `DATABASE_AUTHENTICATION_FAILED_IN_CLIENT`: the client could not complete the login exchange that the server asked for. Check the login method of the server and the `channel_binding` of the URL. Check the identity of the server and the password.
+
 ## Configuration Problems
 
 `AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: the place in the source, or the cause why there is none (see [CLI Reference](/horsies/cli/#horsies-check)). The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):

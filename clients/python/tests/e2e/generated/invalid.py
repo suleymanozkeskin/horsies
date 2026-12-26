@@ -9,7 +9,8 @@ places, and each place has its own expectation:
   `TestRuntime.create` refuse it with `CheckProblemCode` values (`CheckExpectation`).
 - **start:** the mutated graph is the input of a run on the VALID palette. The start is accepted; the first wake-up builds
   the graph, the core refuses the build and quarantines the run (`GRAPH_BUILD_REFUSED` with the `GraphValidationProblem`
-  codes in its detail), or the start itself is refused (`StartExpectation`).
+  codes in its detail) or a node target is not registered (`STEP_START_DEPLOYMENT_PROBLEM`), or the start itself is refused
+  (`StartExpectation`).
 
 Every mutation adds its own nodes with the id `inv0`, `inv1`, ... (generated ids are `n<k>`), keeps the end join valid for
 everything it does not mutate, and so gives one problem. The expectations come from the source of truth: the check codes from
@@ -89,7 +90,7 @@ class StartQuarantined:
     """The run starts and its first wake-up quarantines it with `reason`. `codes`: the problem codes in the detail of a
     `GRAPH_BUILD_REFUSED` quarantine (exact set; empty for another reason). `detail_part`: a text that the detail holds."""
 
-    reason: Literal['GRAPH_BUILD_REFUSED', 'WORKFLOW_CODE_RAISED']
+    reason: Literal['GRAPH_BUILD_REFUSED', 'WORKFLOW_CODE_RAISED', 'STEP_START_DEPLOYMENT_PROBLEM']
     codes: frozenset[str]
     detail_part: str
 
@@ -291,6 +292,11 @@ def node_of_a_task_that_the_version_does_not_list(graph: Graph) -> Graph:
     return with_sink(graph, TaskNode(id=NEW_ID, work=work, waits_for=after_output(graph), bind=()))
 
 
+def node_on_a_queue_that_the_definitions_do_not_have(graph: Graph) -> Graph:
+    node = plain_task(NEW_ID, after_output(graph), ())
+    return with_sink(graph, dataclasses.replace(node, queue='not_in_definitions'))
+
+
 NONE_OMITTED: Final[frozenset[str]] = frozenset()
 
 
@@ -437,6 +443,13 @@ def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
             Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
             refused_at_build('NODE_DEFINITION_NOT_IN_DEFINITIONS'),
             frozenset({'gen_task_fanout'}),
+        ),
+        # The build is accepted; the engine then finds no registered queue for the node and quarantines the run.
+        mutation(
+            'node_on_a_queue_that_the_definitions_do_not_have',
+            node_on_a_queue_that_the_definitions_do_not_have,
+            check_refuses('NODE_QUEUE_NOT_IN_DEFINITIONS'),
+            StartQuarantined('STEP_START_DEPLOYMENT_PROBLEM', frozenset(), 'QUEUE_NOT_REGISTERED'),
         ),
     )
 
@@ -677,7 +690,7 @@ def _quarantine_mismatch(observed: StartObserved, expected: StartQuarantined) ->
             if problem_codes_of(observed.detail) == expected.codes:
                 return None
             return f'expected a refused build with {sorted(expected.codes)}, observed {observed!r}'
-        case 'WORKFLOW_CODE_RAISED':
+        case 'WORKFLOW_CODE_RAISED' | 'STEP_START_DEPLOYMENT_PROBLEM':
             if expected.detail_part in observed.detail:
                 return None
             return f'expected the detail to hold `{expected.detail_part}`, observed {observed!r}'
