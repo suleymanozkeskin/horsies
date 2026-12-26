@@ -70,8 +70,13 @@ function kindOfNoKey(value: unknown): string {
       return "a non-integer number";
     case "bigint":
       return "an integer outside the signed 64-bit range";
-    default:
-      return value === null ? "null" : typeof value;
+    case "object":
+      return value === null ? "null" : "object";
+    case "string":
+    case "boolean":
+    case "symbol":
+    case "function":
+      return typeof value;
   }
 }
 
