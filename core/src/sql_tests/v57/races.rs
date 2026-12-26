@@ -38,6 +38,7 @@ mod inline_begin;
 mod keyed_node_start;
 mod late_calls;
 mod late_sends;
+mod late_starts;
 mod limit_places;
 mod limited_runs;
 mod lock_order;

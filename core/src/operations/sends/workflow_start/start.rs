@@ -39,8 +39,9 @@ use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{
-    start_workflow_batch_with_lineage, start_workflow_with_lineage, StartLineage, StartMode,
-    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
+    start_in_one_statement, start_workflow_batch_with_lineage, start_workflow_with_lineage,
+    OneStatementStart, StartLineage, StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer,
+    StartWorkflowError,
 };
 
 /// The start lineage of `origin`: a caller starts with origin 1; a queued
@@ -195,8 +196,11 @@ impl StartWorkflow {
         }
     }
 
-    /// Starts the run. A start whose run id is only old, because the call
-    /// retried for long, goes on with no test of the clock.
+    /// Starts the run: in one statement when the statement serves this start
+    /// ([`start_in_one_statement`]), else with the transaction, which also
+    /// answers a start that the statement did not write. A start whose run id
+    /// is only old, because the call retried for long, goes on with no test of
+    /// the clock; the statement writes no such start.
     async fn apply_first(
         &self,
         on: &Connected,
@@ -204,6 +208,22 @@ impl StartWorkflow {
     ) -> Result<Answered<StartWorkflowAnswer>, Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let in_one_statement = start_in_one_statement(
+            pools.main(),
+            on.statement_log(),
+            NoticeDrain::Pump(&pools),
+            &self.prepared,
+            start_lineage_of(origin),
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
+        match in_one_statement {
+            OneStatementStart::Started(answer) => return Ok(Answered::first_copy(answer)),
+            OneStatementStart::NotWritten(why) => tracing::debug!(
+                ?why,
+                "a start takes the transaction: the one statement wrote nothing"
+            ),
+        }
         let start = |mode: StartMode| {
             start_workflow_with_lineage(
                 pools.main(),
