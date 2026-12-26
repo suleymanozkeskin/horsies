@@ -59,6 +59,8 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
     engine = object.__new__(DurableContextEngine)
     # SAFETY: the test pins the private `_wf_name` of the engine: `object.__new__` skips the constructor, so the test sets the name that the check reads
     engine._wf_name = 'orders.process'  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: as above, for the end that a refused call gives the wake-up
+    engine._ended_by = None  # pyright: ignore[reportPrivateUsage]
     # SAFETY: `new_segment` reads only `name` and `version` of its first argument before any core call; the namespace has both
     other = cast('Any', SimpleNamespace(name='orders.refund', version=1))
     with pytest.raises(HorsiesDefect) as raised:

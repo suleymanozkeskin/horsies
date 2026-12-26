@@ -155,6 +155,14 @@ pub async fn no_wait_other_calls(
             }
         }
     }
+    let answer = app
+        .signal_or_start(Fulfill::call(order.clone()), once("r"), NUDGE.with(nudge()))
+        .await;
+    if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) = answer {
+        if let SignalOrStartOutcome::NotSignaledOrStarted(reason) = app.repeat(maybe).await {
+            reasons!(reason, NoWaitRepeatSignalOrStartReason::{RepeatRefusedFirstCallNotCommitted, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError});
+        }
+    }
     let signal = NUDGE.with(nudge()).dedup_key("n-1");
     let answer = app
         .signal_or_start(Fulfill::call(order), once("o"), signal)

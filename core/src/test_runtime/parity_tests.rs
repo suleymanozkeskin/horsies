@@ -641,7 +641,9 @@ impl Side {
     async fn signal(&self, run: Uuid) {
         let request = SignalSendRequest {
             target: self.workflow_run(run),
-            expected_workflow_name: Some(CALLS_FLOW.to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                CALLS_FLOW.to_owned(),
+            ),
             signal_name: SIGNAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

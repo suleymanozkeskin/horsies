@@ -185,15 +185,14 @@ impl NoWaitApp {
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner, run, signal).await
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
-    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
-    /// dedup key does not compile here.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
+    /// `repeat` repairs a call whose signal has no dedup key; with one, the same call again does.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, RepairBySameCall>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
@@ -932,12 +931,12 @@ fn answers_of_list<M, A>(
 }
 
 /// The wire forms of the members of a list. A member that the core cannot take is a defect.
-fn member_wires<M: AnyWaitMember>(members: &[M]) -> Vec<WaitMemberWire> {
+fn member_wires<M: AnyWaitMember>(inner: &DurableInner, members: &[M]) -> Vec<WaitMemberWire> {
     members
         .iter()
         .map(|member| member.to_wait_member_wire(CallName::Wait))
         .collect::<Result<Vec<_>, _>>()
-        .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid))
+        .unwrap_or_else(|invalid| inner.refused(CallName::Wait, invalid))
 }
 
 /// The answer of a bounded wait for all members with no early signal; `all` reads the answers of the members.
@@ -2315,7 +2314,7 @@ impl UnfinishedWait<'_> {
     ) -> BoundedWaitAnswer<M::Answer> {
         let wire = member
             .to_wait_member_wire(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.context.inner.refused(CallName::Wait, invalid));
         let answer = durable_calls::run_wait_first(
             &self.context.inner,
             vec![wire],
@@ -2607,7 +2606,7 @@ impl WorkflowContext {
     ) -> BoundedWaitAnswer<M::Answers> {
         let wires = members
             .to_bounded_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.inner.refused(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
         let codec = self.inner.codec.as_ref();
@@ -2627,10 +2626,10 @@ impl WorkflowContext {
     ) -> E::Answer<M::Answers> {
         let wires = members
             .to_bounded_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.inner.refused(CallName::Wait, invalid));
         let early_wires = early
             .early_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.inner.refused(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer =
             durable_calls::run_wait_all(&self.inner, wires, early_wires, Some(bound)).await;
@@ -2670,7 +2669,7 @@ impl WorkflowContext {
         members: Vec<M>,
         until: impl TimeBound,
     ) -> BoundedWaitAnswer<Vec<M::Answer>> {
-        let wires = member_wires(&members);
+        let wires = member_wires(&self.inner, &members);
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
         let codec = self.inner.codec.as_ref();
@@ -2690,10 +2689,10 @@ impl WorkflowContext {
         early: E,
         until: impl TimeBound,
     ) -> E::Answer<Vec<M::Answer>> {
-        let wires = member_wires(&members);
+        let wires = member_wires(&self.inner, &members);
         let early_wires = early
             .early_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.inner.refused(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         let answer =
             durable_calls::run_wait_all(&self.inner, wires, early_wires, Some(bound)).await;
@@ -2875,7 +2874,7 @@ impl WorkflowContext {
     ) -> M::Answer {
         let wires = members
             .to_wait_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+            .unwrap_or_else(|invalid| self.inner.refused(CallName::Wait, invalid));
         let answer = durable_calls::run_wait_first(&self.inner, wires, until, others).await;
         let codec = self.inner.codec.as_ref();
         self.inner
@@ -2888,7 +2887,7 @@ impl WorkflowContext {
         until: Bound,
         others: OtherMembers,
     ) -> FirstOfList<M::Answer> {
-        let wires = member_wires(&members);
+        let wires = member_wires(&self.inner, &members);
         let answer = durable_calls::run_wait_first(&self.inner, wires, until, others).await;
         let codec = self.inner.codec.as_ref();
         self.inner

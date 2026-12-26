@@ -622,15 +622,14 @@ impl Client {
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
-    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
-    /// dedup key does not compile here.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
+    /// `repeat` repairs a call whose signal has no dedup key; with one, the same call again does.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, RepairBySameCall>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
@@ -952,15 +951,14 @@ impl NoWaitApp {
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
-    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
-    /// dedup key does not compile here.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
+    /// `repeat` repairs a call whose signal has no dedup key; with one, the same call again does.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, RepairBySameCall>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {

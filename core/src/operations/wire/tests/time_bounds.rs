@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::catalog::InvalidCallCode;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
 use crate::operations::wire::scalars::{
-    instant_of_micros, micros_of_instant, InstantRefused, LengthRefused, Span,
+    every_client_reads, instant_of_micros, micros_of_instant, InstantRefused, LengthRefused, Span,
 };
 use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use crate::operations::wire::write::{WireOut, WriteWire};
@@ -129,6 +129,18 @@ fn an_instant_with_a_part_below_one_microsecond_is_refused_and_a_whole_one_is_ke
     assert!(matches!(
         instant_of_micros(i64::MAX),
         Err(InstantRefused::AboveMaximum { .. })
+    ));
+}
+
+#[test]
+fn every_client_reads_the_latest_time_of_the_wire_and_no_later_one() {
+    let latest = Utc
+        .timestamp_micros(JSON_INTEGER_MAXIMUM)
+        .single()
+        .expect("a time");
+    assert!(every_client_reads(latest));
+    assert!(!every_client_reads(
+        latest + chrono::Duration::microseconds(1)
     ));
 }
 
