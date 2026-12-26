@@ -491,17 +491,14 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                 )
                 .await?;
 
-                for (task_run_id, outcome) in &batch_outcome.results {
+                for (entry, (task_run_id, outcome)) in chunk.iter().zip(&batch_outcome.results) {
+                    debug_assert_eq!(entry.task_run_id, *task_run_id);
                     match outcome {
                         EndTaskRunItemOutcome::Applied { next_attempt, .. }
                         | EndTaskRunItemOutcome::AlreadyApplied { next_attempt, .. } => {
                             total_handled += 1;
                             if next_attempt.is_none() {
-                                if let Some(entry) =
-                                    chunk.iter().find(|e| e.task_run_id == *task_run_id)
-                                {
-                                    log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
-                                }
+                                log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
                             }
                         }
                         EndTaskRunItemOutcome::LostClaim { .. }

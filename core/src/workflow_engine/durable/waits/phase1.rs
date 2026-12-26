@@ -603,10 +603,16 @@ fn signal_draft(signal: UnconsumedSignal) -> WaitAnswerDraft {
     }
 }
 
+/// Whether step `step_seq` in `steps` (sorted ascending by `step_seq`) is ended.
 fn step_ended(steps: &[RecordedStepRow], step_seq: i32) -> bool {
     steps
-        .iter()
-        .any(|step| step.step_seq == step_seq && step.state.is_ended())
+        .binary_search_by_key(&step_seq, |step| {
+            #[cfg(test)]
+            STEP_ENDED_COMPARISONS.with(|count| count.set(count.get() + 1));
+            step.step_seq
+        })
+        .ok()
+        .is_some_and(|index| steps[index].state.is_ended())
 }
 
 /// The first inbox item that ends or answers a member of a wait for first. Its
@@ -671,8 +677,8 @@ async fn all_from_items(
     }
     if open.remaining_members != Some(remaining) {
         write_remaining(tx, log, wait, open.step_seq, remaining, deadline).await?;
-        if let Some(step) = steps.iter_mut().find(|step| step.step_seq == open.step_seq) {
-            step.remaining_members = Some(remaining);
+        if let Ok(index) = steps.binary_search_by_key(&open.step_seq, |step| step.step_seq) {
+            steps[index].remaining_members = Some(remaining);
         }
     }
     Ok(InboxAnswer::NoAnswer)
@@ -1032,4 +1038,60 @@ mod pure_tests {
     fn phase_one_fails_loud_when_the_open_wait_changed_while_it_took_its_locks() {
         assert_open_wait_unchanged(run(), Some(&open_wait(3)), Some(&open_wait(4)));
     }
+
+    /// Checking whether a step is ended across 1,000 sorted active-segment steps
+    /// uses binary search (at most 10 comparisons per lookup, not a 1,000-step
+    /// linear scan).
+    #[test]
+    fn step_ended_uses_binary_search_over_1000_sorted_steps() {
+        use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+
+        let steps: Vec<RecordedStepRow> = (1..=1_000_i32)
+            .map(|step_seq| RecordedStepRow {
+                step_seq,
+                kind: DurableStepKind::QueuedTask,
+                state: if step_seq % 2 == 0 {
+                    DurableStepState::Succeeded
+                } else {
+                    DurableStepState::Started
+                },
+                segment: 1,
+                task_run_id: None,
+                child_workflow_run_id: None,
+                input_digest: None,
+                due_at: None,
+                started_at: None,
+                ended_at: None,
+                ended_rank: None,
+                wait_member_step_seqs: None,
+                remaining_members: None,
+                inline_attempt_claimed_at: None,
+                inline_attempt_began_at: None,
+                inline_attempt_claim_generation: None,
+                metadata: None,
+            })
+            .collect();
+
+        STEP_ENDED_COMPARISONS.with(|c| c.set(0));
+        let mut ended_count = 0_usize;
+        for seq in 1..=1_000_i32 {
+            if step_ended(&steps, seq) {
+                ended_count += 1;
+            }
+        }
+        let comparisons = STEP_ENDED_COMPARISONS.with(std::cell::Cell::get);
+
+        assert_eq!(ended_count, 500);
+        // Rust's branchless binary search over 1,000 items takes ceil(log2(1000)) + 1 = 11
+        // comparisons per lookup (11,000 total) vs 500,500 for linear scan.
+        assert!(
+            comparisons <= 12_000,
+            "1,000 lookups took {comparisons} comparisons; expected <= 12,000"
+        );
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static STEP_ENDED_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

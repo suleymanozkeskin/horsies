@@ -469,12 +469,12 @@ fn pump_watching_five() -> (NoticePump, Vec<CallerTransactionId>) {
 async fn each_status_settles_its_watch() {
     let (pump, ids) = pump_watching_five();
     let read_took = Duration::from_millis(3);
-    let statuses = vec![
+    let statuses = HashMap::from([
         (ids[0], TransactionStatus::Committed),
         (ids[1], TransactionStatus::Aborted),
         (ids[2], TransactionStatus::Unknown),
         (ids[3], TransactionStatus::InProgress),
-    ];
+    ]);
     assert!(pump.settle_watch(&ids, Ok(statuses), read_took));
     let list = lock(&pump.watch);
     let kept: Vec<(CallerTransactionId, Option<Duration>)> = list
@@ -527,7 +527,7 @@ async fn a_watch_that_sees_no_commit_ends_within_its_span() {
             WatchStep::SleepUntil(next) => tokio::time::advance(next - Instant::now()).await,
             WatchStep::Read(due) => {
                 reads += 1;
-                let statuses = due
+                let statuses: HashMap<_, _> = due
                     .iter()
                     .map(|transaction| (*transaction, TransactionStatus::InProgress))
                     .collect();
@@ -567,4 +567,37 @@ async fn a_closed_pool_ends_the_watches_of_its_pump_at_once() {
     let counts = owner.pump.counts();
     assert_eq!(counts.watches_ended_without_commit, 1, "{counts:?}");
     assert_eq!(counts.watches_committed, 0, "{counts:?}");
+}
+
+/// Settling 512 watched transactions performs one O(1) map lookup per entry
+/// (512 lookups total, rather than an O(N^2) linear scan).
+#[tokio::test(start_paused = true)]
+async fn settle_watch_512_entries_performs_one_lookup_per_entry() {
+    let pump = NoticePump::new();
+    let now = Instant::now();
+    let count = 512_i64;
+    let mut ids = Vec::with_capacity(count as usize);
+    let mut entries = Vec::with_capacity(count as usize);
+    let mut statuses = HashMap::with_capacity(count as usize);
+    for id in 1..=count {
+        let tx = CallerTransactionId::for_test(id);
+        ids.push(tx);
+        entries.push(watched(id, now));
+        let status = if id % 2 == 0 {
+            TransactionStatus::Committed
+        } else {
+            TransactionStatus::InProgress
+        };
+        statuses.insert(tx, status);
+    }
+    lock(&pump.watch).entries = entries;
+
+    SETTLE_WATCH_LOOKUPS.with(|c| c.set(0));
+    let committed = pump.settle_watch(&ids, Ok(statuses), Duration::from_millis(2));
+    let lookups = SETTLE_WATCH_LOOKUPS.with(std::cell::Cell::get);
+
+    assert!(committed);
+    assert_eq!(lookups, 512, "each watched entry must do one O(1) lookup");
+    assert_eq!(pump.counts().watches_committed, 256);
+    assert_eq!(lock(&pump.watch).entries.len(), 256);
 }
