@@ -1038,7 +1038,7 @@ jobs:
   # server of HORSIES_TEST_DATABASE_URL.
   rust-e2e:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1100,7 +1100,7 @@ jobs:
   # The live scenarios of the Rust client.
   rust-scenarios:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     name: rust-scenarios (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 120
