@@ -266,9 +266,11 @@ groups = ["core-feed"]
 paths = ["core/src/events/**"]
 groups = ["core-events", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
+# The contract tests read the list of the permit-returning functions and the settings of
+# the owed returns in the source of the transaction, and test the statement layer.
 [[rules]]
 paths = ["core/src/db/**"]
-groups = ["core-db"]
+groups = ["core-db", "core-contracts"]
 
 [[rules]]
 paths = ["core/src/host/**"]

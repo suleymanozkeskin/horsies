@@ -1282,11 +1282,11 @@ timeout_minutes = 45
 [[check]]
 id = "a-call-gets-no-transaction-if-its-pending-end-has-no-run-leaf"
 file = "core/src/workflow_engine/durable/context_database.rs"
-find = '''            Ok(LeafAnswer::LeafGone) => {
-                let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
-                return Err(TransactionNotBegun::RunAbsent);
-            }'''
-replace = '''            Ok(LeafAnswer::LeafGone) => {}'''
+find = '''        Ok(LeafAnswer::LeafGone) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::RunAbsent);
+        }'''
+replace = '''        Ok(LeafAnswer::LeafGone) => {}'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_that_writes_the_pending_end_of_a_run_whose_leaf_is_gone_begins_no_transaction --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2650,5 +2650,76 @@ replace = '''    "SELECT horsies.horsies_lease_expiry_pass($1) \
          + horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
 '''
 command = 'cargo test -p horsies-core --lib -- worker::claim_pass::permit_return_tests::the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_those_of_wake_ups --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-commit-command-returns-the-permits-its-transaction-owes"
+file = "core/src/db/transaction.rs"
+find = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                "SELECT horsies.horsies_return_owed_permits(); COMMIT"
+            }
+'''
+replace = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => "COMMIT",
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::an_owing_transaction_locks_no_stripe_before_its_commit_and_then_returns_every_permit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-an-owing-transaction-sets-its-returns-to-owed"
+file = "core/src/db/transaction.rs"
+find = '''        concat!($begin, "; ", owe_permit_returns!())
+'''
+replace = '''        $begin
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::kept_claim_tests::a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-permit-return-is-owed-when-its-transaction-says-so"
+file = "core/baseline/0004_task_functions.sql"
+find = '''    IF coalesce(current_setting('horsies.permit_returns', true), '') <> 'owed' THEN
+'''
+replace = '''    IF true THEN
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::kept_claim_tests::the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-writer-that-can-return-a-permit-does-not-take-the-plain-begin"
+file = "core/src/workflow_engine/durable/frontier/drain.rs"
+find = "        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)"
+replace = "        .begin(IsolationLevel::ReadCommitted, deadline)"
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::the_drain_of_a_durable_run_returns_the_permit_of_an_ended_step_at_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-return-of-owed-permits-rolls-its-transaction-back"
+file = "core/src/db/transaction.rs"
+find = '''                // The answer to the caller is the refusal, also when the
+                // ROLLBACK fails: it discards the connection then.
+                let _rollback = self.finish_with_rollback(deadline).await;
+'''
+replace = '''                let _not_used = deadline;
+                self.state = TransactionState::Ended;
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_refused_return_of_the_owed_permits_commits_nothing_and_leaves_no_open_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-owes-its-permit-returns-again-after-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''        "; ",
+        owe_permit_returns!()
+'''
+replace = '''        "; -- ",
+        owe_permit_returns!()
+'''
+command = 'cargo test -p horsies-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45

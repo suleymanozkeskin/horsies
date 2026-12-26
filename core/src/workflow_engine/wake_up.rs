@@ -822,7 +822,9 @@ async fn invoke_release_wake_up(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     tx.watch_spans(workflow_run_id, retention_class_id);
     let stmt = CALL_RELEASE_WAKE_UP
         .bind()
@@ -904,7 +906,9 @@ pub async fn begin_wake_up(
     if status != NEEDS_TRANSACTION {
         return begin_outcome_of(request, &row);
     }
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let outcome = begin_outcome_of(request, &one_row(rows, &CALL_BEGIN_WAKE_UP)?)?;
     tx.commit(deadline).await?;
@@ -1331,7 +1335,9 @@ async fn release_with_no_record(
     let is_confirmation = kind == UnreachedKind::Confirmation;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let stmt = statement
         .bind()
         .value(&claim.workflow_run_id)
@@ -1373,7 +1379,9 @@ pub async fn keep_wake_up_for_fresh_confirmation(
     let steps = request.steps_recorded.parameter();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_KEEP_FOR_FRESH_CONFIRMATION, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     tx.watch_spans(request.workflow_run_id, request.retention_class_id);
     let stmt = CALL_KEEP_FOR_FRESH_CONFIRMATION
         .bind()

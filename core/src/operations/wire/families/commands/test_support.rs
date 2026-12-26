@@ -195,7 +195,7 @@ pub(crate) async fn quarantine(harness: &GraphTestHarness, run: Uuid) -> Quarant
         .await
         .expect("checkout");
     let mut transaction = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let written = quarantine_run_in(&mut transaction, StatementLog::Off, &request, deadline)

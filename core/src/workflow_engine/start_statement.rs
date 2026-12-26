@@ -841,7 +841,7 @@ async fn start_items_in_tx_with_lineage(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 

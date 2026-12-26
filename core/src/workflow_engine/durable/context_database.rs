@@ -303,28 +303,25 @@ impl TransactionConnection {
         deadline: WorkDeadline,
     ) -> Result<ContextTransaction<'_>, TransactionNotBegun> {
         let begun = self.connection.begin(isolation, deadline).await;
-        let mut transaction = begun.map_err(BrokerError::from)?;
-        let Some(pending) = self.joins.get() else {
-            return Ok(ContextTransaction {
-                transaction,
-                wrote: None,
-            });
-        };
-        match pending.write_in(&mut transaction, deadline).await {
-            Ok(LeafAnswer::Answered(())) => {}
-            Ok(LeafAnswer::LeafGone) => {
-                let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
-                return Err(TransactionNotBegun::RunAbsent);
-            }
-            Err(error) => {
-                let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
-                return Err(TransactionNotBegun::Broker(error));
-            }
-        }
-        Ok(ContextTransaction {
-            transaction,
-            wrote: Some(self.joins.clone()),
-        })
+        let transaction = begun.map_err(BrokerError::from)?;
+        with_the_pending_end(transaction, &self.joins, deadline).await
+    }
+
+    /// As [`Self::begin`], for a transaction whose statements can return permits of
+    /// claims ([`PooledConnection::begin_owing_permit_returns`]).
+    ///
+    /// Errors: as [`Self::begin`].
+    pub(super) async fn begin_owing_permit_returns(
+        &mut self,
+        isolation: IsolationLevel,
+        deadline: WorkDeadline,
+    ) -> Result<ContextTransaction<'_>, TransactionNotBegun> {
+        let begun = self
+            .connection
+            .begin_owing_permit_returns(isolation, deadline)
+            .await;
+        let transaction = begun.map_err(BrokerError::from)?;
+        with_the_pending_end(transaction, &self.joins, deadline).await
     }
 
     /// The connection itself, for code outside the context that does `_use` after the
@@ -336,6 +333,38 @@ impl TransactionConnection {
     ) -> &mut PooledConnection {
         &mut self.connection
     }
+}
+
+/// Writes the pending end that `joins` holds in `transaction`, when there is one.
+///
+/// Errors: the write failed, or it found the leaf of the run gone
+/// ([`TransactionNotBegun`]). The transaction is rolled back.
+async fn with_the_pending_end<'a>(
+    mut transaction: Transaction<'a>,
+    joins: &PendingEnd,
+    deadline: WorkDeadline,
+) -> Result<ContextTransaction<'a>, TransactionNotBegun> {
+    let Some(pending) = joins.get() else {
+        return Ok(ContextTransaction {
+            transaction,
+            wrote: None,
+        });
+    };
+    match pending.write_in(&mut transaction, deadline).await {
+        Ok(LeafAnswer::Answered(())) => {}
+        Ok(LeafAnswer::LeafGone) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::RunAbsent);
+        }
+        Err(error) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::Broker(error));
+        }
+    }
+    Ok(ContextTransaction {
+        transaction,
+        wrote: Some(joins.clone()),
+    })
 }
 
 impl<'a> Deref for ContextTransaction<'a> {

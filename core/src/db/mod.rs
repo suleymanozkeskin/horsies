@@ -21,7 +21,9 @@
 //! 6. [`PooledConnection::begin`] opens a [`Transaction`]; its `COMMIT` has
 //!    the same three outcomes. A [`SqlScript`] (a migration text: several
 //!    statements, no parameters) runs in a transaction with
-//!    [`Transaction::run_script`].
+//!    [`Transaction::run_script`]. A transaction whose statements can return
+//!    a permit of a claim begins with `begin_owing_permit_returns`, and its
+//!    commit command returns the permits.
 //! 7. A [`PartitionDdl`] (a leaf detach, built only from checked
 //!    [`SqlIdentifier`]s) runs in autocommit with
 //!    [`PooledConnection::run_partition_ddl`].
@@ -133,12 +135,15 @@ pub use tls::{
     TlsPolicyError, TlsSettings, DEFAULT_CLIENT_CERTIFICATE_FILE, DEFAULT_CLIENT_KEY_FILE,
     DEFAULT_ROOT_CERTIFICATE_FILE, DEFAULT_ROOT_CRL_FILE,
 };
+pub(crate) use transaction::owe_permit_returns;
 pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,
 };
 #[cfg(test)]
-pub(crate) use transaction::{BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
+pub(crate) use transaction::{
+    PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME,
+};
 pub use url::{
     parse_connection_url, ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword,
     Endpoint, HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter,

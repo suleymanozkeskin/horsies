@@ -85,7 +85,7 @@ async fn beside_a_held_stop_request<T>(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let stopper = pid_in(&mut tx, deadline).await;
@@ -159,7 +159,7 @@ async fn a_stop_request_that_waits_for_a_held_worker_end_answers_the_completed_e
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let worker = pid_in(&mut tx, deadline).await;
@@ -238,7 +238,7 @@ async fn a_cancel_that_waits_for_a_held_retry_ends_the_task_run_before_its_next_
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let worker = pid_in(&mut tx, deadline).await;
