@@ -4511,6 +4511,36 @@
       ]
     },
     {
+      "name": "code_DeployCode_OPTIONS_OF_DEFINITION_DIFFER",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "OPTIONS_OF_DEFINITION_DIFFER"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "code_DeployCode_QUEUE_NOT_REGISTERED",
       "wire": [
         "FeedNotice",

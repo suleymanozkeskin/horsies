@@ -1,0 +1,625 @@
+//! Tests of a send whose left-out options come from what the process remembers of the
+//! registry, when a deploy changes them: every copy of one call writes one set of options
+//! or nothing, and a repeat looks for the first copy where that copy is.
+//!
+//! The key of the task runs is the id with the retention class. So a repeat that looks
+//! with another class than its first copy does not find it, and writes the run again.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use futures::FutureExt;
+use serde_json::{json, Value};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::broker::enqueue_task::SendItemOutcome;
+use crate::broker::send_defaults_cache::TaskSendDefaults;
+use crate::caught_future::{caught, Panicked};
+use crate::client::give_up::RepairCounts;
+use crate::client::{ClientCore, Connected, FaultSeam, GiveUpAfter};
+use crate::core::history::enqueue::{OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem};
+use crate::core::history::identity::uuid7::mint_task_id_at;
+use crate::core::task::SendOnce;
+use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
+use crate::operations::dispatch::Dispatched;
+use crate::operations::repair::tests::{FaultScript, Step};
+use crate::operations::repair::{
+    dispatch_within_bound, dispatch_within_bound_or_build_again, CallBound,
+};
+use crate::operations::repeat::Repeat;
+use crate::operations::sends::task_send::made_with::MadeWith;
+use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
+use crate::operations::wire::families::sends::resolve::task_send_defaults;
+use crate::operations::wire::families::sends::test_support::{
+    call, call_giving_up_soon, client_under, run_of, slot, task, task_item, task_runs_of, whole,
+};
+use crate::operations::wire::test_support::{answered, refused};
+use crate::operations::wire::WireReply;
+use crate::operations::{dispatch, CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::LogCapture;
+
+/// The task of the fixture that every test sends.
+const PLAIN_TASK: &str = "plain_task";
+
+/// A time above the window in which a first copy with a young id can still start (300
+/// seconds).
+const PAST_THE_WINDOW_OF_AN_ID: Duration = Duration::from_secs(360);
+
+/// The bound of the call that loses every reply: 0.3 seconds, so the test is short. The
+/// call needs only one try inside it.
+const SHORT_BOUND: GiveUpAfter = GiveUpAfter::from_micros(300_000);
+
+/// More tries than a call makes inside [`SHORT_BOUND`]: the pause between two tries grows.
+const TRIES_OF_THE_SCRIPT: usize = 64;
+
+/// The bound of a call that makes one repeat: 10 seconds, far above the pause before the
+/// second try. The test ends when the repeat answers, not when the bound passes.
+const BOUND_WITH_A_REPEAT: GiveUpAfter = GiveUpAfter::from_micros(10_000_000);
+
+/// The arguments of a send of [`PLAIN_TASK`] that names no priority and no retention.
+fn send_with_left_out_options(input: &[u8]) -> Value {
+    let mut item = task_item(whole(input));
+    item["priority"] = Value::Null;
+    item["retention"] = Value::Null;
+    json!({ "task": task(PLAIN_TASK), "item": item })
+}
+
+/// A client whose replies `hooks` loses.
+fn client_losing_replies(fixture: &TaskSendFixture, hooks: &Arc<LostReplyHooks>) -> ClientCore {
+    client_under(fixture.pool.url(), seam_of(hooks))
+}
+
+/// One send, so that the pool of `client` remembers the defaults of the task. Gives the
+/// retention class of its run.
+async fn class_that_the_client_remembers(fixture: &TaskSendFixture, client: &ClientCore) -> i16 {
+    let input = b"{}";
+    let (sent, _) = answered(
+        call(
+            client,
+            "send_task",
+            send_with_left_out_options(input),
+            input,
+        )
+        .await,
+    );
+    class_of(fixture, run_of(&sent["item"])).await
+}
+
+/// The retention class of the one task run with the id `run`.
+async fn class_of(fixture: &TaskSendFixture, run: Uuid) -> i16 {
+    sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("read the class of the run")
+}
+
+/// A deploy that gives [`PLAIN_TASK`] the retention class `class`.
+async fn deploy_the_class(fixture: &TaskSendFixture, class: i16) {
+    let changed = sql::query(
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    )
+    .bind(class)
+    .execute(&fixture.pool)
+    .await
+    .expect("the deploy of the class");
+    assert_eq!(changed.rows_affected(), 1, "the deploy changed the task");
+}
+
+/// The answer of `reply`, or a panic that names the defect that the call met.
+fn answer_of(reply: std::thread::Result<WireReply>, what: &str) -> Value {
+    match reply {
+        Ok(reply) => answered(reply).0,
+        Err(payload) => panic!("{what} met a defect: {:?}", defect_of(payload).cause),
+    }
+}
+
+/// Calls the operation `op` of the call `lost` with `args` and `values` while every reply
+/// of it is lost, until the call gives up. Then repeats the lost call by its text. Gives
+/// the answer of the repeat.
+async fn lost_and_repeated(
+    client: &ClientCore,
+    hooks: &LostReplyHooks,
+    (lost, op): (CallName, &str),
+    args: Value,
+    values: &[u8],
+) -> Value {
+    let text = text_of_the_lost_call(client, hooks, (lost, op), args, values).await;
+    repeated_by_its_text(client, &text).await
+}
+
+/// Calls the operation `op` of the call `lost` with `args` and `values` while every reply
+/// of it is lost, until the call gives up. Gives the text of the lost call.
+async fn text_of_the_lost_call(
+    client: &ClientCore,
+    hooks: &LostReplyHooks,
+    (lost, op): (CallName, &str),
+    args: Value,
+    values: &[u8],
+) -> Vec<u8> {
+    hooks.arm_until_give_up(lost);
+    let unknown = refused(call_giving_up_soon(client, op, args, values).await);
+    assert_eq!(unknown["class"], "OutcomeUnknown", "{unknown}");
+    unknown["lost_call"]["text"]
+        .as_str()
+        .expect("the lost call text")
+        .as_bytes()
+        .to_vec()
+}
+
+/// The answer of the repeat of the lost call with the text `text`.
+async fn repeated_by_its_text(client: &ClientCore, text: &[u8]) -> Value {
+    let args = json!({ "lost": whole(text) });
+    let reply = AssertUnwindSafe(call(client, "repeat", args, text))
+        .catch_unwind()
+        .await;
+    answer_of(reply, "the repeat")
+}
+
+/// The first copy of a send with remembered options committed, and its reply was lost.
+/// After that the stored options of the task do not read: a read of the defaults of the
+/// task is a defect. The repeat answers with the run of the first copy. So it looks for
+/// the first copy before it reads the registry, and it reads the registry only when it
+/// must write.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_registry() {
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let _remembered = class_that_the_client_remembers(&fixture, &client).await;
+    let input = b"{\"n\":3}";
+    let lost = (SendTask::CALL, "send_task");
+    let args = send_with_left_out_options(input);
+    let text = text_of_the_lost_call(&client, &hooks, lost, args, input).await;
+    let unreadable = sql::query(
+        "UPDATE horsies.horsies_task_options SET options = '\\xff'::bytea \
+         WHERE options_id = (SELECT options_id FROM horsies.horsies_task_names \
+                             WHERE name = 'plain_task')",
+    )
+    .execute(&fixture.pool)
+    .await
+    .expect("the stored options of the task are changed");
+    assert_eq!(unreadable.rows_affected(), 1, "the options of the task");
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let read = task_send_defaults(&on, SendTask::CALL, PLAIN_TASK, &[]).await;
+    assert!(
+        read.is_err(),
+        "a read of the defaults of the task fails now"
+    );
+
+    let answer = repeated_by_its_text(&client, &text).await;
+
+    assert_eq!(answer["first_call_committed"], true, "{answer}");
+    let run = run_of(&answer["repaired"]["answer"]["item"]);
+    assert_eq!(task_runs_of(&fixture, run).await, 1, "one run of the call");
+}
+
+/// A deploy changed the retention class of the task after the client remembered the old
+/// one. The send writes its run in the new class, and its reply is lost until the call
+/// gives up. The repeat of the lost call finds that run: one run with the id exists.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_finds_the_run_that_was_written_in_the_class_of_a_deploy() {
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let remembered = class_that_the_client_remembers(&fixture, &client).await;
+    assert_ne!(remembered, fixture.forever_class, "the deploy changes it");
+    deploy_the_class(&fixture, fixture.forever_class).await;
+    let input = b"{\"n\":1}";
+    let lost = (SendTask::CALL, "send_task");
+
+    let args = send_with_left_out_options(input);
+    let answer = lost_and_repeated(&client, &hooks, lost, args, input).await;
+
+    assert_eq!(answer["first_call_committed"], true, "{answer}");
+    let run = run_of(&answer["repaired"]["answer"]["item"]);
+    assert_eq!(task_runs_of(&fixture, run).await, 1, "one run of the call");
+    assert_eq!(class_of(&fixture, run).await, fixture.forever_class);
+}
+
+/// The arguments of a batch of two sends of [`PLAIN_TASK`] that name no priority and no
+/// retention. Their inputs are the values `{}{}`.
+fn batch_with_left_out_options() -> Value {
+    let item = |offset: usize| {
+        let mut item = task_item(slot(offset, 2));
+        item["priority"] = Value::Null;
+        item["retention"] = Value::Null;
+        item
+    };
+    json!({ "task": task(PLAIN_TASK), "items": [item(0), item(2)] })
+}
+
+/// As for one send: the batch writes its runs in the class of the deploy, and the repeat
+/// of the lost batch finds each of them. One run exists for each item.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_batch_finds_the_runs_that_were_written_in_the_class_of_a_deploy()
+{
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let remembered = class_that_the_client_remembers(&fixture, &client).await;
+    assert_ne!(remembered, fixture.forever_class, "the deploy changes it");
+    deploy_the_class(&fixture, fixture.forever_class).await;
+    let lost = (SendTaskBatch::CALL, "send_task_batch");
+
+    let args = batch_with_left_out_options();
+    let answer = lost_and_repeated(&client, &hooks, lost, args, b"{}{}").await;
+
+    assert_eq!(answer["first_call_committed"], true, "{answer}");
+    let items = answer["repaired"]["answer"]["items"]
+        .as_array()
+        .expect("the items of the batch");
+    assert_eq!(items.len(), 2, "{answer}");
+    for item in items {
+        let run = run_of(item);
+        assert_eq!(task_runs_of(&fixture, run).await, 1, "one run of the item");
+        assert_eq!(class_of(&fixture, run).await, fixture.forever_class);
+    }
+}
+
+/// Makes each new task run of the database a deploy: the transaction that writes the run
+/// gives [`PLAIN_TASK`] the retention class `class`. So the registry changes after the
+/// statement of a send compared it, and before the next try of the same call.
+async fn deploy_the_class_with_the_next_run(fixture: &TaskSendFixture, class: i16) {
+    let function = format!(
+        "CREATE FUNCTION public.deploy_with_the_run() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN \
+             UPDATE horsies.horsies_task_names SET retention_class_id = {class} \
+             WHERE name = 'plain_task'; \
+             RETURN NULL; \
+         END $$"
+    );
+    let trigger = "CREATE TRIGGER deploy_with_the_run AFTER INSERT ON horsies.horsies_task_runs \
+                   FOR EACH ROW EXECUTE FUNCTION public.deploy_with_the_run()";
+    for statement in [function.as_str(), trigger] {
+        let _made = sql::query(statement)
+            .execute(&fixture.pool)
+            .await
+            .expect("the deploy with the next run");
+    }
+}
+
+/// The first try of a send commits its run, and its reply is lost. A deploy changes the
+/// retention class of the task before the second try of the same call. The second try
+/// finds the run of the first one: the call answers, and one run with the id exists.
+#[tokio::test]
+async fn the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries() {
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let remembered = class_that_the_client_remembers(&fixture, &client).await;
+    assert_ne!(remembered, fixture.forever_class, "the deploy changes it");
+    deploy_the_class_with_the_next_run(&fixture, fixture.forever_class).await;
+    let input = b"{\"n\":2}";
+    hooks.arm(SendTask::CALL);
+
+    let reply = AssertUnwindSafe(call(
+        &client,
+        "send_task",
+        send_with_left_out_options(input),
+        input,
+    ))
+    .catch_unwind()
+    .await;
+
+    let answer = answer_of(reply, "the send");
+    assert!(
+        hooks.still_armed().is_empty(),
+        "the reply of the first try was lost"
+    );
+    let deployed: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+    )
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("the class of the task");
+    assert_eq!(deployed, fixture.forever_class, "the deploy took place");
+    let run = run_of(&answer["item"]);
+    assert_eq!(task_runs_of(&fixture, run).await, 1, "one run of the call");
+    assert_eq!(
+        class_of(&fixture, run).await,
+        remembered,
+        "the class that the first try wrote"
+    );
+}
+
+/// An item of [`PLAIN_TASK`] that names no option, filled with `defaults`. The id of its
+/// run is of the time `made_at`, and `key` is its key.
+fn item_filled_with(
+    defaults: &TaskSendDefaults,
+    made_at: DateTime<Utc>,
+    key: Option<&str>,
+) -> TaskSendItem {
+    let class = defaults
+        .retention_class_id
+        .expect("the task has a retention class");
+    let mut item = TaskSendItem::new(PLAIN_TASK, class, b"{}".to_vec());
+    item.task_run_id = Some(mint_task_id_at(made_at.timestamp_millis()).expect("an id"));
+    item.priority = defaults.priority_of(None, None);
+    item.priority_source = OptionSource::Definition;
+    item.retention_source = OptionSource::Definition;
+    item.max_attempts = defaults.max_attempts;
+    item.once = key.map(|key| SendOnce::new(key, 3600).expect("a key"));
+    item
+}
+
+/// A send of [`PLAIN_TASK`] that names no option, made with the defaults that the registry
+/// has now: what a client makes from the defaults that its pool remembers. The id of its
+/// run is of the time `made_at`, and `key` is its key.
+async fn send_made_with_the_defaults_of_now(
+    on: &Connected,
+    made_at: DateTime<Utc>,
+    key: Option<&str>,
+) -> SendTask {
+    let defaults = task_send_defaults(on, SendTask::CALL, PLAIN_TASK, &[])
+        .await
+        .expect("the defaults of the task");
+    let item = item_filled_with(&defaults, made_at, key);
+    let made_with = MadeWith::of([&item], defaults);
+    SendTask::prepare_remembered(&item, &PrepareSendConfig::default(), made_with)
+        .expect("a valid send")
+}
+
+/// Why the one statement of a send wrote nothing, for each send that `capture` saw.
+fn causes_of_no_write(capture: &LogCapture) -> Vec<String> {
+    capture
+        .lines_starting(
+            tracing::Level::DEBUG,
+            "the one statement of a send wrote nothing",
+        )
+        .iter()
+        .filter_map(|event| event.field("why").map(str::to_owned))
+        .collect()
+}
+
+/// A send that was made with remembered options, and its key exists. The statement
+/// writes nothing for that cause. The registry still gives the options, so the
+/// transaction of the same value answers with the run of the key. The call asks for no
+/// new build: on this path a new build is a defect.
+#[tokio::test]
+async fn a_send_with_remembered_options_whose_key_exists_is_answered_by_its_transaction() {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let now = fixture.db_now().await;
+    let no_faults = FaultSeam::Production;
+    let warm = send_made_with_the_defaults_of_now(&on, now, None).await;
+    let _knows_the_class = dispatch(&on, warm, CallMode::FIRST_FROM_APP, &no_faults)
+        .await
+        .expect("the send that warms the pool");
+    let first = send_made_with_the_defaults_of_now(&on, now, Some("order-1")).await;
+    let first_run = first.task_run_id().uuid();
+    let sent = dispatch(&on, first, CallMode::FIRST_FROM_APP, &no_faults)
+        .await
+        .expect("the first send of the key");
+    assert!(
+        matches!(sent.item, SendItemOutcome::Sent { .. }),
+        "{sent:?}"
+    );
+    let again = send_made_with_the_defaults_of_now(&on, now, Some("order-1")).await;
+    let capture = LogCapture::new();
+    let installed = capture.set_default();
+
+    let replayed = dispatch(&on, again, CallMode::FIRST_FROM_APP, &no_faults).await;
+
+    drop(installed);
+    assert_eq!(causes_of_no_write(&capture), ["AtTheServer"]);
+    let replayed = replayed.expect("the send of a key that exists");
+    assert!(
+        matches!(
+            replayed.item,
+            SendItemOutcome::Replayed { task_run_id, .. } if task_run_id == first_run
+        ),
+        "{replayed:?}"
+    );
+}
+
+/// A batch that was made with remembered options and that the one statement does not
+/// serve: two of its items have a key. No statement compared the options, so a read of
+/// the registry does, and the transaction of the same value sends the items. The call
+/// asks for no new build: on this path a new build is a defect.
+#[tokio::test]
+async fn a_batch_with_remembered_options_that_the_statement_does_not_serve_takes_its_transaction() {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let now = fixture.db_now().await;
+    let defaults = task_send_defaults(&on, SendTaskBatch::CALL, PLAIN_TASK, &[])
+        .await
+        .expect("the defaults of the task");
+    let items = vec![
+        item_filled_with(&defaults, now, Some("order-1")),
+        item_filled_with(&defaults, now, Some("order-2")),
+    ];
+    let made_with = MadeWith::of(&items, defaults);
+    let config = PrepareSendConfig::default();
+    let batch = SendTaskBatch::prepare_remembered(&TaskSendBatch::new(items), &config, made_with)
+        .expect("a valid batch");
+    let capture = LogCapture::new();
+    let installed = capture.set_default();
+
+    let sent = dispatch(&on, batch, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await;
+
+    drop(installed);
+    assert_eq!(causes_of_no_write(&capture), ["NotAsked(SeveralKeys)"]);
+    let sent = sent.expect("the batch is sent");
+    assert_eq!(sent.items.len(), 2, "{sent:?}");
+    assert!(
+        sent.items
+            .iter()
+            .all(|item| matches!(item, SendItemOutcome::Sent { .. })),
+        "{sent:?}"
+    );
+}
+
+/// Calls `send` while every try loses its reply before it writes, until the call gives
+/// up. Gives the text of the lost call.
+async fn lost_before_any_write(on: &Connected, send: SendTask) -> String {
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let text = lost.text().as_str().to_owned();
+    let steps = vec![Step::LoseReplyWithoutWriting; TRIES_OF_THE_SCRIPT];
+    let faults = FaultSeam::TestRuntime(FaultScript::new(steps, lost));
+    let counts = RepairCounts::default();
+    let within = CallBound {
+        bound: SHORT_BOUND,
+        started: Instant::now(),
+        counts: &counts,
+    };
+    let unknown = dispatch_within_bound(on, send, CallMode::FIRST_FROM_APP, &faults, &within).await;
+    assert!(
+        matches!(&unknown, Err(refusal) if matches!(refusal.kind, RefusalKind::OutcomeUnknown { .. })),
+        "the call knows nothing of its send: {unknown:?}"
+    );
+    text
+}
+
+/// The refusal of the repeat of the lost call with the text `text`.
+async fn refusal_of_the_repeat(on: &Connected, text: &str) -> Refusal {
+    let repeat = Repeat::of_text(text).expect("the text of the lost call");
+    let call = dispatch(on, repeat, CallMode::FIRST_FROM_APP, &FaultSeam::Production);
+    match call.await {
+        Err(refusal) => refusal,
+        Ok(answer) => panic!("the repeat must write nothing, and it answered {answer:?}"),
+    }
+}
+
+/// A send was made with the priority that the client remembered. Its reply was lost and
+/// it wrote nothing. A deploy changes the priority of the queue. The repeat of the lost
+/// call writes no run with the old priority: no statement compared it with the registry.
+/// While the first copy can still arrive, the outcome stays unknown, and the reason
+/// names the options. When no first copy can commit any more, the answer is that the
+/// first call did not commit.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more() {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
+    let run = send.task_run_id().uuid();
+    deploy_another_priority(&fixture).await;
+    let text = lost_before_any_write(&on, send).await;
+    assert_eq!(task_runs_of(&fixture, run).await, 0, "no try wrote");
+
+    let while_young = refusal_of_the_repeat(&on, &text).await;
+
+    assert!(
+        matches!(
+            &while_young.kind,
+            RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::RepeatRefusedFirstMayArrive {
+                    refusal: RefusalCode::OptionsOfDefinitionDiffer,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{while_young:?}"
+    );
+    assert_eq!(task_runs_of(&fixture, run).await, 0, "the repeat wrote");
+
+    let _later = fixture.advance_clock(PAST_THE_WINDOW_OF_AN_ID).await;
+    let when_old = refusal_of_the_repeat(&on, &text).await;
+
+    assert_eq!(
+        when_old.kind,
+        RefusalKind::RepeatRefusedFirstCallNotCommitted,
+        "{when_old:?}"
+    );
+    assert_eq!(
+        task_runs_of(&fixture, run).await,
+        0,
+        "the last repeat wrote"
+    );
+}
+
+/// A deploy that gives each queue another priority.
+async fn deploy_another_priority(fixture: &TaskSendFixture) {
+    let deployed = sql::query("UPDATE horsies.horsies_queues SET priority = priority + 1")
+        .execute(&fixture.pool)
+        .await
+        .expect("the deploy of the priority");
+    assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+}
+
+/// The first try of a send that was made with remembered options loses its reply before it
+/// writes. A deploy changed the priority of the queue, and no first copy can commit any
+/// more. The repeat inside the call finds no run and other options in the registry: it
+/// writes nothing and asks the call for a new build, as a first copy does after a deploy.
+/// The call then builds its send again with a read of the registry.
+#[tokio::test]
+async fn a_repeat_inside_its_call_that_finds_no_run_and_other_options_asks_for_a_new_build() {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
+    let run = send.task_run_id().uuid();
+    deploy_another_priority(&fixture).await;
+    let _later = fixture.advance_clock(PAST_THE_WINDOW_OF_AN_ID).await;
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let script = FaultScript::new(vec![Step::LoseReplyWithoutWriting], lost);
+    let hooks: Arc<FaultScript> = Arc::clone(&script);
+    let faults = FaultSeam::TestRuntime(hooks);
+    let counts = RepairCounts::default();
+    let within = CallBound {
+        bound: BOUND_WITH_A_REPEAT,
+        started: Instant::now(),
+        counts: &counts,
+    };
+
+    let dispatched =
+        dispatch_within_bound_or_build_again(&on, send, CallMode::FIRST_FROM_APP, &faults, &within)
+            .await;
+
+    assert!(
+        matches!(dispatched, Dispatched::BuildAgain),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        script.tries(),
+        2,
+        "the first copy, whose reply was lost, and one repeat"
+    );
+    assert_eq!(task_runs_of(&fixture, run).await, 0, "no copy wrote");
+}
+
+/// A send that was made with remembered options runs where no call builds it again, and
+/// a deploy changed an option. The send takes no other options and writes nothing: that
+/// path must never get such a send, so the call is a defect.
+#[tokio::test]
+async fn a_send_made_with_remembered_options_writes_nothing_where_no_call_builds_it_again() {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
+    let run = send.task_run_id().uuid();
+    deploy_another_priority(&fixture).await;
+
+    let call = caught(dispatch(
+        &on,
+        send,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    ))
+    .await;
+
+    let text = match call {
+        Err(Panicked(text)) => text,
+        Ok(answered) => panic!("the call must be a defect, and it answered {answered:?}"),
+    };
+    assert!(text.contains("NewBuildAskedWhereNoneFollows"), "{text}");
+    assert_eq!(task_runs_of(&fixture, run).await, 0, "nothing is written");
+}

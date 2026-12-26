@@ -821,6 +821,7 @@ fn task_fire_failure(fire: &UnwrittenFire<'_>, error: SendTaskError) -> FireFail
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
         | SendTaskError::KeyConflict { .. }) => FireFailure::Error(fire.refused_by(other)),
     }
 }

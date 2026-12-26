@@ -26,7 +26,8 @@ use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskError,
 };
 use crate::broker::repeat::{
-    repeat_task_send_batch, RepeatOutcome, RepeatSendError, UnsettledFirstCopy,
+    repeat_task_send_batch, NotCommittedCause, RepeatOutcome, RepeatSendError, RepeatWrite,
+    UnsettledFirstCopy,
 };
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, NotWritten, OneStatementRequest, OneStatementSend, StatementForm,
@@ -116,7 +117,16 @@ async fn repeated(
     fx: &TaskSendFixture,
     batch: &PreparedTaskSendBatch,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
-    repeat_task_send_batch(&fx.core, LOG, DRAIN, batch).await
+    repeat_task_send_batch(&fx.core, LOG, DRAIN, batch, RepeatWrite::Allowed).await
+}
+
+/// The repeat of a call with remembered options that the registry does not have now.
+async fn repeated_with_other_options(
+    fx: &TaskSendFixture,
+    batch: &PreparedTaskSendBatch,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
+    let write = RepeatWrite::OptionsOfDefinitionDiffer;
+    repeat_task_send_batch(&fx.core, LOG, DRAIN, batch, write).await
 }
 
 /// What a repeat whose task is not registered says about the first copy.
@@ -322,6 +332,84 @@ async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
         );
         assert!(!is_written(&observer, run).await);
     }
+}
+
+/// The id is young, so the first copy can still arrive and write the options of the call.
+#[tokio::test]
+async fn a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive() {
+    let fx = warm_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let (run, batch) = call_of_one(&fx, 37).await;
+
+    let answer = repeated_with_other_options(&fx, &batch).await;
+    assert!(
+        matches!(
+            &answer,
+            Err(RepeatSendError::RefusedWhileFirstCanCommit {
+                refusal: SendTaskError::OptionsOfDefinitionDiffer { task_name },
+                first: UnsettledFirstCopy::MayArrive { .. },
+            }) if task_name == PLAIN_TASK
+        ),
+        "{answer:?}"
+    );
+    assert!(!is_written(&observer, run).await, "the repeat wrote a run");
+}
+
+/// No copy can start after the window of the id. The last repeat is the control: the same call
+/// is written when its options may be written.
+#[tokio::test]
+async fn a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id() {
+    let fx = warm_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let (run, batch) = call_of_one(&fx, 37).await;
+    let _now = fx.advance_clock(Duration::from_secs(301)).await;
+    fx.ensure_coverage_now().await;
+
+    let answer = repeated_with_other_options(&fx, &batch).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
+                cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+            })
+        ),
+        "{answer:?}"
+    );
+    assert!(!is_written(&observer, run).await, "the repeat wrote a run");
+
+    let control = repeated(&fx, &batch).await;
+    assert!(
+        matches!(
+            control,
+            Ok(RepeatOutcome::Repaired {
+                first_call_committed: false,
+                ..
+            })
+        ),
+        "{control:?}"
+    );
+    assert!(is_written(&observer, run).await, "the control wrote no run");
+}
+
+/// The run of the first copy answers the call. The options of the registry do not matter then.
+#[tokio::test]
+async fn a_repeat_whose_options_differ_answers_with_the_run_of_a_committed_first_copy() {
+    let fx = warm_fixture().await;
+    let (_run, batch) = call_of_one(&fx, 37).await;
+    let first = first_copy(&fx, &batch, StatementForm::ByCount).await;
+    assert!(matches!(first, OneStatementSend::Sent(_)), "{first:?}");
+
+    let answer = repeated_with_other_options(&fx, &batch).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(RepeatOutcome::Repaired {
+                first_call_committed: true,
+                ..
+            })
+        ),
+        "{answer:?}"
+    );
 }
 
 /// A send by a transaction holds the call lock from its first statement, so a repeat sees a

@@ -241,6 +241,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::QueueNotServedForTaskMode
             | DeployCode::RetentionClassNotRegistered
             | DeployCode::RunLimitOfDefinitionDiffers
+            | DeployCode::OptionsOfDefinitionDiffer
             | DeployCode::ScheduleTargetNotRegistered
             | DeployCode::ClusterSettingsNotRegistered
             | DeployCode::SendsAndStartsTurnedOff

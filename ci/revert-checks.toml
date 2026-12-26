@@ -1456,3 +1456,228 @@ replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswe
 command = 'cargo test -p horsies-core --lib -- workflow_engine::port_tests::leaf_gone::a_limit_key_in_a_payload_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-send-made-with-remembered-options-asks-for-a-new-build"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::a_send_made_with_remembered_options_writes_nothing_where_no_call_builds_it_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-that-builds-again-writes-the-options-of-the-registry"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_finds_the_run_that_was_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-batch-that-builds-again-writes-the-registry-options"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_batch_finds_the_runs_that_were_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-whose-key-exists-is-not-built-again"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::a_send_with_remembered_options_whose_key_exists_is_answered_by_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-batch-that-the-statement-does-not-serve-is-not-built-again"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::a_batch_with_remembered_options_that_the_statement_does_not_serve_takes_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-second-try-looks-with-the-options-of-its-first-copy"
+file = "core/src/operations/sends/task_send/send.rs"
+find = '''        let batch = batch_of_one_send(&self.prepared);
+'''
+replace = '''        let mut batch = batch_of_one_send(&self.prepared);
+        let now = crate::operations::wire::families::sends::resolve::task_send_defaults(
+            on,
+            site.call,
+            &self.prepared.task_name,
+            &[],
+        )
+        .await?;
+        batch.items[0].retention_class_id = now
+            .retention_class_id
+            .unwrap_or(batch.items[0].retention_class_id);
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+        .await
+        .map_err(|error| error.failure(site))?;
+'''
+replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
+    let looked = look_for_first_copy_of_sends(pool, log, batch)
+        .await
+        .map_err(|error| error.failure(site))?;
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_registry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-inside-its-call-asks-for-a-new-build-if-options-differ"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        } => Ok(Tried::BuildAgain),
+'''
+replace = '''        outcome @ RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        } => repeated_answer(outcome, run_ids).map(|(answer, _committed)| Tried::Answered(answer)),
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::task_send::made_with::tests::a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-an-attempt-is-built-with-a-read-of-the-registry"
+file = "core/src/operations/wire/run.rs"
+find = '''        WireHost::Attempt { handle, facts },
+        DefaultsFrom::TheRegistry,
+'''
+replace = '''        WireHost::Attempt { handle, facts },
+        DefaultsFrom::TheMemoryOfThePool,
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_app_tests::the_lost_call_record_of_a_send_of_a_step_names_the_priority_of_its_run_after_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-compares-remembered-options-before-it-writes"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::OptionsOfDefinitionDiffer),"
+replace = "        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::Allowed),"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-first-copy-compares-the-facts-that-its-statement-compared"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "                the_compared_facts && holds_the_options_of(items, &made_with.filled, now)"
+replace = "                (the_compared_facts || true) && holds_the_options_of(items, &made_with.filled, now)"
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wrong-count-of-filled-options-stops-the-writer-of-a-lost-send"
+file = "core/src/broker/repeat.rs"
+find = '''            assert_eq!(
+                filled.len(),
+                items.len(),
+                "the filled options of a lost send are one for each item"
+            );
+            for (item, filled) in items.iter().zip(filled) {
+'''
+replace = '''            for (item, filled) in items.iter().zip(filled) {
+'''
+command = 'cargo test -p horsies-core --lib -- broker::repeat::tests::the_text_of_a_send_with_more_filled_options_than_items_is_a_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-lost-call-record-of-a-send-names-remembered-options"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "            Some(filled) => OptionsOfLostSend::RememberedNotCompared(filled.to_vec()),"
+replace = "            Some(_) => OptionsOfLostSend::AsTheCallReadThem,"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-by-its-text-knows-that-its-options-were-remembered"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''            OptionsOfLostSend::RememberedNotCompared(filled) => {
+                Self::RememberedByTheLostCall(filled)
+            }
+'''
+replace = '''            OptionsOfLostSend::RememberedNotCompared(_) => Self::ReadForTheCall,
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-build-after-a-try-that-may-have-written-is-a-defect"
+file = "core/src/operations/repair.rs"
+find = "        (CallCopy::First, WriteReach::MayHaveWritten) => new_build_asked_where_none_follows(),"
+replace = "        (CallCopy::First, WriteReach::MayHaveWritten) => TryEnd::BuildAgain,"
+command = 'cargo test -p horsies-core --lib -- operations::repair::tests::a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-whose-options-differ-sends-nothing"
+file = "core/src/broker/repeat.rs"
+find = '''        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: first_item.task_name.clone(),
+        }),
+'''
+replace = '''        RepeatWrite::OptionsOfDefinitionDiffer => {
+            send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await
+        }
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-with-other-options-says-no-first-copy-commits"
+file = "core/src/broker/repeat.rs"
+find = '''        true => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        }),
+'''
+replace = '''        true => Err(refusal.into()),
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id --exact'
+expect = "fail"
+timeout_minutes = 45

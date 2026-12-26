@@ -49,8 +49,8 @@ use crate::broker::registries::{
     CodeScheduleDeclaration, ExecutionMode, RetentionKind, ScheduleTargetSpec,
 };
 use crate::broker::repeat::{
-    repeat_task_send, repeat_task_send_batch, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    RepeatOutcome,
+    repeat_task_send, repeat_task_send_batch, OptionsOfLostSend, OutcomeUnknownTaskSend,
+    OutcomeUnknownTaskSendBatch, RepeatOutcome, RepeatWrite,
 };
 use crate::broker::run_limits::{
     run_arrival_pass, run_grow_pass, set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest,
@@ -3025,9 +3025,12 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     );
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
-    let repeat_text_a = OutcomeUnknownTaskSend { send: send_a }
-        .to_text()
-        .expect("encode OutcomeUnknownTaskSend text");
+    let repeat_text_a = OutcomeUnknownTaskSend {
+        send: send_a,
+        options: OptionsOfLostSend::AsTheCallReadThem,
+    }
+    .to_text()
+    .expect("encode OutcomeUnknownTaskSend text");
     assert!(repeat_text_a.starts_with("ou_"));
     let parsed_a =
         OutcomeUnknownTaskSend::parse(&repeat_text_a).expect("parse OutcomeUnknownTaskSend text");
@@ -3037,6 +3040,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &parsed_a.send,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("repeat_task_send repairs committed send");
@@ -3060,6 +3064,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &parsed_a.send,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("post-end repeat succeeds");
@@ -3119,6 +3124,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &send_b,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("repeat after pre-commit reset applies cleanly");
@@ -3188,6 +3194,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
 
     let batch_text = OutcomeUnknownTaskSendBatch {
         batch: prepared_batch,
+        options: OptionsOfLostSend::AsTheCallReadThem,
     }
     .to_text()
     .expect("encode OutcomeUnknownTaskSendBatch text");
@@ -3200,6 +3207,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &parsed_batch.batch,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("repeat_task_send_batch repairs committed batch");

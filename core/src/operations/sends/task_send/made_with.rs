@@ -1,9 +1,23 @@
-//! The defaults that a send was made with, and the first try of a send in one statement.
+//! The options that a send was made with, the first statement of a send, and the compare
+//! of a repeat.
 //!
 //! The options that a call leaves out come from the registry, and the pool remembers
-//! them. The statement compares the remembered ones with the registry. When it writes
-//! nothing, the send reads the registry and takes its options again, before the
-//! transaction runs: no send stores an option of an old registration.
+//! them. A registration can change them, so a remembered option is a guess: the
+//! statement that writes compares it with the registry rows.
+//!
+//! One call is made with one set of options: every copy of it writes these or nothing,
+//! and its lost call record names them. So a send that was made with remembered options
+//! never takes other options. When its statement writes nothing, a read of the registry
+//! tells why ([`registry_now`]). When the registry still gives the facts that the
+//! statement compared, the statement wrote nothing for another cause, and the transaction
+//! sends the same items. When the registry gives other facts, the send writes nothing and
+//! asks its call for a new build, which reads the registry
+//! (`CoreOperation::apply_or_build_again`). A registration that changes any stored option
+//! of the task is such a change: the statement compares the id of the stored options.
+//! A repeat looks for the first copy with the options of its record ([`repeated`]). Only
+//! when it finds none and must write, it reads the registry and compares the options that
+//! its items hold with it ([`repeat_write`]): no send stores an option that no statement
+//! or read compared with the registry.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,31 +28,32 @@
     clippy::unused_result_ok
 )]
 
-use std::borrow::Cow;
-
 use crate::broker::enqueue_task::{NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskLineage};
+use crate::broker::repeat::{
+    look_for_first_copy_of_sends, write_of_repeated_sends, FilledByDefinition, FirstCopyLook,
+    NotCommittedCause, OptionsOfLostSend, RepeatOutcome, RepeatWrite,
+};
 use crate::broker::send_defaults_cache::TaskSendDefaults;
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
+use crate::catalog::DeployCode;
 use crate::client::Connected;
-use crate::core::history::enqueue::{OptionSource, PreparedTaskSend, TaskSendItem};
+use crate::core::history::enqueue::{
+    OptionSource, PreparedTaskSend, PreparedTaskSendBatch, TaskSendItem,
+};
+use crate::operations::operation::Tried;
+use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::wire::families::sends::resolve::task_send_defaults;
 use crate::operations::CallSite;
-use crate::refusal::{Failure, RefusalOf};
+use crate::refusal::{Failure, RefusalKind, RefusalOf, RunId};
 
-/// Which options of an item come from the registry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OptionSources {
-    priority: OptionSource,
-    retention: OptionSource,
-}
-
-/// The defaults that the items of one send were made with. All items name one task.
+/// The defaults that the items of one send were made with, as the process remembered
+/// them. All items name one task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MadeWith {
     defaults: TaskSendDefaults,
-    sources: Vec<OptionSources>,
+    filled: Vec<FilledByDefinition>,
 }
 
 impl MadeWith {
@@ -47,92 +62,154 @@ impl MadeWith {
         items: impl IntoIterator<Item = &'a TaskSendItem>,
         defaults: TaskSendDefaults,
     ) -> Self {
-        let sources = items
+        let filled = items
             .into_iter()
-            .map(|item| OptionSources {
+            .map(|item| FilledByDefinition {
                 priority: item.priority_source,
                 retention: item.retention_source,
             })
             .collect();
-        Self { defaults, sources }
-    }
-
-    /// `items`, which were made with these defaults, made with `fresh`. An option that the
-    /// caller gave stays. Pure.
-    fn made_again(
-        &self,
-        items: &[PreparedTaskSend],
-        fresh: &TaskSendDefaults,
-    ) -> Vec<PreparedTaskSend> {
-        items
-            .iter()
-            .zip(&self.sources)
-            .map(|(item, sources)| {
-                let mut item = item.clone();
-                item.max_attempts = fresh.max_attempts;
-                match sources.priority {
-                    OptionSource::Caller => {}
-                    OptionSource::Definition => {
-                        item.priority = fresh.queue_priority(item.queue_override.as_deref());
-                    }
-                }
-                match (sources.retention, fresh.retention_class_id) {
-                    (OptionSource::Definition, Some(class_id)) => {
-                        item.retention_class_id = class_id;
-                    }
-                    (OptionSource::Caller, _) | (OptionSource::Definition, None) => {}
-                }
-                item
-            })
-            .collect()
+        Self { defaults, filled }
     }
 }
 
-/// What the first try of a send gave.
-pub(super) enum FirstTry<'a> {
+/// Where the options come from that the call of a send left out, and so what compares
+/// them with the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OptionsOfSend {
+    /// The call read them from the registry, or its maker gave every option. The call
+    /// writes them as they are: with the statement, else with the transaction.
+    ReadForTheCall,
+    /// The process remembered them. The first statement of the send compares these
+    /// defaults with the registry; when it writes nothing, a read compares them before
+    /// the transaction. A repeat that must write compares them too.
+    Remembered(MadeWith),
+    /// The process that lost the call remembered them, and this value repeats that call
+    /// from its lost call text: for each item, the options that the definition filled.
+    /// A repeat that must write compares them with the registry. Such a value never
+    /// runs as a first copy.
+    RememberedByTheLostCall(Vec<FilledByDefinition>),
+}
+
+impl OptionsOfSend {
+    /// The options of a send that is read from the text of a lost call. Pure.
+    pub(crate) fn of_lost_call(options: OptionsOfLostSend) -> Self {
+        match options {
+            OptionsOfLostSend::AsTheCallReadThem => Self::ReadForTheCall,
+            OptionsOfLostSend::RememberedNotCompared(filled) => {
+                Self::RememberedByTheLostCall(filled)
+            }
+        }
+    }
+
+    /// What the lost call record of the send says of its options. Pure.
+    pub(crate) fn in_the_record(&self) -> OptionsOfLostSend {
+        match self.filled() {
+            None => OptionsOfLostSend::AsTheCallReadThem,
+            Some(filled) => OptionsOfLostSend::RememberedNotCompared(filled.to_vec()),
+        }
+    }
+
+    /// For each item, the options that the definition filled, when a process
+    /// remembered them and no read of the registry gave them to this call. Pure.
+    fn filled(&self) -> Option<&[FilledByDefinition]> {
+        match self {
+            Self::ReadForTheCall => None,
+            Self::Remembered(made_with) => Some(&made_with.filled),
+            Self::RememberedByTheLostCall(filled) => Some(filled),
+        }
+    }
+}
+
+/// What the first copy of a send does with its options.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum FirstCopy<'a> {
+    /// The statement compares the remembered defaults with the registry. When it writes
+    /// nothing, a read of the registry compares them: the transaction sends the same
+    /// items when the registry still gives them, else the send asks its call for a new
+    /// build.
+    ComparesRemembered(&'a MadeWith),
+    /// The call read its options, or its maker gave them. When the statement writes
+    /// nothing, the transaction sends the same items.
+    WritesAsMade,
+}
+
+impl OptionsOfSend {
+    /// What the first copy of a send with these options does. A value that repeats a
+    /// lost call from its text never runs as a first copy: `None`.
+    pub(super) fn of_the_first_copy(&self) -> Option<FirstCopy<'_>> {
+        match self {
+            Self::ReadForTheCall => Some(FirstCopy::WritesAsMade),
+            Self::Remembered(made_with) => Some(FirstCopy::ComparesRemembered(made_with)),
+            Self::RememberedByTheLostCall(_) => None,
+        }
+    }
+}
+
+/// `items`, whose left-out options `filled` names, made with `defaults`. An option that
+/// the caller gave stays. Pure.
+fn made_with_defaults(
+    items: &[PreparedTaskSend],
+    filled: &[FilledByDefinition],
+    defaults: &TaskSendDefaults,
+) -> Vec<PreparedTaskSend> {
+    items
+        .iter()
+        .zip(filled)
+        .map(|(item, filled)| {
+            let mut item = item.clone();
+            item.max_attempts = defaults.max_attempts;
+            match filled.priority {
+                OptionSource::Caller => {}
+                OptionSource::Definition => {
+                    item.priority = defaults.queue_priority(item.queue_override.as_deref());
+                }
+            }
+            match (filled.retention, defaults.retention_class_id) {
+                (OptionSource::Definition, Some(class_id)) => {
+                    item.retention_class_id = class_id;
+                }
+                (OptionSource::Caller, _) | (OptionSource::Definition, None) => {}
+            }
+            item
+        })
+        .collect()
+}
+
+/// Whether `defaults` gives `items` the options that they hold: the items are equal to
+/// themselves made with `defaults`. `filled` has one entry for each item. Pure.
+fn holds_the_options_of(
+    items: &[PreparedTaskSend],
+    filled: &[FilledByDefinition],
+    defaults: &TaskSendDefaults,
+) -> bool {
+    items.len() == filled.len() && made_with_defaults(items, filled, defaults) == items
+}
+
+/// What the first statement of a send gave.
+pub(super) enum FirstStatement {
     /// The statement sent every item.
     Sent(SendTaskBatchAnswer),
-    /// Nothing is sent: the transaction must send these items.
-    ByTransaction(Cow<'a, [PreparedTaskSend]>),
+    /// The statement wrote nothing, and its reply says so: no copy of it can write later.
+    NotWritten,
 }
 
-/// `items` with the defaults that the registry has now. Items that their caller made with
-/// no defaults of the registry stay as they are.
+/// Sends `items` in one statement. `compared` are the remembered defaults that the
+/// statement compares with the registry; `None` compares nothing.
 ///
-/// Errors: as [`task_send_defaults`].
-pub(super) async fn with_fresh_defaults<'a>(
+/// Errors: the failure of the statement. After a lost reply the statement may have
+/// written.
+pub(super) async fn first_statement(
     on: &Connected,
     site: &CallSite,
-    items: &'a [PreparedTaskSend],
-    made_with: Option<&MadeWith>,
-) -> Result<Cow<'a, [PreparedTaskSend]>, Failure> {
-    let (Some(made_with), Some(first)) = (made_with, items.first()) else {
-        return Ok(Cow::Borrowed(items));
-    };
-    let pools = on.open_pools().map_err(|error| error.failure(site))?;
-    pools.main().send_defaults().forget(&first.task_name);
-    let queues: Vec<&str> = items
-        .iter()
-        .filter_map(|item| item.queue_override.as_deref())
-        .collect();
-    let fresh = task_send_defaults(on, site.call, &first.task_name, &queues).await?;
-    Ok(Cow::Owned(made_with.made_again(items, &fresh)))
-}
-
-/// Sends `items` in one statement, or gives them back for the transaction.
-///
-/// Errors: the failure of the statement; as [`with_fresh_defaults`].
-pub(super) async fn first_try<'a>(
-    on: &Connected,
-    site: &CallSite,
-    items: &'a [PreparedTaskSend],
-    made_with: Option<&MadeWith>,
+    items: &[PreparedTaskSend],
+    compared: Option<&TaskSendDefaults>,
     lineage: Option<SendTaskLineage>,
-) -> Result<FirstTry<'a>, Failure> {
+) -> Result<FirstStatement, Failure> {
     let pools = on.open_pools().map_err(|error| error.failure(site))?;
     let request = OneStatementRequest {
         items,
-        made_with: made_with.map(|made_with| &made_with.defaults),
+        made_with: compared,
         lineage,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,
@@ -142,15 +219,256 @@ pub(super) async fn first_try<'a>(
         .await
         .map_err(|error| error.failure(site))?;
     match sent {
-        OneStatementSend::Sent(answer) => Ok(FirstTry::Sent(answer)),
+        OneStatementSend::Sent(answer) => Ok(FirstStatement::Sent(answer)),
         OneStatementSend::NotWritten(why) => {
-            tracing::debug!(
-                ?why,
-                "a send takes the transaction: the one statement wrote nothing"
-            );
-            with_fresh_defaults(on, site, items, made_with)
-                .await
-                .map(FirstTry::ByTransaction)
+            tracing::debug!(?why, "the one statement of a send wrote nothing");
+            Ok(FirstStatement::NotWritten)
+        }
+    }
+}
+
+/// The pool of `on` forgets the defaults of the task of `items`: a statement that
+/// compared them wrote nothing, so the next call reads the registry.
+///
+/// Errors: the failure of a client whose pools are closed.
+pub(super) fn forget_the_defaults_of(
+    on: &Connected,
+    site: &CallSite,
+    items: &[PreparedTaskSend],
+) -> Result<(), Failure> {
+    let pools = on.open_pools().map_err(|error| error.failure(site))?;
+    if let Some(first) = items.first() {
+        pools.main().send_defaults().forget(&first.task_name);
+    }
+    Ok(())
+}
+
+/// What the first copy of a send does after the step of its statement.
+pub(super) enum AfterFirstStatement {
+    /// The statement sent every item.
+    Sent(SendTaskBatchAnswer),
+    /// The transaction sends the items of the value.
+    Transaction,
+    /// The value writes nothing: the registry does not give its remembered options any
+    /// more, so the call builds its operation again.
+    NewBuild,
+}
+
+/// The step of the statement of the first copy of a send of `items`, as `first_copy`
+/// says.
+///
+/// When the statement writes nothing, a value whose options the call read goes on to
+/// the transaction. A value with remembered options reads the registry first
+/// ([`registry_now`]): the statement compared them only when it was asked, and its
+/// answer does not say why it wrote nothing. When the registry still gives the facts
+/// that the statement compared, the value goes on to the transaction. Else the pool
+/// forgets the defaults of the task and the value writes nothing: the new build sends
+/// with one statement again, where the transaction takes eleven.
+///
+/// Errors: as [`first_statement`]; as [`registry_now`]; as [`forget_the_defaults_of`].
+pub(super) async fn first_copy_statement(
+    on: &Connected,
+    site: &CallSite,
+    items: &[PreparedTaskSend],
+    first_copy: FirstCopy<'_>,
+    lineage: Option<SendTaskLineage>,
+) -> Result<AfterFirstStatement, Failure> {
+    let remembered = match first_copy {
+        FirstCopy::ComparesRemembered(made_with) => Some(made_with),
+        FirstCopy::WritesAsMade => None,
+    };
+    let compared = remembered.map(|made_with| &made_with.defaults);
+    match first_statement(on, site, items, compared, lineage).await? {
+        FirstStatement::Sent(answer) => return Ok(AfterFirstStatement::Sent(answer)),
+        FirstStatement::NotWritten => {}
+    }
+    let Some(made_with) = remembered else {
+        return Ok(AfterFirstStatement::Transaction);
+    };
+    let compared = ComparedWith::TheRememberedDefaults(made_with);
+    match registry_now(on, site, items, compared).await? {
+        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),
+        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+    }
+}
+
+/// Whether the read of the defaults of a task was refused because the registry has no
+/// such task, no queue for it, or no such queue: the refusals of [`task_send_defaults`]
+/// that the write of a send gives too. Pure.
+fn is_refused_by_the_registry(kind: &RefusalKind) -> bool {
+    matches!(
+        kind,
+        RefusalKind::Deploy(
+            DeployCode::TaskNotRegistered
+                | DeployCode::TaskNotQueued
+                | DeployCode::QueueNotRegistered
+        )
+    )
+}
+
+/// What a read of the registry is compared with.
+#[derive(Debug, Clone, Copy)]
+enum ComparedWith<'a> {
+    /// The defaults that the pool remembered, with the options that they filled: the
+    /// first copy of a send, whose statement compared these defaults and wrote nothing.
+    TheRememberedDefaults(&'a MadeWith),
+    /// For each item, the options that the definition filled: a repeat, which holds no
+    /// defaults and writes only when it finds no first copy.
+    TheOptionsOfTheItems(&'a [FilledByDefinition]),
+}
+
+impl ComparedWith<'_> {
+    /// Whether `now`, the defaults that the registry gives now, give `items` what this
+    /// value names. Pure.
+    ///
+    /// A first copy: `now` gives, for the queue of each item, the facts that its
+    /// statement compared, and the options that the items hold. Then the statement wrote
+    /// nothing for another cause than the registry. Other stored options of the task are
+    /// another fact, also when they give the same attempts.
+    /// A repeat: `now` gives the items the options that they hold. Other stored options
+    /// that give the same attempts, priority and class do not refuse a repeat.
+    fn is_given_by(self, items: &[PreparedTaskSend], now: &TaskSendDefaults) -> bool {
+        match self {
+            Self::TheRememberedDefaults(made_with) => {
+                let the_compared_facts = items.iter().all(|item| {
+                    let queue = item.queue_override.as_deref();
+                    made_with.defaults.compared_facts(queue) == now.compared_facts(queue)
+                });
+                the_compared_facts && holds_the_options_of(items, &made_with.filled, now)
+            }
+            Self::TheOptionsOfTheItems(filled) => holds_the_options_of(items, filled, now),
+        }
+    }
+}
+
+/// What a read of the registry says of a send, as [`ComparedWith::is_given_by`] compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistryNow {
+    /// It gives what the send is compared with.
+    GivesTheOptions,
+    /// It gives other options, or other facts than the statement compared.
+    GivesOtherOptions,
+    /// It has no such task, no queue for it, or no such queue. The write of a send is
+    /// refused for the same cause.
+    RefusesTheSend,
+}
+
+/// Reads the defaults of the task of `items` from the registry and compares them as
+/// `compared` says. The pool remembers what the read gave.
+///
+/// Errors: the failure of the read, when the registry did not refuse it. Nothing is
+/// written.
+async fn registry_now(
+    on: &Connected,
+    site: &CallSite,
+    items: &[PreparedTaskSend],
+    compared: ComparedWith<'_>,
+) -> Result<RegistryNow, Failure> {
+    let Some(first) = items.first() else {
+        return Ok(RegistryNow::GivesTheOptions);
+    };
+    let queues: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.queue_override.as_deref())
+        .collect();
+    match task_send_defaults(on, site.call, &first.task_name, &queues).await {
+        Ok(now) => match compared.is_given_by(items, &now) {
+            true => Ok(RegistryNow::GivesTheOptions),
+            false => Ok(RegistryNow::GivesOtherOptions),
+        },
+        Err(Failure::Refused { kind, .. }) if is_refused_by_the_registry(&kind) => {
+            Ok(RegistryNow::RefusesTheSend)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Whether a repeat of `items` may write them when it finds no first copy.
+///
+/// Options that the call read, or that its maker gave, are written as they are. Options
+/// that a process remembered were compared by no statement when the first copy is
+/// absent, so the repeat reads the registry now and compares: it writes only what the
+/// registry still gives. When the registry refuses the read (the task or a queue is not
+/// registered any more), the write of the repeat is refused for the same cause, so the
+/// repeat may try it: its refusal says what happened.
+///
+/// Errors: as [`registry_now`]. Nothing is written.
+async fn repeat_write(
+    on: &Connected,
+    site: &CallSite,
+    items: &[PreparedTaskSend],
+    options: &OptionsOfSend,
+) -> Result<RepeatWrite, Failure> {
+    let Some(filled) = options.filled() else {
+        return Ok(RepeatWrite::Allowed);
+    };
+    let compared = ComparedWith::TheOptionsOfTheItems(filled);
+    match registry_now(on, site, items, compared).await? {
+        RegistryNow::GivesTheOptions | RegistryNow::RefusesTheSend => Ok(RepeatWrite::Allowed),
+        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::OptionsOfDefinitionDiffer),
+    }
+}
+
+/// Repeats the send of `batch`, whose options are `options`, as a call from `lineage`.
+///
+/// Steps, in order: the look for the first copy, with the options of `batch`; when the
+/// look answers the call, that answer; else the compare of remembered options with the
+/// registry ([`repeat_write`]); then the write of the repeat, or its refusal when the
+/// options differ. So the registry is read only when the repeat must write, and a
+/// failure of that read comes after every answer that a first copy gives.
+///
+/// Errors: the failure of the look, of the compare or of the write. The write may have
+/// committed after a lost reply.
+pub(super) async fn repeated(
+    on: &Connected,
+    site: &CallSite,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+    options: &OptionsOfSend,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, Failure> {
+    let pools = on.open_pools().map_err(|error| error.failure(site))?;
+    let (pool, log) = (pools.main(), on.statement_log());
+    let looked = look_for_first_copy_of_sends(pool, log, batch)
+        .await
+        .map_err(|error| error.failure(site))?;
+    let absent = match looked {
+        FirstCopyLook::Answered(outcome) => return Ok(outcome),
+        FirstCopyLook::MustWrite(absent) => absent,
+    };
+    let write = repeat_write(on, site, &batch.items, options).await?;
+    let drain = NoticeDrain::Pump(&pools);
+    write_of_repeated_sends(pool, log, drain, batch, lineage, (absent, write))
+        .await
+        .map_err(|error| error.failure(site))
+}
+
+/// The end of the repeat copy of a send inside its call, from the outcome of the repeat.
+///
+/// A repeat that found no first copy, when none can commit any more and the registry
+/// has other options than the remembered ones, asks the call for a new build: no copy
+/// of the value is written or can be, and the new value takes the options of the
+/// registry. Every other outcome ends the try as [`repeated_answer`] says. The call
+/// `repeat` does not take this function: it has no request to build from, so it gives
+/// its caller the answer "first call not committed". Pure.
+///
+/// Errors: as [`repeated_answer`].
+pub(super) fn tried_of_repeat_in_call<T>(
+    outcome: RepeatOutcome<T>,
+    run_ids: &[RunId],
+) -> Result<Tried<T>, Failure> {
+    match outcome {
+        RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        } => Ok(Tried::BuildAgain),
+        outcome @ (RepeatOutcome::Repaired { .. }
+        | RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::RangeClosed { .. },
+        }
+        | RepeatOutcome::OutcomeUnknowable { .. }) => {
+            repeated_answer(outcome, run_ids).map(|(answer, _committed)| Tried::Answered(answer))
         }
     }
 }
@@ -171,9 +489,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_send_made_again_takes_the_new_defaults_and_keeps_the_options_of_its_caller() {
-        let left_out = TaskSendItem::new("t", 1, b"1".to_vec());
+    /// One item that leaves its options out and one whose caller gave them, with what
+    /// the definition filled in each.
+    fn two_sends() -> (Vec<PreparedTaskSend>, Vec<FilledByDefinition>) {
+        let left_out = TaskSendItem {
+            priority: 10,
+            max_attempts: 1,
+            ..TaskSendItem::new("t", 1, b"1".to_vec())
+        };
         let given = TaskSendItem {
             priority: 7,
             priority_source: OptionSource::Caller,
@@ -182,17 +505,139 @@ mod tests {
             ..left_out.clone()
         };
         let items = [left_out, given];
-        let made_with = MadeWith::of(&items, defaults(1, 1));
-        let prepared: Vec<PreparedTaskSend> = items
+        let MadeWith { filled, .. } = MadeWith::of(&items, defaults(1, 1));
+        let prepared = items
             .iter()
             .map(|item| prepare_task_send(item, &PrepareSendConfig::default()).expect("a send"))
             .collect();
-        let again = made_with.made_again(&prepared, &defaults(2, 3));
+        (prepared, filled)
+    }
+
+    #[test]
+    fn a_send_made_with_other_defaults_takes_them_and_keeps_the_options_of_its_caller() {
+        let (prepared, filled) = two_sends();
+        let again = made_with_defaults(&prepared, &filled, &defaults(2, 3));
         let facts: Vec<(i16, i16, i16)> = again
             .iter()
             .map(|item| (item.max_attempts, item.priority, item.retention_class_id))
             .collect();
         assert_eq!(facts, [(3, 30, 3), (3, 7, 9)]);
         assert_eq!(again[0].request_digest, prepared[0].request_digest);
+    }
+
+    #[test]
+    fn the_defaults_that_made_a_send_hold_its_options_and_changed_ones_do_not() {
+        let (prepared, filled) = two_sends();
+        assert!(holds_the_options_of(&prepared, &filled, &defaults(1, 1)));
+        assert!(holds_the_options_of(&prepared, &filled, &defaults(2, 1)));
+        assert!(!holds_the_options_of(&prepared, &filled, &defaults(1, 3)));
+        assert!(!holds_the_options_of(
+            &prepared,
+            &filled[..1],
+            &defaults(1, 1)
+        ));
+    }
+
+    /// Other stored options of the task that give the same attempts: the statement of a
+    /// first copy compared their id, so they are another fact for it. A repeat compares
+    /// only the options that its items hold.
+    #[test]
+    fn other_stored_options_with_the_same_attempts_differ_for_a_first_copy_and_not_for_a_repeat() {
+        let (prepared, filled) = two_sends();
+        let made_with = MadeWith {
+            defaults: defaults(1, 1),
+            filled: filled.clone(),
+        };
+        let first_copy = ComparedWith::TheRememberedDefaults(&made_with);
+        let repeat = ComparedWith::TheOptionsOfTheItems(&filled);
+        let (the_same, other_stored_options, other_attempts) =
+            (defaults(1, 1), defaults(2, 1), defaults(1, 3));
+
+        assert!(first_copy.is_given_by(&prepared, &the_same));
+        assert!(!first_copy.is_given_by(&prepared, &other_stored_options));
+        assert!(!first_copy.is_given_by(&prepared, &other_attempts));
+
+        assert!(repeat.is_given_by(&prepared, &the_same));
+        assert!(repeat.is_given_by(&prepared, &other_stored_options));
+        assert!(!repeat.is_given_by(&prepared, &other_attempts));
+    }
+
+    /// The priority of a queue that an item names is a fact that the statement compares
+    /// for that item, also when the caller gave the priority of the item.
+    #[test]
+    fn another_priority_of_a_named_queue_differs_for_a_first_copy() {
+        let on_a_named_queue = TaskSendItem {
+            priority: 7,
+            priority_source: OptionSource::Caller,
+            max_attempts: 1,
+            queue_override: Some("named".to_owned()),
+            ..TaskSendItem::new("t", 1, b"1".to_vec())
+        };
+        let with_the_queue = |priority: i16| TaskSendDefaults {
+            named_queues: HashMap::from([("named".to_owned(), priority)]),
+            ..defaults(1, 1)
+        };
+        let made_with = MadeWith::of([&on_a_named_queue], with_the_queue(5));
+        let prepared = [
+            prepare_task_send(&on_a_named_queue, &PrepareSendConfig::default()).expect("a send"),
+        ];
+        let first_copy = ComparedWith::TheRememberedDefaults(&made_with);
+        let repeat = ComparedWith::TheOptionsOfTheItems(&made_with.filled);
+
+        assert!(first_copy.is_given_by(&prepared, &with_the_queue(5)));
+        assert!(!first_copy.is_given_by(&prepared, &with_the_queue(6)));
+        assert!(repeat.is_given_by(&prepared, &with_the_queue(6)));
+    }
+
+    #[test]
+    fn the_record_names_remembered_options_and_a_repeat_by_text_reads_them_back() {
+        let (_prepared, filled) = two_sends();
+        let read = OptionsOfSend::ReadForTheCall;
+        assert_eq!(read.in_the_record(), OptionsOfLostSend::AsTheCallReadThem);
+        assert!(matches!(
+            read.of_the_first_copy(),
+            Some(FirstCopy::WritesAsMade)
+        ));
+        let by_text =
+            OptionsOfSend::of_lost_call(OptionsOfLostSend::RememberedNotCompared(filled.clone()));
+        assert_eq!(
+            by_text.in_the_record(),
+            OptionsOfLostSend::RememberedNotCompared(filled)
+        );
+        assert!(by_text.of_the_first_copy().is_none());
+    }
+
+    #[test]
+    fn a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ() {
+        let options_differ: RepeatOutcome<u8> = RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        };
+        let asked = tried_of_repeat_in_call(options_differ, &[]);
+        assert!(matches!(asked, Ok(Tried::BuildAgain)), "{asked:?}");
+
+        let range_closed: RepeatOutcome<u8> = RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::RangeClosed {
+                retention_class_id: 1,
+                range_id: 1,
+            },
+        };
+        let refused = tried_of_repeat_in_call(range_closed, &[]);
+        assert!(
+            matches!(
+                &refused,
+                Err(Failure::Refused {
+                    kind: RefusalKind::RepeatRefusedFirstCallNotCommitted,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+
+        let repaired = RepeatOutcome::Repaired {
+            first_call_committed: true,
+            answer: 7_u8,
+        };
+        let answered = tried_of_repeat_in_call(repaired, &[]);
+        assert!(matches!(answered, Ok(Tried::Answered(7))), "{answered:?}");
     }
 }
