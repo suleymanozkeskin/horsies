@@ -14,8 +14,6 @@ import pytest
 import horsies
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
-from horsies.core.bridge_dict import BridgeDict
-from horsies.core.compile import compile_app_code
 from horsies.core.durable import DurableContextEngine, checked_named_members
 
 ENDS_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
