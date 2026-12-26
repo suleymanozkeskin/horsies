@@ -216,12 +216,8 @@ if TYPE_CHECKING:
 
 def _has_running_loop() -> bool:
     """True when an event loop runs on this thread: a blocking call there would stall it."""
-    try:
-        asyncio.get_running_loop()
-    # kein-slop: ignore[no-swallowed-failure] -- RuntimeError is the answer of `get_running_loop` when no loop runs: the function returns that fact
-    except RuntimeError:
-        return False
-    return True
+    # SAFETY: CPython's `asyncio._get_running_loop()` returns `None` when no loop is running, though typeshed omits `None`.
+    return cast('object', asyncio._get_running_loop()) is not None
 
 
 from typing import LiteralString
