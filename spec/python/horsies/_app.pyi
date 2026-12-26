@@ -1158,11 +1158,15 @@ class AsyncFeed:
     async def register(
         self, name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta
     ) -> FeedRegisterOutcome:
-        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
+        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive: the first event that the
+        reader gets is the one after it."""
     async def unregister(self, name: str) -> FeedUnregisterOutcome: ...
-    async def read(self, name: str, *, after: FeedPosition, max_wait: timedelta) -> FeedReadOutcome:
-        """At most 1,000 events after `after`, in feed order; `after` acknowledges and moves the position of the
-        reader. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
+    async def acknowledge_and_read(
+        self, name: str, *, acknowledge_to: FeedPosition, max_wait: timedelta
+    ) -> FeedReadOutcome:
+        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order.
+        Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+        processed. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
     async def current_position(self) -> FeedPositionOutcome: ...
 
 @final
@@ -1378,8 +1382,9 @@ class AsyncHorsies(AsyncNoWaitApp):
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
-        connections of its own: the calls of its running attempts go on."""
+        """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
+        after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
+        has connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...

@@ -96,7 +96,8 @@ export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 export const TIMEOUT_MS = 1_000;
 
 /** The timeout that stops a thread task. The first run of a thread seat starts its thread and loads the program there, and
- * that time counts: it can take more than 2 s on a machine with 4 processors and many children. */
+ * that time counts, also for the attempt after the first one, which must end by itself. Measured: 2.7 s from the due time
+ * of that attempt to the first line of its body, on a machine with 4 processors that runs four files at a time. */
 export const THREAD_TIMEOUT_MS = 5_000;
 
 /** The timeouts that no body reaches: of a task, and of a step, which has to be below the limit of its wake-up. */
@@ -119,7 +120,7 @@ const BEFORE_THE_CALL_MS = 2_000;
 
 /** How long a run holds the seat beside a body: longer than the timeout of the body, its grace and the time that it goes
  * on, and shorter than the drain time of a child process. */
-const RUN_BESIDE_MS = 12_000;
+const RUN_BESIDE_MS = 11_000;
 
 /** How long a run holds its seat that only waits for one. */
 const WAITING_RUN_MS = 200;
@@ -505,7 +506,11 @@ function stepProgram(bodyCase: BodyEndCase, task: Steps[number], step: TaskImple
 
   const flow = implement(workflow, async (ctx, place) => {
     if (bodyCase.stop === "WAKE_UP_TIME_LIMIT" && bodiesOfRun({ ...place, caseId: bodyCase.id }).length === 0) {
+      // The durable body holds its seat in this time. Without its lines the seat looks free.
+      const before = startBody({ ...place, caseId: bodyCase.id, run: `${place.run} before its step`, number: 1 });
+
       await sleep(BEFORE_THE_CALL_MS);
+      before.ends();
     }
 
     await runStep(ctx, place);

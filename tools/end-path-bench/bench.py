@@ -25,16 +25,14 @@ new global out-of-memory kill.
 
 Environment: ``BENCH_WORKER_MEMORY`` and ``BENCH_PG_MEMORY`` set the memory
 caps (default 4 GiB and 2,816 MiB: their sum stays below the 7.5 GiB of the
-lab host). ``BENCH_KEEP_VALUES=1`` makes the Python child keep each value
-after its last task, so the end path never drops the last reference.
+lab host).
 
-A cell is one client (``py``, ``rs``, ``ts``), one execution class
+A cell is one client (``rs``), one execution class
 (``async``, ``thread``, ``isolated``), one load and one scenario. The worker
 has one child (16 seats in a shared class). The big tasks of the scenario
 return values that the child start hook built, at a set time. In a shared
 class, short tasks with a 1,000 ms timeout run on the other seats during the
-ends. The images ``end-path-bench-py``, ``end-path-bench-rs`` and ``end-path-bench-ts`` must exist
-(``lab.sh`` builds them).
+ends. The image ``end-path-bench-rs`` must exist (``lab.sh`` builds it).
 """
 
 import argparse
@@ -76,8 +74,8 @@ GLOBAL_OOM_MARK: Final = 'Out of memory: Killed process'
 # With the worker, 2 runnable processes per vCPU on the 2-vCPU lab host:
 # 3 busy loops plus the worker process.
 BURNERS_WITH_WORKER_AT_TWO_PER_VCPU: Final = 3
-NODE_HEAP_MB: Final = 3584
-IMAGES: Final = {'py': 'end-path-bench-py:bench', 'rs': 'end-path-bench-rs:bench', 'ts': 'end-path-bench-ts:bench'}
+# The clients with a bench app, and the image of each.
+IMAGES: Final = {'rs': 'end-path-bench-rs:bench'}
 CELL_DB: Final = 'bench_cell'
 LEAD_S: Final = 4.0
 RETURN_AFTER_SEND_S: Final = 6.0
@@ -97,7 +95,6 @@ RSS_ALLOWANCE_MIB: Final = 64.0
 IDLE_SLICE_BOUND_MS: Final = 20.0
 EXPECTED_REPLACE: Final = {'ATDEADLINE', 'TASKCOUNT'}
 RUST_READ_BACK: Final = {'rows', 'rows_at', 'wrapper', 'tagged', 'page'}
-TS_ROOT_UNITS: Final = {'tagged', 'checked'}
 ROWS: Final = 1_000_000
 INTS: Final = 10_000_000
 RECEPTION_ROWS: Final = 200_000
@@ -157,11 +154,6 @@ def shared_scenarios(client: str, load: str) -> list[tuple[str, tuple[Big, ...],
         ('ints', one('ints', INTS), True),
     ]
     match client:
-        case 'py':
-            scenarios.append(('dict', one('dict', ROWS), True))
-        case 'ts':
-            scenarios.append(('record', one('record', ROWS), True))
-            scenarios.append(('checked', one('checked', ROWS), True))
         case 'rs':
             scenarios.append(('page', one('page', ROWS), True))
         case _:
@@ -180,10 +172,6 @@ def isolated_scenarios(client: str, load: str) -> list[tuple[str, tuple[Big, ...
     match client:
         case 'rs':
             scenarios.append(('page', one('page', ROWS), False))
-        case 'ts':
-            scenarios.append(('checked', one('checked', ROWS), False))
-        case 'py':
-            pass
         case _:
             raise ValueError(f'unknown client {client!r}')
     if load == 'idle':
@@ -193,7 +181,7 @@ def isolated_scenarios(client: str, load: str) -> list[tuple[str, tuple[Big, ...
 
 def matrix() -> list[Cell]:
     cells: list[Cell] = []
-    for client in ('py', 'rs', 'ts'):
+    for client in IMAGES:
         for load in ('idle', 'busy'):
             for mode in ('async', 'thread'):
                 for scenario, bigs, shorts in shared_scenarios(client, load):
@@ -342,9 +330,7 @@ def install_template(client: str) -> None:
     psql(f'DROP DATABASE IF EXISTS {template}')
     psql(f'CREATE DATABASE {template}')
     command = {
-        'py': ['python', '/app/bench_app.py', 'install'],
         'rs': ['end-path-bench', 'install'],
-        'ts': ['node', 'bench.ts', 'install'],
     }[client]
     done = sh([
         'docker', 'run', '--rm', '--network', NETWORK, '--memory', '1g',
@@ -371,24 +357,16 @@ def set_load(load: str) -> None:
 
 def worker_command(cell: Cell) -> list[str]:
     match cell.client:
-        case 'py':
-            return ['horsies', 'worker', 'bench_app:app', '--profile', cell.mode]
         case 'rs':
             return ['end-path-bench', 'worker', '--profile', cell.mode]
-        case 'ts':
-            return ['node', 'bench.ts', 'worker', '--profile', cell.mode]
         case _:
             raise ValueError(f'unknown client {cell.client!r}')
 
 
 def sender_command(cell: Cell) -> list[str]:
     match cell.client:
-        case 'py':
-            return ['python', '/app/bench_app.py', 'send', '/out/plan.json']
         case 'rs':
             return ['end-path-bench', 'send', '/out/plan.json']
-        case 'ts':
-            return ['node', 'bench.ts', 'send', '/out/plan.json']
         case _:
             raise ValueError(f'unknown client {cell.client!r}')
 
@@ -656,8 +634,6 @@ def start_worker(cell: Cell, cell_dir: Path, caps: Caps) -> None:
     environment = [
         '-e', f'BENCH_MODE={cell.mode}', '-e', f'BENCH_VALUES={json.dumps(value_specs(cell))}',
         '-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
-        '-e', f'NODE_OPTIONS=--max-old-space-size={NODE_HEAP_MB}',
-        '-e', f"BENCH_KEEP_VALUES={os.environ.get('BENCH_KEEP_VALUES', '0')}",
     ]
     sh([
         'docker', 'run', '-d', '--name', WORKER, '--network', NETWORK, '--memory', caps.worker,
@@ -672,7 +648,7 @@ def run_separate_sender(cell: Cell, cell_dir: Path) -> dict[str, Any]:
     worker starts."""
     sh(['docker', 'rm', '-f', '-v', SENDER], check=False)
     environment = ['-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
-                   '-e', f'BENCH_MODE={cell.mode}', '-e', f'NODE_OPTIONS=--max-old-space-size={NODE_HEAP_MB}']
+                   '-e', f'BENCH_MODE={cell.mode}']
     sent = sh([
         'docker', 'run', '--name', SENDER, '--network', NETWORK, '--memory', SENDER_MEMORY,
         '--memory-swap', SENDER_MEMORY, '-v', f'{cell_dir.resolve()}:/out', *environment,
@@ -805,8 +781,7 @@ def normalized_reason(reason: str) -> str:
 
 
 def rss_limit_mib(client: str, bigs: list[dict[str, Any]]) -> float:
-    """``RSS_ALLOWANCE_MIB`` plus, per big task: S; V + S for a Rust read-back
-    type; 2 × (V + S) for a TypeScript root unit."""
+    """``RSS_ALLOWANCE_MIB`` plus, per big task: S; V + S for a Rust read-back type."""
     limit = RSS_ALLOWANCE_MIB
     for big in bigs:
         s_mib = big['s_mib']
@@ -814,8 +789,6 @@ def rss_limit_mib(client: str, bigs: list[dict[str, Any]]) -> float:
         match client:
             case 'rs' if big['kind'] in RUST_READ_BACK:
                 limit += v + s_mib
-            case 'ts' if big['kind'] in TS_ROOT_UNITS:
-                limit += 2 * (v + s_mib)
             case _:
                 limit += s_mib
     return limit
@@ -910,9 +883,7 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
     result['gap_ms'] = max((line['gap_ms'] for line in in_window), default=None)
     result['slice_ms'] = max((line['slice_ms'] for line in windows), default=0.0)
     result['slices'] = sum(line['slices'] for line in windows)
-    keys = [line['ms'] for line in children if line.get('ev') == 'keys']
-    result['keys_ms'] = max(keys, default=None)
-    result['l_ms'] = max([result['slice_ms'], *(keys or [0.0])])
+    result['l_ms'] = result['slice_ms']
 
     by_task_return = {line['task_id']: line for line in returns}
     result['end_wall_s'] = max(
@@ -984,11 +955,6 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
                 v_mib[index] = v_by_kind.get(big.kind, 0.0) / counts[big.kind]
             case _:
                 v_mib[index] = v_by_kind.get(big.kind, 0.0)
-    if cell.client == 'ts' and cell.mode == 'thread':
-        for index, task_id in enumerate(big_ids):
-            line = by_task_return.get(task_id)
-            if line is not None:
-                v_mib[index] = line.get('v_kb', 0) / KIB
     result['bigs'] = [
         {'kind': big.kind, 'size': big.size, 'stored_mib': payload_mib.get(index), 'v_mib': v_mib.get(index, 0.0)}
         for index, big in enumerate(cell.bigs)
@@ -1135,29 +1101,19 @@ def tables(out: Path) -> str:
                      f"{r['scenario']} | {fmt(r.get('gap_ms'))} | {fmt(r.get('l_ms'))} | {fmt(limit)} | "
                      f"{', '.join(over) or '-'} | {verdict(not over)} |")
 
-    lines += ['', '### Idle: longest slice ≤ 20 ms; dict entry read ≤ 20 ms; Object.keys recorded', '',
-              '| client | mode | longest slice ms (cell) | cells over 20 ms | dict cell longest slice ms '
-              '| Object.keys of 1,000,000 keys ms (hook; record cell bracket) | verdict |',
-              '| --- | --- | --- | --- | --- | --- | --- |']
-    for client in ('py', 'ts', 'rs'):
+    lines += ['', '### Idle: longest slice ≤ 20 ms', '',
+              '| client | mode | longest slice ms (cell) | cells over 20 ms | verdict |',
+              '| --- | --- | --- | --- | --- |']
+    for client in IMAGES:
         for mode in ('async', 'thread'):
             group = [r for r in results if r['client'] == client and r['mode'] == mode and r['load'] == 'idle']
             if not group:
                 continue
-            # The bracket of the record cell holds the one Object.keys call: it is reported in its own column.
-            sliced = [r for r in group if r['scenario'] != 'record'] or group
-            worst = max(sliced, key=lambda r: r.get('slice_ms') or 0.0)
-            over = [f"{r['scenario']} ({fmt(r.get('slice_ms'), 1)})" for r in sliced
+            worst = max(group, key=lambda r: r.get('slice_ms') or 0.0)
+            over = [f"{r['scenario']} ({fmt(r.get('slice_ms'), 1)})" for r in group
                     if (r.get('slice_ms') or 0.0) > IDLE_SLICE_BOUND_MS]
-            dict_cell = next((r for r in group if r['scenario'] == 'dict'), None)
-            keys_cell = next((r for r in group if r['scenario'] == 'record'), None)
-            passed = not over and (
-                dict_cell is None or (dict_cell.get('slice_ms') or 0.0) <= IDLE_SLICE_BOUND_MS)
             slice_text = 'no slices (L = 0)' if client == 'rs' else f"{fmt(worst.get('slice_ms'), 2)} ({worst['scenario']})"
-            keys_text = (f"{fmt(keys_cell.get('keys_ms'), 1)}; {fmt(keys_cell.get('slice_ms'), 1)}"
-                         if keys_cell else '-')
-            lines.append(f"| {client} | {mode} | {slice_text} | {', '.join(over) or '-'} | "
-                         f"{fmt(dict_cell.get('slice_ms'), 2) if dict_cell else '-'} | {keys_text} | {verdict(passed)} |")
+            lines.append(f"| {client} | {mode} | {slice_text} | {', '.join(over) or '-'} | {verdict(not over)} |")
 
     lines += ['', '### DeadlineFired latency of each short task ≤ baseline latency + L', '',
               '| client | mode | load | baseline max (b1, b2) ms | worst cell | its latency ms | its L ms | its limit ms '
@@ -1181,8 +1137,7 @@ def tables(out: Path) -> str:
                      f"{fmt(reference['latency_max'] + r.get('l_ms', 0.0))} | {', '.join(over) or '-'} | "
                      f'{late} ({at_end}) | {verdict(not over)} |')
 
-    lines += ['', '### RSS growth during the end ≤ limit (S + 64 MiB; V + S + 64 MiB for Rust read-back types; '
-              '2 × (V + S) + 64 MiB for a TypeScript root unit)', '',
+    lines += ['', '### RSS growth during the end ≤ limit (S + 64 MiB; V + S + 64 MiB for Rust read-back types)', '',
               '| client | mode | load | cells | worst cell | growth MiB | limit MiB | cells over | verdict |',
               '| --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for key in sorted({group_key(result) for result in shared}):
@@ -1229,13 +1184,13 @@ def tables(out: Path) -> str:
 def cell_table(out: Path) -> str:
     """Every cell, one row: the records of the cell."""
     results = load_results(out)
-    header = ('| cell | kills | cap hits | bigs COMPLETED | gap ms | slice ms | keys ms | L ms | latency ms | end wall s '
+    header = ('| cell | kills | cap hits | bigs COMPLETED | gap ms | slice ms | L ms | latency ms | end wall s '
               '| RSS before MiB | growth MiB | limit MiB | S MiB | CPU per end s | worker peak MiB | postgres peak MiB |')
-    lines = [header, '|' + ' --- |' * 17]
+    lines = [header, '|' + ' --- |' * 16]
     for r in results:
         lines.append(f"| {r['name']} | {r.get('kill_count')} | {', '.join(r.get('cap_hits') or []) or '-'} | "
                      f"{fmt(r.get('bigs_completed'))} | {fmt(r.get('gap_ms'))} | "
-                     f"{fmt(r.get('slice_ms'), 2)} | {fmt(r.get('keys_ms'))} | {fmt(r.get('l_ms'), 2)} | "
+                     f"{fmt(r.get('slice_ms'), 2)} | {fmt(r.get('l_ms'), 2)} | "
                      f"{fmt(r.get('latency_ms'))} | {fmt(r.get('end_wall_s'), 2)} | {fmt(r.get('rss_before_mib'))} | "
                      f"{fmt(r.get('rss_growth_mib'))} | {fmt(r.get('rss_limit_mib'))} | {fmt(r.get('s_mib'))} | "
                      f"{fmt(r.get('cpu_per_end_s'), 2)} | {fmt(r.get('worker_peak_mib'), 0)} | "
@@ -1257,7 +1212,7 @@ def sweep_matrix() -> list[Cell]:
     (one large task input, from a sender container that ends before the worker starts); the storage arm (the
     result columns at ``SET STORAGE EXTERNAL``, async class)."""
     cells: list[Cell] = []
-    for client in ('py', 'rs', 'ts'):
+    for client in IMAGES:
         for mode in ('async', 'thread', 'isolated'):
             cells.append(Cell(client, mode, 'idle', 'base', one('str', KIB), False))
             for size in SWEEP_SIZES_MIB:
@@ -1407,7 +1362,7 @@ def sweep_tables(out: Path) -> str:
               '| client | class | arm | side | cells | largest point multiple | slope | intercept MiB |',
               '| --- | --- | --- | --- | --- | --- | --- | --- |']
     largest: dict[tuple[str, str, str], float] = {}
-    for client in ('py', 'rs', 'ts'):
+    for client in IMAGES:
         for mode in ('async', 'thread', 'isolated'):
             fit_arms: list[tuple[str, Predicate]] = [
                 ('result', is_result_cell), ('input', is_input_cell), ('storage', is_storage_row)]
@@ -1432,7 +1387,7 @@ def sweep_tables(out: Path) -> str:
                                  f'{slope} | {intercept} |')
     lines += ['', '### Largest point multiple per client (completed cells, over classes)', '',
               '| client | arm | worker anon | pg anon+shmem |', '| --- | --- | --- | --- |']
-    for client in ('py', 'rs', 'ts'):
+    for client in IMAGES:
         for arm in ('result', 'input', 'storage'):
             worker = largest.get((client, arm, 'worker anon'))
             postgres = largest.get((client, arm, 'pg anon+shmem'))
@@ -1511,7 +1466,7 @@ def main() -> int:
     parser.add_argument('--only', default=None, help='a regular expression on the cell names')
     parser.add_argument('--resume', action='store_true', help='skip the cells that have a result')
     parser.add_argument('--matrix', choices=['end-path', 'sweep'], default='end-path')
-    parser.add_argument('--client', choices=['py', 'rs', 'ts'], default=None)
+    parser.add_argument('--client', choices=sorted(IMAGES), default=None)
     parser.add_argument('--mode', choices=['async', 'thread', 'isolated'], default='async')
     parser.add_argument('--size-mib', type=int, default=256)
     parser.add_argument('--side', choices=['worker', 'postgres'], default='worker')

@@ -212,6 +212,14 @@ pub(crate) const BEGIN_STEP: RoundTrips = 4;
 /// autocommit, which takes the locks and checks the leaves itself.
 pub(crate) const END_BATCH_ONE_ITEM: RoundTrips = 1;
 
+/// The scans of the leaf of a workflow run by an end batch of its steps, however many
+/// they are: the read of its facts.
+pub(crate) const READS_OF_A_RUN_BY_ITS_STEP_ENDS: i64 = 1;
+
+/// The scans of the leaves of the task runs by an end batch of steps: the queue entry of
+/// a step holds its number.
+pub(crate) const READS_OF_THE_TASK_RUNS_BY_STEP_ENDS: i64 = 0;
+
 /// The same end on a session that is not at READ COMMITTED: the end function, which
 /// writes nothing; `BEGIN`; the end function; `COMMIT`.
 pub(crate) const END_BATCH_AT_ANOTHER_LEVEL: RoundTrips = 4;

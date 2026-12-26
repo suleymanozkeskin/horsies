@@ -246,8 +246,8 @@ export async function diagnoseSharedProcessIncidents(
   }
 
   const readRes = await callUntilKnown("MAYBE_ACKNOWLEDGED", () =>
-    app.feed.read(readerName, {
-      after: parsedPos.value,
+    app.feed.acknowledgeAndRead(readerName, {
+      acknowledgeTo: parsedPos.value,
       maxWait: Duration.seconds(5),
     }),
   );

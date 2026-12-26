@@ -644,7 +644,7 @@ async def test_ops_queues_limits_schedules_and_feed(db_url: str) -> None:
         pos = await rt.app.feed.current_position()
         assert isinstance(pos, horsies.Found)
 
-        win = await rt.app.feed.read('reader-1', after=reg.position, max_wait=timedelta(seconds=2))
+        win = await rt.app.feed.acknowledge_and_read('reader-1', acknowledge_to=reg.position, max_wait=timedelta(seconds=2))
         assert isinstance(win, (horsies.FeedWindow, horsies.FeedEmpty))
         if isinstance(win, horsies.FeedWindow):
             assert len(win.events) >= 1

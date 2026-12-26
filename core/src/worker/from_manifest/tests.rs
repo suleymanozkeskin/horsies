@@ -865,7 +865,7 @@ fn the_capabilities_name_the_modes_of_the_children() {
 }
 
 /// The attempt-end writes of the worker carry the stored value limit that
-/// the cluster registered, not the engine maximum: a worker registered with
+/// its definitions declare, not the engine maximum: a worker registered with
 /// 64 KiB ends a larger result as `RESULT_TOO_LARGE`.
 #[test]
 fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {

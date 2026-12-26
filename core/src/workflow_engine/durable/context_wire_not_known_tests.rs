@@ -1,7 +1,9 @@
-//! Wire tests for item 97: `LocationRetentionWire::NotKnown` on the seven
-//! context calls that carry a run location (`read_other_run`, `wait_first`,
-//! `wait_all`, `signal`, `request_end`, `command_workflow_run`,
-//! `cancel_task_run`).
+//! A context call whose run location names no retention class
+//! (`LocationRetentionWire::NotKnown`) finds the run by its id in any class, on
+//! the wire of each of the seven calls that carry a location (`read_other_run`,
+//! `wait_first`, `wait_all`, `signal`, `request_end`, `command_workflow_run`,
+//! `cancel_task_run`). A run that is missing or purged is recorded as absent by
+//! the reads and the waits, and the commands are refused.
 
 #![deny(
     clippy::too_many_lines,
