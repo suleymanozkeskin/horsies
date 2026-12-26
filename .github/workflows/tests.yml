@@ -1,11 +1,7 @@
 name: Unit Tests
 
 # A run with a scope says so in its name. Every other run keeps the name that GitHub gives it.
-<<<<<<< f2d979c5fc
-run-name: ${{ inputs.scope && inputs.scope != 'full' && format('PRE-PROOF, only the scope {0}, no landing proof ({1})', inputs.scope, github.ref_name) || '' }}
-=======
 run-name: ${{ inputs.scope == 'landing' && format('LANDING {0}, tests {1}', github.ref_name, inputs.tests) || inputs.scope && inputs.scope != 'full' && format('PRE-PROOF, only the scope {0}, no landing proof ({1})', inputs.scope, github.ref_name) || '' }}
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
 
 on:
   push:
@@ -19,12 +15,6 @@ on:
   workflow_dispatch:
     inputs:
       # A pre-proof of a branch runs a part of the jobs, so it holds fewer
-<<<<<<< f2d979c5fc
-      # runners. Each job names the scopes in which it runs. A landing, and the
-      # full suite, take every job: `full`.
-      scope:
-        description: The jobs that run. Only full is a landing proof
-=======
       # runners. Each job names the scopes in which it runs.
       #   full     every job: the runs of a night and before a release
       #   landing  the shortest proof of a change: the compile, the lints, the
@@ -32,17 +22,11 @@ on:
       #            tests that `tests` names
       scope:
         description: The jobs that run
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
         required: false
         default: full
         type: choice
         options:
           - full
-<<<<<<< f2d979c5fc
-          - compile
-          - core
-          - clients
-=======
           - landing
           - compile
           - core
@@ -60,7 +44,6 @@ on:
         required: false
         default: program/durable-execution
         type: string
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
         required: false
@@ -648,11 +631,8 @@ jobs:
         run: |
           if [ "$SCOPE" = full ]; then
             echo "Scope of this run: **full**, every job." >> "$GITHUB_STEP_SUMMARY"
-<<<<<<< f2d979c5fc
-=======
           elif [ "$SCOPE" = landing ]; then
             echo "Scope of this run: **landing**. The plan below names what ran. The whole suites did not." >> "$GITHUB_STEP_SUMMARY"
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
           else
             echo "## Scope of this run: $SCOPE. This is no landing proof." >> "$GITHUB_STEP_SUMMARY"
             echo "The jobs that show as skipped did not run." >> "$GITHUB_STEP_SUMMARY"
@@ -748,11 +728,7 @@ jobs:
   # smaller scope. It is a required check of main (a branch-protection setting
   # of the owner).
   contract-check:
-<<<<<<< f2d979c5fc
-    if: contains('full', inputs.scope || 'full')
-=======
     if: contains('full landing', inputs.scope || 'full')
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -809,11 +785,7 @@ jobs:
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
   rust-fmt:
-<<<<<<< f2d979c5fc
-    if: contains('full compile core clients', inputs.scope || 'full')
-=======
     if: contains('full compile core clients landing', inputs.scope || 'full')
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -845,11 +817,7 @@ jobs:
   # this job and the job `rust` repeat only the dependencies.
   rust-lint:
     needs: scope
-<<<<<<< f2d979c5fc
-    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
-=======
     if: contains('full compile core clients landing', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1412,11 +1380,7 @@ jobs:
   # fix is `cargo run -p horsies-codegen -- write clients/python/horsies`.
   generated-files:
     needs: scope
-<<<<<<< f2d979c5fc
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_generated == 'true'
-=======
     if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_generated == 'true'
->>>>>>> e799217e022fff883425b90c6381d8ebb0d11d80
     runs-on: ubuntu-latest
     permissions:
       contents: read
