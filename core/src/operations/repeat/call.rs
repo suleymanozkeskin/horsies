@@ -128,7 +128,6 @@ macro_rules! repeatable_by_answer {
 }
 
 repeatable_by_answer! {
-    StartWorkflow => |answered| FirstCall::of_copy(answered.copy),
     StartWorkflowBatch => |answered| FirstCall::of_copy(answered.copy),
     RerunWorkflowRun => |answered| FirstCall::of_copy(answered.copy),
     SignalWorkflow => |answer| FirstCall::of_committed(
@@ -162,6 +161,22 @@ impl Repeatable for SendTaskBatch {
         Box::pin(async move {
             let (answer, committed) = self.apply_repeat(on, origin).await?;
             Ok((answer, FirstCall::of_committed(committed)))
+        })
+    }
+}
+
+/// Not by `apply`: a repeat whose remembered class differs asks a call that can build
+/// again for a new build, and this call has no request to build from.
+impl Repeatable for StartWorkflow {
+    fn repeat<'a>(
+        self,
+        on: &'a Connected,
+        origin: CallOrigin,
+    ) -> OperationFuture<'a, (<StartWorkflow as CoreOperation>::Answer, FirstCall)> {
+        Box::pin(async move {
+            let answered = self.apply_repeat(on, origin).await?;
+            let first_call = FirstCall::of_copy(answered.copy);
+            Ok((answered, first_call))
         })
     }
 }
@@ -332,7 +347,7 @@ impl RepeatedCall {
             }
             LostCallSubtag::WorkflowStart => {
                 let lost = OutcomeUnknownWorkflowStart::parse(text)?;
-                let call = StartWorkflow::of_prepared(lost.start, lost.form)
+                let call = StartWorkflow::of_lost_call(lost.start, lost.form, lost.class)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStart(Box::new(call)))
             }

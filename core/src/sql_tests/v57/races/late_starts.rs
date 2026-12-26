@@ -34,8 +34,8 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{
-    start_in_one_statement, start_workflow, NotWritten, OneStatementStart, StartLineage, StartMode,
-    StartWorkflowAnswer, StartWorkflowError,
+    start_in_one_statement, start_workflow, ClassCompare, NotWritten, OneStatementStart,
+    StartLineage, StartMode, StartWorkflowAnswer, StartWorkflowError,
 };
 
 const LOG: StatementLog = StatementLog::Off;
@@ -111,7 +111,8 @@ async fn call_of_one(h: &GraphTestHarness, observer: &Client) -> PreparedWorkflo
 }
 
 async fn first_copy(h: &GraphTestHarness, start: &PreparedWorkflowStart) -> OneStatementStart {
-    start_in_one_statement(&h.pool, LOG, DRAIN, start, StartLineage::Caller)
+    let (caller, compare) = (StartLineage::Caller, ClassCompare::NotCompared);
+    start_in_one_statement(&h.pool, LOG, DRAIN, start, caller, compare)
         .await
         .expect("the statement answers")
 }

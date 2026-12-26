@@ -500,7 +500,7 @@ codes = [
 # (REPEAT_REFUSED_FIRST_MAY_ARRIVE, REPEAT_REFUSED_FIRST_STILL_RUNS), never the refusal of a call by itself.
 [family.d_options_left_out]
 catalog = "DeployCode"
-source = "core/src/refusal/kind.rs (WhyUnknown): a repeat of a task send"
+source = "core/src/refusal/kind.rs (WhyUnknown): a repeat of a task send, or of the start of one workflow run"
 codes = ["OPTIONS_OF_DEFINITION_DIFFER"]
 
 [family.d_store_value]
@@ -950,7 +950,7 @@ add_InvalidCall = ["i_batch"]
 
 [profile.start]
 TransientError = ["t_database", "t_id_range"]
-DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation"]
 
 [profile.start_keyed]
@@ -958,14 +958,16 @@ from = "start"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
+# A start batch reads the retention class of its versions for each call, so it never gives a code of
+# d_options_left_out: its DeployError list is written out.
 [profile.start_batch]
 from = "start"
-add_DeployError = ["d_batch"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
 add_InvalidCall = ["i_batch"]
 
 [profile.start_batch_keyed]
 from = "start_keyed"
-add_DeployError = ["d_batch"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
 add_InvalidCall = ["i_batch"]
 
 [profile.signal]
@@ -1019,7 +1021,7 @@ InvalidCall = ["i_due"]
 [profile.repeat_start]
 from = "start"
 drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
+DeployError = ["d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
 [profile.repeat_start_batch]

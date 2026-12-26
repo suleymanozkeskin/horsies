@@ -15,7 +15,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
 use super::{
-    start_in_one_statement, start_workflow, NotAsked, NotWritten, OneStatementStart,
+    start_in_one_statement, start_workflow, ClassCompare, NotAsked, NotWritten, OneStatementStart,
     StartLimitDisposition, StartLineage, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
 use crate::broker::core_rows::StatementLog;
@@ -123,7 +123,7 @@ async fn by_statement(
     start: &PreparedWorkflowStart,
     lineage: StartLineage,
 ) -> OneStatementStart {
-    start_in_one_statement(pool, LOG, DRAIN, start, lineage)
+    start_in_one_statement(pool, LOG, DRAIN, start, lineage, ClassCompare::NotCompared)
         .await
         .expect("the statement answers")
 }
@@ -639,7 +639,8 @@ async fn a_start_with_an_id_that_exists_is_a_conflict_of_the_run_id() {
     let first = by_statement(&h.pool, &start, StartLineage::Caller).await;
     assert!(matches!(first, OneStatementStart::Started(_)), "{first:?}");
 
-    let again = start_in_one_statement(&h.pool, LOG, DRAIN, &start, StartLineage::Caller).await;
+    let (caller, compare) = (StartLineage::Caller, ClassCompare::NotCompared);
+    let again = start_in_one_statement(&h.pool, LOG, DRAIN, &start, caller, compare).await;
 
     assert!(
         matches!(
@@ -648,6 +649,52 @@ async fn a_start_with_an_id_that_exists_is_a_conflict_of_the_run_id() {
                 if workflow_run_id == start.workflow_run_id
         ),
         "{again:?}"
+    );
+    started.h.teardown().await;
+}
+
+/// The versions of the harness have the class of the harness. A start in another class
+/// writes no run when the statement compares the class, and the same start writes its run
+/// when the statement does not. A compared class that the version has is written.
+#[tokio::test]
+async fn a_compared_class_is_written_only_when_the_version_has_it() {
+    let started = started().await;
+    let h = &started.h;
+    let caller = StartLineage::Caller;
+    let start_in = |class: i16| {
+        prepared(&WorkflowStartItem::new(
+            GRAPH,
+            Some(1),
+            class,
+            b"{}".to_vec(),
+        ))
+    };
+    let compare = ClassCompare::WithTheRegistry;
+
+    let other = start_in(started.forever_class);
+    let runs_before = runs(h).await;
+    let refused = start_in_one_statement(&h.pool, LOG, DRAIN, &other, caller, compare)
+        .await
+        .expect("the statement answers");
+    assert_eq!(
+        refused,
+        OneStatementStart::NotWritten(NotWritten::AtTheServer)
+    );
+    assert_eq!(runs(h).await, runs_before, "no run is written");
+
+    let not_compared = by_statement(&h.pool, &other, caller).await;
+    assert!(
+        matches!(not_compared, OneStatementStart::Started(_)),
+        "{not_compared:?}"
+    );
+
+    let same = start_in(h.workflow_class_id);
+    let written = start_in_one_statement(&h.pool, LOG, DRAIN, &same, caller, compare)
+        .await
+        .expect("the statement answers");
+    assert!(
+        matches!(written, OneStatementStart::Started(_)),
+        "{written:?}"
     );
     started.h.teardown().await;
 }

@@ -43,10 +43,9 @@ use crate::core::history::enqueue::{
     OptionSource, PreparedTaskSend, PreparedTaskSendBatch, TaskSendItem,
 };
 use crate::operations::operation::Tried;
-use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::wire::families::sends::resolve::task_send_defaults;
 use crate::operations::CallSite;
-use crate::refusal::{Failure, RefusalKind, RefusalOf, RunId};
+use crate::refusal::{Failure, RefusalKind, RefusalOf};
 
 /// The defaults that the items of one send were made with, as the process remembered
 /// them. All items name one task.
@@ -243,11 +242,12 @@ pub(super) fn forget_the_defaults_of(
     Ok(())
 }
 
-/// What the first copy of a send does after the step of its statement.
-pub(super) enum AfterFirstStatement {
-    /// The statement sent every item.
-    Sent(SendTaskBatchAnswer),
-    /// The transaction sends the items of the value.
+/// What the first copy of a send, or of the start of a workflow run, does after the step
+/// of its statement. `A` is the answer that the statement gives.
+pub(crate) enum AfterFirstStatement<A> {
+    /// The statement wrote the call.
+    Written(A),
+    /// The transaction writes the items of the value.
     Transaction,
     /// The value writes nothing: the registry does not give its remembered options any
     /// more, so the call builds its operation again.
@@ -272,14 +272,14 @@ pub(super) async fn first_copy_statement(
     items: &[PreparedTaskSend],
     first_copy: FirstCopy<'_>,
     lineage: Option<SendTaskLineage>,
-) -> Result<AfterFirstStatement, Failure> {
+) -> Result<AfterFirstStatement<SendTaskBatchAnswer>, Failure> {
     let remembered = match first_copy {
         FirstCopy::ComparesRemembered(made_with) => Some(made_with),
         FirstCopy::WritesAsMade => None,
     };
     let compared = remembered.map(|made_with| &made_with.defaults);
     match first_statement(on, site, items, compared, lineage).await? {
-        FirstStatement::Sent(answer) => return Ok(AfterFirstStatement::Sent(answer)),
+        FirstStatement::Sent(answer) => return Ok(AfterFirstStatement::Written(answer)),
         FirstStatement::NotWritten => {}
     }
     let Some(made_with) = remembered else {
@@ -288,7 +288,7 @@ pub(super) async fn first_copy_statement(
     let compared = ComparedWith::TheRememberedDefaults(made_with);
     match registry_now(on, site, items, compared).await? {
         RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),
-        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
         }
@@ -344,16 +344,29 @@ impl ComparedWith<'_> {
     }
 }
 
-/// What a read of the registry says of a send, as [`ComparedWith::is_given_by`] compares.
+/// What a read of the registry says of the options that a send, or the start of a workflow
+/// run, was made with. For a send, [`ComparedWith::is_given_by`] compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RegistryNow {
-    /// It gives what the send is compared with.
+pub(crate) enum RegistryNow {
+    /// It gives the call what it is compared with.
     GivesTheOptions,
-    /// It gives other options, or other facts than the statement compared.
+    /// It gives the call other options, or other facts than its statement compared.
     GivesOtherOptions,
-    /// It has no such task, no queue for it, or no such queue. The write of a send is
-    /// refused for the same cause.
-    RefusesTheSend,
+    /// It has no such definition, no queue for it, or no such queue. The write of the call
+    /// is refused for the same cause.
+    RefusesTheCall,
+}
+
+impl RegistryNow {
+    /// Whether a repeat whose remembered options the registry answers in this way may
+    /// write. When the registry refuses the read, the write of the repeat is refused for
+    /// the same cause, so the repeat may try it: its refusal says what happened. Pure.
+    pub(crate) const fn repeat_write(self) -> RepeatWrite {
+        match self {
+            Self::GivesTheOptions | Self::RefusesTheCall => RepeatWrite::Allowed,
+            Self::GivesOtherOptions => RepeatWrite::OptionsOfDefinitionDiffer,
+        }
+    }
 }
 
 /// Reads the defaults of the task of `items` from the registry and compares them as
@@ -380,7 +393,7 @@ async fn registry_now(
             false => Ok(RegistryNow::GivesOtherOptions),
         },
         Err(Failure::Refused { kind, .. }) if is_refused_by_the_registry(&kind) => {
-            Ok(RegistryNow::RefusesTheSend)
+            Ok(RegistryNow::RefusesTheCall)
         }
         Err(failure) => Err(failure),
     }
@@ -391,9 +404,7 @@ async fn registry_now(
 /// Options that the call read, or that its maker gave, are written as they are. Options
 /// that a process remembered were compared by no statement when the first copy is
 /// absent, so the repeat reads the registry now and compares: it writes only what the
-/// registry still gives. When the registry refuses the read (the task or a queue is not
-/// registered any more), the write of the repeat is refused for the same cause, so the
-/// repeat may try it: its refusal says what happened.
+/// registry still gives ([`RegistryNow::repeat_write`]).
 ///
 /// Errors: as [`registry_now`]. Nothing is written.
 async fn repeat_write(
@@ -406,10 +417,9 @@ async fn repeat_write(
         return Ok(RepeatWrite::Allowed);
     };
     let compared = ComparedWith::TheOptionsOfTheItems(filled);
-    match registry_now(on, site, items, compared).await? {
-        RegistryNow::GivesTheOptions | RegistryNow::RefusesTheSend => Ok(RepeatWrite::Allowed),
-        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::OptionsOfDefinitionDiffer),
-    }
+    registry_now(on, site, items, compared)
+        .await
+        .map(RegistryNow::repeat_write)
 }
 
 /// Repeats the send of `batch`, whose options are `options`, as a call from `lineage`.
@@ -445,20 +455,21 @@ pub(super) async fn repeated(
         .map_err(|error| error.failure(site))
 }
 
-/// The end of the repeat copy of a send inside its call, from the outcome of the repeat.
+/// The end of the repeat copy of a send, or of the start of a workflow run, inside its
+/// call, from the outcome of the repeat.
 ///
 /// A repeat that found no first copy, when none can commit any more and the registry
 /// has other options than the remembered ones, asks the call for a new build: no copy
 /// of the value is written or can be, and the new value takes the options of the
-/// registry. Every other outcome ends the try as [`repeated_answer`] says. The call
-/// `repeat` does not take this function: it has no request to build from, so it gives
-/// its caller the answer "first call not committed". Pure.
+/// registry. Every other outcome ends the try as `answer_of` says. The call `repeat`
+/// does not take this function: it has no request to build from, so it gives its
+/// caller the answer "first call not committed". Pure.
 ///
-/// Errors: as [`repeated_answer`].
-pub(super) fn tried_of_repeat_in_call<T>(
+/// Errors: as `answer_of`.
+pub(crate) fn tried_of_repeat_in_call<T, A>(
     outcome: RepeatOutcome<T>,
-    run_ids: &[RunId],
-) -> Result<Tried<T>, Failure> {
+    answer_of: impl FnOnce(RepeatOutcome<T>) -> Result<A, Failure>,
+) -> Result<Tried<A>, Failure> {
     match outcome {
         RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
@@ -467,9 +478,7 @@ pub(super) fn tried_of_repeat_in_call<T>(
         | RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::RangeClosed { .. },
         }
-        | RepeatOutcome::OutcomeUnknowable { .. }) => {
-            repeated_answer(outcome, run_ids).map(|(answer, _committed)| Tried::Answered(answer))
-        }
+        | RepeatOutcome::OutcomeUnknowable { .. }) => answer_of(outcome).map(Tried::Answered),
     }
 }
 
@@ -477,6 +486,7 @@ pub(super) fn tried_of_repeat_in_call<T>(
 mod tests {
     use super::*;
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
+    use crate::operations::sends::task_send::convert::repeated_answer;
     use std::collections::HashMap;
 
     fn defaults(options_id: i32, factor: i16) -> TaskSendDefaults {
@@ -609,10 +619,13 @@ mod tests {
 
     #[test]
     fn a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ() {
+        let answer_of = |outcome: RepeatOutcome<u8>| {
+            repeated_answer(outcome, &[]).map(|(answer, _committed)| answer)
+        };
         let options_differ: RepeatOutcome<u8> = RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
         };
-        let asked = tried_of_repeat_in_call(options_differ, &[]);
+        let asked = tried_of_repeat_in_call(options_differ, answer_of);
         assert!(matches!(asked, Ok(Tried::BuildAgain)), "{asked:?}");
 
         let range_closed: RepeatOutcome<u8> = RepeatOutcome::RefusedFirstCallNotCommitted {
@@ -621,7 +634,7 @@ mod tests {
                 range_id: 1,
             },
         };
-        let refused = tried_of_repeat_in_call(range_closed, &[]);
+        let refused = tried_of_repeat_in_call(range_closed, answer_of);
         assert!(
             matches!(
                 &refused,
@@ -637,7 +650,17 @@ mod tests {
             first_call_committed: true,
             answer: 7_u8,
         };
-        let answered = tried_of_repeat_in_call(repaired, &[]);
+        let answered = tried_of_repeat_in_call(repaired, answer_of);
         assert!(matches!(answered, Ok(Tried::Answered(7))), "{answered:?}");
+    }
+
+    #[test]
+    fn a_repeat_writes_nothing_only_when_the_registry_gives_other_options() {
+        let same = RegistryNow::GivesTheOptions.repeat_write();
+        assert_eq!(same, RepeatWrite::Allowed);
+        let refused = RegistryNow::RefusesTheCall.repeat_write();
+        assert_eq!(refused, RepeatWrite::Allowed);
+        let other = RegistryNow::GivesOtherOptions.repeat_write();
+        assert_eq!(other, RepeatWrite::OptionsOfDefinitionDiffer);
     }
 }

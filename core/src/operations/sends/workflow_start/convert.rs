@@ -263,6 +263,9 @@ impl RefusalOf for StartWorkflowError {
             Self::RunLimitOfDefinitionDiffers { .. } => {
                 deploy(DeployCode::RunLimitOfDefinitionDiffers, detail)
             }
+            Self::OptionsOfDefinitionDiffer { .. } => {
+                deploy(DeployCode::OptionsOfDefinitionDiffer, detail)
+            }
             Self::KeyConflict {
                 item_index,
                 existing_workflow_run_id,
