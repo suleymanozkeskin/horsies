@@ -28,6 +28,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "the-wait-for-held-limit-keys-takes-no-session-lock"
+file = "core/src/broker/run_limits.rs"
+find = "                 PERFORM pg_catalog.pg_advisory_xact_lock(1213354828, v_lock_key); \\"
+replace = "                 PERFORM pg_catalog.pg_advisory_lock(1213354828, v_lock_key); \\"
+command = 'cargo test -p horsies-core --lib -- broker::run_limits::held_key_wait_tests::the_wait_for_held_keys_waits_for_each_and_holds_none --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-new-feed-leaf-keeps-no-range-check"
 file = "core/baseline/0001_schema.sql"
 find = '''    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', v_name, v_name || '_range');
