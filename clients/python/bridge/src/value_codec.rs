@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use horsies_core::host::with_host_callback_mark;
-use horsies_core::values::{CodecContext, CodecRaised, ValueCodec};
+use horsies_core::values::{CodecContext, CodecRaised, CodecRoot, ValueCodec};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -68,6 +68,9 @@ impl ValueCodec for PyValueCodec {
                     .codec
                     .bind(py)
                     .call_method1("decode", (bytes_arg, context_dict))?;
+                if let Ok(out) = result.cast::<PyBytes>() {
+                    return Ok(Some(out.as_bytes().to_vec()));
+                }
                 if result.is_none() || is_value_erased(&result) {
                     return Ok(None);
                 }
@@ -102,7 +105,14 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
 fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("role", ctx.role.as_str())?;
-    dict.set_item("root", ctx.root.to_string())?;
+    let root_kind = match ctx.root {
+        CodecRoot::TaskRun(_) => "TASK_RUN",
+        CodecRoot::WorkflowRun(_) => "WORKFLOW_RUN",
+        CodecRoot::Schedule(_) => "SCHEDULE",
+        CodecRoot::HeldCall(_) => "HELD_CALL",
+    };
+    dict.set_item("root_kind", root_kind)?;
+    dict.set_item("root_bytes", PyBytes::new(py, ctx.root.uuid().as_bytes()))?;
     Ok(dict)
 }
 

@@ -993,12 +993,22 @@ def test_f_c07_no_local_imports_in_hot_runtime_modules() -> None:
 
 def test_f_c08_value_codec_context_avoids_task_run_id_parse_ffi(monkeypatch: pytest.MonkeyPatch) -> None:
     tid = TaskRunId._from_uuid(uuid.UUID(int=99))
-    text = tid.to_text()
     spy, calls = _count_calls(_core.parse_task_run_id)
     monkeypatch.setattr(_core, 'parse_task_run_id', spy)
-    root = codec._codec_root_of_text(text)
-    assert root == tid
-    assert calls[0] == 0, f'F-C08: _codec_root_of_text called _core.parse_task_run_id FFI {calls[0]} time(s) per value'
+
+    class _NoopCodec:
+        def encode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+            _ = context
+            return data
+
+        def decode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+            _ = context
+            return data
+
+    adapter = codec.ValueCodecBridgeAdapter(_NoopCodec())
+    ctx = adapter._build_context({'role': 'INPUT', 'root_kind': 'TASK_RUN', 'root_bytes': tid._uuid.bytes})
+    assert ctx.root == tid
+    assert calls[0] == 0, f'F-C08: ValueCodecBridgeAdapter._build_context called _core.parse_task_run_id FFI {calls[0]} time(s) per value'
 
 
 @pytest.mark.asyncio
