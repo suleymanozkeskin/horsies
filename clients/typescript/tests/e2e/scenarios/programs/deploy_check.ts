@@ -307,13 +307,13 @@ export function otherServiceDefinitions(): DefinitionsType {
   });
 
   const body = implement(permitReview, async (ctx, value) => {
-    const verdict = await ctx.waitFirst([VerdictWithNoKey.arrival()], { until: VERDICT_WINDOW });
+    const verdict = await ctx.wait(VerdictWithNoKey.arrival(), { until: VERDICT_WINDOW });
 
-    if (verdict.kind !== "FIRST") {
+    if (verdict.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`permit ${value.permitId}: ${JSON.stringify(verdict)}`);
     }
 
-    return ok(verdict.value.payload.officer);
+    return ok(verdict.payload.officer);
   });
 
   return scenarioDefinitions({ tasks: [], workflows: [body] });
