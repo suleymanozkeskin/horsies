@@ -181,7 +181,12 @@ fn an_end_that_takes_the_place_has_the_retry_of_the_policy_until_it_is_refused_t
         EndTaskRunKind::Failed {
             error_code, retry, ..
         } if error_code == BuiltInCode::ResultRefusedByStorage.as_str() => *retry,
-        other => panic!("a failure that names the storage: {other:?}"),
+        EndTaskRunKind::Failed { .. }
+        | EndTaskRunKind::Completed { .. }
+        | EndTaskRunKind::Cancelled { .. }
+        | EndTaskRunKind::DeadlinePassed { .. } => {
+            panic!("a failure that names the storage: {end:?}")
+        }
     };
     for (reported, fault) in [
         (completed(Some(b"13")), RowFault::ValueRefusedByCodec),

@@ -179,7 +179,7 @@ async def test_every_read_of_the_operator_surface_through_an_app_whose_database_
         transient.append(reason)
         assert reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, name
         assert reason.retry is horsies.RetryCondition.LATER, name
-        assert 'could not open a connection' in reason.detail, (name, reason.detail)
+        assert 'the connection could not be made' in reason.detail, (name, reason.detail)
     details = {reason.detail for reason in transient}
     assert len(details) == 1, 'every read gives the same cause text'
 
