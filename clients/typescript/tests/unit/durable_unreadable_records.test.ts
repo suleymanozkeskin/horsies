@@ -128,7 +128,7 @@ async function unreadableRecordOf(ledger: DurableLedger, call: Promise<unknown>)
 const TEXT = storedPlain("three");
 
 describe("a wait of a durable function whose answer does not fit the declared type", () => {
-  const cases: readonly (readonly [string, Parameters<WorkflowContextWithLedger["waitFirst"]>[0][number], ScriptedAnswer, readonly [string, string]])[] = [
+  const cases: readonly (readonly [string, Parameters<WorkflowContextWithLedger["wait"]>[0], ScriptedAnswer, readonly [string, string]])[] = [
     [
       "a published value of a task run",
       ChangeOf.published(taskRun, STAGE),
@@ -189,7 +189,7 @@ describe("a wait of a durable function whose answer does not fit the declared ty
     test(`${name} ends the wake-up as an unreadable WAIT_ANSWER`, async () => {
       const { ctx } = scriptedContext("watcher", answer);
 
-      assert.deepEqual(await unreadableRecordOf(ctx.ledger, ctx.waitFirst([member], BOUND)), ["WAIT_ANSWER", ...expected]);
+      assert.deepEqual(await unreadableRecordOf(ctx.ledger, ctx.wait(member, BOUND)), ["WAIT_ANSWER", ...expected]);
     });
   }
 });
@@ -260,7 +260,7 @@ describe("the codec context of a value of another run", () => {
       stored_value: slot(SEALED),
     }));
 
-    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.published(flowRun, STAGE)], BOUND)), ["SIGNAL_PAYLOAD", treeRoot]);
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.wait(ChangeOf.published(flowRun, STAGE), BOUND)), ["SIGNAL_PAYLOAD", treeRoot]);
   });
 
   test("a wait on the published value of a step names the root workflow run", async () => {
@@ -272,7 +272,7 @@ describe("the codec context of a value of another run", () => {
       codec_root: { kind: "workflow_run", id: TREE_UUID },
     }));
 
-    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.published(taskRun, STAGE)], BOUND)), ["PUBLISHED_VALUE", treeRoot]);
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.wait(ChangeOf.published(taskRun, STAGE), BOUND)), ["PUBLISHED_VALUE", treeRoot]);
   });
 
   test("a wait on the end of a rerun names the first run of its chain", async () => {
@@ -285,7 +285,7 @@ describe("the codec context of a value of another run", () => {
       codec_root: { kind: "task_run", id: CHAIN_UUID },
     }));
 
-    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.end(taskRun)], BOUND)), ["OUTPUT", chainRoot]);
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.wait(ChangeOf.end(taskRun), BOUND)), ["OUTPUT", chainRoot]);
   });
 
   test("ctx.published names the role of the step that published and the root of the task run", async () => {
@@ -324,7 +324,7 @@ describe("a value of another run that the value codec refuses", () => {
   test("a wait on it ends the wake-up as an unreadable WAIT_ANSWER", async () => {
     const { ctx } = scriptedContextWith({ workflowName: "watcher", valueCodec: codec }, flowPublished(ENCODED));
 
-    assert.deepEqual(await unreadableRecordOf(ctx.ledger, ctx.waitFirst([ChangeOf.published(flowRun, STAGE)], BOUND)), [
+    assert.deepEqual(await unreadableRecordOf(ctx.ledger, ctx.wait(ChangeOf.published(flowRun, STAGE), BOUND)), [
       "WAIT_ANSWER",
       "PUBLISHED_VALUE",
       `the published value of a run does not decode into its declared type: ${CAUSE}`,

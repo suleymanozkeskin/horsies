@@ -231,20 +231,11 @@ fn definition_and_code<'event>(
     }
 }
 
-/// Why the apply refused the call: the stored tag, with the code text of the
-/// tags that have one.
-fn refusal_of(
-    event: &PackedEvent,
-    code_text: &[u8],
-) -> Result<HeldCallRefusalNotice, EventDecodeError> {
-    let unknown = || EventDecodeError::CodeNotInCatalog {
-        kind: event.kind,
-        field: "refusal",
-        code: i64::from(event.detail),
-    };
-    let text = std::str::from_utf8(code_text).map_err(|_| data_shape(event))?;
-    let reason = |code| Ok(HeldCallRefusalNotice::Reason { code });
-    match u8::try_from(event.detail).map_err(|_| unknown())? {
+/// The refusal that the stored tag `tag` names, with the code text of the tags
+/// that have one. `None`: this build has no such refusal. Pure.
+fn refusal_of_tag(tag: u8, text: &str) -> Option<HeldCallRefusalNotice> {
+    let reason = |code| Some(HeldCallRefusalNotice::Reason { code });
+    match tag {
         REFUSAL_TAG_KEY_CONFLICT | REFUSAL_TAG_WORKFLOW_KEY_CONFLICT => {
             reason(HeldCallReasonNotice::KeyConflict)
         }
@@ -270,23 +261,46 @@ fn refusal_of(
             reason(HeldCallReasonNotice::RunOfAnotherDefinition)
         }
         REFUSAL_TAG_VALUE_ERASED => reason(HeldCallReasonNotice::ValueErased),
-        REFUSAL_TAG_DEPLOY => DeployCode::from_str_code(text)
-            .map(|code| HeldCallRefusalNotice::Deploy { code })
-            .ok_or_else(unknown),
+        REFUSAL_TAG_DEPLOY => {
+            DeployCode::from_str_code(text).map(|code| HeldCallRefusalNotice::Deploy { code })
+        }
         REFUSAL_TAG_INVALID_CALL => InvalidCallCode::from_str_code(text)
-            .map(|code| HeldCallRefusalNotice::InvalidCall { code })
-            .ok_or_else(unknown),
+            .map(|code| HeldCallRefusalNotice::InvalidCall { code }),
         REFUSAL_TAG_SIGNAL => SIGNAL_REASONS
             .iter()
             .find(|(_, stored)| *stored == text)
-            .map(|(code, _)| HeldCallRefusalNotice::Reason { code: *code })
-            .ok_or_else(unknown),
-        _ => Err(unknown()),
+            .map(|(code, _)| HeldCallRefusalNotice::Reason { code: *code }),
+        _ => None,
     }
 }
 
+/// The refusal of a command as its feed event tells it. Pure.
+pub(crate) fn notice_of(refusal: &CallRefusedAtApply) -> HeldCallRefusalNotice {
+    match refusal_of_tag(refusal.stored_tag(), code_text_of(refusal)) {
+        Some(notice) => notice,
+        None => {
+            panic!("the refusal {refusal:?} of a held call has a stored tag with no public code")
+        }
+    }
+}
+
+/// Why the apply refused the call of a stored event.
+fn refusal_of(
+    event: &PackedEvent,
+    code_text: &[u8],
+) -> Result<HeldCallRefusalNotice, EventDecodeError> {
+    let unknown = || EventDecodeError::CodeNotInCatalog {
+        kind: event.kind,
+        field: "refusal",
+        code: i64::from(event.detail),
+    };
+    let text = std::str::from_utf8(code_text).map_err(|_| data_shape(event))?;
+    let tag = u8::try_from(event.detail).map_err(|_| unknown())?;
+    refusal_of_tag(tag, text).ok_or_else(unknown)
+}
+
 /// The verb of a held call of `kind`. Pure.
-const fn verb_of(kind: CallerCommandKind) -> HeldCallVerbNotice {
+pub(crate) const fn verb_of(kind: CallerCommandKind) -> HeldCallVerbNotice {
     match kind {
         CallerCommandKind::TaskSend => HeldCallVerbNotice::Send,
         CallerCommandKind::TaskSendBatch => HeldCallVerbNotice::SendBatch,

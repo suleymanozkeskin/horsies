@@ -13,7 +13,7 @@ use horsies::{
     DurableChildEndReason, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, EndHook, Execution, Graph, GraphBuilder, GraphChildEndReason, GraphEnd,
     GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -250,7 +250,11 @@ macro_rules! async_program {
                     };
                     let first = ctx.start_step(RaceA::step_call(label.clone())).await;
                     let second = ctx.start_step(RaceB::step_call(label)).await;
-                    let _first_ended = ctx.wait_first((first, second), WORKFLOW_DEADLINE).await;
+                    wait_first!(ctx, until = WORKFLOW_DEADLINE, {
+                        _race_a = first => {},
+                        _race_b = second => {},
+                        timeout => {},
+                    });
                     Ok(Launched {
                         campaign_id: value.campaign_id,
                     })

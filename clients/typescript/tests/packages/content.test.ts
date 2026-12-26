@@ -22,11 +22,11 @@ import type { ReleasePlatform } from "./platforms.ts";
 
 const EXPORTS = {
   ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
-  "./zod": { types: "./dist/zod.d.ts", default: "./dist/zod.js" },
+  "./sets": { types: "./dist/sets.d.ts", default: "./dist/sets.js" },
   "./package.json": "./package.json",
 };
 
-const PACKED = ["package.json", "LICENSE", "dist/index.d.ts", "dist/index.js", "dist/zod.d.ts", "dist/zod.js"];
+const PACKED = ["package.json", "LICENSE", "dist/index.d.ts", "dist/index.js", "dist/sets.d.ts", "dist/sets.js"];
 
 const GLIBC_ROW: ReleasePlatform = {
   name: "linux-x86_64",
@@ -42,7 +42,7 @@ const GLIBC_ROW: ReleasePlatform = {
 
 describe("exportTargets", () => {
   test("names every target of the map, without ./", () => {
-    assert.deepEqual(exportTargets(EXPORTS), ["dist/index.d.ts", "dist/index.js", "dist/zod.d.ts", "dist/zod.js", "package.json"]);
+    assert.deepEqual(exportTargets(EXPORTS), ["dist/index.d.ts", "dist/index.js", "dist/sets.d.ts", "dist/sets.js", "package.json"]);
   });
 });
 
@@ -53,7 +53,7 @@ describe("entryPointSpecifiers", () => {
   test("names the import specifier of each entry point, and not package.json", () => {
     const exportsMap = { ...EXPORTS, "./rerun/pg": { types: "./dist/rerun/pg.d.ts", default: "./dist/rerun/pg.js" } };
 
-    assert.deepEqual(entryPointSpecifiers(exportsMap), ["horsies", "horsies/zod", "horsies/rerun/pg"]);
+    assert.deepEqual(entryPointSpecifiers(exportsMap), ["horsies", "horsies/sets", "horsies/rerun/pg"]);
   });
 
   test("names none for a manifest with no exports map", () => {
@@ -69,9 +69,9 @@ describe("horsiesFileProblems", () => {
   });
 
   test("a target of the exports map that is not packed", () => {
-    const files = [...PACKED.filter((file) => file !== "dist/zod.d.ts"), ...PACKED_SKILLS];
+    const files = [...PACKED.filter((file) => file !== "dist/sets.d.ts"), ...PACKED_SKILLS];
 
-    assert.deepEqual(horsiesFileProblems(files, targets, FOUND), ["the manifest names dist/zod.d.ts, which is not packed"]);
+    assert.deepEqual(horsiesFileProblems(files, targets, FOUND), ["the manifest names dist/sets.d.ts, which is not packed"]);
   });
 
   test("an addon file, a source file, the dev-only entry and build info", () => {

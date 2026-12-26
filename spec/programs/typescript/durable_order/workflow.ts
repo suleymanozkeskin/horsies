@@ -61,13 +61,12 @@ export const processOrderBody = implement(processOrder, async (ctx, input): Prom
   const reservationId = reserved.value.reservationId;
 
   // Step 2: wait for the payment confirmation signal (at most 3 days) and reply with the order id and the time.
-  const paymentEvent = await ctx.waitFirst([paymentConfirmed.arrival()], { until: PAYMENT_WAIT });
-  if (paymentEvent.kind === "TIME_REACHED") {
+  const payment = await ctx.wait(paymentConfirmed.arrival(), { until: PAYMENT_WAIT });
+  if (payment.kind === "TIME_REACHED") {
     const released = await ctx.runStep(releaseStock, { reservationId, reason: "payment expired" });
     if (released.kind === "NOT_COMPLETED") return stepFailed("release_stock", released.reason);
     return err(PaymentExpired({ orderId: input.orderId }));
   }
-  const payment = paymentEvent.value;
   const paymentId = payment.payload.paymentId;
   await ctx.reply(payment, { orderId: input.orderId, recordedAt: await ctx.now() });
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
 import {
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Retention,
@@ -52,7 +52,7 @@ describe("task deadline expiry", () => {
         const past = new Date(now.toDate().getTime() - 5 * 60_000);
 
         const sent = await rt.app.send(ECHO_TASK, "late", {
-          deadline: Deadline.firstAttempt({ startBy: past }),
+          startBy: FirstAttempt(past),
         });
 
         if (sent.kind === "SENT") {
@@ -87,7 +87,7 @@ describe("task deadline expiry", () => {
         assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
 
         const sent = await rt.app.send(ECHO_TASK, "held", {
-          deadline: Deadline.firstAttempt({ startBy: Duration.seconds(10) }),
+          startBy: FirstAttempt(Duration.seconds(10)),
         });
 
         assert.equal(sent.kind, "SENT", JSON.stringify(sent));

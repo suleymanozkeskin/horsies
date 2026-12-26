@@ -110,8 +110,8 @@ class _IntSignal(horsies.Signal[int]):
     signals=(_IntSignal,),
 )
 async def _signal_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
-    match await ctx.wait_first(_IntSignal.arrival(), until=timedelta(minutes=1)):
-        case horsies.First():
+    match await ctx.wait(_IntSignal.arrival(), until=timedelta(minutes=1)):
+        case horsies.SignalReceived():
             return horsies.Ok(value)
         case _:
             return horsies.Ok(value)

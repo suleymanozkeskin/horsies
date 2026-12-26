@@ -12,9 +12,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, RunStop,
-    SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError,
+    RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -165,11 +165,11 @@ impl DurableFunction for PermitReview {
         let permit_id = value.permit_id.clone();
         ctx.run_step(Lookup::step_call(value)).await?;
         let officer = match ctx
-            .wait_first((VERDICT.arrival_matching(&permit_id),), VERDICT_WINDOW)
+            .wait(VERDICT.arrival_matching(&permit_id), VERDICT_WINDOW)
             .await
         {
-            FirstOf1::First(received) => received.payload.officer,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload.officer,
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("permit {permit_id}: no verdict within the window")
             }
         };
@@ -200,11 +200,11 @@ impl DurableFunction for PermitReviewOfOtherService {
 
     async fn run(ctx: WorkflowContext, value: Permit) -> Result<String, RunStop<NoError>> {
         match ctx
-            .wait_first((VERDICT_WITH_NO_KEY.arrival(),), VERDICT_WINDOW)
+            .wait(VERDICT_WITH_NO_KEY.arrival(), VERDICT_WINDOW)
             .await
         {
-            FirstOf1::First(received) => Ok(received.payload.officer),
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload.officer),
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("permit {}: no verdict within the window", value.permit_id)
             }
         }

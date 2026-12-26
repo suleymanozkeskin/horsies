@@ -110,7 +110,7 @@ def test_send_wire_omits_the_retention_that_the_call_does_not_name(
         task,
         Num(1),
         key=None,
-        deadline=None,
+        start_by=None,
         delay=None,
         priority=None,
         retention=None,
@@ -159,7 +159,7 @@ def test_send_wire_omits_the_retention_that_the_call_does_not_name(
         reason='test default retention',
         retention=None,
         priority=None,
-        deadline_after=None,
+        start_within=None,
     )
     assert isinstance(sched_built, tuple), sched_built
     sched_payload = json.loads(sched_built[0].decode('utf-8'))

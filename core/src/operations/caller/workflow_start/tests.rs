@@ -347,7 +347,10 @@ async fn a_keyed_rerun_is_held_and_the_relay_applies_it_once_under_its_key() {
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
-    assert_eq!((report.applied, report.replayed, report.refused), (1, 1, 0));
+    assert_eq!(
+        (report.applied, report.replayed, report.refused.len()),
+        (1, 1, 0)
+    );
     assert_eq!(
         lineage(&h, run).await,
         Some((4, Some(source), Some(source)))
@@ -414,7 +417,7 @@ async fn a_rerun_on_a_separate_app_database_is_deferred_relayed_and_answered() {
     )
     .await
     .expect("relay");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert_eq!(
         lineage(&h, run).await,
         Some((4, Some(source), Some(source)))
@@ -563,7 +566,7 @@ async fn a_keyed_start_is_held_on_the_caller_transaction_and_the_relay_starts_th
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert_eq!(lineage(&h, run).await.map(|facts| facts.0), Some(1));
     h.teardown().await;
 }
@@ -629,7 +632,7 @@ async fn a_batch_of_a_thousand_keyed_starts_is_held_as_one_row_and_the_relay_sta
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert_eq!(row_count(&h, "horsies_workflow_runs").await - before, 1000);
     h.teardown().await;
 }
@@ -692,7 +695,7 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
     )
     .await
     .expect("relay");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert!(lineage(&h, run).await.is_some());
     app_pool.close();
     app_db.drop().await;

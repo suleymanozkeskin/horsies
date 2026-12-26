@@ -189,8 +189,8 @@ def program(mode: Mode) -> Program:
         'cmp03_hold_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
     )
     async def hold_durable(ctx: horsies.AsyncWorkflowContext, value: ChildIn) -> horsies.WorkflowResult[WorkDone]:
-        match await ctx.wait_first(Hold.arrival(), until=HOLD_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(WorkDone(name=value.name))
             case horsies.TimeReached():
                 return horsies.Ok(WorkDone(name=f'{value.name} expired'))

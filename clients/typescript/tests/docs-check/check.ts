@@ -32,7 +32,6 @@ const BLOCK_TYPES: readonly string[] = ["node", "bun"];
  * looked up in the tests workspace first, then in the workspace root.
  */
 const BLOCK_PACKAGES: readonly string[] = [
-  "zod",
   "pg",
   "postgres",
   "@opentelemetry/api",

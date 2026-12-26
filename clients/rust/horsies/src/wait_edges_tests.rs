@@ -219,8 +219,8 @@ fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
         type Error = crate::NoError;
 
         fn spec() -> crate::TaskSpec<Self> {
-            let lim = crate::RunLimit::new("rs_lim_missing", 2, crate::WhenFull::Wait)
-                .per_key("tenant", |inp: &OtherIn| inp.other.clone());
+            let lim =
+                crate::RunLimit::new("rs_lim_missing", 2, crate::WhenFull::Wait).per_key("tenant");
             crate::TaskSpec::new(crate::Execution::Shared, Duration::from_secs(30))
                 .queue(crate::Queue::new("rs_sched_q", 1))
                 .retention(crate::Retention::days(1))
@@ -272,8 +272,8 @@ fn a_schedule_with_a_non_canonical_limit_key_value_is_refused_by_check() {
         type Error = crate::NoError;
 
         fn spec() -> crate::TaskSpec<Self> {
-            let lim = crate::RunLimit::new("rs_lim_float", 2, crate::WhenFull::Wait)
-                .per_key("tenant", |inp: &FloatKeyIn| inp.tenant.to_string());
+            let lim =
+                crate::RunLimit::new("rs_lim_float", 2, crate::WhenFull::Wait).per_key("tenant");
             crate::TaskSpec::new(crate::Execution::Shared, Duration::from_secs(30))
                 .queue(crate::Queue::new("rs_sched_q", 1))
                 .retention(crate::Retention::days(1))

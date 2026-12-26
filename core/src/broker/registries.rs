@@ -1994,7 +1994,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     }
                 }
                 if let Some(d) = deadline_after {
-                    let _ = duration_to_micros("schedule deadline_after", *d)?;
+                    let _ = duration_to_micros("schedule start_within", *d)?;
                 }
             }
             ScheduleTargetSpec::Workflow {

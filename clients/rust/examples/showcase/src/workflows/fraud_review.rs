@@ -5,8 +5,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, RunDeadline, RunStop, Signal,
-    StepError, Task, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, RunDeadline, RunStop,
+    Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,17 +62,19 @@ impl DurableFunction for FraudReview {
                 ctx.publish(REVIEW_STAGE, ReviewStage::WaitingForPerson)
                     .await;
                 match ctx
-                    .wait_first((REFUND_DECISION.arrival(),), HUMAN_DECISION_TIMEOUT)
+                    .wait(REFUND_DECISION.arrival(), HUMAN_DECISION_TIMEOUT)
                     .await
                 {
-                    FirstOf1::First(received) => {
+                    BoundedWaitAnswer::Member(received) => {
                         ctx.publish(REVIEW_STAGE, ReviewStage::Decided).await;
                         match received.payload {
                             RefundDecision::Refund => {}
                             RefundDecision::Refuse => return Err(AcmeCode::RefundRefused.into()),
                         }
                     }
-                    FirstOf1::TimeReached(_) => return Err(AcmeCode::RefundDecisionExpired.into()),
+                    BoundedWaitAnswer::TimeReached(_) => {
+                        return Err(AcmeCode::RefundDecisionExpired.into());
+                    }
                 }
             }
             Err(StepError::NotCompleted(failure)) => return Err(failure.into()),

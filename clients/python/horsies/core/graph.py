@@ -6,15 +6,16 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, TypeIs, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_match_key_rule_of, signal_name_of
 from horsies._sites import SourceSite, caller_site
-from horsies.core.deadline_scope import deadline_first_attempt_only
+from horsies.core.start_by import bounds_first_attempt_only
+from horsies.core.input_fields import top_level_fields
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, SignalWaitNode, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
-        Deadline,
+        StartBy,
         EndHook,
         KeyedRunLimit,
         RunLimit,
@@ -79,16 +80,16 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
     return {'UNTIL': {'instant': iso}}
 
 
-def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
-    if deadline is None:
+def _encode_task_deadline(start_by: StartBy | None) -> BridgeDict | None:
+    if start_by is None:
         return None
-    scope = 'BEFORE_FIRST_ATTEMPT' if deadline_first_attempt_only(deadline, 'GraphBuilder') else 'BEFORE_EVERY_ATTEMPT'
-    start_by = deadline._start_by
-    if isinstance(start_by, timedelta):
-        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
-    if start_by.tzinfo is None or start_by.utcoffset() is None:
-        raise HorsiesDefect('GraphBuilder', 'graph task deadline datetime must be timezone-aware')
-    iso = start_by.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    scope = 'BEFORE_FIRST_ATTEMPT' if bounds_first_attempt_only(start_by) else 'BEFORE_EVERY_ATTEMPT'
+    time = start_by._time
+    if isinstance(time, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(time)), 'scope': scope}}
+    if time.tzinfo is None or time.utcoffset() is None:
+        raise HorsiesDefect('GraphBuilder', 'the start_by datetime of a graph task must have a time zone')
+    iso = time.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'AT': {'instant': iso, 'scope': scope}}
 
 
@@ -105,10 +106,10 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                if hook._deadline is None:
+                if hook._start_within is None:
                     dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
                 else:
-                    us = _timedelta_to_micros(hook._deadline)
+                    us = _timedelta_to_micros(hook._start_within)
                     dl = {'AFTER_END': {'micros': max(0, us)}}
                 out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
             case 'WORKFLOW_VERSION':
@@ -138,16 +139,6 @@ def _encode_join_rule(join: Join) -> object:
     raise HorsiesDefect('GraphBuilder', f'unknown Join subclass {type(join).__name__}')
 
 
-class _PydanticModel(Protocol):
-    """The part of a pydantic model that the graph builder uses."""
-
-    model_fields: ClassVar[Collection[str]]
-
-
-def _is_pydantic_instance(val: object) -> TypeIs[_PydanticModel]:
-    return not isinstance(val, type) and hasattr(type(val), 'model_fields') and hasattr(type(val), 'model_validate')
-
-
 # SAFETY: `input_val` is the input of a node, a user value of any type; the checks below read fields only from a mapping, a dataclass or a pydantic instance and give `None` for the rest.
 def is_whole_value_input(static_json: str | None, bindings: list[BridgeDict]) -> bool:
     """The one whole-value rule shared by Python, TypeScript and Rust graph builders:
@@ -160,23 +151,6 @@ def is_whole_value_input(static_json: str | None, bindings: list[BridgeDict]) ->
     # SAFETY: a `NODE_VALUE` binding is a JSON object with string keys (the `BridgeDict` form of the bridge); `dict` narrows it to unknown key and value types.
     node_value_fields = cast('BridgeDict', node_value)
     return node_value_fields.get('field') == ''
-
-
-# SAFETY: `input_val` is the input of a node, a user value of any type; the function reads fields only from a mapping, a dataclass or a pydantic instance, and returns `None` for the rest.
-def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
-    if isinstance(input_val, Mapping):
-        # SAFETY: the isinstance above makes `input_val` a `Mapping` with unknown key and value types; `object` names them, and the next line checks that every key is a `str`.
-        m = cast('Mapping[object, object]', input_val)
-        if all(isinstance(k, str) for k in m):
-            return {str(k): v for k, v in m.items()}
-        return None
-    if dataclasses.is_dataclass(input_val) and not isinstance(input_val, type):
-        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
-        return {f.name: getattr(input_val, f.name) for f in dataclasses.fields(input_val)}
-    if _is_pydantic_instance(input_val):
-        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
-        return {name: getattr(input_val, name) for name in type(input_val).model_fields}
-    return None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -268,8 +242,8 @@ class GraphBuildState:
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> tuple[str | None, list[BridgeDict], str | None, str | None]:
         """The static input JSON and the bindings of a node, and, for a target whose run limit is keyed by an input
-        field, the key field and the plain canonical JSON of the key value that the limit's key function gives for the
-        node's input (the bytes that a send of the input carries). The core refuses a key field that a node binds
+        field, the key field and the plain canonical JSON of that field of the node's input (the bytes that a send of the
+        input carries). The core refuses a key field that a node binds
         (`RUN_LIMIT_FIELD_IS_NODE_REFERENCE`): such a node gives no key value."""
         from horsies._definitions import KeyedRunLimit
 
@@ -281,7 +255,7 @@ class GraphBuildState:
             raise HorsiesDefect(
                 'GraphBuilder', f'the input of a node cannot be encoded: {MemberNotInType(undeclared).message}'
             )
-        fields = _extract_top_level_fields(input_val)
+        fields = top_level_fields(input_val)
         bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
         if fields is not None:
@@ -354,7 +328,7 @@ class GraphBuildState:
         input_val: object,
         *,
         waits_for: Join | None,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -383,7 +357,7 @@ class GraphBuildState:
                         'end_hooks': _encode_hooks(end_hooks),
                         'run_limit_key_field': key_field,
                         'limit_key_json': key_json,
-                        'deadline': _encode_task_deadline(deadline),
+                        'deadline': _encode_task_deadline(start_by),
                         'among': None if among is None else [definition.name for definition in among],
                     }
                 },

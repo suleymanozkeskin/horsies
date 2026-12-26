@@ -17,7 +17,8 @@ import dataclasses
 import inspect
 import os
 import types
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from typing import TypeIs, cast
 
 
@@ -34,28 +35,35 @@ def dotted_name(node: ast.AST) -> str | None:
     return '.'.join(reversed(parts))
 
 
-def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
-    """The names that the body binds itself: parameters, stored names, imports, definitions, the captures of a `match`
-    and `except ... as` names. The own name of the function is none of them: its definition binds it outside the body."""
-    bound: set[str] = set()
+def _bindings_in(function_tree: ast.AST) -> Iterator[str]:
+    """Each place where the body binds a name itself: parameters, stored names, imports, definitions, the captures of a
+    `match` and `except ... as` names. The own name of the function is none of them: its definition binds it outside the
+    body."""
     for node in ast.walk(function_tree):
         match node:
-            case ast.arg(arg=name):
-                bound.add(name)
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                bound.add(name)
+            case ast.arg(arg=name) | ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+                yield name
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                bound.update((alias.asname or alias.name).split('.')[0] for alias in aliases)
+                yield from ((alias.asname or alias.name).split('.')[0] for alias in aliases)
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                 if node is not function_tree:
-                    bound.add(name)
+                    yield name
             case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name) | ast.MatchMapping(rest=str() as name):
-                bound.add(name)
+                yield name
             case ast.ExceptHandler(name=str() as name):
-                bound.add(name)
+                yield name
             case _:
                 pass
-    return frozenset(bound)
+
+
+def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
+    """The names that the body binds itself."""
+    return frozenset(_bindings_in(function_tree))
+
+
+def names_bound_once(function_tree: ast.AST) -> frozenset[str]:
+    """The names that the body binds in one place: such a name has one meaning in the body."""
+    return frozenset(name for name, places in Counter(_bindings_in(function_tree)).items() if places == 1)
 
 
 def resolve_name(name: str, fn: Callable[..., object]) -> object:

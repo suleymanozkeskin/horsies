@@ -71,7 +71,7 @@ impl From<RowDecodeError> for RefusedRunReadError {
 }
 
 /// The location of the refused run `workflow_run_id`, for the entry `receiving`
-/// of the deferred call that the run refused. An entry in a class names the
+/// of the held call that the run refused. An entry in a class names the
 /// class of the run. A target that the call did not find has no class: the run
 /// is located by its id.
 ///

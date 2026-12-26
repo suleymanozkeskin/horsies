@@ -171,14 +171,14 @@ export function program(mode: Mode): Program {
 
         if (value.accepting) {
           const waited = await ctx.startChild(childDurable, waitedInput, { whenParentEnds: "CANCEL" });
-          const answer = await ctx.waitFirst([EndRequest.arrival(), waited], { until: ACCEPT_WINDOW });
+          const answer = await ctx.waitFirst({ endRequest: EndRequest.arrival(), child: waited }, { until: ACCEPT_WINDOW });
 
           if (answer.kind === "TIME_REACHED") {
             throw new Error(`${value.label}: neither an end request nor the child came`);
           }
 
-          if (answer.kind === "FIRST") {
-            const requested = answer.value;
+          if (answer.member === "endRequest") {
+            const requested = answer.answer;
             const flushed = await ctx.runStep(flush, { label: value.label });
 
             if (flushed.kind === "COMPLETED") {
@@ -192,15 +192,15 @@ export function program(mode: Mode): Program {
             throw new Error(`import_job: flush ended ${JSON.stringify(flushed)}`);
           }
 
-          if (answer.value.kind === "COMPLETED") {
+          if (answer.answer.kind === "COMPLETED") {
             return ok({ label: value.label });
           }
 
-          if (answer.value.kind === "NOT_COMPLETED") {
-            return answer.value;
+          if (answer.answer.kind === "NOT_COMPLETED") {
+            return answer.answer;
           }
 
-          throw new Error(`import_job: child ended ${JSON.stringify(answer.value)}`);
+          throw new Error(`import_job: child ended ${JSON.stringify(answer.answer)}`);
         }
 
         const waited = await ctx.runChild(childDurable, waitedInput);
@@ -257,32 +257,32 @@ export function program(mode: Mode): Program {
   });
 
   const signalChildBody = implement(signalChild, async (ctx, value) => {
-    const first = await ctx.waitFirst([Nudge.arrival()], { until: ACCEPT_WINDOW });
+    const first = await ctx.wait(Nudge.arrival(), { until: ACCEPT_WINDOW });
 
     if (first.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no signal came to the child`);
     }
 
-    if (first.kind !== "FIRST" || first.value.kind !== "SIGNAL_RECEIVED") {
+    if (first.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.label}: signal child wait gave ${JSON.stringify(first)}`);
     }
 
-    return ok({ note: first.value.payload.note });
+    return ok({ note: first.payload.note });
   });
 
   const signalParentBody = implement(signalParent, async (ctx, value) => {
     const pending = await ctx.startChild(signalChild, value, { whenParentEnds: "CANCEL" });
-    const first = await ctx.waitFirst([Nudge.arrival()], { until: ACCEPT_WINDOW });
+    const first = await ctx.wait(Nudge.arrival(), { until: ACCEPT_WINDOW });
 
     if (first.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no signal came to the parent`);
     }
 
-    if (first.kind !== "FIRST" || first.value.kind !== "SIGNAL_RECEIVED") {
+    if (first.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.label}: signal parent wait gave ${JSON.stringify(first)}`);
     }
 
-    const signaled = await ctx.signal(pending.run, Nudge, { note: `forwarded:${first.value.payload.note}` });
+    const signaled = await ctx.signal(pending.run, Nudge, { note: `forwarded:${first.payload.note}` });
 
     if (signaled.kind === "NOT_SIGNALED") {
       return signaled;

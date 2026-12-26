@@ -207,7 +207,7 @@ export function program(mode: Mode): Program {
     output: h.object({ door: h.string(), number: h.int() }),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    runLimit: DOOR.perKey<DoorIn>((value) => value.door, { field: "door" }),
+    runLimit: DOOR.perKey({ field: "door" }),
     retention: RETENTION,
   });
 

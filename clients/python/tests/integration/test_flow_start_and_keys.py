@@ -73,7 +73,7 @@ def _retried_root_and_dependent(g: horsies.GraphBuilder, data: Num) -> horsies.G
 
 @_graph('st_deadline_on_a_node')
 def _deadline_on_a_node(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
-    only = g.task('only', ok_task, data, deadline=horsies.Deadline.first_attempt(timedelta(seconds=90)))
+    only = g.task('only', ok_task, data, start_by=horsies.FirstAttempt(timedelta(seconds=90)))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
@@ -346,8 +346,8 @@ async def test_the_deadline_that_a_node_names_is_the_deadline_of_its_task_run(db
         found = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run))
         assert isinstance(found, horsies.Found), found
     state = found.value
-    assert state.deadline is not None
-    assert timedelta(seconds=85) <= state.deadline - state.due_at <= timedelta(seconds=95), state
+    assert state.start_by is not None
+    assert timedelta(seconds=85) <= state.start_by - state.due_at <= timedelta(seconds=95), state
 
 
 # --- definitions

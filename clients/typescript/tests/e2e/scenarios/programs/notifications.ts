@@ -17,7 +17,7 @@
 import {
   AllOf,
   Duration,
-  Deadline,
+  FirstAttempt,
   EndHook,
   Queue,
   Retry,
@@ -561,7 +561,7 @@ export function program(mode: Mode): Program {
 
     await ctx.startStep(packTask, value, { endHooks: [EndHook.task(notifyPack)] });
 
-    const released = await ctx.waitFirst([Release.arrival({ matchKey: value.orderId })], {
+    const released = await ctx.wait(Release.arrival({ matchKey: value.orderId }), {
       until: RELEASE_WINDOW,
     });
 
@@ -569,7 +569,7 @@ export function program(mode: Mode): Program {
       throw new Error(`${value.orderId}: no Release within the bound`);
     }
 
-    if (released.kind !== "FIRST") {
+    if (released.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.orderId}: unexpected Release wait ${JSON.stringify(released)}`);
     }
 
@@ -614,7 +614,7 @@ export function program(mode: Mode): Program {
     checkInputs: [{ orderId: "check", labelFails: false }],
     build(g, value) {
       const late = g.task("late_label", lateLabelTask, value, {
-        deadline: Deadline.firstAttempt({ startBy: Duration.seconds(1) }),
+        startBy: FirstAttempt(Duration.seconds(1)),
         endHooks: [EndHook.task(notifyLate)],
       });
 

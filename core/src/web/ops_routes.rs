@@ -31,9 +31,11 @@ use crate::broker::ops::limits::{
 use crate::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunListRequest, RunState, RunSubject,
 };
+use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::broker::ops::worker_facts::read_listed_workers;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
+use crate::feed::refusal_codes::{code_text, HeldCallRefusalKind};
 use crate::operations::commands::ListLimitMembers;
 use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};
@@ -106,10 +108,44 @@ impl From<&HealthCheck> for CheckView {
     }
 }
 
-/// The checks, in the order of the report.
+/// The refused held calls of one code.
+#[derive(Debug, Serialize)]
+pub(crate) struct RefusedCallCountView {
+    /// What the code says about its cause: `REASON`, `DEPLOY` or
+    /// `INVALID_CALL`.
+    pub(super) kind: &'static str,
+    pub(super) code: &'static str,
+    pub(super) calls: u64,
+}
+
+/// The held calls that were refused at their apply. A fact, never a check.
+#[derive(Debug, Serialize)]
+pub(crate) struct RefusedHeldCallsView {
+    /// How far back the counts go.
+    pub(super) window_seconds: f64,
+    /// Each code that refused a call, the most frequent first.
+    pub(super) by_code: Vec<RefusedCallCountView>,
+}
+
+impl From<&RefusedHeldCalls> for RefusedHeldCallsView {
+    fn from(refused: &RefusedHeldCalls) -> Self {
+        let by_code = refused.by_code.iter().map(|count| RefusedCallCountView {
+            kind: HeldCallRefusalKind::of(count.refusal).as_str(),
+            code: code_text(count.refusal),
+            calls: count.calls,
+        });
+        Self {
+            window_seconds: refused.window.as_secs_f64(),
+            by_code: by_code.collect(),
+        }
+    }
+}
+
+/// The checks, in the order of the report, and the refused held calls.
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthView {
     pub(super) checks: Vec<CheckView>,
+    pub(super) refused_held_calls: RefusedHeldCallsView,
 }
 
 fn worker_facts_error(error: &WorkerFactsError) -> ApiError {
@@ -136,6 +172,7 @@ async fn health(
         .await?;
     Ok(Json(HealthView {
         checks: report.checks.iter().map(CheckView::from).collect(),
+        refused_held_calls: RefusedHeldCallsView::from(&report.refused_held_calls),
     }))
 }
 

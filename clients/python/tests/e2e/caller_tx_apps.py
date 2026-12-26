@@ -125,8 +125,8 @@ def tx_graph(b: horsies.GraphBuilder, data: Effect) -> horsies.GraphEnd[str]:
 async def tx_wait(ctx: horsies.AsyncWorkflowContext, data: Effect) -> horsies.WorkflowResult[str]:
     """Waits for one `GoSignal` of the match key `data.label` and returns its note."""
     leave_marker(data, 1)
-    match await ctx.wait_first(GoSignal.arrival(match_key=data.label), until=timedelta(minutes=5)):
-        case horsies.First(horsies.SignalReceived(payload=GoSignal(note=note))):
+    match await ctx.wait(GoSignal.arrival(match_key=data.label), until=timedelta(minutes=5)):
+        case horsies.SignalReceived(payload=GoSignal(note=note)):
             return horsies.Ok(note)
         case _:
             return horsies.Ok('timed-out')
