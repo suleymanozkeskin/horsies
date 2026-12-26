@@ -13,6 +13,7 @@ use crate::broker::registries::{
     TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::core::config::recovery::RecoveryConfig;
+use crate::core::defaults::{DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_SELF_STOP_AFTER_MICROS};
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
@@ -570,9 +571,12 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
     let liveness = LivenessState::new(CancellationToken::new());
     let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
 
+    // The interval is the time limit of one beat too. A beat past it is cancelled, and the
+    // next beat waits for that cancel, so a short interval makes this test wait on a loaded
+    // machine. The beat that finds the death is the one that the test asks for.
     let timing = WorkerLivenessTiming::new(
-        Duration::from_millis(80),
-        Duration::from_secs(30),
+        Duration::from_micros(DEFAULT_BEAT_INTERVAL_MICROS),
+        Duration::from_micros(DEFAULT_SELF_STOP_AFTER_MICROS),
         Duration::from_secs(5),
         Duration::from_millis(100),
     )
