@@ -611,7 +611,7 @@ pub(crate) fn task_target_and_item<In, T, E>(
     let entry = specs.task(call.task_name());
     let options = call.options();
     let input_json = input_text(name_of_call, call.encoded_input())?;
-    let input = user_value(name_of_call, "input", UserJson::of_text(input_json.clone()))?;
+    let input = user_value(name_of_call, "input", UserJson::of_text(input_json))?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(
             name_of_call,
@@ -731,7 +731,7 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let entry = specs.workflow(parts.name, parts.version);
     let options = parts.options;
     let input_json = input_text(name_of_call, parts.encoded_input)?;
-    let input = user_value(name_of_call, "input", UserJson::of_text(input_json.clone()))?;
+    let input = user_value(name_of_call, "input", UserJson::of_text(input_json))?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(
             name_of_call,
@@ -851,7 +851,7 @@ pub(crate) fn signal_wire<P: Value, R, K>(
     let (name, payload, match_key, dedup_key) = signal.parts();
     let payload_text = crate::json_values::json_text_of(&payload)
         .map_err(|cause| invalid_call(call, InvalidCallCode::PayloadRefused, "signal", cause))?;
-    let payload = PayloadWire::of_text(payload_text).map_err(|refused| {
+    let payload = PayloadWire::of_text(&payload_text).map_err(|refused| {
         invalid_call(
             call,
             crate::link::invalid_call_code_of_core(refused.invalid_call()),

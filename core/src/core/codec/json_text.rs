@@ -1,5 +1,8 @@
 //! A JSON value kept as the text that it was read or written with.
 
+use std::sync::Arc;
+
+use bytes::Bytes;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -23,10 +26,10 @@ use super::strict_read::{text_shape, StrictJsonError, TextShape};
 ///
 /// It keeps its shape (its depth, and the first key that only the engine
 /// writes), so the rules of a user value read no byte of it
-/// ([`super::check_user_value_text`]).
+/// ([`super::check_user_value_text`]). A clone shares the text.
 #[derive(Debug, Clone)]
 pub struct JsonText {
-    text: String,
+    text: Arc<String>,
     shape: TextShape,
 }
 
@@ -41,7 +44,7 @@ impl JsonText {
     pub fn parse(text: &str) -> Result<Self, StrictJsonError> {
         let shape = text_shape(text)?;
         Ok(Self {
-            text: trimmed(text).to_owned(),
+            text: Arc::new(trimmed(text).to_owned()),
             shape,
         })
     }
@@ -53,7 +56,7 @@ impl JsonText {
     pub fn parse_owned(text: String) -> Result<Self, StrictJsonError> {
         let shape = text_shape(&text)?;
         Ok(Self {
-            text: into_trimmed(text),
+            text: Arc::new(into_trimmed(text)),
             shape,
         })
     }
@@ -70,7 +73,7 @@ impl JsonText {
     pub fn of<T: Serialize>(value: &T) -> Result<Self, JsonTextRefused> {
         match proven_text_of(value) {
             Ok(ProvenText { text, deepest }) => Ok(Self {
-                text: into_trimmed(text),
+                text: Arc::new(into_trimmed(text)),
                 shape: TextShape {
                     deepest,
                     engine_key: None,
@@ -104,14 +107,15 @@ impl JsonText {
         &self.text
     }
 
-    /// The text of the value, with no copy.
-    pub fn into_string(self) -> String {
-        self.text
+    /// The bytes of the text. Copies them only when another clone of this
+    /// text is alive.
+    pub fn into_bytes(self) -> Vec<u8> {
+        Arc::unwrap_or_clone(self.text).into_bytes()
     }
 
-    /// The bytes of the text, with no copy.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.text.into_bytes()
+    /// The bytes of the text, shared with this text: no copy.
+    pub(crate) fn shared_bytes(&self) -> Bytes {
+        Bytes::from_owner(SharedText(Arc::clone(&self.text)))
     }
 
     /// The depth of the text, and the first key of it that only the engine
@@ -128,6 +132,15 @@ impl JsonText {
     /// Pure.
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         super::decode_checked(serde_json::Deserializer::from_str(self.get()))
+    }
+}
+
+/// The owner of the bytes of [`JsonText::shared_bytes`].
+struct SharedText(Arc<String>);
+
+impl AsRef<[u8]> for SharedText {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 }
 
@@ -163,7 +176,7 @@ impl std::fmt::Display for JsonText {
 impl Serialize for JsonText {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut raw = serializer.serialize_struct(RAW_VALUE_TOKEN, 1)?;
-        raw.serialize_field(RAW_VALUE_TOKEN, &self.text)?;
+        raw.serialize_field(RAW_VALUE_TOKEN, self.get())?;
         raw.end()
     }
 }

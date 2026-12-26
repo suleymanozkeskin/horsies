@@ -636,7 +636,7 @@ async fn definition_of<O: CoreOperation>(
             pattern: args.pattern.0,
             timezone: args.timezone.0,
             target: args.target.0,
-            plain_input: args.input.0,
+            plain_input: args.input.into_bytes(),
             retention_class_id,
             catch_up: args.catch_up.0,
         },

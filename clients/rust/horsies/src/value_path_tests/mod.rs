@@ -77,8 +77,8 @@ fn print_steps<T: Serialize + DeserializeOwned + PartialEq>(name: &str, value: &
         "send input",
         costs_of(|| {
             let encoded = json_text_of(value).expect("encodes");
-            // The call keeps its text for a repeat, and the request owns another one.
-            UserJson::of_text(encoded.clone()).map(|sent| (encoded, sent))
+            // The call keeps its text for a repeat, and the request shares it.
+            UserJson::of_text(&encoded).map(|sent| (encoded, sent))
         }),
     );
     print(

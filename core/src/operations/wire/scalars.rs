@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use bytes::Bytes;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -623,7 +624,7 @@ impl<T: WriteWire, const MAX: usize> WriteWire for Items<T, MAX> {
 /// Bounded by `STORED_VALUE_MAXIMUM`. The bytes are the checked JSON text.
 /// Only [`UserJson::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserJson(pub(crate) Vec<u8>);
+pub struct UserJson(pub(crate) Bytes);
 
 impl UserJson {
     /// The user value of the JSON text `text`.
@@ -632,19 +633,18 @@ impl UserJson {
     /// is not strict JSON, and JSON that is not a user value.
     pub fn new(text: String) -> Result<Self, UserJsonRefused> {
         check_stored_length(text.len())?;
-        Self::of_text(JsonText::parse_owned(text).map_err(UserJsonRefused::NotJson)?)
+        Self::of_text(&JsonText::parse_owned(text).map_err(UserJsonRefused::NotJson)?)
     }
 
-    /// The user value of the checked text `text`. Reads no byte of it and
-    /// copies none.
+    /// The user value of the checked text `text`, which shares its bytes.
+    /// Reads no byte of it.
     ///
     /// Errors: [`UserJsonRefused`] for a text above the bound, and for JSON
     /// that is not a user value.
-    pub fn of_text(text: JsonText) -> Result<Self, UserJsonRefused> {
+    pub fn of_text(text: &JsonText) -> Result<Self, UserJsonRefused> {
         check_stored_length(text.get().len())?;
-        check_user_value_text(&text, MAX_VALUE_JSON_DEPTH)
-            .map_err(UserJsonRefused::NotUserValue)?;
-        Ok(Self(text.into_bytes()))
+        check_user_value_text(text, MAX_VALUE_JSON_DEPTH).map_err(UserJsonRefused::NotUserValue)?;
+        Ok(Self(text.shared_bytes()))
     }
 
     /// The checked JSON text, as bytes.
@@ -652,9 +652,10 @@ impl UserJson {
         &self.0
     }
 
-    /// The checked JSON text, as owned bytes.
+    /// The checked JSON text, as owned bytes. Copies them only when another
+    /// owner of the bytes is alive.
     pub fn into_bytes(self) -> Vec<u8> {
-        self.0
+        Vec::from(self.0)
     }
 }
 
@@ -678,6 +679,9 @@ impl WireShape for UserJson {
 
 impl ReadWire for UserJson {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        if let Some(checked) = from.kept_value() {
+            return Ok(Self(checked.clone()));
+        }
         let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.to_owned())
@@ -687,7 +691,7 @@ impl ReadWire for UserJson {
 
 impl WriteWire for UserJson {
     fn write(&self, out: &mut WireOut) -> Value {
-        out.slot(&self.0)
+        out.user_value(&self.0)
     }
 }
 

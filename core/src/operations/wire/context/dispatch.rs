@@ -198,7 +198,7 @@ impl DurableContextHandle {
             Ok(request) => request,
             Err(unread) => return unanswered_reply(self.reply_of_unread(unread)),
         };
-        let carry = request.carry.0;
+        let carry = request.carry.into_bytes();
         let target_version = request.target_version.map(|version| version.0);
         match self.new_segment_of(&request.target_workflow.0, carry, target_version) {
             Ok(result) => answered(encode_answer(&BodyResultWire::from(result))),

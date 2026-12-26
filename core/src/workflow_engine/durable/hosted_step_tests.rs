@@ -1118,9 +1118,10 @@ fn caller_signal_request(
             ),
             signal: SignalWire {
                 name: Text(signal_name.to_owned()),
-                payload: crate::operations::wire::families::sends::values::PayloadWire(
-                    payload.as_bytes().to_vec(),
-                ),
+                payload: crate::operations::wire::families::sends::values::PayloadWire::new(
+                    payload.to_owned(),
+                )
+                .expect("a user value"),
                 match_key: crate::operations::wire::match_key::MatchKeyWire::NoKey {},
                 dedup_key: None,
             },
