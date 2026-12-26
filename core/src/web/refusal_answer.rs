@@ -193,6 +193,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseColumnMissing
             | DeployCode::DatabaseFunctionMissing
             | DeployCode::DatabaseSchemaMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
+            DeployCode::DatabasePartitionMissing => (CONFLICT, ApiCode::DatabasePartitionMissing),
             DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
             DeployCode::DatabaseSchemaNewerThanClient => {
                 (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
