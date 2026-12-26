@@ -652,7 +652,9 @@ async fn try_signal(
 ) -> Result<SignalSendAnswer, SignalSendError> {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: Some("dur.sg".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "dur.sg".to_owned(),
+        ),
         signal_name: name.to_owned(),
         payload: b"{}".to_vec(),
         match_key: SignalMatchKey::NoKey,

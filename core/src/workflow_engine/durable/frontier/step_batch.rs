@@ -495,7 +495,9 @@ impl DurableContext {
 /// The deadline of each step that is due at `now`, or the deadline that passed. Pure.
 ///
 /// Errors: a length that no due time can meet
-/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]).
+/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]), or one that ends
+/// after the latest readable time
+/// ([`InvalidDurableCall::StepDeadlineOverMaximum`]).
 fn deadlines_at_start(
     steps: &[NewBatchStep],
     now: DateTime<Utc>,
@@ -508,6 +510,11 @@ fn deadlines_at_start(
             Err(NoTimeToBegin::LengthGivesNoLaterTime { due_at }) => {
                 Err(DurableBodyError::InvalidCall(
                     InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at },
+                ))
+            }
+            Err(NoTimeToBegin::LaterThanReadable { deadline }) => {
+                Err(DurableBodyError::InvalidCall(
+                    InvalidDurableCall::StepDeadlineOverMaximum { deadline },
                 ))
             }
         })

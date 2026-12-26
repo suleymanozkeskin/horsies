@@ -14,6 +14,7 @@ import pytest
 import horsies
 from horsies.core import compile as compile_mod
 from horsies.core.settings import app_locator_of_the_worker_command
+from horsies.core.worker import import_path
 from tests.flow_support import ok_task
 
 SECOND = timedelta(seconds=1)
@@ -277,6 +278,8 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
 ) -> None:
     monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
     monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-X', 'dev', '-W', 'default', '-m', 'pytest'])
+    # pytest adds the folders of the tests to `sys.path`; the children of a program that adds none start by the module name.
+    monkeypatch.setattr(import_path, 'import_path_of_children', lambda _path, _known: import_path.PathOfTheInterpreter())
     launch = compile_mod._default_child_launch(horsies.ChildPreload.LIBRARY)
     assert launch == {
         'command': {

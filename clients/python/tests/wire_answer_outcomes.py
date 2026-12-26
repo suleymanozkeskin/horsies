@@ -104,6 +104,7 @@ _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
             'start_workflow',
             'start_workflow_batch',
             'signal_workflow',
+            'signal_or_start_workflow',
             'rerun_task_run',
             'rerun_workflow_run',
         )
@@ -359,6 +360,7 @@ def _settle_held_calls(answer: JsonObject) -> bool:
 
 _NAMED_RECEIVERS: Final[Mapping[str, str]] = {
     'started_with_signal': 'run',
+    'started_by_earlier_copy': 'run',
     'run_started_with_signal': 'run',
     'signaled_open_run': 'run',
     'signal_sent': 'receiver',

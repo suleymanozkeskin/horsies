@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
 import importlib
+import os
 import sys
+import threading
+import time
 import traceback
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Final, assert_never, cast
+from typing import Final, NoReturn, assert_never, cast
 
 import horsies
 import horsies._core as _core
@@ -48,6 +52,11 @@ from horsies.core.skills_installer import (
     describe_install_error,
     install_skill,
 )
+
+CHECK_OPEN_WORK_LIMIT_SECONDS: Final[float] = 0.5
+"""The longest time for the threads that the module left running after `horsies check`, which runs no work of the module.
+Engine tuning, as in the TypeScript client: a check with no such thread never waits for it, and a longer time only delays
+each check of a module that has one."""
 
 EXIT_OK: Final[int] = _core.check_exit_code_named('PASSED')
 EXIT_FINDINGS: Final[int] = _core.check_exit_code_named('FINDINGS')
@@ -494,5 +503,35 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
+def _threads_that_hold_the_process() -> list[threading.Thread]:
+    """The threads that Python waits for at the end of the process: the module of the user started them, and they are no
+    daemon threads."""
+    main_thread = threading.main_thread()
+    return [thread for thread in threading.enumerate() if thread is not main_thread and not thread.daemon]
+
+
+def _end_of_check(exit_status: int) -> NoReturn:
+    """Ends the process of `horsies check`. A thread that the module of the user left running has
+    `CHECK_OPEN_WORK_LIMIT_SECONDS` to end, and is then cut: the check has its answer, and Python would wait without a
+    bound. The `atexit` handlers run in both cases."""
+    last = time.monotonic() + CHECK_OPEN_WORK_LIMIT_SECONDS
+    for thread in _threads_that_hold_the_process():
+        thread.join(max(0.0, last - time.monotonic()))
+    if not _threads_that_hold_the_process():
+        sys.exit(exit_status)
+    atexit._run_exitfuncs()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(exit_status)
+
+
+def run_command() -> NoReturn:
+    """The `horsies` command: `main`, then the end of the process."""
+    exit_status = main()
+    if len(sys.argv) > 1 and sys.argv[1] == 'check':
+        _end_of_check(exit_status)
+    sys.exit(exit_status)
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    run_command()
