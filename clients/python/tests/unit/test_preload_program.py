@@ -64,8 +64,9 @@ facts = {{
     'threads': len(os.listdir('/proc/self/task')), 'core': sys.modules['horsies._core'].core_state(),
 }}
 folder = pathlib.Path(sys.argv[1])
-(folder / 'part').write_text(json.dumps(facts))
-(folder / 'part').rename(folder / (str(os.getpid()) + '.json'))
+part = folder / (str(os.getpid()) + '.part')
+part.write_text(json.dumps(facts))
+part.rename(folder / (str(os.getpid()) + '.json'))
 """
 
 

@@ -732,4 +732,26 @@ export async function liveWorkerId(app: Horsies, pid: number): Promise<WorkerId>
   );
 }
 
+/** The id of the live worker process `pid`, once its snapshot reports child processes. The first snapshot of a worker
+ * follows its first coverage pass and declares no child process. A snapshot with child processes means that the worker has
+ * started its children and is claiming, so a start-by time that follows is not spent on the boot. */
+export async function servingWorkerId(app: Horsies, pid: number): Promise<WorkerId> {
+  return await waitUntil(
+    async () => {
+      const health = await app.ops.health();
+
+      if (health.kind !== "FOUND") {
+        return undefined;
+      }
+
+      const serving = liveWorkerFacts(health.value).find((facts) =>
+        facts.pid === pid && facts.state === "LIVE" && facts.childProcessCount > 0
+      );
+
+      return serving?.id;
+    },
+    { bound: WORKER_BOOT_BOUND, what: `the worker of pid ${String(pid)} live with child processes in ops.health()` },
+  );
+}
+
 export type { Found, PageCursor };

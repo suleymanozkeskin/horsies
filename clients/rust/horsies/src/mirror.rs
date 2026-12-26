@@ -933,6 +933,7 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::TaskRunRecordUnreadable => {
             horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable
         }
+        BuiltInCode::TaskRunBeginRefused => horsies_core::catalog::BuiltInCode::TaskRunBeginRefused,
         BuiltInCode::ResultTooLarge => horsies_core::catalog::BuiltInCode::ResultTooLarge,
         BuiltInCode::TaskTimeout => horsies_core::catalog::BuiltInCode::TaskTimeout,
         BuiltInCode::TaskStuck => horsies_core::catalog::BuiltInCode::TaskStuck,
@@ -1024,6 +1025,7 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable => {
             BuiltInCode::TaskRunRecordUnreadable
         }
+        horsies_core::catalog::BuiltInCode::TaskRunBeginRefused => BuiltInCode::TaskRunBeginRefused,
         horsies_core::catalog::BuiltInCode::ResultTooLarge => BuiltInCode::ResultTooLarge,
         horsies_core::catalog::BuiltInCode::TaskTimeout => BuiltInCode::TaskTimeout,
         horsies_core::catalog::BuiltInCode::TaskStuck => BuiltInCode::TaskStuck,
@@ -2670,6 +2672,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::RunDroppedByRetention => {
             Some(horsies_core::refusal::RefusalCode::RunDroppedByRetention)
         }
+        ReasonCode::RunDroppedOutsideRetention => {
+            Some(horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention)
+        }
         ReasonCode::RunNotFoundMayStillCommit => {
             Some(horsies_core::refusal::RefusalCode::RunNotFoundMayStillCommit)
         }
@@ -3229,6 +3234,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ReturnTextNotJson => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
+        ReasonCode::TaskRunBeginRefused => None,
         ReasonCode::ResultTooLarge => None,
         ReasonCode::TaskTimeout => None,
         ReasonCode::TaskStuck => None,
@@ -3750,6 +3756,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::RunNotFound => Some(ReasonCode::RunNotFound),
         horsies_core::refusal::RefusalCode::RunDroppedByRetention => {
             Some(ReasonCode::RunDroppedByRetention)
+        }
+        horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention => {
+            Some(ReasonCode::RunDroppedOutsideRetention)
         }
         horsies_core::refusal::RefusalCode::RunAlreadyEnded => Some(ReasonCode::RunAlreadyEnded),
         horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnding => {
