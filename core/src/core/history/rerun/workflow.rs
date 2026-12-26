@@ -958,6 +958,7 @@ fn start_failure(failure: StartWorkflowError) -> WorkflowRerunError {
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
         | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }
         | StartWorkflowError::WorkflowRunIdConflict { .. }
         | StartWorkflowError::OutcomeUnknown { .. }) => WorkflowRerunError::Start(other),
     }

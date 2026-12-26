@@ -72,8 +72,8 @@ pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
 /// Current binary envelope version for lost-call (`ou_`, `OutcomeUnknown`)
 /// text forms. Older versions (e.g. version 1, which stored `Once` keep in
 /// whole seconds, version 2, which named no workflow form, and version 3,
-/// which did not say whether the options of a send were compared) are refused
-/// as malformed.
+/// which did not say whether the options that a send or the start of one
+/// workflow run left out were compared) are refused as malformed.
 pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 4;
 
 const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
@@ -828,14 +828,21 @@ pub enum OptionsOfLostSend {
     RememberedNotCompared(Vec<FilledByDefinition>),
 }
 
-/// The tag byte of [`OptionsOfLostSend`] in a lost-call text.
+/// Whether a repeat may write the left-out options of a lost call as they are: one byte in
+/// the text of a lost send, of a lost send batch and of the lost start of one run.
+///
+/// The one option of a start that the definition fills and the process can remember is the
+/// retention class of the workflow version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OptionsTag {
+pub enum LeftOutOptions {
+    /// The call read them from the registry, or its caller gave them. A repeat writes them.
     AsTheCallReadThem,
+    /// The process remembered them, and no statement compared them with the registry. A
+    /// repeat that must write compares them with the registry first.
     RememberedNotCompared,
 }
 
-impl OptionsTag {
+impl LeftOutOptions {
     const fn byte(self) -> u8 {
         match self {
             Self::AsTheCallReadThem => 0,
@@ -848,16 +855,16 @@ impl OptionsTag {
         match reader.read_u8()? {
             0 => Ok(Self::AsTheCallReadThem),
             1 => Ok(Self::RememberedNotCompared),
-            _ => Err(malformed("invalid tag of the options of a lost send")),
+            _ => Err(malformed("invalid tag of the options of a lost call")),
         }
     }
 }
 
 impl OptionsOfLostSend {
-    fn tag(&self) -> OptionsTag {
+    fn tag(&self) -> LeftOutOptions {
         match self {
-            Self::AsTheCallReadThem => OptionsTag::AsTheCallReadThem,
-            Self::RememberedNotCompared(_) => OptionsTag::RememberedNotCompared,
+            Self::AsTheCallReadThem => LeftOutOptions::AsTheCallReadThem,
+            Self::RememberedNotCompared(_) => LeftOutOptions::RememberedNotCompared,
         }
     }
 }
@@ -901,18 +908,18 @@ fn write_items_of_lost_send(
 /// Errors: `Malformed` for bytes that hold no item, or no entry after an item.
 fn read_items_of_lost_send(
     reader: &mut BinaryReader<'_>,
-    tag: OptionsTag,
+    tag: LeftOutOptions,
     count: usize,
 ) -> Result<(Vec<PreparedTaskSend>, OptionsOfLostSend), TextFormError> {
     let mut items = Vec::with_capacity(count);
     match tag {
-        OptionsTag::AsTheCallReadThem => {
+        LeftOutOptions::AsTheCallReadThem => {
             for _ in 0..count {
                 items.push(read_prepared_task_send(reader)?);
             }
             Ok((items, OptionsOfLostSend::AsTheCallReadThem))
         }
-        OptionsTag::RememberedNotCompared => {
+        LeftOutOptions::RememberedNotCompared => {
             let mut filled = Vec::with_capacity(count);
             for _ in 0..count {
                 items.push(read_prepared_task_send(reader)?);
@@ -963,7 +970,7 @@ impl OutcomeUnknownTaskSend {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
-        let tag = OptionsTag::read(&mut reader)?;
+        let tag = LeftOutOptions::read(&mut reader)?;
         let (items, options) = read_items_of_lost_send(&mut reader, tag, 1)?;
         reader.finish()?;
         let send = items
@@ -1020,7 +1027,7 @@ impl OutcomeUnknownTaskSendBatch {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
-        let tag = OptionsTag::read(&mut reader)?;
+        let tag = LeftOutOptions::read(&mut reader)?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| TextFormError::Malformed {
             expected: TextFormKind::OutcomeUnknown,
             reason: "batch count overflow",
@@ -1052,27 +1059,20 @@ pub struct OutcomeUnknownWorkflowStart {
     pub start: PreparedWorkflowStart,
     /// The form of the workflow that the start names.
     pub form: WorkflowForm,
+    /// Whether the retention class of the start was remembered and not compared.
+    pub class: LeftOutOptions,
 }
 
 impl OutcomeUnknownWorkflowStart {
     pub fn to_text(&self) -> Result<String, TextFormError> {
-        Self::checked_text_of(&self.start, self.form).map(|text| text.to_text())
+        Self::checked_text_of(&self.start, self.form, self.class).map(|text| text.to_text())
     }
 
-    /// The text for a lost start of `start`, with its length checked.
+    /// Reads the text of a lost start.
     ///
-    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
-    pub(crate) fn checked_text_of(
-        start: &PreparedWorkflowStart,
-        form: WorkflowForm,
-    ) -> Result<CheckedTextForm, TextFormError> {
-        let mut buf = Vec::with_capacity(start.encoded_input.len() + 128);
-        buf.push(OUTCOME_SUBTAG_WORKFLOW_START);
-        write_workflow_form(&mut buf, form);
-        write_prepared_workflow_start(&mut buf, start)?;
-        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
-    }
-
+    /// Errors: the refusal of [`decode_text_form`]; `Malformed` for bytes that hold no lost
+    /// start, and for a remembered class of a start that names no version: a process
+    /// remembers a class by its version, so no call makes such a start.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
         let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
@@ -1084,9 +1084,35 @@ impl OutcomeUnknownWorkflowStart {
             });
         }
         let form = read_workflow_form(&mut reader)?;
+        let class = LeftOutOptions::read(&mut reader)?;
         let start = read_prepared_workflow_start(&mut reader)?;
         reader.finish()?;
-        Ok(Self { start, form })
+        match (class, start.version) {
+            (LeftOutOptions::RememberedNotCompared, None) => Err(malformed(
+                "a lost start with a remembered retention class names no version",
+            )),
+            (LeftOutOptions::RememberedNotCompared, Some(_))
+            | (LeftOutOptions::AsTheCallReadThem, Some(_) | None) => {
+                Ok(Self { start, form, class })
+            }
+        }
+    }
+
+    /// The text for a lost start of `start`, whose retention class is `class`, with its
+    /// length checked.
+    ///
+    /// Errors: `TooLarge` for a text above its bound; a count or a length that its form cannot hold.
+    pub(crate) fn checked_text_of(
+        start: &PreparedWorkflowStart,
+        form: WorkflowForm,
+        class: LeftOutOptions,
+    ) -> Result<CheckedTextForm, TextFormError> {
+        let mut buf = Vec::with_capacity(start.encoded_input.len() + 128);
+        buf.push(OUTCOME_SUBTAG_WORKFLOW_START);
+        write_workflow_form(&mut buf, form);
+        buf.push(class.byte());
+        write_prepared_workflow_start(&mut buf, start)?;
+        CheckedTextForm::new(TextFormKind::OutcomeUnknown, buf)
     }
 }
 
@@ -1900,8 +1926,8 @@ pub enum NotCommittedCause {
         range_id: i32,
     },
     /// The process remembered options of the definition, and the registry has
-    /// other ones now. No first copy can commit any more. Only a send has this
-    /// cause.
+    /// other ones now. No first copy can commit any more. Only a send and the
+    /// start of one workflow run have this cause.
     OptionsOfDefinitionDiffer,
 }
 
@@ -2119,13 +2145,14 @@ pub async fn repeat_task_send_batch_with_lineage(
     }
 }
 
-/// What a repeat of a send found when it looked for the first copy of its call.
+/// What a repeat of a send or of a start found when it looked for the first copy of its
+/// call.
 pub enum FirstCopyLook<A> {
     /// The call has its answer with no write of the repeat: from the runs of the
     /// first copy, or from the state of the id ranges of its runs.
     Answered(RepeatOutcome<A>),
     /// No leaf holds a run of the call, and each id range is open: the repeat must
-    /// write ([`write_of_repeated_sends`]).
+    /// write ([`write_of_repeated_sends`], [`write_of_repeated_starts`]).
     MustWrite(AbsentFirstCopy),
 }
 
@@ -2318,8 +2345,9 @@ async fn after_ended_sends(
             return Ok(outcome);
         }
     }
+    let options_differ = matches!(ended, SendTaskError::OptionsOfDefinitionDiffer { .. });
     match first {
-        FirstCopy::CannotCommit => answer_of_final_refusal(ended),
+        FirstCopy::CannotCommit => answer_of_final_refusal(ended, options_differ),
         FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
             refusal: ended,
             first,
@@ -2327,15 +2355,17 @@ async fn after_ended_sends(
     }
 }
 
-/// The answer of a repeat that `refusal` stopped, when the call has no run and no first copy
-/// can commit any more. Options that differ stopped the repeat before its send, so the answer
-/// is that the first call did not commit. Pure.
+/// The answer of a repeat of a send or of a start that `refusal` stopped, when the call has
+/// no run and no first copy can commit any more. `options_differ` says that `refusal` is the
+/// one of options that differ: they stopped the repeat before its write, so the answer is
+/// that the first call did not commit. Pure.
 ///
 /// Errors: every other `refusal`.
-fn answer_of_final_refusal(
-    refusal: SendTaskError,
-) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
-    match matches!(refusal, SendTaskError::OptionsOfDefinitionDiffer { .. }) {
+fn answer_of_final_refusal<A, R, E: From<R>>(
+    refusal: R,
+    options_differ: bool,
+) -> Result<RepeatOutcome<A>, E> {
+    match options_differ {
         true => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
         }),
@@ -3094,11 +3124,28 @@ pub async fn repeat_workflow_start_with_lineage(
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
-    let batch = PreparedWorkflowStartBatch {
+    let batch = batch_of_one_start(item);
+    let outcome =
+        repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await?;
+    outcome_of_one_start(outcome)
+}
+
+/// The batch that repeats the single start of `item`. Pure.
+pub fn batch_of_one_start(item: &PreparedWorkflowStart) -> PreparedWorkflowStartBatch {
+    PreparedWorkflowStartBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
-    };
-    match repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
+    }
+}
+
+/// The outcome of the repeat of one start, from the outcome of its batch of one item
+/// ([`batch_of_one_start`]). Pure.
+///
+/// Errors: a row decode error for a repaired answer that holds no item.
+pub fn outcome_of_one_start(
+    outcome: RepeatOutcome<StartWorkflowBatchAnswer>,
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
+    match outcome {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -3144,6 +3191,11 @@ pub async fn repeat_workflow_start_with_lineage(
 ///    `first_call_committed = true`. When no run is there, the refusal is
 ///    final only if no first copy can commit any more
 ///    ([`RepeatStartError::RefusedWhileFirstCanCommit`]).
+///
+/// The items hold options that the call read or that its caller gave: this
+/// function compares none with the registry. A caller whose call was made with
+/// a remembered option takes [`look_for_first_copy_of_starts`] and
+/// [`write_of_repeated_starts`], and compares between them.
 pub async fn repeat_workflow_start_batch(
     pool: &CorePool,
     log: StatementLog,
@@ -3162,6 +3214,26 @@ pub async fn repeat_workflow_start_batch_with_lineage(
     batch: &PreparedWorkflowStartBatch,
     lineage: StartLineage,
 ) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, RepeatStartError> {
+    match look_for_first_copy_of_starts(pool, log, batch).await? {
+        FirstCopyLook::Answered(outcome) => Ok(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            let write = (absent, RepeatWrite::Allowed);
+            write_of_repeated_starts(pool, log, drain, batch, lineage, write).await
+        }
+    }
+}
+
+/// Looks for the first copy of the start of `batch`: the steps 1 to 3 of
+/// [`repeat_workflow_start_batch`]. It writes nothing and reads no option of the
+/// definition, so a caller that must compare options with the registry does that
+/// only after [`FirstCopyLook::MustWrite`].
+///
+/// Errors: a batch with no item or with too many; the failure of the look.
+pub async fn look_for_first_copy_of_starts(
+    pool: &CorePool,
+    log: StatementLog,
+    batch: &PreparedWorkflowStartBatch,
+) -> Result<FirstCopyLook<StartWorkflowBatchAnswer>, RepeatStartError> {
     if batch.items.is_empty() {
         return Err(StartWorkflowError::from(WorkflowStartValidationError::BatchEmpty).into());
     }
@@ -3179,26 +3251,59 @@ pub async fn repeat_workflow_start_batch_with_lineage(
     let class_meta = load_repeat_workflow_classes(&mut conn, log, &batch.items, deadline).await?;
     let found = first_copy_of_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
-        return Ok(outcome);
+        return Ok(FirstCopyLook::Answered(outcome));
     }
     let absent =
         answer_of_absent_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
-    if let Some(outcome) = absent {
-        return Ok(outcome);
+    match absent {
+        Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
+        None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
     }
+}
 
-    drop(conn);
-
-    match start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, StartMode::Repeat)
-        .await
-    {
+/// The write of a repeat whose look found no first copy (`absent`): the step 4 of
+/// [`repeat_workflow_start_batch`]. The look gave its connection back, so the write
+/// does not hold two connections of a tight pool.
+///
+/// With [`RepeatWrite::OptionsOfDefinitionDiffer`] it does not start. It goes on as
+/// after a start that was refused with
+/// [`StartWorkflowError::OptionsOfDefinitionDiffer`]: the runs of the first copy
+/// answer the call; with no run and a first copy that can still commit it answers
+/// [`RepeatStartError::RefusedWhileFirstCanCommit`]; else it answers
+/// `RefusedFirstCallNotCommitted`.
+///
+/// Errors: as [`repeat_workflow_start_batch`].
+pub async fn write_of_repeated_starts(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedWorkflowStartBatch,
+    lineage: StartLineage,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, RepeatStartError> {
+    let Some(first_item) = batch.items.first() else {
+        return Err(StartWorkflowError::from(WorkflowStartValidationError::BatchEmpty).into());
+    };
+    let mode = StartMode::Repeat;
+    let written = match write {
+        RepeatWrite::Allowed => {
+            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => {
+            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
+                workflow_name: first_item.workflow_name.clone(),
+                version: first_item.version,
+            })
+        }
+    };
+    match written {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
         }),
         Err(ended) => {
             let call = (batch.items.as_slice(), lineage);
-            after_ended_starts(pool, log, call, &class_meta, ended).await
+            after_ended_starts(pool, log, call, &absent.class_meta, ended).await
         }
     }
 }
@@ -3265,6 +3370,7 @@ pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
         | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::OptionsOfDefinitionDiffer { .. }
         | StartWorkflowError::KeyConflict { .. }
         | StartWorkflowError::RunLimitFull { .. }
         | StartWorkflowError::WorkflowRunIdConflict { .. } => EndOfRepeat::Refused,
@@ -3275,10 +3381,10 @@ pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
 /// `ended`: a refusal waits until no copy of the call is open and looks for the
 /// runs of the first copy once more, and they answer the call.
 ///
-/// Errors: `ended`, when no leaf holds a run of the call, each id range is open
-/// and no first copy can commit any more;
-/// [`RepeatStartError::RefusedWhileFirstCanCommit`] when one can; the failure of
-/// the second look.
+/// Errors: [`RepeatStartError::RefusedWhileFirstCanCommit`], when no leaf holds a
+/// run of the call, each id range is open and a first copy can still commit; the
+/// error of [`answer_of_final_refusal`] when none can; the failure of the second
+/// look.
 async fn after_ended_starts(
     pool: &CorePool,
     log: StatementLog,
@@ -3314,8 +3420,9 @@ async fn after_ended_starts(
             return Ok(outcome);
         }
     }
+    let options_differ = matches!(ended, StartWorkflowError::OptionsOfDefinitionDiffer { .. });
     match first {
-        FirstCopy::CannotCommit => Err(ended.into()),
+        FirstCopy::CannotCommit => answer_of_final_refusal(ended, options_differ),
         FirstCopy::Unsettled(first) => Err(RepeatStartError::RefusedWhileFirstCanCommit {
             refusal: ended,
             first,
@@ -3819,6 +3926,9 @@ mod tests {
     use crate::broker::enqueue_task::send_task;
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::run_limits::{set_max_open, SetMaxOpenOutcome, SetMaxOpenRequest};
+    use crate::broker::workflow_start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    };
     use crate::core::history::commands::{CloseOptions, DropOptions};
     use crate::core::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
@@ -3937,7 +4047,7 @@ mod tests {
     #[test]
     fn a_lost_send_text_with_an_unknown_options_tag_is_malformed() {
         let options = OptionsOfLostSend::AsTheCallReadThem;
-        let refused = malformed("invalid tag of the options of a lost send");
+        let refused = malformed("invalid tag of the options of a lost call");
         let send = lost_send(options.clone()).to_text().unwrap();
         let send = with_changed_payload(&send, |payload| payload[1] = 2);
         assert_eq!(OutcomeUnknownTaskSend::parse(&send), Err(refused.clone()));
@@ -4029,6 +4139,82 @@ mod tests {
         let text = format!("ou_{}", encode_base64url_nopad(&raw));
         assert_eq!(
             OutcomeUnknownTaskSend::parse(&text),
+            Err(malformed("unsupported older format version"))
+        );
+    }
+
+    fn lost_start(class: LeftOutOptions) -> OutcomeUnknownWorkflowStart {
+        let item = WorkflowStartItem::new("flow", Some(1), 3, b"{}".to_vec());
+        OutcomeUnknownWorkflowStart {
+            start: prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap(),
+            form: WorkflowForm::Graph,
+            class,
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_lost_start_says_whether_its_class_was_remembered() {
+        for class in [
+            LeftOutOptions::AsTheCallReadThem,
+            LeftOutOptions::RememberedNotCompared,
+        ] {
+            let lost = lost_start(class);
+            let text = lost.to_text().unwrap();
+            assert_eq!(OutcomeUnknownWorkflowStart::parse(&text), Ok(lost));
+        }
+    }
+
+    /// The flag of the class follows the operation tag and the form of the workflow.
+    #[test]
+    fn a_lost_start_text_with_an_unknown_flag_of_its_class_is_malformed() {
+        let text = lost_start(LeftOutOptions::AsTheCallReadThem)
+            .to_text()
+            .unwrap();
+        let text = with_changed_payload(&text, |payload| payload[2] = 2);
+        assert_eq!(
+            OutcomeUnknownWorkflowStart::parse(&text),
+            Err(malformed("invalid tag of the options of a lost call"))
+        );
+    }
+
+    /// A process remembers a class by its version. The control is the same start whose class
+    /// was given or read: it needs no version.
+    #[test]
+    fn a_lost_start_text_with_a_remembered_class_and_no_version_is_malformed() {
+        let with_no_version = |class| {
+            let mut lost = lost_start(class);
+            lost.start.version = None;
+            lost
+        };
+        let remembered = with_no_version(LeftOutOptions::RememberedNotCompared);
+        assert_eq!(
+            OutcomeUnknownWorkflowStart::parse(&remembered.to_text().unwrap()),
+            Err(malformed(
+                "a lost start with a remembered retention class names no version"
+            ))
+        );
+        let read = with_no_version(LeftOutOptions::AsTheCallReadThem);
+        let text = read.to_text().unwrap();
+        assert_eq!(OutcomeUnknownWorkflowStart::parse(&text), Ok(read));
+    }
+
+    /// A text of version 3 has no flag of the class of a start. The version refuses it,
+    /// before the payload is read.
+    #[test]
+    fn a_lost_start_text_of_version_three_is_refused_as_an_older_version() {
+        let lost = lost_start(LeftOutOptions::AsTheCallReadThem);
+        let mut raw = vec![
+            3_u8,
+            TextFormKind::OutcomeUnknown.kind_byte(),
+            OUTCOME_SUBTAG_WORKFLOW_START,
+        ];
+        write_workflow_form(&mut raw, lost.form);
+        write_prepared_workflow_start(&mut raw, &lost.start).unwrap();
+        let checksum = compute_text_form_checksum(&raw);
+        raw.extend_from_slice(&checksum);
+        let text = format!("ou_{}", encode_base64url_nopad(&raw));
+        assert_eq!(
+            OutcomeUnknownWorkflowStart::parse(&text),
             Err(malformed("unsupported older format version"))
         );
     }

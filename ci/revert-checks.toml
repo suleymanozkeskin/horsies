@@ -1460,12 +1460,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-send-made-with-remembered-options-asks-for-a-new-build"
 file = "core/src/operations/sends/task_send/made_with.rs"
-find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
         }
 '''
-replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::Transaction)
         }
@@ -1477,12 +1477,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-send-that-builds-again-writes-the-options-of-the-registry"
 file = "core/src/operations/sends/task_send/made_with.rs"
-find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
         }
 '''
-replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             Ok(AfterFirstStatement::Transaction)
         }
 '''
@@ -1493,12 +1493,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-send-batch-that-builds-again-writes-the-registry-options"
 file = "core/src/operations/sends/task_send/made_with.rs"
-find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             forget_the_defaults_of(on, site, items)?;
             Ok(AfterFirstStatement::NewBuild)
         }
 '''
-replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheSend => {
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
             Ok(AfterFirstStatement::Transaction)
         }
 '''
@@ -1570,7 +1570,7 @@ find = '''        RepeatOutcome::RefusedFirstCallNotCommitted {
 '''
 replace = '''        outcome @ RepeatOutcome::RefusedFirstCallNotCommitted {
             cause: NotCommittedCause::OptionsOfDefinitionDiffer,
-        } => repeated_answer(outcome, run_ids).map(|(answer, _committed)| Tried::Answered(answer)),
+        } => answer_of(outcome).map(Tried::Answered),
 '''
 command = 'cargo test -p horsies-core --lib -- operations::sends::task_send::made_with::tests::a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ --exact'
 expect = "fail"
@@ -1592,8 +1592,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeat-compares-remembered-options-before-it-writes"
 file = "core/src/operations/sends/task_send/made_with.rs"
-find = "        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::OptionsOfDefinitionDiffer),"
-replace = "        RegistryNow::GivesOtherOptions => Ok(RepeatWrite::Allowed),"
+find = "            Self::GivesOtherOptions => RepeatWrite::OptionsOfDefinitionDiffer,"
+replace = "            Self::GivesOtherOptions => RepeatWrite::Allowed,"
 command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1761,23 +1761,187 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-start-by-an-app-asks-the-statement-first"
-file = "core/src/operations/sends/workflow_start/start.rs"
-find = '''            &self.prepared,
-            start_lineage_of(origin),
-        )
-        .await
-        .map_err(|error| error.failure(&site))?;
-        match in_one_statement {
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''        start,
+        lineage,
+        compare,
 '''
-replace = '''            &self.prepared,
-            StartLineage::StartedByTaskRun {
-                task_run_id: self.prepared.workflow_run_id,
+replace = '''        start,
+        match lineage {
+            _ => StartLineage::StartedByTaskRun {
+                task_run_id: start.workflow_run_id,
             },
-        )
-        .await
-        .map_err(|error| error.failure(&site))?;
-        match in_one_statement {
+        },
+        compare,
 '''
-command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_with_one_statement_and_at_most_one_drain --exact'
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_that_names_no_retention_with_one_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-by-an-app-takes-the-class-that-the-pool-remembers"
+file = "core/src/operations/wire/families/sends/resolve.rs"
+find = "        Some(class) => Ok((class, DefaultsOrigin::Remembered)),"
+replace = '''        Some(_) => workflow_default_retention_class_id(on, call, workflow_name, version)
+            .await
+            .map(|class| (class, DefaultsOrigin::ReadForThisCall)),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_that_names_no_retention_with_one_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-compares-a-remembered-class"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \'''
+replace = '''             AND wv.retention_class_id = coalesce(wv.retention_class_id, $26::smallint) \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement::one_statement_tests::a_compared_class_is_written_only_when_the_version_has_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-made-with-a-remembered-class-asks-for-a-new-build"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''                forget_the_class_of(on, site, start)?;
+                Ok(AfterFirstStatement::NewBuild)
+'''
+replace = '''                forget_the_class_of(on, site, start)?;
+                Ok(AfterFirstStatement::Transaction)
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::a_start_made_with_a_remembered_class_writes_nothing_where_no_call_builds_it_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-compares-its-class-by-a-read-before-the-transaction"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "        ClassCompare::WithTheRegistry => match registry_now(on, site, start).await? {"
+replace = "        ClassCompare::WithTheRegistry => match RegistryNow::GivesTheOptions {"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_finds_the_run_that_was_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-whose-key-exists-is-not-built-again"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::a_start_with_a_remembered_class_whose_key_exists_is_answered_by_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-second-try-of-a-start-looks-with-the-class-of-its-first-copy"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''    let batch = batch_of_one_start(start);
+'''
+replace = '''    let mut batch = batch_of_one_start(start);
+    let version = start.version.unwrap_or(1);
+    let name = start.workflow_name.as_str();
+    batch.items[0].retention_class_id =
+        workflow_default_retention_class_id(on, site.call, name, version).await?;
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_second_try_of_a_start_finds_its_run_after_a_deploy_between_the_tries --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-looks-for-its-first-copy-before-the-registry"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+'''
+replace = '''    let _read_first = repeat_write(on, site, start, class).await?;
+    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_registry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-compares-a-remembered-class-before-it-writes"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''            registry_now(on, site, start)
+                .await
+                .map(RegistryNow::repeat_write)
+'''
+replace = '''            registry_now(on, site, start)
+                .await
+                .map(|_now| RepeatWrite::Allowed)
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-of-a-start-whose-class-differs-starts-nothing"
+file = "core/src/broker/repeat.rs"
+find = '''            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
+                workflow_name: first_item.workflow_name.clone(),
+                version: first_item.version,
+            })
+'''
+replace = '''            let _first_item = first_item;
+            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-with-another-class-says-no-first-copy-commits"
+file = "core/src/broker/repeat.rs"
+find = "    let options_differ = matches!(ended, StartWorkflowError::OptionsOfDefinitionDiffer { .. });"
+replace = "    let options_differ = false;"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-lost-call-record-of-a-start-names-a-remembered-class"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''            Self::Remembered | Self::RememberedByTheLostCall => {
+                LeftOutOptions::RememberedNotCompared
+            }
+'''
+replace = '''            Self::Remembered | Self::RememberedByTheLostCall => LeftOutOptions::AsTheCallReadThem,
+'''
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-by-its-text-knows-that-its-class-was-remembered"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "            LeftOutOptions::RememberedNotCompared => Self::RememberedByTheLostCall,"
+replace = "            LeftOutOptions::RememberedNotCompared => Self::GivenOrRead,"
+command = 'cargo test -p horsies-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-text-of-a-lost-start-holds-the-flag-of-its-class"
+file = "core/src/broker/repeat.rs"
+find = '''        buf.push(class.byte());
+'''
+replace = '''        buf.push(match class {
+            LeftOutOptions::AsTheCallReadThem | LeftOutOptions::RememberedNotCompared => {
+                LeftOutOptions::AsTheCallReadThem.byte()
+            }
+        });
+'''
+command = 'cargo test -p horsies-core --lib -- broker::repeat::tests::the_text_of_a_lost_start_says_whether_its_class_was_remembered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-start-with-a-remembered-class-and-no-version-is-refused"
+file = "core/src/broker/repeat.rs"
+find = '''            (LeftOutOptions::RememberedNotCompared, None) => Err(malformed(
+                "a lost start with a remembered retention class names no version",
+            )),
+'''
+replace = '''            (LeftOutOptions::RememberedNotCompared, None) => Ok(Self { start, form, class }),
+'''
+command = 'cargo test -p horsies-core --lib -- broker::repeat::tests::a_lost_start_text_with_a_remembered_class_and_no_version_is_malformed --exact'
 expect = "fail"
 timeout_minutes = 45
