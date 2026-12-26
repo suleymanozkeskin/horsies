@@ -2264,7 +2264,10 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
         let mut conn = checkout_batch(&pool_a1, &TWO_SESSION_END_STMT, dl)
             .await
             .unwrap();
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, dl).await.unwrap();
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, dl)
+            .await
+            .unwrap();
         let rows = tx
             .query(
                 &TWO_SESSION_END_STMT
@@ -2343,7 +2346,10 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
         let mut conn = checkout_batch(&pool_a2, &TWO_SESSION_END_STMT, dl)
             .await
             .unwrap();
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, dl).await.unwrap();
+        let mut tx = conn
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, dl)
+            .await
+            .unwrap();
         let rows = tx
             .query(
                 &TWO_SESSION_END_STMT

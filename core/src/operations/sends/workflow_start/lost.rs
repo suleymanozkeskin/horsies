@@ -12,8 +12,9 @@
 
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    CheckedTextForm, OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RepeatOutcome,
-    TextFormError,
+    CheckedTextForm, LeftOutOptions, NotCommittedCause, OutcomeUnknownWorkflowStart,
+    OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
+    NOT_COMMITTED_AND_OPTIONS_DIFFER,
 };
 use crate::catalog::InvalidCallCode;
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
@@ -42,15 +43,17 @@ fn text_failure(error: &TextFormError) -> Failure {
     )
 }
 
-/// The lost call record of one prepared start.
+/// The lost call record of one prepared start. `class` says whether its retention
+/// class was remembered and not compared.
 ///
 /// Errors: an invalid-call failure when the text form of the start is over its
 /// size bound.
 pub(crate) fn start_record(
     start: &PreparedWorkflowStart,
     form: WorkflowForm,
+    class: LeftOutOptions,
 ) -> Result<LostCallRecord, Failure> {
-    let text = OutcomeUnknownWorkflowStart::checked_text_of(start, form)
+    let text = OutcomeUnknownWorkflowStart::checked_text_of(start, form, class)
         .map_err(|error| text_failure(&error))?;
     record_of(CallName::Start, std::slice::from_ref(start), text)
 }
@@ -97,9 +100,14 @@ pub(crate) fn repeat_answer<A>(
             first_call_committed,
             answer,
         } => Ok((answer, first_call_committed)),
-        RepeatOutcome::RefusedFirstCallNotCommitted { .. } => Err(Failure::refused(
+        RepeatOutcome::RefusedFirstCallNotCommitted { cause } => Err(Failure::refused(
             RefusalKind::RepeatRefusedFirstCallNotCommitted,
-            "the first call did not commit, and its id window is closed",
+            match cause {
+                NotCommittedCause::RangeClosed { .. } => {
+                    "the first call did not commit, and its id window is closed"
+                }
+                NotCommittedCause::OptionsOfDefinitionDiffer => NOT_COMMITTED_AND_OPTIONS_DIFFER,
+            },
         )),
         RepeatOutcome::OutcomeUnknowable { .. } => {
             let run_ids = NonEmptyRunIds::new(record.new_runs().ids().to_vec()).map_err(|_| {

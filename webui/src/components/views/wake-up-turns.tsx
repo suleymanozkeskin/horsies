@@ -16,7 +16,7 @@ import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import type { WakeUpEnd, WakeUpTurn } from '@/types/api';
 
-const TURN_OUTCOMES = ['goes_on', 'run_ended', 'quarantined', 'blamed', 'lost'] as const;
+const TURN_OUTCOMES = ['goes_on', 'run_ended', 'quarantined', 'blamed', 'cannot_go_on', 'lost'] as const;
 /** What the end of a turn means for the run. */
 export type TurnOutcome = (typeof TURN_OUTCOMES)[number];
 
@@ -37,6 +37,11 @@ const TURN_MARKS: Record<TurnOutcome, KeyItem> = {
     label: 'crash',
     color: 'var(--error)',
     hint: 'The code of the run stopped the turn: a crash, a time limit, a blocked event loop or a stuck body. It counts against the crash limit.',
+  },
+  cannot_go_on: {
+    label: 'cannot go on',
+    color: 'var(--warning-dark)',
+    hint: 'The database refused a statement of the turn, or a stored record of the run cannot be read. The run tries again later. It counts against the crash limit.',
   },
   lost: {
     label: 'lost',
@@ -61,6 +66,9 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
     case 'BLOCKED_SHARED_EVENT_LOOP':
     case 'STUCK_CHILD_KILLED':
       return 'blamed';
+    case 'DATABASE_STATEMENT_REFUSED':
+    case 'RECORD_UNREADABLE':
+      return 'cannot_go_on';
     case 'WORKER_SHUTDOWN_DRAIN_BOUND':
     case 'WORKER_LOST':
     case 'LOST_WITH_SHARED_CHILD_PROCESS':
@@ -78,10 +86,10 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
 }
 
 /** Whether the turn ended with no end of its own: with its worker, its child
- * process or its seat. */
+ * process or its seat, or at a failure of its engine. */
 export function isLostTurn(turn: WakeUpTurn): boolean {
   const outcome = turnOutcome(turn.ended_how);
-  return outcome === 'lost' || outcome === 'blamed';
+  return outcome === 'lost' || outcome === 'blamed' || outcome === 'cannot_go_on';
 }
 
 /** The key of the outcomes that `turns` have, in the order of the outcomes. */

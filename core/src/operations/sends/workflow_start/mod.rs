@@ -2,6 +2,8 @@
 //!
 //! - `start`: `StartWorkflow` and `StartWorkflowBatch`.
 //! - `rerun`: `RerunWorkflowRun`.
+//! - `class_of_version`: where the retention class of a start comes from, its first
+//!   statement and the compare of its repeat.
 //! - `answered`: the answer of a call and the copy that gave it.
 //! - `convert`: the `RefusalOf` impls of the workflow start and rerun errors.
 //! - `lost`: the repair record of a lost start.
@@ -16,6 +18,7 @@
 )]
 
 pub mod answered;
+pub(crate) mod class_of_version;
 pub mod convert;
 #[cfg(test)]
 pub(crate) mod fixture;

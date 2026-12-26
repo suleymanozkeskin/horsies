@@ -43,7 +43,7 @@ use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
+use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
 use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
@@ -459,6 +459,7 @@ impl ClientCore {
             connected,
             facts: self.build_facts(),
             caller: BuildCaller::App(&self.shared.checked),
+            defaults: DefaultsFrom::TheRegistry,
         }
     }
 

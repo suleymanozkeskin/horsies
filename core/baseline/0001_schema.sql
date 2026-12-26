@@ -1875,7 +1875,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
                                           -- OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17
                                           -- DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies
-                                          -- for this run, in as many wake-ups in a row as the crash limit), 18
+                                          -- for this run, in the wake-up that reached the crash limit), 18
                                           -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT.
                                           -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
@@ -1883,7 +1883,8 @@ CREATE TABLE horsies_workflow_runs (
     form smallint NOT NULL,               -- 1 graph, 2 durable function
     depth smallint NOT NULL,
     wake_up_state smallint NOT NULL,      -- 1 idle, 2 running
-    wake_up_crash_count smallint NOT NULL, -- consecutive counted crashes of wake-ups; at most the crash limit
+    wake_up_crash_count smallint NOT NULL, -- the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28,
+                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit
     wake_up_suspect_count smallint NOT NULL, -- the unexplained shared child process deaths that took a wake-up of
                                              -- this
                                           -- workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next
@@ -1993,12 +1994,12 @@ CREATE TABLE horsies_workflow_runs (
         open_steps >= 0 AND failed_steps >= 0 AND next_ended_rank >= 1 AND wake_up_crash_count >= 0
         AND wake_up_suspect_count BETWEEN 0 AND 2
     ),
-    -- The placement rule: a counted crash and a suspect count of 2 move the run to the ISOLATED route for the rest of
-    -- the run, so every state that follows from one of them has wake_up_placement 2.
+    -- The placement rule: a blamed wake-up and a suspect count of 2 move the run to the ISOLATED route for the rest of
+    -- the run. A suspect count of 2 and a quarantine at the crash limit (4) show it, so they have wake_up_placement 2. The
+    -- crash count does not show it: it counts the ends 28 and 29 too, which keep the route.
     CONSTRAINT horsies_workflow_runs_placement CHECK (
         wake_up_placement IN (1, 2)
-        AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2
-             AND quarantine_reason IS DISTINCT FROM 4))
+        AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))
     ),
     CONSTRAINT horsies_workflow_runs_start_priority CHECK (start_priority IS NULL OR start_priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_workflow_runs_segment_step_limit CHECK (
@@ -2445,11 +2446,13 @@ CREATE TABLE horsies_workflow_run_published_values (
 -- process was seen, or the seat occupant lease bound of that process passed); by the same release statement in the
 -- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
 -- the wake-up (then ended_how 15 and ended_at = greatest(the run-locked time, began_at) of that begin). ended_how and the
--- crash count: a crash counts only with a certain culprit (8, 9, 13, 14: blamed). A death of a reused child process
+-- crash count: two kinds of ends count. A crash counts only with a certain culprit (8, 9, 13, 14: blamed), and it moves
+-- the run to the ISOLATED route. A failure that the next wake-up meets again counts too (28, 29): a refused statement or
+-- an unreadable record. Its culprit is no child process, so the run keeps its route. A death of a reused child process
 -- that held only this wake-up is not a certain culprit (16): the next wake-up runs alone in a fresh child process,
 -- and only a crash there counts (the fresh-process confirmation). A time limit is blamed only on a seat alone and
--- outside a horsies database call (9); else 17 or 18. A horsies database call that failed is no time limit (26, not
--- blamed). A neighbour is never blamed (12, 21).
+-- outside a horsies database call (9); else 17 or 18. A horsies database call that failed for a cause that can clear is
+-- no time limit and does not count (26, not blamed). A neighbour is never blamed (12, 21).
 CREATE TABLE horsies_workflow_run_wake_ups (
     workflow_run_id uuid NOT NULL,
     wake_up_generation bigint NOT NULL,
@@ -2487,7 +2490,13 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- worker killed its child process (not blamed), 26 a horsies database call
                                           -- of the wake-up failed for a cause that can clear: a lost connection, a
                                           -- deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is
-                                          -- due again at once, and after more such ends in a row 1 s to 30 s later).
+                                          -- due again at once, and after more such ends in a row 1 s to 30 s later),
+                                          -- 28 the database refused a statement of the wake-up for a cause that stays,
+                                          -- 29 a stored record of the run or an answer of the database broke the
+                                          -- contract of its reader (28 and 29: the transaction that met the cause
+                                          -- writes nothing; not blamed, but the end counts toward the crash limit; the
+                                          -- wake-up is due again after the delay of 26; the wake-up that reaches the
+                                          -- limit quarantines the run with the reason of the same name).
                                           -- When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
@@ -2497,11 +2506,13 @@ CREATE TABLE horsies_workflow_run_wake_ups (
     span_id bigint NOT NULL, -- the span id of this wake-up
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
-    CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26)),
+    CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (
+        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)
+    ),
     -- Codes 19, 20, 22, 23 and 27 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode; 27: the end of an inline step was not written,
-    -- because a database call of its wake-up failed); codes 21, 24 and 25 are for attempts and wake-ups; code 26 is
-    -- for wake-ups only.
+    -- because a database call of its wake-up failed); codes 21, 24 and 25 are for attempts and wake-ups; codes 26, 28
+    -- and 29 are for wake-ups only.
     CONSTRAINT horsies_workflow_run_wake_ups_times CHECK (began_at <= ended_at AND steps_recorded >= 0),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
     -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or

@@ -244,7 +244,7 @@ async fn of_two_calls_on_one_ended_key_one_starts_the_run_and_the_other_tries_ag
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let pid_a = pid_in(&mut tx, deadline).await;
@@ -299,7 +299,7 @@ async fn a_run_end_that_waits_for_a_call_signalling_its_run_records_the_signal_a
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let pid_call = pid_in(&mut tx, deadline).await;
@@ -421,7 +421,7 @@ async fn repeat_beside_its_first_copy(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let first_copy = pid_in(&mut tx, deadline).await;
