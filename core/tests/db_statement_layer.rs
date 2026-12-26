@@ -16,6 +16,7 @@
 //! `synchronous_standby_names` names a standby that is not connected, so
 //! every commit with `synchronous_commit = on` waits for it.
 
+use crate::test_database;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,20 +149,6 @@ fn test_environment() -> ConnectionEnvironment {
 
 fn server_url() -> String {
     test_database::server_url()
-}
-
-/// The test databases of the core (`src/test_support/database.rs`). This
-/// binary creates empty databases only.
-#[allow(dead_code)]
-#[path = "../src/test_support/database.rs"]
-mod test_database;
-
-/// Installs the schema into a test template through the public API. This
-/// binary creates empty databases only, so it never runs.
-#[allow(dead_code)]
-async fn install_template(url: &str) {
-    let _ = url;
-    unreachable!("this test binary creates empty databases only");
 }
 
 /// The same URL with another database and extra query parameters.

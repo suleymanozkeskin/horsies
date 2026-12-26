@@ -16,8 +16,7 @@ use horsies::{
     TestSettings, WaitAnswer,
 };
 
-#[path = "support/psql.rs"]
-mod psql;
+use crate::psql;
 
 const Q: Queue = Queue::new("caller_q", 1);
 
