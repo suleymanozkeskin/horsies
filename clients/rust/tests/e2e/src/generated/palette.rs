@@ -9,9 +9,9 @@ use horsies::{
     BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, DefinitionRef, Definitions, DurableChildCall, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall,
-    GraphChildCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentWithOpenSteps,
-    NodeCall, Retry, RunDeadline, RunLimit, RunStop, StepCall, StepEndHookInput, Task, TaskCall,
-    TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
+    GraphChildCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentReason, NodeCall,
+    Retry, RunDeadline, RunLimit, RunStop, StepCall, StepEndHookInput, Task, TaskCall, TaskRunRef,
+    TaskSpec, WhenFull, WorkflowContext,
 };
 
 use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};
@@ -479,10 +479,9 @@ pub struct PaletteOps {
     pub hook_definition: HookDefinitionMaker,
     pub durable_call: fn(u8, RunIn) -> DurableFunctionCall<RunIn, PaletteNodeValue, GenError>,
     pub graph_call: fn(RunIn) -> GraphCall<RunIn, PaletteNodeValue>,
-    pub async_new_segment:
-        fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
+    pub async_new_segment: fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentReason>,
     pub blocking_new_segment:
-        fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
+        fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentReason>,
     pub durable_v1_ref:
         fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
     pub durable_v2_ref:
@@ -495,7 +494,7 @@ fn unavailable_async_new_segment(
     _ctx: &WorkflowContext,
     _version: u8,
     _input: RunIn,
-) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+) -> Result<NewSegment, NewSegmentReason> {
     panic!("a blocking palette has no async new_segment")
 }
 
@@ -503,7 +502,7 @@ fn unavailable_blocking_new_segment(
     _ctx: &blocking::WorkflowContext,
     _version: u8,
     _input: RunIn,
-) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+) -> Result<NewSegment, NewSegmentReason> {
     panic!("an async palette has no blocking new_segment")
 }
 
@@ -648,7 +647,7 @@ macro_rules! define_new_segment {
             ctx: &WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             match version {
                 1 => ctx.new_segment::<$v1>(input),
                 _ => ctx.new_segment::<$v2>(input),
@@ -658,26 +657,26 @@ macro_rules! define_new_segment {
             ctx: &blocking::WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             unavailable_blocking_new_segment(ctx, version, input)
         }
         const NEW_SEGMENT_ASYNC: fn(
             &WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_blocking;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_blocking;
     };
     (blocking, $v1:ident, $v2:ident) => {
         fn new_segment_blocking(
             ctx: &blocking::WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             match version {
                 1 => ctx.new_segment::<$v1>(input),
                 _ => ctx.new_segment::<$v2>(input),
@@ -687,19 +686,19 @@ macro_rules! define_new_segment {
             ctx: &WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             unavailable_async_new_segment(ctx, version, input)
         }
         const NEW_SEGMENT_ASYNC: fn(
             &WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_blocking;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_blocking;
     };
 }
 

@@ -42,7 +42,8 @@ use crate::worker::executor::wake_up_host::{
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::wake_up::{
-    yield_wake_up, BegunWakeUp, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    yield_wake_up, BegunWakeUp, EngineStopCause, WakeUpPolicy, WakeUpReleaseOutcome,
+    YieldWakeUpRequest,
 };
 
 /// More time than one unit of database work has on the pools of the fixture
@@ -977,9 +978,10 @@ async fn engine_stopped_without_a_database(
     })
     .await;
     match report {
-        Err(error) if error.is_retryable() => {
-            WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 }
-        }
+        Err(error) if error.is_retryable() => WakeUpBodyDecision::EngineStopped {
+            cause: EngineStopCause::DatabaseCallFailed,
+            steps_recorded: 0,
+        },
         other => panic!("the end of the inline attempt cannot be written: {other:?}"),
     }
 }
@@ -1405,7 +1407,6 @@ async fn an_ending_that_recovers_a_lost_inline_attempt_ends_the_run() {
         next_due_at: None,
         next_route_id: None,
         crash_limit: 3,
-        is_transient_db_error: true,
     };
     let recorded = PostgresWakeUpCommitter::new(Arc::clone(&fx.pool), StatementLog::Off)
         .commit(&lost)

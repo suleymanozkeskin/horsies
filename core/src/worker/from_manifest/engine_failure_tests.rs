@@ -127,7 +127,7 @@ async fn a_refused_run_is_quarantined_and_its_neighbour_on_the_same_child_comple
     );
     assert_eq!(detail["sqlstate"], "23514", "{detail}");
     assert_eq!(detail["message"], "the test refuses this end", "{detail}");
-    let mut ends = vec![(SeatEndCode::DatabaseCallFailed, None); CRASH_LIMIT - 1];
+    let mut ends = vec![(SeatEndCode::DatabaseStatementRefused, None); CRASH_LIMIT - 1];
     ends.push((SeatEndCode::QuarantinedWorkflowRun, None));
     assert_eq!(wake_up_records(&database, refused).await, ends);
     assert_eq!(

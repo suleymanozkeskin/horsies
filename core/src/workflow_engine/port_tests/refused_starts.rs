@@ -71,7 +71,7 @@ fn two_nodes_after_a_gate() -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-        match_key_digest: None,
+        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,
     };

@@ -132,15 +132,44 @@ pub fn encode_recorded_now(ts: DateTime<Utc>) -> Vec<u8> {
 /// The name that the record of a refused `new_segment` call carries.
 pub const SEGMENT_REFUSAL_NAME: &str = "new_segment_refused";
 
-/// The plain payload of a recorded refusal of `new_segment`: the number of
-/// open steps that the call met.
-pub fn encode_segment_refusal(open_steps: i32) -> Vec<u8> {
-    open_steps.to_string().into_bytes()
+/// Why `new_segment` refused. The record of the call holds it, so each replay
+/// gives the same answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentRefusal {
+    /// Steps, children or waits of the segment were open at the call.
+    OpenSteps { open_steps: i32 },
+    /// The stored form of the input was above the stored value limit.
+    InputTooLarge {
+        stored_bytes: usize,
+        limit_bytes: usize,
+    },
 }
 
-/// Decodes the open steps of a recorded refusal of `new_segment`.
-pub fn decode_segment_refusal(plain_bytes: &[u8]) -> Option<i32> {
-    std::str::from_utf8(plain_bytes).ok()?.parse().ok()
+/// The plain payload of a recorded refusal of `new_segment`: the number of
+/// open steps, or the two sizes with a slash between them.
+pub fn encode_segment_refusal(refusal: SegmentRefusal) -> Vec<u8> {
+    match refusal {
+        SegmentRefusal::OpenSteps { open_steps } => open_steps.to_string(),
+        SegmentRefusal::InputTooLarge {
+            stored_bytes,
+            limit_bytes,
+        } => format!("{stored_bytes}/{limit_bytes}"),
+    }
+    .into_bytes()
+}
+
+/// Decodes the payload of [`encode_segment_refusal`]; `None` for other bytes.
+pub fn decode_segment_refusal(plain_bytes: &[u8]) -> Option<SegmentRefusal> {
+    let text = std::str::from_utf8(plain_bytes).ok()?;
+    match text.split_once('/') {
+        Some((stored, limit)) => Some(SegmentRefusal::InputTooLarge {
+            stored_bytes: stored.parse().ok()?,
+            limit_bytes: limit.parse().ok()?,
+        }),
+        None => Some(SegmentRefusal::OpenSteps {
+            open_steps: text.parse().ok()?,
+        }),
+    }
 }
 
 /// Decodes a recorded `now()` UTC timestamp.

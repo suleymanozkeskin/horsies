@@ -875,6 +875,8 @@ pub const fn decide_wake_up_probation(
         | SeatEndCode::SeatOccupantLeaseExpired
         | SeatEndCode::SeatDefect
         | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => {
             if already_isolated {
                 WakeUpProbationRouting::IsolatedForLife {

@@ -19,6 +19,10 @@ name = "db_statement_layer"
 path = "tests/db_statement_layer.rs"
 
 [[test]]
+name = "leaf_lock_order"
+path = "tests/leaf_lock_order.rs"
+
+[[test]]
 name = "listener_contract"
 path = "tests/listener_contract.rs"
 
@@ -33,6 +37,10 @@ path = "tests/partition_seed_guard.rs"
 [[test]]
 name = "public_surface"
 path = "tests/public_surface.rs"
+
+[[test]]
+name = "permit_return_order"
+path = "tests/permit_return_order.rs"
 
 [[test]]
 name = "user_value_text"

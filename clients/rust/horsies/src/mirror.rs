@@ -261,6 +261,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::RunLimitOfDefinitionDiffers => {
             horsies_core::catalog::DeployCode::RunLimitOfDefinitionDiffers
         }
+        DeployCode::OptionsOfDefinitionDiffer => {
+            horsies_core::catalog::DeployCode::OptionsOfDefinitionDiffer
+        }
         DeployCode::ScheduleNotRegistered => {
             horsies_core::catalog::DeployCode::ScheduleNotRegistered
         }
@@ -460,6 +463,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::RunLimitOfDefinitionDiffers => {
             DeployCode::RunLimitOfDefinitionDiffers
+        }
+        horsies_core::catalog::DeployCode::OptionsOfDefinitionDiffer => {
+            DeployCode::OptionsOfDefinitionDiffer
         }
         horsies_core::catalog::DeployCode::ScheduleNotRegistered => {
             DeployCode::ScheduleNotRegistered
@@ -1782,6 +1788,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::GraphSignalWaitOfEndRequest => {
             horsies_core::check::CheckProblemCode::GraphSignalWaitOfEndRequest
         }
+        CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange
+        }
         CheckProblemCode::ErrorCodeTextInvalid => {
             horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid
         }
@@ -1849,6 +1858,9 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::SignalBufferLimitConflict => {
             horsies_core::check::CheckProblemCode::SignalBufferLimitConflict
+        }
+        CheckProblemCode::SignalMatchKeyRuleConflict => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict
         }
         CheckProblemCode::PublishedValueNameRepeated => {
             horsies_core::check::CheckProblemCode::PublishedValueNameRepeated
@@ -1961,6 +1973,9 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::AwaitedSignalRemoved => {
             horsies_core::check::CheckProblemCode::AwaitedSignalRemoved
+        }
+        CheckProblemCode::SignalMatchKeyRuleChanged => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged
         }
         CheckProblemCode::ReferencedTaskRemoved => {
             horsies_core::check::CheckProblemCode::ReferencedTaskRemoved
@@ -2189,6 +2204,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::SignalMatchKeyMissing => None,
         horsies_core::check::CheckProblemCode::SignalMatchKeyNotTaken => None,
+        horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            Some(CheckProblemCode::SignalMatchKeySizeOutOfRange)
+        }
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }
@@ -2261,6 +2279,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::SignalBufferLimitConflict => {
             Some(CheckProblemCode::SignalBufferLimitConflict)
+        }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict => {
+            Some(CheckProblemCode::SignalMatchKeyRuleConflict)
         }
         horsies_core::check::CheckProblemCode::PublishedValueNameRepeated => {
             Some(CheckProblemCode::PublishedValueNameRepeated)
@@ -2398,6 +2419,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::AwaitedSignalRemoved => {
             Some(CheckProblemCode::AwaitedSignalRemoved)
+        }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged => {
+            Some(CheckProblemCode::SignalMatchKeyRuleChanged)
         }
         horsies_core::check::CheckProblemCode::ReferencedTaskRemoved => {
             Some(CheckProblemCode::ReferencedTaskRemoved)
@@ -2826,6 +2850,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         }
         ReasonCode::RunLimitOfDefinitionDiffers => {
             Some(horsies_core::refusal::RefusalCode::RunLimitOfDefinitionDiffers)
+        }
+        ReasonCode::OptionsOfDefinitionDiffer => {
+            Some(horsies_core::refusal::RefusalCode::OptionsOfDefinitionDiffer)
         }
         ReasonCode::ScheduleNotRegistered => {
             Some(horsies_core::refusal::RefusalCode::ScheduleNotRegistered)
@@ -3326,6 +3353,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::RunLimitOfDefinitionDiffers => {
             Some(ReasonCode::RunLimitOfDefinitionDiffers)
+        }
+        horsies_core::refusal::RefusalCode::OptionsOfDefinitionDiffer => {
+            Some(ReasonCode::OptionsOfDefinitionDiffer)
         }
         horsies_core::refusal::RefusalCode::ScheduleNotRegistered => {
             Some(ReasonCode::ScheduleNotRegistered)

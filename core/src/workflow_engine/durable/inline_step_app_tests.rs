@@ -33,6 +33,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendItemOutcome;
 use crate::broker::pools::{CoreHandle, PoolProfile};
+use crate::broker::repeat::OutcomeUnknownTaskSend;
 use crate::client::{AttemptAppFacts, AttemptHandle, FaultSeam, HeldFence, SendsAndStarts};
 use crate::core::config::PostgresConfig;
 use crate::core::registry::task::TaskRegistry;
@@ -651,6 +652,83 @@ async fn send_and_repeat(attempt: &AttemptHandle, replies: &mut Replies) -> Uuid
     let sent = run_of(&repaired["repaired"]["answer"]["item"]);
     replies.0.push(("repeat", Ok(repaired)));
     sent
+}
+
+/// The arguments of a send of `work.echo` that names no priority and no retention.
+fn send_with_left_out_options() -> Value {
+    let mut item = task_item(whole(b"{}"));
+    item["priority"] = Value::Null;
+    item["retention"] = Value::Null;
+    json!({ "task": task(SENT_TASK), "item": item })
+}
+
+/// A step sends a task once, so that its pool knows the defaults of the task. A deploy
+/// changes the priority of each queue. The step sends again, and the reply of that send
+/// is lost. Gives the text of the lost call.
+async fn send_lost_after_a_deploy(
+    attempt: AttemptHandle,
+    hooks: Arc<LostReplyHooks>,
+    url: String,
+) -> String {
+    let _knows_the_defaults = called(&attempt, "send_task", send_with_left_out_options(), b"{}")
+        .await
+        .expect("the first send of the step is answered");
+    let deploy = crate::test_support::connect(&url).await;
+    let changed = deploy
+        .execute(
+            "UPDATE horsies.horsies_queues SET priority = priority + 1",
+            &[],
+        )
+        .await
+        .expect("the deploy of the priority");
+    assert!(changed >= 1, "the deploy changed a queue");
+    hooks.arm(CallName::Send);
+    let lost = called(&attempt, "send_task", send_with_left_out_options(), b"{}")
+        .await
+        .expect_err("the reply of the send is lost");
+    lost["lost_call"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the lost send has the text of its call: {lost}"))
+        .to_owned()
+}
+
+/// A send of an attempt is built with a read of the registry, and it writes the options
+/// that its lost call record names. So after a deploy that changed the priority of the
+/// queue, the record of a lost send names the priority that its run has: a repeat of
+/// that record looks for the run that the send wrote.
+#[tokio::test]
+async fn the_lost_call_record_of_a_send_of_a_step_names_the_priority_of_its_run_after_a_deploy() {
+    let fx = DurableFixture::new().await;
+    let begun = begun_parent(&fx).await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let host = StepHost {
+        faults: seam_of(&hooks),
+        ..StepHost::of(&fx)
+    };
+    let url = fx.db.url().to_owned();
+    let script = move |attempt: AttemptHandle| {
+        send_lost_after_a_deploy(attempt, Arc::clone(&hooks), url.clone())
+    };
+
+    let text = in_inline_step(&begun, host, BodyForm::Async, script).await;
+
+    let recorded = OutcomeUnknownTaskSend::parse(&text)
+        .expect("the text of a lost send")
+        .send;
+    let stored: i16 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT priority FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&recorded.task_run_id],
+        )
+        .await
+        .expect("the run of the lost send is written")
+        .get(0);
+    assert_eq!(
+        recorded.priority, stored,
+        "the record names another priority than the run has"
+    );
 }
 
 /// Calls each operation of `attempt.app`: the creating calls, the calls on the

@@ -36,7 +36,8 @@ use crate::db::{
 };
 use crate::workflow_engine::durable::frontier::PendingStepEnd;
 use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
-use crate::workflow_engine::durable::DurableBodyError;
+use crate::workflow_engine::durable::{DurableBodyError, DurableTurnOutcome};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 /// The database access of one durable context.
 #[derive(Clone)]
@@ -119,6 +120,43 @@ pub(super) struct ContextTransaction<'a> {
     wrote: Option<PendingEnd>,
 }
 
+/// Why the transaction of a call, or another write of the run, did not begin. Nothing
+/// of it is written, and the pending end is pending still.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TransactionNotBegun {
+    /// The write of the pending end found a leaf of the run gone, so the run is absent.
+    /// The transaction that found it is rolled back, and another one finds the same.
+    #[error("a leaf of the workflow run is gone")]
+    RunAbsent,
+    /// The checkout, the begin or the write of the pending end failed.
+    /// [`TransactionConnection::begin`] gives this too when the leaf of the steps or of
+    /// their events is gone: the entry of the engine reads then whether it is.
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+impl TransactionNotBegun {
+    /// The end of a turn that writes nothing more, because its write did not begin. Pure.
+    ///
+    /// Errors: the failure of the checkout, of the begin or of the write of the pending
+    /// end.
+    pub(super) fn into_turn_end(self) -> Result<DurableTurnOutcome, BrokerError> {
+        match self {
+            Self::RunAbsent => Ok(DurableTurnOutcome::RunAbsent),
+            Self::Broker(error) => Err(error),
+        }
+    }
+}
+
+impl From<TransactionNotBegun> for DurableBodyError {
+    fn from(not_begun: TransactionNotBegun) -> Self {
+        match not_begun {
+            TransactionNotBegun::RunAbsent => Self::RunAbsent,
+            TransactionNotBegun::Broker(error) => Self::Broker(error),
+        }
+    }
+}
+
 /// A connection for one read in autocommit.
 pub(super) struct ReadConnection(PooledConnection);
 
@@ -141,13 +179,20 @@ impl ContextDatabase {
     /// Writes the pending end in a transaction of its own; does nothing when there is
     /// none.
     ///
-    /// Errors: as [`PendingStepEnd::write`]. The end is pending still.
-    pub(super) async fn write_pending_end(&self) -> Result<(), BrokerError> {
-        if let Some(pending) = self.pending.get() {
-            pending.write(&self.pool).await?;
-            self.pending.clear();
+    /// Errors: as [`PendingStepEnd::write`], with [`TransactionNotBegun::RunAbsent`] when
+    /// a leaf of the run is gone. The end is pending still, so every later write of the
+    /// turn meets the same answer.
+    pub(super) async fn write_pending_end(&self) -> Result<(), TransactionNotBegun> {
+        let Some(pending) = self.pending.get() else {
+            return Ok(());
+        };
+        match pending.write(&self.pool).await? {
+            LeafAnswer::Answered(()) => {
+                self.pending.clear();
+                Ok(())
+            }
+            LeafAnswer::LeafGone => Err(TransactionNotBegun::RunAbsent),
         }
-        Ok(())
     }
 
     /// The deadline of one unit of database work that starts now.
@@ -161,15 +206,16 @@ impl ContextDatabase {
     /// lock another run before its own one, and a transaction that wrote the end holds
     /// the lock of its own run already.
     ///
-    /// Errors: the write of the pending end or the checkout failed.
+    /// Errors: as [`Self::write_pending_end`], or the checkout failed.
     pub(super) async fn for_a_transaction(
         &self,
         first: &'static TypedStatement,
         deadline: WorkDeadline,
-    ) -> Result<TransactionConnection, BrokerError> {
+    ) -> Result<TransactionConnection, TransactionNotBegun> {
         self.write_pending_end().await?;
         self.for_a_transaction_that_writes_the_pending_end(first, deadline)
             .await
+            .map_err(TransactionNotBegun::Broker)
     }
 
     /// A connection for a transaction that locks its own run before anything else. The
@@ -220,8 +266,8 @@ impl ContextDatabase {
 
     /// Writes the pending end, and gives the proof that none is left.
     ///
-    /// Errors: the write of the pending end failed.
-    pub(super) async fn without_a_pending_end(&self) -> Result<NoPendingEnd, BrokerError> {
+    /// Errors: as [`Self::write_pending_end`].
+    pub(super) async fn without_a_pending_end(&self) -> Result<NoPendingEnd, TransactionNotBegun> {
         self.write_pending_end().await?;
         Ok(NoPendingEnd(()))
     }
@@ -229,11 +275,11 @@ impl ContextDatabase {
     /// The pool, for code outside the context that does `_write`, after the pending end
     /// is written.
     ///
-    /// Errors: the write of the pending end failed.
+    /// Errors: as [`Self::write_pending_end`].
     pub(super) async fn pool_to_write(
         &self,
         _write: RunWrite,
-    ) -> Result<&Arc<CorePool>, BrokerError> {
+    ) -> Result<&Arc<CorePool>, TransactionNotBegun> {
         self.write_pending_end().await?;
         Ok(&self.pool)
     }
@@ -247,27 +293,35 @@ impl ContextDatabase {
 impl TransactionConnection {
     /// Begins the transaction, and writes the pending end in it when there is one.
     ///
-    /// Errors: as [`PooledConnection::begin`], or the write of the pending end failed.
+    /// Errors: as [`PooledConnection::begin`]; the write of the pending end failed, or
+    /// found the leaf of the run gone ([`TransactionNotBegun`]). The transaction
+    /// is rolled back, so the caller has none. The caller gives a failure on as the end of
+    /// its call, and the entry of the engine reads whether a leaf of the run is gone.
     pub(super) async fn begin(
         &mut self,
         isolation: IsolationLevel,
         deadline: WorkDeadline,
-    ) -> Result<ContextTransaction<'_>, BrokerError> {
-        let mut transaction = self.connection.begin(isolation, deadline).await?;
-        let Some(pending) = self.joins.get() else {
-            return Ok(ContextTransaction {
-                transaction,
-                wrote: None,
-            });
-        };
-        if let Err(error) = pending.write_in(&mut transaction, deadline).await {
-            let _rolled_back = roll_back(transaction, deadline).await;
-            return Err(error);
-        }
-        Ok(ContextTransaction {
-            transaction,
-            wrote: Some(self.joins.clone()),
-        })
+    ) -> Result<ContextTransaction<'_>, TransactionNotBegun> {
+        let begun = self.connection.begin(isolation, deadline).await;
+        let transaction = begun.map_err(BrokerError::from)?;
+        with_the_pending_end(transaction, &self.joins, deadline).await
+    }
+
+    /// As [`Self::begin`], for a transaction whose statements can return permits of
+    /// claims ([`PooledConnection::begin_owing_permit_returns`]).
+    ///
+    /// Errors: as [`Self::begin`].
+    pub(super) async fn begin_owing_permit_returns(
+        &mut self,
+        isolation: IsolationLevel,
+        deadline: WorkDeadline,
+    ) -> Result<ContextTransaction<'_>, TransactionNotBegun> {
+        let begun = self
+            .connection
+            .begin_owing_permit_returns(isolation, deadline)
+            .await;
+        let transaction = begun.map_err(BrokerError::from)?;
+        with_the_pending_end(transaction, &self.joins, deadline).await
     }
 
     /// The connection itself, for code outside the context that does `_use` after the
@@ -279,6 +333,38 @@ impl TransactionConnection {
     ) -> &mut PooledConnection {
         &mut self.connection
     }
+}
+
+/// Writes the pending end that `joins` holds in `transaction`, when there is one.
+///
+/// Errors: the write failed, or it found the leaf of the run gone
+/// ([`TransactionNotBegun`]). The transaction is rolled back.
+async fn with_the_pending_end<'a>(
+    mut transaction: Transaction<'a>,
+    joins: &PendingEnd,
+    deadline: WorkDeadline,
+) -> Result<ContextTransaction<'a>, TransactionNotBegun> {
+    let Some(pending) = joins.get() else {
+        return Ok(ContextTransaction {
+            transaction,
+            wrote: None,
+        });
+    };
+    match pending.write_in(&mut transaction, deadline).await {
+        Ok(LeafAnswer::Answered(())) => {}
+        Ok(LeafAnswer::LeafGone) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::RunAbsent);
+        }
+        Err(error) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::Broker(error));
+        }
+    }
+    Ok(ContextTransaction {
+        transaction,
+        wrote: Some(joins.clone()),
+    })
 }
 
 impl<'a> Deref for ContextTransaction<'a> {

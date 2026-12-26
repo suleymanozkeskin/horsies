@@ -37,6 +37,7 @@ use crate::workflow_engine::child_cascade::keep_carried_items_in;
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
@@ -53,7 +54,8 @@ pub(super) enum InboxRest {
 
 /// Takes the items of `inbox`, in their order, while the phase has room, and
 /// deletes them. An item that the cascades to the child runs carry stays until
-/// their delivery deletes it.
+/// their delivery deletes it. [`LeafAnswer::LeafGone`]: an item needs a leaf of the run
+/// that is gone, and no item is deleted.
 ///
 /// Errors: a statement failed, or an item breaks its CHECK or names a step or a
 /// child that has no row.
@@ -62,7 +64,7 @@ pub(super) async fn take_inbox_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     inbox: &[InboxRow],
-) -> Result<InboxRest, BrokerError> {
+) -> Result<LeafAnswer<InboxRest>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let run_id = ctx.start.begun.workflow_run_id;
     let mut room = PhaseRoom::of(deadline);
@@ -71,8 +73,10 @@ pub(super) async fn take_inbox_in(
         if !room.take(piece_of(ctx, state, item)) {
             break;
         }
-        Box::pin(take_item_in(tx, ctx, state, item)).await?;
-        taken.push(item.seq);
+        match Box::pin(take_item_in(tx, ctx, state, item)).await? {
+            LeafAnswer::Answered(()) => taken.push(item.seq),
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        }
     }
     let rest = match taken.len() == inbox.len() {
         true => InboxRest::Nothing,
@@ -88,7 +92,7 @@ pub(super) async fn take_inbox_in(
         let _deleted: u64 = execute_in(tx, log, &delete, deadline).await?;
     }
     keep_carried_items_in(tx, log, run_id, &state.cascades, deadline).await?;
-    Ok(rest)
+    Ok(LeafAnswer::Answered(rest))
 }
 
 /// What `item` costs the slice. The set statements of the slice write the end of
@@ -121,24 +125,27 @@ fn ended_before(steps: &RunSteps, item: &InboxRow) -> bool {
         .is_some_and(|step| step.state >= STEP_SUCCEEDED)
 }
 
-/// Takes one inbox item.
+/// Takes one inbox item. [`LeafAnswer::LeafGone`]: the item needs a leaf of the run that
+/// is gone: of the signals, of the outcomes, of the events or of the published values.
 async fn take_item_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     item: &InboxRow,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     match item.kind {
         1 => Box::pin(take_step_end_in(tx, ctx, state, item)).await,
         2 => match item.signal_seq {
             Some(signal_seq) => Box::pin(take_signal_in(tx, ctx, state, signal_seq)).await,
-            None => Ok(()),
+            None => Ok(LeafAnswer::Answered(())),
         },
         3 => Box::pin(take_child_end_in(tx, ctx, state, item)).await,
-        4 => Box::pin(take_command_in(tx, ctx, state, item)).await,
+        4 => Box::pin(take_command_in(tx, ctx, state, item))
+            .await
+            .map(LeafAnswer::Answered),
         // A change (5) or a reply (6) answers the wait of a durable function: a
         // graph consumes it.
-        5 | 6 => Ok(()),
+        5 | 6 => Ok(LeafAnswer::Answered(())),
         _ => Err(inbox_shape_defect(
             ctx.start.begun.workflow_run_id,
             item,
@@ -161,16 +168,18 @@ fn step_of_item(run_id: Uuid, steps: &RunSteps, item: &InboxRow) -> Result<i32, 
 }
 
 /// Takes the end of the task run of a step: its outcome is in the leaf already.
+/// [`LeafAnswer::LeafGone`]: the leaf of the published values is gone.
 async fn take_step_end_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     item: &InboxRow,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let run_id = ctx.start.begun.workflow_run_id;
     let step_seq = step_of_item(run_id, &state.steps, item)?;
     if ended_before(&state.steps, item) {
-        return drop_duplicate_in(tx, ctx, step_seq, DroppedInboxKind::StepEnded).await;
+        drop_duplicate_in(tx, ctx, step_seq, DroppedInboxKind::StepEnded).await?;
+        return Ok(LeafAnswer::Answered(()));
     }
     let end = match item.outcome_kind {
         Some(1) => StepEnd::Succeeded,
@@ -185,33 +194,50 @@ async fn take_step_end_in(
         }
     };
     state.steps.end(step_seq, end, ctx.start.db_now);
-    if end == StepEnd::Succeeded {
-        publish_output_in(tx, ctx, state, step_seq).await?;
+    publish_after_end_in(tx, ctx, state, step_seq, end).await
+}
+
+/// Publishes the output of the step `step_seq` that ended as `end`, when it succeeded.
+/// [`LeafAnswer::LeafGone`]: as [`publish_output_in`].
+///
+/// Errors: as [`publish_output_in`].
+async fn publish_after_end_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    step_seq: i32,
+    end: StepEnd,
+) -> Result<LeafAnswer<()>, BrokerError> {
+    match end == StepEnd::Succeeded {
+        true => publish_output_in(tx, ctx, state, step_seq).await,
+        false => Ok(LeafAnswer::Answered(())),
     }
-    Ok(())
 }
 
 /// Publishes the output of the succeeded step `step_seq` under the name that its
-/// node gives, when it gives one.
+/// node gives, when it gives one. [`LeafAnswer::LeafGone`]: the leaf of the published
+/// values is gone.
+///
+/// Errors: the statement failed, or the workflow does not declare the name.
 async fn publish_output_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     step_seq: i32,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let WorkflowRunLocation {
         workflow_run_id,
         retention_class_id,
     } = ctx.run();
     let node = ctx.start.shape.node(step_seq);
     let Some(name) = node.and_then(|node| node.kind.publish_as()) else {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(()));
     };
     let value_name_id = ctx
         .start
         .reg
         .declared_value_name_id(workflow_run_id, step_seq, name)?;
-    upsert_published_value_in(
+    let publish = upsert_published_value_in(
         tx,
         ctx.start.log,
         ctx.leaves.published_values,
@@ -221,10 +247,12 @@ async fn publish_output_in(
         step_seq,
         ctx.start.db_now,
         ctx.start.deadline,
-    )
-    .await?;
+    );
+    let LeafAnswer::Answered(()) = publish.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     state.published_value_ids.push(value_name_id);
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// Drops an item of `kind` that came after the end of the step `step_seq`, with
@@ -248,15 +276,16 @@ async fn drop_duplicate_in(
 }
 
 /// Gives a signal that arrived to the first open wait that takes it. A signal
-/// that no open wait takes stays buffered.
+/// that no open wait takes stays buffered. [`LeafAnswer::LeafGone`]: the leaf of the
+/// signals, of the outcomes or of the published values is gone.
 async fn take_signal_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     signal_seq: i64,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let begun = ctx.start.begun;
-    let ended = Box::pin(try_match_graph_signal_in(
+    let matched = Box::pin(try_match_graph_signal_in(
         tx,
         ctx.start.log,
         ctx.leaves.signals,
@@ -275,43 +304,49 @@ async fn take_signal_in(
         ctx.start.deadline,
     ))
     .await?;
+    let LeafAnswer::Answered(ended) = matched else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     if let Some(step_seq) = ended {
         state
             .steps
             .end(step_seq, StepEnd::Succeeded, ctx.start.db_now);
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// Takes the end of the child run of a step: the output or the failure of the
 /// child becomes the outcome of the step. The run left the child of a released
 /// step running: its end changes nothing here, and it is no duplicate.
+/// [`LeafAnswer::LeafGone`]: as [`record_child_outcome_in`], or the leaf of the published
+/// values is gone.
 async fn take_child_end_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     item: &InboxRow,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let run_id = ctx.start.begun.workflow_run_id;
     let step_seq = step_of_item(run_id, &state.steps, item)?;
     let step_state = state.steps.row(step_seq).map(|step| step.state);
     if step_state == Some(STEP_KEPT_RUNNING) {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(()));
     }
     if ended_before(&state.steps, item) {
-        return drop_duplicate_in(tx, ctx, step_seq, DroppedInboxKind::ChildEnded).await;
+        drop_duplicate_in(tx, ctx, step_seq, DroppedInboxKind::ChildEnded).await?;
+        return Ok(LeafAnswer::Answered(()));
     }
     let child_of_step = state.steps.row(step_seq);
     let Some(child_id) = child_of_step.and_then(|step| step.child_workflow_run_id) else {
         return Err(started_child_step_without_child(run_id, step_seq));
     };
     let child = Box::pin(read_ended_child_in(tx, ctx, step_seq, child_id)).await?;
-    let end = Box::pin(record_child_outcome_in(tx, ctx, state, step_seq, *child)).await?;
+    let record = Box::pin(record_child_outcome_in(tx, ctx, state, step_seq, *child));
+    let LeafAnswer::Answered(end) = record.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     state.steps.end(step_seq, end, ctx.start.db_now);
-    if end == StepEnd::Succeeded {
-        publish_output_in(tx, ctx, state, step_seq).await?;
-    }
-    Ok(())
+    publish_after_end_in(tx, ctx, state, step_seq, end).await
 }
 
 /// The row of the child run `child_id` of the step `step_seq`.
@@ -319,7 +354,9 @@ async fn take_child_end_in(
 /// Errors: the child has no row. The end of a child writes the item in the
 /// transaction that ends the child, and the row is in the range of the tree,
 /// which cannot close while the parent runs: a missing child is a defect, never
-/// an end made up from the item.
+/// an end made up from the item. The row lock of the parent holds this leaf, so no
+/// drop can come before this read; a leaf that is gone all the same is the same
+/// defect. The caller rolls back after an error.
 async fn read_ended_child_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -337,15 +374,18 @@ async fn read_ended_child_in(
         ctx.start.deadline,
     );
     match Box::pin(read).await? {
-        RunRowProbe::Found(child) => Ok(child),
-        RunRowProbe::Absent => Err(ContractBreach::row_missing(
-            format!(
-                "the child run {child_id} of step {step_seq} of graph run {}, which has ended,",
-                begun.workflow_run_id
-            ),
-            ctx.leaves.runs,
-        )
-        .into()),
+        LeafAnswer::Answered(RunRowProbe::Found(child)) => Ok(child),
+        LeafAnswer::Answered(RunRowProbe::Absent) | LeafAnswer::LeafGone => {
+            Err(ContractBreach::row_missing(
+                format!(
+                    "the child run {child_id} of step {step_seq} of graph run {}, which has \
+                     ended,",
+                    begun.workflow_run_id
+                ),
+                ctx.leaves.runs,
+            )
+            .into())
+        }
     }
 }
 
@@ -353,13 +393,15 @@ async fn read_ended_child_in(
 /// how the step ended. The output of a completed child is copied as stored, and
 /// a failure keeps the code of the child. A child that ended with this run
 /// ([`child_ended_with_its_parent`]) cancels the step; else it fails the step.
+/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, or the one of the events
+/// with the cause of the end of the child.
 async fn record_child_outcome_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     step_seq: i32,
     child: WorkflowRunLeafRow,
-) -> Result<StepEnd, BrokerError> {
+) -> Result<LeafAnswer<StepEnd>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let begun = ctx.start.begun;
     let (end, error_code_id, envelope) = if child.state == WorkflowRunState::Completed.to_db_code()
@@ -376,8 +418,10 @@ async fn record_child_outcome_in(
             state: child.state,
             stored: child.result_or_error.as_deref(),
         };
-        let failure = Box::pin(child_run_failure_in(tx, log, ended, deadline)).await?;
-        let ChildRunFailure { code, envelope } = failure;
+        let read = Box::pin(child_run_failure_in(tx, log, ended, deadline));
+        let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = read.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
         let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
         let error_code_id = Box::pin(find).await?;
         let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
@@ -386,7 +430,7 @@ async fn record_child_outcome_in(
         };
         (end, Some(error_code_id), envelope)
     };
-    Box::pin(insert_step_outcome_in(
+    let insert = Box::pin(insert_step_outcome_in(
         tx,
         log,
         ctx.leaves.outcomes,
@@ -399,12 +443,14 @@ async fn record_child_outcome_in(
         None,
         Some(&envelope),
         deadline,
-    ))
-    .await?;
+    ));
+    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     let outcome = StepOutcomeRow {
         signal_seq: None,
         envelope: Some(envelope),
     };
     state.outcomes.insert(step_seq, outcome);
-    Ok(end)
+    Ok(LeafAnswer::Answered(end))
 }
