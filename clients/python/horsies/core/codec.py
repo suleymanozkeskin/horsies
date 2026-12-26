@@ -361,6 +361,25 @@ ends the read of an alias that only names itself."""
 
 
 # SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
+def peel_qualifiers(tp: object) -> object:
+    """Unwrap `NewType` and qualifier layers (`Annotated`, `Required`, `NotRequired`, `ReadOnly`) without expanding
+    `TypeAliasType`, so a recursive alias keeps its identity."""
+    current = tp
+    for _ in range(_ALIAS_LAYERS_MAXIMUM):
+        if isinstance(current, typing.NewType):
+            current = current.__supertype__
+            continue
+        origin = get_origin(current)
+        if origin in _QUALIFIERS:
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        break
+    return current
+
+
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def unwrap_type(tp: object) -> object:
     """Unwrap `TypeAliasType` (plain or parameterized) and `Annotated` layers until the underlying type. An alias that
     stands for nothing but itself (`type A = A`) stays an alias, which has no wire form."""
@@ -931,7 +950,10 @@ def decode_bytes(
     """
     from horsies.core.codec_plan import decode_typed_bytes
 
-    return decode_typed_bytes(raw, target_type, error_map=error_map)
+    try:
+        return decode_typed_bytes(raw, target_type, error_map=error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
 
 
 # SAFETY: `target_type` is a Python type expression, as in `decode_bytes`; the value that comes out has that type, which is known only at run time.
@@ -942,7 +964,10 @@ def decode_in_pieces(
     _ = work
     from horsies.core.codec_plan import decode_typed_bytes_in_pieces
 
-    return (yield from decode_typed_bytes_in_pieces(raw, target_type, error_map=error_map))
+    try:
+        return (yield from decode_typed_bytes_in_pieces(raw, target_type, error_map=error_map))
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
 
 
 # SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
@@ -964,7 +989,10 @@ def decode_parsed(
     """Decode an already-parsed JSON value into `target_type`."""
     from horsies.core.codec_plan import decode_typed_parsed
 
-    return decode_typed_parsed(value, target_type, error_map=error_map)
+    try:
+        return decode_typed_parsed(value, target_type, error_map=error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
 
 
 # --- Readers: a reader is made once for a declared type, and then reads each value with no look at the type expression

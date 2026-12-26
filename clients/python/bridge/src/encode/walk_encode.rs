@@ -302,6 +302,7 @@ struct EncodeState {
     base_depth: usize,
     max_int_digits: usize,
     ops: u32,
+    has_deadline: bool,
     /// True while every byte written into `out` was proven to satisfy
     /// `TextRule::UserValue` (strict JSON, depth <= 200, no engine key,
     /// no duplicate key). Cleared if a raw `EncodedValue` or non-`dict`
@@ -329,6 +330,7 @@ impl EncodeState {
             base_depth,
             max_int_digits,
             ops: 0,
+            has_deadline: false,
             proven_user_value: true,
         }
     }
@@ -382,6 +384,7 @@ impl EncodeState {
         py: Python<'_>,
         deadline: Option<Instant>,
     ) -> Result<EncodeStepOutcome, WalkError> {
+        self.has_deadline = deadline.is_some();
         let helpers_py = self.helpers.clone_ref(py);
         let helpers = helpers_py.bind(py).get();
 
@@ -941,8 +944,12 @@ impl EncodeState {
                     if dict.is_empty() {
                         return self.out.push_byte(b'}').map_err(|_| self.over_bound());
                     }
-                    // Fast inline pass when all entries are plain str keys + inline scalar values!
-                    if plain_str && self.try_encode_flat_dict(py, helpers, vn, dict, depth + 1)? {
+                    // Fast inline pass when all entries are plain str keys + inline scalar values.
+                    // In time-sliced mode, bound inline dict size so large dicts still yield on schedule.
+                    if plain_str
+                        && (!self.has_deadline || dict.len() <= 256)
+                        && self.try_encode_flat_dict(py, helpers, vn, dict, depth + 1)?
+                    {
                         return Ok(());
                     }
                     let mut entries = Vec::with_capacity(dict.len());
