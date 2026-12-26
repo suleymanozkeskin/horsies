@@ -2810,3 +2810,12 @@ replace = "         u.task_name_id, u.run_limit_id, 1 + 0 * u.step_seq, u.priori
 command = 'cargo test -p horsies-core --lib -- broker::terminalization::step_end_read_tests::each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-failed-give-back-ends-the-tries-of-its-claim-step"
+file = "core/src/worker/worker.rs"
+find = "                GiveBackEnd::Kept => break,"
+replace = "                GiveBackEnd::Kept => {}"
+command = 'cargo test -p horsies-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+expect = "fail"
+timeout_minutes = 45
