@@ -261,6 +261,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::RunLimitOfDefinitionDiffers => {
             horsies_core::catalog::DeployCode::RunLimitOfDefinitionDiffers
         }
+        DeployCode::OptionsOfDefinitionDiffer => {
+            horsies_core::catalog::DeployCode::OptionsOfDefinitionDiffer
+        }
         DeployCode::ScheduleNotRegistered => {
             horsies_core::catalog::DeployCode::ScheduleNotRegistered
         }
@@ -460,6 +463,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::RunLimitOfDefinitionDiffers => {
             DeployCode::RunLimitOfDefinitionDiffers
+        }
+        horsies_core::catalog::DeployCode::OptionsOfDefinitionDiffer => {
+            DeployCode::OptionsOfDefinitionDiffer
         }
         horsies_core::catalog::DeployCode::ScheduleNotRegistered => {
             DeployCode::ScheduleNotRegistered
@@ -2827,6 +2833,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::RunLimitOfDefinitionDiffers => {
             Some(horsies_core::refusal::RefusalCode::RunLimitOfDefinitionDiffers)
         }
+        ReasonCode::OptionsOfDefinitionDiffer => {
+            Some(horsies_core::refusal::RefusalCode::OptionsOfDefinitionDiffer)
+        }
         ReasonCode::ScheduleNotRegistered => {
             Some(horsies_core::refusal::RefusalCode::ScheduleNotRegistered)
         }
@@ -3324,6 +3333,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::RunLimitOfDefinitionDiffers => {
             Some(ReasonCode::RunLimitOfDefinitionDiffers)
+        }
+        horsies_core::refusal::RefusalCode::OptionsOfDefinitionDiffer => {
+            Some(ReasonCode::OptionsOfDefinitionDiffer)
         }
         horsies_core::refusal::RefusalCode::ScheduleNotRegistered => {
             Some(ReasonCode::ScheduleNotRegistered)

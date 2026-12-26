@@ -2,10 +2,13 @@
 //! priority of a queue, and the id of a retention class.
 //!
 //! A registration can change the first two at any time, so a remembered value is only a
-//! guess. The statement that writes a send compares it with the registry rows
-//! ([`super::send_in_one_statement`]) and writes nothing when it differs. Then the caller
-//! forgets the value ([`SendDefaultsCache::forget`]) and reads the registry. No other
-//! path may use a remembered default.
+//! guess. A send writes it only after a compare with the registry. The statement that
+//! writes a send compares it with the registry rows ([`super::send_in_one_statement`])
+//! and writes nothing when it differs. When that statement writes nothing, the send
+//! reads the registry and compares. A send whose guess the registry no longer gives
+//! writes nothing; the caller forgets the value ([`SendDefaultsCache::forget`]) and
+//! builds the send again from a read of the registry. No other path may use a
+//! remembered default.
 //!
 //! The id of a retention class never changes. An absent row is never remembered: the
 //! next registration can write it. So the size is bounded by the rows of the registry.
@@ -52,6 +55,32 @@ impl TaskSendDefaults {
             .and_then(|queue| self.named_queues.get(queue).copied())
             .unwrap_or(self.task_queue_priority)
     }
+
+    /// The facts that the statement of a send compares for an item on `queue` (`None`:
+    /// the queue of the task), as these defaults give them. `queue` must be a queue that
+    /// the read of these defaults named. Pure.
+    pub(crate) fn compared_facts(&self, queue: Option<&str>) -> ComparedFacts {
+        ComparedFacts {
+            options_id: self.options_id,
+            queue_priority: self.queue_priority(queue),
+            retention_class_id: self.retention_class_id,
+        }
+    }
+}
+
+/// The registry facts that the statement of a send compares for one target, a task with
+/// the queue of an item. The statement writes only when the registry rows hold all of
+/// them. Both forms of the statement take their expected values from this type, and so
+/// does the read that tells why a statement wrote nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ComparedFacts {
+    /// The stored options of the task. A registration that changes an option of the task
+    /// gives the task other stored options, with another id.
+    pub(crate) options_id: i32,
+    /// The priority of the queue of the item.
+    pub(crate) queue_priority: i16,
+    /// The retention class of the task. The statement does not compare `None`.
+    pub(crate) retention_class_id: Option<i16>,
 }
 
 #[derive(Debug, Default)]

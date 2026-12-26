@@ -170,7 +170,9 @@ core/src/broker/repeat.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	n
 core/src/broker/repeat.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/src/broker/repeat.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
 core/src/broker/repeat.rs	FEED_POSITION_TAG_EVENT	u8	1	no
-core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
+core/src/broker/repeat.rs	FILLED_PRIORITY_BIT	u8	0b01	no
+core/src/broker/repeat.rs	FILLED_RETENTION_BIT	u8	0b10	no
+core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
 core/src/broker/repeat.rs	PREFIX_LEN	usize	3	no
 core/src/broker/repeat.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no

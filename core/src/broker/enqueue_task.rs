@@ -807,6 +807,12 @@ pub enum SendTaskError {
         item_index: usize,
         task_name: String,
     },
+    /// A repeat found that the registry has other options than the remembered ones of its call.
+    /// It wrote nothing. `task_name` is the task of the first item.
+    #[error(
+        "the definition of task {task_name} has other options now than when the call was made"
+    )]
+    OptionsOfDefinitionDiffer { task_name: String },
     #[error(
         "item {item_index} idempotency key {key_digest} conflicts with existing task run \
          {existing_task_run_id}"

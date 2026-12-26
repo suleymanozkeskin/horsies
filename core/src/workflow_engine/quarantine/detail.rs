@@ -1026,6 +1026,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::RunLimitWaitCycleWithAnotherBuild => 73,
         DeployCode::AppPreloadRefused => 74,
         DeployCode::ScheduleNameOwnedByOtherSet => 75,
+        DeployCode::OptionsOfDefinitionDiffer => 76,
     }
 }
 

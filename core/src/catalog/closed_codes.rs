@@ -871,6 +871,9 @@ pub enum DeployCode {
     RetentionClassNotRegistered,
     RunLimitNotRegistered,
     RunLimitOfDefinitionDiffers,
+    /// The call left an option out, and the definition has another value for it now than when the call was made. The
+    /// repeat wrote nothing.
+    OptionsOfDefinitionDiffer,
     ScheduleNotRegistered,
     ScheduleTargetNotRegistered,
     ClusterSettingsNotRegistered,
@@ -931,7 +934,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 75] = [
+    pub const ALL: [Self; 76] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -953,6 +956,7 @@ impl DeployCode {
         Self::RetentionClassNotRegistered,
         Self::RunLimitNotRegistered,
         Self::RunLimitOfDefinitionDiffers,
+        Self::OptionsOfDefinitionDiffer,
         Self::ScheduleNotRegistered,
         Self::ScheduleTargetNotRegistered,
         Self::ClusterSettingsNotRegistered,
@@ -1036,6 +1040,7 @@ impl DeployCode {
             Self::RetentionClassNotRegistered => "RETENTION_CLASS_NOT_REGISTERED",
             Self::RunLimitNotRegistered => "RUN_LIMIT_NOT_REGISTERED",
             Self::RunLimitOfDefinitionDiffers => "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+            Self::OptionsOfDefinitionDiffer => "OPTIONS_OF_DEFINITION_DIFFER",
             Self::ScheduleNotRegistered => "SCHEDULE_NOT_REGISTERED",
             Self::ScheduleTargetNotRegistered => "SCHEDULE_TARGET_NOT_REGISTERED",
             Self::ClusterSettingsNotRegistered => "CLUSTER_SETTINGS_NOT_REGISTERED",
@@ -1124,6 +1129,7 @@ impl DeployCode {
             "RETENTION_CLASS_NOT_REGISTERED" => Some(Self::RetentionClassNotRegistered),
             "RUN_LIMIT_NOT_REGISTERED" => Some(Self::RunLimitNotRegistered),
             "RUN_LIMIT_OF_DEFINITION_DIFFERS" => Some(Self::RunLimitOfDefinitionDiffers),
+            "OPTIONS_OF_DEFINITION_DIFFER" => Some(Self::OptionsOfDefinitionDiffer),
             "SCHEDULE_NOT_REGISTERED" => Some(Self::ScheduleNotRegistered),
             "SCHEDULE_TARGET_NOT_REGISTERED" => Some(Self::ScheduleTargetNotRegistered),
             "CLUSTER_SETTINGS_NOT_REGISTERED" => Some(Self::ClusterSettingsNotRegistered),
@@ -3481,7 +3487,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 75);
+        assert_eq!(DeployCode::ALL.len(), 76);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

@@ -151,7 +151,7 @@ members = [
   "DATABASE_DROPPED", "TASK_NOT_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED",
   "NAME_NEVER_REGISTERED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE",
   "RETENTION_CLASS_NOT_REGISTERED", "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
-  "SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED", "CLUSTER_SETTINGS_NOT_REGISTERED",
+  "OPTIONS_OF_DEFINITION_DIFFER", "SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED", "CLUSTER_SETTINGS_NOT_REGISTERED",
   "SENDS_AND_STARTS_TURNED_OFF", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT",
   "BATCH_TOO_LARGE", "CALLER_CONNECTION_OTHER_DATABASE", "APP_DATABASE_READ_REFUSED",
   "RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED",
@@ -494,6 +494,14 @@ codes = [
   "WORKFLOW_VERSION_NOT_REGISTERED", "WAKE_UP_ROUTE_NOT_REGISTERED", "RETENTION_CLASS_NOT_REGISTERED",
   "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
 ]
+
+# The call left an option out, and the definition has another value for it now than when the call was made. The repeat
+# wrote nothing. The code is only the `refusal` inside the reason of an unknown outcome
+# (REPEAT_REFUSED_FIRST_MAY_ARRIVE, REPEAT_REFUSED_FIRST_STILL_RUNS), never the refusal of a call by itself.
+[family.d_options_left_out]
+catalog = "DeployCode"
+source = "core/src/refusal/kind.rs (WhyUnknown): a repeat of a task send"
+codes = ["OPTIONS_OF_DEFINITION_DIFFER"]
 
 [family.d_store_value]
 catalog = "DeployCode"
@@ -922,7 +930,7 @@ codes = [
 
 [profile.send]
 TransientError = ["t_database", "t_id_range"]
-DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul"]
 
 [profile.send_keyed]
@@ -999,13 +1007,13 @@ add_InvalidCall = ["i_duration"]
 [profile.repeat_send]
 from = "send"
 drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
+DeployError = ["d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
 [profile.repeat_send_batch]
 from = "send_batch"
 drop = ["InvalidCall", "TransientError"]
-DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_batch"]
+DeployError = ["d_task_target", "d_options_left_out", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
 
 [profile.repeat_start]

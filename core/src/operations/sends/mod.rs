@@ -22,6 +22,8 @@ pub mod task_send;
 pub mod workflow_start;
 
 #[cfg(test)]
+mod remembered_options_tests;
+#[cfg(test)]
 mod rerun_input_limit_tests;
 #[cfg(test)]
 mod second_try_tests;

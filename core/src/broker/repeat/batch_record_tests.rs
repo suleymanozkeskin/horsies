@@ -80,7 +80,8 @@ async fn the_repeat_of_a_committed_batch_whose_first_leaf_is_dropped_answers_out
     let _now = fx.advance_clock(15 * DAY).await;
     drop_ranges(&fx.core).await;
 
-    let repeated = repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch).await;
+    let repeated =
+        repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch, RepeatWrite::Allowed).await;
     assert!(
         matches!(
             &repeated,
@@ -105,7 +106,8 @@ async fn the_repeat_of_a_committed_batch_whose_replayed_key_is_swept_answers_out
     let first = send_task_batch(&fx.core, LOG, NO_DRAIN, &batch, SendMode::Fresh)
         .await
         .expect("the first call commits");
-    let committed = repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch).await;
+    let committed =
+        repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch, RepeatWrite::Allowed).await;
     assert!(
         matches!(
             &committed,
@@ -121,7 +123,8 @@ async fn the_repeat_of_a_committed_batch_whose_replayed_key_is_swept_answers_out
         .await
         .expect("sweep the key row");
     assert_eq!(swept.rows_affected(), 1);
-    let repeated = repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch).await;
+    let repeated =
+        repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch, RepeatWrite::Allowed).await;
     assert!(
         matches!(
             &repeated,

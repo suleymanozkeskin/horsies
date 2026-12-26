@@ -1285,7 +1285,7 @@ protocol stored_form GRAPH_BLUEPRINT_DATA_VERSION 6
 protocol stored_form IDEMPOTENCY_SCOPE_VERSION 1
 protocol stored_form INPUT_ENVELOPE_VERSION 1
 protocol stored_form OUTBOX_PAYLOAD_VERSION 4
-protocol stored_form OUTCOME_UNKNOWN_FORMAT_VERSION 3
+protocol stored_form OUTCOME_UNKNOWN_FORMAT_VERSION 4
 protocol stored_form RERUN_OPERATOR_DETAIL_VERSION 1
 protocol stored_form TEXT_FORM_FORMAT_VERSION 1
 unique_index horsies_claim_routes.horsies_claim_routes_attempt_identity CREATE UNIQUE INDEX horsies_claim_routes_attempt_identity ON horsies.horsies_claim_routes USING btree (queue_id, execution_mode) WHERE (kind = 1)
