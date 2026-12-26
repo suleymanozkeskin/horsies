@@ -140,7 +140,7 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 }
 
 #[test]
-fn a_value_that_is_not_json_is_a_serialization_error() {
+fn a_value_that_is_not_json_is_not_storable() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
         RawTaskResult::Ok(ResultBlocks::from_vec(b"{not json".to_vec())),
@@ -148,7 +148,7 @@ fn a_value_that_is_not_json_is_a_serialization_error() {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RETURN_VALUE_NOT_STORABLE");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }

@@ -3511,8 +3511,13 @@ mod tests {
     /// One list owns each end code: no text is a member of two of the lists
     /// that name the end of a run, a step or an attempt (a reader that tries
     /// them in turn can never read a code as the wrong cause).
+    ///
+    /// The three faults of a return are the exception. They end a task run or
+    /// a step, and they quarantine a workflow run, which is no end: one fault
+    /// has one name in both places. A reader never tries the two lists in turn,
+    /// because a quarantine reason is stored as its number.
     #[test]
-    fn no_end_code_is_a_member_of_two_lists() {
+    fn only_the_faults_of_a_return_are_an_end_code_and_a_quarantine_reason() {
         let lists: [(&str, Vec<&str>); 5] = [
             (
                 "BuiltInCode",
@@ -3558,17 +3563,26 @@ mod tests {
             .into_iter()
             .filter(|(_, lists)| lists.len() > 1)
             .collect();
-        assert!(shared.is_empty(), "codes in two lists: {shared:?}");
+        let both = || vec!["BuiltInCode", "QuarantineReason"];
+        assert_eq!(
+            shared,
+            [
+                ("RETURN_NOT_A_TASK_RESULT", both()),
+                ("RETURN_TYPE_MISMATCH", both()),
+                ("RETURN_VALUE_NOT_STORABLE", both()),
+            ],
+            "codes in two lists"
+        );
     }
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 33);
+        assert_eq!(BuiltInCode::ALL.len(), 34);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 18);
+        assert_eq!(QuarantineReason::ALL.len(), 21);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 76);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
@@ -3759,7 +3773,7 @@ mod tests {
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(20), None);
+        assert_eq!(QuarantineReason::from_db_code(23), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
@@ -3771,6 +3785,9 @@ mod tests {
             18
         );
         assert_eq!(QuarantineReason::NewSegmentChangesRunLimit.to_db_code(), 19);
+        assert_eq!(QuarantineReason::ReturnTypeMismatch.to_db_code(), 20);
+        assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
+        assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {
