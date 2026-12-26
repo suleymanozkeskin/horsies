@@ -10,6 +10,45 @@ use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
+/// Pre-encoded canonical UTF-8 JSON text spliced directly into `OutputBlocks`
+/// without `json.loads` / re-encoding (used for nested `EncodedValue`).
+#[pyclass(module = "horsies._core", name = "_RawJson", frozen)]
+pub struct RawJson {
+    #[pyo3(get)]
+    text: String,
+}
+
+#[pymethods]
+impl RawJson {
+    #[new]
+    fn new(text: String) -> Self {
+        Self { text }
+    }
+}
+
+/// Unsorted JSON-native items of a Python `set`/`frozenset`: each item is
+/// encoded once in Rust, sorted lexicographically by its canonical JSON bytes,
+/// and written directly into `OutputBlocks`.
+#[pyclass(module = "horsies._core", name = "_UnsortedSet", frozen)]
+pub struct UnsortedSet {
+    items: Py<PyList>,
+}
+
+#[pymethods]
+impl UnsortedSet {
+    #[new]
+    fn new(items: Bound<'_, PyList>) -> Self {
+        Self {
+            items: items.unbind(),
+        }
+    }
+
+    #[getter]
+    fn items<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
+        self.items.bind(py).clone()
+    }
+}
+
 /// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
 /// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
 /// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
@@ -76,6 +115,12 @@ fn write_json_value(
     if let Ok(dict) = value.cast::<PyDict>() {
         return write_py_dict(out, dict, depth + 1);
     }
+    if let Ok(raw) = value.cast::<RawJson>() {
+        return out.push(raw.get().text.as_bytes()).map_err(over);
+    }
+    if let Ok(set) = value.cast::<UnsortedSet>() {
+        return write_unsorted_set(out, value.py(), set.get(), depth + 1);
+    }
     let ty_name = value.get_type().name()?.to_string_lossy().into_owned();
     Err(PyTypeError::new_err(format!(
         "value of type {ty_name} is not JSON-native"
@@ -140,7 +185,35 @@ fn write_py_dict(
     out.push(b"}").map_err(over)
 }
 
+fn write_unsorted_set(
+    out: &mut blocks::OutputBlocks,
+    py: Python<'_>,
+    set: &UnsortedSet,
+    depth: usize,
+) -> PyResult<()> {
+    let list = set.items.bind(py);
+    let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let mut item_out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
+        write_json_value(&mut item_out, &item, depth)?;
+        let mut buf = vec![0u8; item_out.len()];
+        item_out.copy_into(&mut buf);
+        encoded.push(buf);
+    }
+    encoded.sort();
+    out.push(b"[").map_err(over)?;
+    for (idx, item_bytes) in encoded.iter().enumerate() {
+        if idx > 0 {
+            out.push(b",").map_err(over)?;
+        }
+        out.push(item_bytes).map_err(over)?;
+    }
+    out.push(b"]").map_err(over)
+}
+
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<RawJson>()?;
+    module.add_class::<UnsortedSet>()?;
     module.add_function(wrap_pyfunction!(encode_user_value, module)?)
 }
 

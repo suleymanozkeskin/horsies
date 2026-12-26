@@ -448,15 +448,20 @@ def encode_in_pieces(value: object, work: WalkWork) -> Pieces[Ok[bytes] | Err[En
     """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece."""
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
-    native = yield from native_in_pieces(value, work)
+    native = yield from native_in_pieces(value, work, for_encode=True)
     if isinstance(native, Err):
         return native
+    return encode_native_bytes(native.value, value)
+
+
+# SAFETY: `native` is JSON-native (may contain `_core._RawJson`/`_core._UnsortedSet`), and `original` is the source user value for UTF-8 error paths.
+def encode_native_bytes(native: object, original: object) -> Ok[bytes] | Err[EncodeFailure]:
     try:
-        return Ok(_core.encode_user_value(native.value))
+        return Ok(_core.encode_user_value(native))
     except OverflowError:
         return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
     except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
+        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(original)))
 
 
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
@@ -526,7 +531,7 @@ class WalkWork:
     """What one walk over a value has done, and where it stops: the walk of an encode, or of a decode. The walk writes it, and its
     caller reads it at a pause."""
 
-    __slots__ = ('_next_look', '_piece_began', 'items', 'limit', 'size_at_least')
+    __slots__ = ('_next_look', '_piece_began', 'items', 'limit', 'size_at_least', 'check_only')
 
     items: int
     """The items of lists and the members of records and mappings that the walk went over. It only grows."""
@@ -534,11 +539,14 @@ class WalkWork:
     """A lower bound of the bytes of the JSON text of what the walk of an encode went over."""
     limit: int | None
     """The most bytes that the JSON text may have, or `None`: the walk stops at no size."""
+    check_only: bool
+    """When true, record readers validate shapes and types without instantiating user dataclasses."""
 
-    def __init__(self, *, limit: int | None) -> None:
+    def __init__(self, *, limit: int | None, check_only: bool = False) -> None:
         self.items = 0
         self.size_at_least = 0
         self.limit = limit
+        self.check_only = check_only
         self._next_look = WALK_LOOKS_EVERY
         self._piece_began = perf_counter()
 
@@ -568,18 +576,22 @@ class WalkWork:
 # SAFETY: `value` is a JSON-native value that the walk made; the function reads its class and the length of a text.
 def _least_size(value: object) -> int:
     """A lower bound of the bytes of the JSON text of a value that is no container, with its separator."""
-    return len(value) + 3 if type(value) is str else 2
+    if type(value) is str:
+        return len(value) + 3
+    if isinstance(value, _core._RawJson):
+        return len(value.text) + 1
+    return 2
 
 
 # SAFETY: `value` is a user value of any type, as in `to_json_native`: `_native_leaf` and `_compound_in_pieces` check its type.
-def native_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> EncodeWalk:
+def native_in_pieces(value: object, work: WalkWork, *, depth: int = 0, for_encode: bool = False) -> EncodeWalk:
     """The JSON-native value of `value`, in pieces (`WalkWork`).
 
     Failure: as `to_json_native`, and `TextAboveLimit` as soon as the JSON text of what the walk went over is above the
     limit of `work`: the rest of the value is not read."""
-    native = _native_leaf(value, depth=depth)
+    native = _native_leaf(value, depth=depth, for_encode=for_encode)
     if isinstance(native, _Sentinel):
-        return (yield from _compound_in_pieces(value, work, depth=depth))
+        return (yield from _compound_in_pieces(value, work, depth=depth, for_encode=for_encode))
     if isinstance(native, Err):
         return native
     work.add(_least_size(native.value))
@@ -587,7 +599,7 @@ def native_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> Encode
 
 
 # SAFETY: `value` is a user value of any type: the function checks its type, and answers `_NOT_HANDLED` for one that it does not know.
-def _native_leaf(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure] | _Sentinel:
+def _native_leaf(value: object, *, depth: int, for_encode: bool = False) -> Ok[object] | Err[EncodeFailure] | _Sentinel:
     """The JSON-native value of a value that holds no other value, or `_NOT_HANDLED` for one that can hold others."""
     if depth > MAX_ENCODE_DEPTH:
         return Err(NestingTooDeep(MAX_ENCODE_DEPTH))
@@ -607,6 +619,8 @@ def _native_leaf(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure
             return Err(NumberNotFinite('float'))
         return Ok(value)
     if isinstance(value, EncodedValue):
+        if for_encode:
+            return Ok(_core._RawJson(value.text))
         native_text: object = json.loads(value.text)
         return Ok(native_text)
     if isinstance(value, bytes):
@@ -634,7 +648,7 @@ def _native_leaf(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure
 
 # SAFETY: the items are user values of any type, as in `to_json_native`; the result holds JSON-native values.
 def _items_in_pieces(
-    items: Sequence[object], work: WalkWork, *, depth: int
+    items: Sequence[object], work: WalkWork, *, depth: int, for_encode: bool = False
 ) -> Pieces[Ok[list[object]] | Err[EncodeFailure]]:
     out: list[object] = []
     for index, item in enumerate(items):
@@ -643,8 +657,12 @@ def _items_in_pieces(
             out.append(item)
             work.add(_least_size(item))
         else:
-            leaf = _native_leaf(item, depth=depth + 1)
-            native = (yield from _compound_in_pieces(item, work, depth=depth + 1)) if isinstance(leaf, _Sentinel) else leaf
+            leaf = _native_leaf(item, depth=depth + 1, for_encode=for_encode)
+            native = (
+                (yield from _compound_in_pieces(item, work, depth=depth + 1, for_encode=for_encode))
+                if isinstance(leaf, _Sentinel)
+                else leaf
+            )
             if isinstance(native, Err):
                 return Err(native.error.under(f'[{index}]'))
             out.append(native.value)
@@ -659,7 +677,12 @@ def _items_in_pieces(
 
 # SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
 def _members_in_pieces(
-    members: Iterable[tuple[str, object]], work: WalkWork, *, depth: int, place: Callable[[int, str], str]
+    members: Iterable[tuple[str, object]],
+    work: WalkWork,
+    *,
+    depth: int,
+    place: Callable[[int, str], str],
+    for_encode: bool = False,
 ) -> Pieces[Ok[dict[str, object]] | Err[EncodeFailure]]:
     """The JSON members of a record or of a mapping. `place` names a member by its position and its name, for a failure."""
     # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that the walk made.
@@ -671,8 +694,12 @@ def _members_in_pieces(
             out[name] = item
             work.add(_least_size(item))
         else:
-            leaf = _native_leaf(item, depth=depth + 1)
-            native = (yield from _compound_in_pieces(item, work, depth=depth + 1)) if isinstance(leaf, _Sentinel) else leaf
+            leaf = _native_leaf(item, depth=depth + 1, for_encode=for_encode)
+            native = (
+                (yield from _compound_in_pieces(item, work, depth=depth + 1, for_encode=for_encode))
+                if isinstance(leaf, _Sentinel)
+                else leaf
+            )
             if isinstance(native, Err):
                 return Err(native.error.under(place(position, name)))
             out[name] = native.value
@@ -688,11 +715,6 @@ def _members_in_pieces(
 def _place_of_a_field(_position: int, name: str) -> str:
     """The place of a field: its name, which the type declares."""
     return name
-
-
-def _place_of_an_entry(position: int, _key: str) -> str:
-    """The place of an entry of a mapping: its position, because its key is a part of the value."""
-    return entry_place(position)
 
 
 # SAFETY: `items` are the user values of a set, and `native` holds the JSON-native value of each one: the function orders them and changes none.
@@ -744,9 +766,9 @@ def _workflow_run_ref_to_json(
 
 
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
-def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeWalk:
+def _compound_in_pieces(value: object, work: WalkWork, *, depth: int, for_encode: bool = False) -> EncodeWalk:
     if isinstance(value, enum.Enum):
-        return (yield from native_in_pieces(value.value, work, depth=depth + 1))
+        return (yield from native_in_pieces(value.value, work, depth=depth + 1, for_encode=for_encode))
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, ChildProcessIncidentId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
@@ -763,27 +785,66 @@ def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeW
         return Ok(_workflow_run_ref_to_json(cast('GraphRunRef[object, object]', value)))
     if isinstance(value, (list, tuple)):
         # SAFETY: `isinstance(value, (list, tuple))` above; the elements go to `native_in_pieces`, which accepts any object.
-        return (yield from _items_in_pieces(cast('Sequence[object]', value), work, depth=depth))
+        return (yield from _items_in_pieces(cast('Sequence[object]', value), work, depth=depth, for_encode=for_encode))
     if isinstance(value, (frozenset, set)):
         # SAFETY: `isinstance(value, (frozenset, set))` above; the elements go to `native_in_pieces`, which accepts any object.
         items = list(cast('set[object] | frozenset[object]', value))
-        members = yield from _items_in_pieces(items, work, depth=depth)
+        members = yield from _items_in_pieces(items, work, depth=depth, for_encode=for_encode)
         if isinstance(members, Err):
             return members
+        if for_encode:
+            return Ok(_core._UnsortedSet(members.value))
         return _in_text_order(items, members.value)
     if isinstance(value, Mapping):
         # SAFETY: `isinstance(value, Mapping)` above; every key is checked to be a `str` before use.
         mapping = cast('Mapping[object, object]', value)
-        # SAFETY: the values are user values of any type; the walk converts each one.
-        text_keyed: dict[str, object] = {}
-        for k, v in mapping.items():
-            if not isinstance(k, str):
+        is_plain_dict = type(mapping) is dict
+        out: dict[str, object] | None = None if is_plain_dict else {}
+        for position, (k, v) in enumerate(mapping.items()):
+            if type(k) is str:
+                key_str = k
+            elif isinstance(k, str):
+                key_str = str.__str__(k)
+                if out is None:
+                    out = {}
+                    for prev_i, (pk, pv) in enumerate(mapping.items()):
+                        if prev_i == position:
+                            break
+                        out[cast('str', pk)] = pv
+            else:
                 return Err(ObjectKeyNotText(type(k).__name__))
-            text_keyed[k] = v
-        return (yield from _members_in_pieces(text_keyed.items(), work, depth=depth, place=_place_of_an_entry))
+            work.size_at_least += len(key_str) + 3
+            v_kind = type(v)
+            if v is None or v_kind is str or v_kind is int or v_kind is bool:
+                if out is not None:
+                    out[key_str] = v
+                work.add(_least_size(v))
+            else:
+                leaf = _native_leaf(v, depth=depth + 1, for_encode=for_encode)
+                native_v = (
+                    (yield from _compound_in_pieces(v, work, depth=depth + 1, for_encode=for_encode))
+                    if isinstance(leaf, _Sentinel)
+                    else leaf
+                )
+                if isinstance(native_v, Err):
+                    return Err(native_v.error.under(entry_place(position)))
+                if out is None:
+                    out = {}
+                    for prev_i, (pk, pv) in enumerate(mapping.items()):
+                        if prev_i == position:
+                            break
+                        out[cast('str', pk)] = pv
+                out[key_str] = native_v.value
+                work.add(_least_size(native_v.value))
+            if work.limit is not None and work.is_above_limit():
+                return Err(TextAboveLimit(work.limit))
+            if work.pauses_here():
+                yield
+                work.goes_on()
+        return Ok(cast('object', mapping) if out is None else out)
     if isinstance(value, Completed):
         # SAFETY: `isinstance(value, Completed)` above; the payload type is unknown here and checked by `native_in_pieces`.
-        inner = yield from native_in_pieces(cast('Completed[object]', value).value, work, depth=depth + 1)
+        inner = yield from native_in_pieces(cast('Completed[object]', value).value, work, depth=depth + 1, for_encode=for_encode)
         if isinstance(inner, Err):
             return Err(inner.error.under('value'))
         return Ok({'kind': 'ok', 'value': inner.value})
@@ -798,11 +859,11 @@ def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeW
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
         fields = ((f.name, getattr(value, f.name)) for f in dataclasses.fields(value))
-        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field))
+        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field, for_encode=for_encode))
     if _is_pydantic_model_instance(value):
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
         fields = ((name, getattr(value, name)) for name in type(value).model_fields)
-        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field))
+        return (yield from _members_in_pieces(fields, work, depth=depth, place=_place_of_a_field, for_encode=for_encode))
     return Err(TypeCannotCrossWire(type(value).__name__))
 
 
@@ -941,6 +1002,59 @@ def decode_bytes(
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
     return at_once(decode_in_pieces(raw, target_type, WalkWork(limit=None), error_map=error_map), None)
+
+
+# SAFETY: `value` is JSON-native (may contain `_core._RawJson`/`_core._UnsortedSet`) and `declared` is a Python type expression.
+def check_native_in_pieces(
+    native: object, declared: object, work: WalkWork, *, error_map: Mapping[str, type] | None = None
+) -> Pieces[Ok[None] | Err[DecodeFailure]]:
+    """Validate that JSON-native `native` fits `declared` without decoding bytes back or constructing dataclasses."""
+    unwrapped = unwrap_type(declared)
+    if unwrapped is EncodedValue:
+        return Ok(None)
+    check_work = WalkWork(limit=None, check_only=True)
+    check_work.items = work.items
+    try:
+        reader = _reader_of(unwrapped)
+        decoded = yield from _invoke_reader(reader, native, error_map, check_work)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
+    work.items = check_work.items
+    return Err(decoded.error) if isinstance(decoded, Err) else Ok(None)
+
+
+# SAFETY: `value` is a user value of any type and `declared` is a Python type expression.
+def encode_checked_in_pieces(
+    value: object, declared: object, work: WalkWork
+) -> Pieces[Ok[bytes] | Err[EncodeFailure | DecodeFailure]]:
+    """Encode `value` and validate it against `declared` in one pass without calling `decode_in_pieces`."""
+    if isinstance(value, EncodedValue):
+        raw = value.text.encode('utf-8')
+        if unwrap_type(declared) is EncodedValue:
+            return Ok(raw)
+        checked = yield from check_native_in_pieces(_core._RawJson(value.text), declared, work)
+        return Err(checked.error) if isinstance(checked, Err) else Ok(raw)
+    native = yield from native_in_pieces(value, work, for_encode=True)
+    if isinstance(native, Err):
+        return Err(native.error)
+    encoded = encode_native_bytes(native.value, value)
+    if isinstance(encoded, Err):
+        return Err(encoded.error)
+    checked = yield from check_native_in_pieces(native.value, declared, work)
+    return Err(checked.error) if isinstance(checked, Err) else encoded
+
+
+def _invoke_reader(
+    reader: _Reader, value: object, errors: Mapping[str, type] | None, work: WalkWork
+) -> _ReadWalk:
+    if isinstance(value, _core._RawJson) and reader is not _read_encoded_value and reader is not _read_anything and not isinstance(reader, _ContainerReader):
+        try:
+            value = _core.parse_json_value(value.text)
+        except ValueError as err:
+            return Err(BytesNotJson(str(err)))
+    if isinstance(reader, _PausingReader):
+        return (yield from reader.in_pieces(value, errors, work))
+    return reader(value, errors)
 
 
 # SAFETY: `target_type` is a Python type expression, as in `decode_bytes`; the value that comes out has that type, which is known only at run time.
@@ -1118,6 +1232,9 @@ def _read_anything(value: object, _errors: Mapping[str, type] | None) -> Ok[obje
 
 # SAFETY: `value` is parsed JSON of unknown shape; `encode_value` refuses what is no JSON value.
 def _read_encoded_value(value: object, _errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    if isinstance(value, _core._RawJson):
+        text = value.text
+        return Ok(EncodedValue(text=text, size_bytes=len(text.encode('utf-8'))))
     encoded = encode_value(value)
     if isinstance(encoded, Err):
         return Err(decode_failure_of_encode(encoded.error))
@@ -1565,13 +1682,15 @@ def _items_walk(args: tuple[object, ...]) -> _ItemsWalk:
     def read_items(
         value: object, errors: Mapping[str, type] | None, work: WalkWork
     ) -> Pieces[Ok[list[object]] | Err[DecodeFailure]]:
+        if isinstance(value, _core._UnsortedSet):
+            value = value.items
         if not isinstance(value, list):
             return Err(WrongJsonKind('list', _found(value)))
         read_item = element.get()
         items: list[object] = []
         # SAFETY: `isinstance(value, list)` above.
         for item in cast('list[object]', value):
-            decoded = (yield from read_item.in_pieces(item, errors, work)) if isinstance(read_item, _PausingReader) else read_item(item, errors)
+            decoded = yield from _invoke_reader(read_item, item, errors, work)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(f'[{len(items)}]'))
             items.append(decoded.value)
@@ -1620,6 +1739,8 @@ def _tuple_reader(args: tuple[object, ...]) -> _Reader:
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a list; each item goes to the reader of its place.
     def read_tuple(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
+        if isinstance(value, _core._UnsortedSet):
+            value = value.items
         if not isinstance(value, list):
             return Err(WrongJsonKind('list for tuple', _found(value)))
         # SAFETY: `isinstance(value, list)` above.
@@ -1632,7 +1753,7 @@ def _tuple_reader(args: tuple[object, ...]) -> _Reader:
         out: list[object] = []
         for item, place in zip(items, places, strict=True):
             reader = place.get()
-            decoded = (yield from reader.in_pieces(item, errors, work)) if isinstance(reader, _PausingReader) else reader(item, errors)
+            decoded = yield from _invoke_reader(reader, item, errors, work)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(f'[{len(out)}]'))
             out.append(decoded.value)
@@ -1657,7 +1778,7 @@ def _mapping_reader(args: tuple[object, ...]) -> _Reader:
             decoded_key = read_key(key, errors)
             if isinstance(decoded_key, Err):
                 return Err(decoded_key.error.under(key_place(position)))
-            decoded = (yield from read_member.in_pieces(member, errors, work)) if isinstance(read_member, _PausingReader) else read_member(member, errors)
+            decoded = yield from _invoke_reader(read_member, member, errors, work)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(entry_place(position)))
             out[decoded_key.value] = decoded.value
@@ -2023,7 +2144,7 @@ class _RecordFields:
             reader = self.readers.get(key)
             if reader is None:
                 continue
-            decoded = (yield from reader.in_pieces(member, errors, work)) if isinstance(reader, _PausingReader) else reader(member, errors)
+            decoded = yield from _invoke_reader(reader, member, errors, work)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(key))
             read_members[key] = decoded.value
@@ -2196,6 +2317,8 @@ class _DataclassReader(_PausingReader):
         decoded = yield from fields.read(members, errors, work)
         if isinstance(decoded, Err):
             return decoded
+        if work.check_only:
+            return Ok(None)
         arguments = decoded.value
         for name, field in self._defaults.items():
             if name not in arguments:

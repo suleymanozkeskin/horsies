@@ -3,10 +3,12 @@ a durable function."""
 
 from __future__ import annotations
 
-from horsies._outcomes import Err, Ok
-from horsies.core.codec import WalkWork, decode_in_pieces, encode_in_pieces
+from horsies._outcomes import Ok, Err
+from horsies.core.codec import WalkWork, decode_in_pieces, encode_checked_in_pieces
 from horsies.core.codec_failures import DecodeFailure, EncodeFailure
 from horsies.core.pieces import Pieces, at_once
+
+_ = decode_in_pieces  # kept as module attribute for tests/diagnostics
 
 
 # SAFETY: `value` is a user value of any type and `declared` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it. The encoder and the decoder refuse what does not fit.
@@ -24,8 +26,4 @@ def encode_as_declared_in_pieces(value: object, declared: object, *, text_limit:
     """`encode_as_declared`, with a pause after a few milliseconds of work. A value whose JSON text is above `text_limit` bytes
     gives `TextAboveLimit`."""
     work = WalkWork(limit=text_limit)
-    encoded = yield from encode_in_pieces(value, work)
-    if isinstance(encoded, Err):
-        return Err(encoded.error)
-    decoded = yield from decode_in_pieces(encoded.value, declared, work)
-    return Err(decoded.error) if isinstance(decoded, Err) else encoded
+    return (yield from encode_checked_in_pieces(value, declared, work))

@@ -29,6 +29,7 @@ from horsies._outcome_support import (
 )
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok, StopRequested
+from horsies._runs import EncodedValue
 from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
@@ -43,9 +44,11 @@ from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     declared_error_classes,
     WalkWork,
+    check_native_in_pieces,
     decode_bytes,
     decode_in_pieces,
-    encode_in_pieces,
+    encode_native_bytes,
+    native_in_pieces,
     encode_value,
     declared_error_payload_in_pieces,
 )
@@ -770,21 +773,38 @@ def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces
     else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
-        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_in_pieces` takes any value, so `object` is the type read.
-        encoded = yield from encode_in_pieces(cast('Ok[object]', res).value, work)
-        if isinstance(encoded, Err) and isinstance(encoded.error, TextAboveLimit):
-            return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, encoded.error.message)
+        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `native_in_pieces` takes any value.
+        val = cast('Ok[object]', res).value
+        if isinstance(val, EncodedValue):
+            encoded_bytes = val.text.encode('utf-8')
+            checked = yield from check_native_in_pieces(_core._RawJson(val.text), ok_tp, work)
+            if isinstance(checked, Err):
+                return _built_in_failure_end(
+                    BuiltInCode.RETURN_TYPE_MISMATCH,
+                    f'the return value does not fit the declared type: {checked.error.message}',
+                )
+            return {'kind': 'OK', 'output': encoded_bytes}
+        native = yield from native_in_pieces(val, work, for_encode=True)
+        if isinstance(native, Err):
+            if isinstance(native.error, TextAboveLimit):
+                return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, native.error.message)
+            if isinstance(native.error, AboveStoredMaximum):
+                return _result_too_large('the return value', native.error)
+            return _built_in_failure_end(
+                _code_of_encode_failure(native.error), f'the return value cannot be encoded: {native.error.message}'
+            )
+        encoded = encode_native_bytes(native.value, val)
         if isinstance(encoded, Err):
             if isinstance(encoded.error, AboveStoredMaximum):
                 return _result_too_large('the return value', encoded.error)
             return _built_in_failure_end(
                 _code_of_encode_failure(encoded.error), f'the return value cannot be encoded: {encoded.error.message}'
             )
-        read_back = yield from decode_in_pieces(encoded.value, ok_tp, work)
-        if isinstance(read_back, Err):
+        checked = yield from check_native_in_pieces(native.value, ok_tp, work)
+        if isinstance(checked, Err):
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH,
-                f'the return value does not fit the declared type: {read_back.error.message}',
+                f'the return value does not fit the declared type: {checked.error.message}',
             )
         return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
