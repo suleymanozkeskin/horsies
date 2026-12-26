@@ -103,13 +103,31 @@ impl DurableContext {
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let mark = CallInput::AboveStoredMaximum;
         let op = form.replay_op(step.task_name, mark.replay_bytes());
-        let advanced = self.advance_with_input(&op, mark.replay_bytes()).await?;
+        let advanced = self.advance_start(&op, mark.replay_bytes()).await?;
         let step_seq = match advanced {
             // The start of such a step is its end: it has no other record.
             ReplayDecision::Replayed(row) => return self.recorded_step_outcome(row.step_seq),
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let stop = StopCheck::BeforeTheCall;
+        match Box::pin(self.end_step_above_stored_maximum(form, step_seq, step)).await {
+            Ok(()) => self.recorded_step_outcome(step_seq),
+            Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
+        }
+    }
+
+    /// Writes the new step `step_seq` as failed, with the look for a stop in its
+    /// transaction.
+    ///
+    /// Errors: as [`Self::end_step_without_stored_input`]; a task that the call or
+    /// the version does not list. The caller gives them to
+    /// [`Self::end_of_call_not_begun`].
+    async fn end_step_above_stored_maximum(
+        &mut self,
+        form: InProcessStep,
+        step_seq: i32,
+        step: StepAboveStoredMaximum<'_>,
+    ) -> Result<(), DurableBodyError> {
+        let stop = StopCheck::WithTheLock { step_seq };
         self.fence_before_hook_targets(step.end_hooks, stop).await?;
         let target = DetailTarget::task(step.task_name);
         if let Err(refused) = step.candidates.require(step_seq, step.task_name, target) {
@@ -122,6 +140,7 @@ impl DurableContext {
                 (DurableStepKind::DatabaseTask, StepCallKind::RunDatabaseStep)
             }
         };
+        let mark = CallInput::AboveStoredMaximum;
         let refused = RefusedInput {
             step_seq,
             kind,
@@ -132,8 +151,8 @@ impl DurableContext {
             end_hooks: step.end_hooks,
         };
         let cause = InputNotEncoded::AboveStoredMaximum;
-        Box::pin(self.end_step_without_stored_input(refused, &cause, stop)).await?;
-        self.recorded_step_outcome(step_seq)
+        self.end_step_without_stored_input(refused, &cause, stop)
+            .await
     }
 
     /// Ends the call of the inline or database step `refused`, as
