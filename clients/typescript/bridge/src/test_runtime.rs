@@ -108,7 +108,10 @@ struct DeployManifestDto {
 /// not a declaration for the check (as it is for the registration of
 /// `create`, `build_workflow_code`). Pure.
 fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
-    let mut keys: Vec<WorkflowCodeKey> = Vec::new();
+    let mut keys: std::collections::HashSet<WorkflowCodeKey> =
+        std::collections::HashSet::with_capacity(
+            dto.durable_workflows.len() + dto.graph_workflows.len(),
+        );
     let durable = dto
         .durable_workflows
         .iter()
@@ -118,18 +121,18 @@ fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
         .iter()
         .map(|entry| ("graph workflow", &entry.name, &entry.version));
     for (form, name, version) in durable.chain(graphs) {
-        let refused = format!("{form} {name:?} version {}", version.0);
         let Some(key) = workflow_code_key(name, version) else {
             return Some(format!(
-                "{refused}: the name or the version is outside the code key"
+                "{form} {name:?} version {}: the name or the version is outside the code key",
+                version.0
             ));
         };
-        if keys.contains(&key) {
+        if !keys.insert(key) {
             return Some(format!(
-                "{refused}: an earlier entry of the deploy names it"
+                "{form} {name:?} version {}: an earlier entry of the deploy names it",
+                version.0
             ));
         }
-        keys.push(key);
     }
     None
 }
