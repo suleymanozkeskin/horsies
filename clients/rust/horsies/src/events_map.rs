@@ -13,18 +13,18 @@ use horsies_core::events::{
     StepKindNotice, StepStateNotice, SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice,
     WorkflowEndCauseNotice, WorkflowRunNotice,
 };
-use horsies_core::text_forms::WorkerIdText;
+use horsies_core::text_forms::{ChildProcessIncidentIdText, WorkerIdText};
 
 use crate::definitions::ExecutionKind;
 use crate::outcomes::SignalDelivery;
 use crate::reasons::{CallName, RunId};
 use crate::runs::{
-    AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, EndRequestReason,
-    EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused, HeldCallDefinition,
-    HeldCallReason, HeldCallRefusalCode, HeldCallRun, InboxItemKind, IncidentSuspects, Origin,
-    QuarantineId, StateChangeCause, StepKind, StepStateCode, SuspectGroup, TaskRunEndCause,
-    TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent,
-    WorkflowRunId,
+    AttemptFailureCode, ChildProcessIncidentId, DeclaredErrorCode, EndHookNotStartedCause,
+    EndRequestReason, EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused,
+    HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun, InboxItemKind,
+    IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind, StepStateCode,
+    SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
+    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
 pub(crate) fn feed_event_of_notice(notice: &FeedNotice) -> FeedEvent {
@@ -47,7 +47,7 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
             suspect_count,
             suspects,
         } => FeedEvent::ChildProcessIncident {
-            incident_id: *incident_id,
+            incident_id: ChildProcessIncidentId::of_core(ChildProcessIncidentIdText(*incident_id)),
             worker: WorkerId::of_core(WorkerIdText(*worker_id)),
             execution: match execution_mode {
                 IncidentModeNotice::SharedAsync => ExecutionKind::SharedAsync,
