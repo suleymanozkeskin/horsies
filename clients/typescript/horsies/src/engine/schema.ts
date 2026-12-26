@@ -1231,21 +1231,6 @@ export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork, 
   return normalized.ok ? yield* storedTextInPieces(normalized.value as WireValue, work) : normalized;
 }
 
-/** The bytes of the data of an error whose definition declares no data schema, for data that `JSON.stringify` cannot write:
- * it is too long or too deeply nested. No depth bound here: the core keeps the error and refuses deep data. */
-export function* encodeUndeclaredDataInPieces(data: unknown, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
-  const checked = yield* checkJsonValue(data, "$", work, 0, Number.POSITIVE_INFINITY);
-
-  if (!checked.ok) {
-    return checked;
-  }
-
-  const above = countedPart(work, checked.value, undefined);
-
-  // SAFETY: `checkJsonValue` leaves scalars, arrays and plain objects of them, which `writeJsonTextInPieces` takes.
-  return above ?? (yield* storedTextInPieces(checked.value as WireValue, work));
-}
-
 /** The stored bytes of a checked wire value, or `VALUE_TOO_LARGE`. */
 function* storedTextInPieces(value: WireValue, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
   const text = yield* writeJsonTextInPieces(value, STORED_VALUE_MAXIMUM, work);

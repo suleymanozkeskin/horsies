@@ -2939,7 +2939,7 @@ find = '''
     "durable_record_read_clock_and_stop",
 '''
 replace = ''
-command = 'cargo test -p horsies-core --test held_leaf_statements -- each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+command = 'cargo test -p horsies-core --test core_integration -- held_leaf_statements::each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
 expect = "fail"
 timeout_minutes = 45
 

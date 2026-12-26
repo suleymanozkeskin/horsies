@@ -53,8 +53,7 @@ fn rerun<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-#[path = "support/psql.rs"]
-mod psql;
+use crate::psql;
 
 const Q: Queue = Queue::new("e2e_q", 1);
 const STAGE: PublishedValue<String> = PublishedValue::new("stage");
