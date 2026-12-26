@@ -1228,7 +1228,7 @@ lane = "static"
 targets = []
 
 [groups.python-ruff]
-command = "cd clients/python && uvx --offline ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests"
+command = "cd clients/python && uvx --offline ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests"
 timeout_seconds = 60
 runner = "shell"
 lane = "static"

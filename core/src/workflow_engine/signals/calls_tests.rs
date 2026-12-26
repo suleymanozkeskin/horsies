@@ -152,7 +152,7 @@ async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
 
 pub(super) async fn park<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let parked = turn(h, body).await;
     assert!(

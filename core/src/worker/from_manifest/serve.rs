@@ -96,7 +96,7 @@ use super::seat_filler::fill_seats;
 use super::seat_places::{PlacesHeld, SeatPlaces, WakeUpsWait};
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
-use super::step_rest::{AfterStep, ChosenTurns, ClaimTurn, StepRest};
+use super::step_rest::{AfterStep, ChosenTurns, ClaimTurn, ClusterPermits, StepRest};
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     SettleTasks, Supervision,
@@ -753,14 +753,14 @@ async fn claim_once(
     }
     let mut seats = serving.places.hold_all(|| serving.children.free_capacity());
     let free = seats.left();
-    let begun = claim_wake_ups(serving, &mut seats, &chosen, &mut rest, stop).await;
+    let (begun, cluster) = claim_wake_ups(serving, &mut seats, &chosen, &mut rest, stop).await;
     for &budget in &budgets {
         serving
             .places
             .note_wake_ups(budget, rest.wake_ups_wait(budget));
     }
     let begun_ahead = begin_claimed_ahead(serving, &mut seats, stop).await;
-    let dispatched = claim_tasks(serving, &mut seats, &chosen, &mut rest, stop).await;
+    let dispatched = claim_tasks(serving, &mut seats, &chosen, &mut rest, cluster, stop).await;
     drop(seats);
     serving.freed.ring_filler();
     if let (Some(on_demand), 1..) = (serving.children.on_demand(), free.isolated) {
@@ -779,13 +779,15 @@ async fn claim_once(
 /// over those modes ([`ClaimPlan::claimed_ahead_classes`]) takes at most that room. Each claimed attempt that a free
 /// seat of its mode takes is begun and dispatched; the others are kept claimed
 /// ([`ClaimedAhead`]). Returns how many it dispatched or kept, and notes in
-/// `rest` what its turns left. A failed turn is logged; the next step claims
-/// again.
+/// `rest` what its turns left. A turn after one that found the cluster without a free
+/// permit (`cluster` is what the turns of the wake-ups saw) sends no claim. A failed turn is
+/// logged; the next step claims again.
 async fn claim_tasks(
     serving: &Serving,
     seats: &mut PlacesHeld,
     chosen: &ChosenTurns,
     rest: &mut StepRest,
+    mut cluster: ClusterPermits,
     stop: &CancellationToken,
 ) -> usize {
     // The on-demand child takes the place of a shared seat, which its pool knows.
@@ -803,8 +805,16 @@ async fn claim_tasks(
         if !chosen.has(this_turn) {
             continue;
         }
+        if cluster == ClusterPermits::NoneFree {
+            rest.note_full_cluster(this_turn);
+            if for_both == Some(budget) {
+                rest.note_full_cluster(ClaimTurn::AttemptsAhead);
+            }
+            continue;
+        }
         if for_both == Some(budget) {
             let turn = claim_for_seats_and_buffer(serving, seats, free, budget, rest, stop).await;
+            cluster = cluster.after(turn.left);
             free = free_after_turn(serving.claim_plan, free, budget, turn.seats_taken);
             dispatched = dispatched.saturating_add(turn.dispatched);
             continue;
@@ -817,6 +827,7 @@ async fn claim_tasks(
         let begin_room = begin_room_of(free, serving.claim_plan);
         let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
         rest.note(this_turn, turn.left);
+        cluster = cluster.after(turn.left);
         let taken = turn.seats_taken;
         free = free_after_turn(serving.claim_plan, free, budget, taken);
         let left = free_after_turn(serving.claim_plan, seats.left(), budget, taken);
@@ -824,6 +835,10 @@ async fn claim_tasks(
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
     if for_both.is_some() || !chosen.has(ClaimTurn::AttemptsAhead) {
+        return dispatched;
+    }
+    if cluster == ClusterPermits::NoneFree {
+        rest.note_full_cluster(ClaimTurn::AttemptsAhead);
         return dispatched;
     }
     let Some(room) = NonZeroUsize::new(ahead_room(serving)) else {
@@ -938,7 +953,7 @@ async fn claim_turn(
     begin_room: BeginRoom,
 ) -> TaskTurnEnd {
     #[cfg(test)]
-    super::claim_count_tests::claim_sent();
+    super::claim_count_tests::claim_sent(modes);
     match serving
         .coordinator
         .run_claim_turn_of(stop, modes, room, begin_room)
@@ -1286,18 +1301,20 @@ async fn unclaimed_due_of(
 /// after a reconcile, which can release entries), the due wake-ups
 /// of the routes that the budget serves, strictly into its open seats (zero
 /// prefetch), and dispatches each to the pool of the budget; a claimed
-/// fresh-process confirmation goes to the isolated pool not begun. Returns
-/// how many it claimed for a seat.
+/// fresh-process confirmation goes to the isolated pool not begun. A turn after
+/// one that found the cluster without a free permit sends no claim. Returns how
+/// many it claimed for a seat, and what its turns saw of the permits of the cluster.
 async fn claim_wake_ups(
     serving: &Serving,
     seats: &mut PlacesHeld,
     chosen: &ChosenTurns,
     rest: &mut StepRest,
     stop: &CancellationToken,
-) -> usize {
+) -> (usize, ClusterPermits) {
+    let mut cluster = ClusterPermits::default();
     let dispatch = match &serving.wake_ups {
         WakeUpService::Dispatching(dispatch) => dispatch,
-        WakeUpService::NotServed => return 0,
+        WakeUpService::NotServed => return (0, cluster),
     };
     let reconciles = serving.coordinator.take_wake_up_claim_reconcile_needed();
     if reconciles {
@@ -1309,13 +1326,18 @@ async fn claim_wake_ups(
         if !reconciles && !chosen.has(this_turn) {
             continue;
         }
+        if cluster == ClusterPermits::NoneFree {
+            rest.note_full_cluster(this_turn);
+            continue;
+        }
         let turn = claim_wake_ups_of(serving, dispatch, budget, seats.left(), stop).await;
         rest.note(this_turn, turn.left);
+        cluster = cluster.after(turn.left);
         let left = free_after_turn(serving.claim_plan, seats.left(), budget, turn.begun);
         seats.keep_at_most(left);
         begun = begun.saturating_add(turn.begun);
     }
-    begun
+    (begun, cluster)
 }
 
 /// What one claim turn of the wake-ups of one budget did.
@@ -1908,9 +1930,9 @@ async fn wait_for_work(
         let woke = select_work_wake(stop, &serving.freed, board, wakes, wait_end).await;
         match woke {
             WorkWake::CapacityReleased => {}
-            // The next step has work only when the last one left some.
+            // The next step has work only when the last one left some that a place can take.
             WorkWake::RoomOpened
-                if !rest.needs_a_seat()
+                if !rest.needs_a_place_alone()
                     && (serving.claim_ahead == 0 || !rest.can_claim_ahead()) =>
             {
                 continue
@@ -1928,6 +1950,8 @@ async fn wait_for_work(
             FreedSeatWork::None => {}
         }
     };
+    #[cfg(test)]
+    super::claim_count_tests::step_begins(&woke);
     rest.ring_those_due_by(TokioInstant::now(), &mut rung);
     let mut gap = ListenerGap::NoGap;
     match woke {

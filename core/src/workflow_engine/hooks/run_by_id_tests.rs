@@ -84,7 +84,7 @@ pub(crate) async fn failed_hook_run(h: &GraphTestHarness) -> Uuid {
 /// completed end.
 async fn run_durable<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let _run = h.start_graph("dur.main", 1, b"{}").await;
     let report = h.durable_turn_of("dur.main", body).await;
