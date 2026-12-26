@@ -10,7 +10,7 @@ import socketserver
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 
 import pytest
 
@@ -61,7 +61,7 @@ class _AsksForPassword(socketserver.BaseRequestHandler):
 
 
 @contextlib.contextmanager
-def _password_asking_server() -> Iterator[int]:
+def _password_asking_server() -> Generator[int]:
     """Serves on a local port, and gives the port."""
     with socketserver.ThreadingTCPServer(('127.0.0.1', 0), _AsksForPassword) as server:
         server.daemon_threads = True
