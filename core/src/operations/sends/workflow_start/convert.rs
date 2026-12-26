@@ -228,6 +228,7 @@ impl RefusalOf for StartWorkflowError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         let detail = detail.as_str();
+        let time_refused = |item, code, field| item_invalid(site, item, code, field, detail);
         match self {
             Self::Validation(validation) => validation.failure(site),
             Self::ClusterSettingsNotRegistered => {
@@ -240,12 +241,20 @@ impl RefusalOf for StartWorkflowError {
             Self::ClientClockSkewTooLarge { .. } => {
                 deploy(DeployCode::ClientClockSkewTooLarge, detail)
             }
-            Self::DeadlineNotAfterDueTime { item_index, .. } => item_invalid(
-                site,
+            Self::DueTimeOverMaximum { item_index, .. } => time_refused(
+                item_index,
+                InvalidCallCode::DueTimeOverMaximum,
+                CallField::Delay,
+            ),
+            Self::DeadlineOverMaximum { item_index, .. } => time_refused(
+                item_index,
+                InvalidCallCode::DueTimeOverMaximum,
+                CallField::Deadline,
+            ),
+            Self::DeadlineNotAfterDueTime { item_index, .. } => time_refused(
                 item_index,
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
-                detail,
             ),
             Self::RetentionClassNotRegistered { .. } => {
                 deploy(DeployCode::RetentionClassNotRegistered, detail)

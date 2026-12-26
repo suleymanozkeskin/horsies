@@ -3,7 +3,8 @@
 //!
 //! The program prints each result as the harness prints it, and takes the words of the command line as the harness
 //! takes them: it runs the checks whose name holds one of them, and leaves out those whose name holds a word after
-//! `--skip`. The other options of the harness change nothing.
+//! `--skip`. With `--exact` a word is a whole name. With `--list` the program prints the names and runs no check. The
+//! other options of the harness change nothing.
 
 /// The options of the test harness that take the next word as their value.
 const OPTIONS_WITH_A_VALUE: [&str; 4] = ["--test-threads", "--format", "--color", "--logfile"];
@@ -23,6 +24,26 @@ struct Words {
     wanted: Vec<String>,
     /// A check whose name holds one of these does not run.
     skipped: Vec<String>,
+    match_of: MatchOf,
+    mode: Mode,
+}
+
+/// How a word selects a check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum MatchOf {
+    #[default]
+    PartOfTheName,
+    /// `--exact`.
+    WholeName,
+}
+
+/// What the program does with the checks that the words select.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Run,
+    /// `--list`: it prints their names.
+    List,
 }
 
 impl Checks {
@@ -39,10 +60,28 @@ impl Checks {
         }
     }
 
-    /// Whether the command line asks for the check `name`.
+    /// Whether the command line asks for a run of the check `name`. With `--list` it asks for no run: this prints the
+    /// name of a check that the words select, as the harness prints it.
     pub fn wants(&self, name: &str) -> bool {
-        let holds = |word: &String| name.contains(word.as_str());
-        let Words { wanted, skipped } = &self.words;
+        match (self.selects(name), self.words.mode) {
+            (false, Mode::Run | Mode::List) => false,
+            (true, Mode::Run) => true,
+            (true, Mode::List) => {
+                println!("{name}: test");
+                false
+            }
+        }
+    }
+
+    /// Whether the words of the command line select the check `name`. Pure.
+    fn selects(&self, name: &str) -> bool {
+        let holds = |word: &String| match self.words.match_of {
+            MatchOf::PartOfTheName => name.contains(word.as_str()),
+            MatchOf::WholeName => name == word,
+        };
+        let Words {
+            wanted, skipped, ..
+        } = &self.words;
         (wanted.is_empty() || wanted.iter().any(holds)) && !skipped.iter().any(holds)
     }
 
@@ -70,7 +109,14 @@ impl Checks {
     /// The end of the program. Prints how many checks ran: a word that no name holds runs none. Panics when a check
     /// failed.
     pub fn finish(self) {
-        let Checks { passed, failed, .. } = self;
+        let Checks {
+            words,
+            passed,
+            failed,
+        } = self;
+        if words.mode == Mode::List {
+            return;
+        }
         let result = match failed {
             0 => "ok",
             _ => "FAILED",
@@ -87,6 +133,8 @@ fn words_of(arguments: impl Iterator<Item = String>) -> Words {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--skip" => words.skipped.extend(arguments.next()),
+            "--exact" => words.match_of = MatchOf::WholeName,
+            "--list" => words.mode = Mode::List,
             option if OPTIONS_WITH_A_VALUE.contains(&option) => {
                 let _value = arguments.next();
             }
@@ -129,6 +177,22 @@ mod tests {
         assert!(!checks("--skip suspend").wants("a_body_ends_at_a_suspend"));
         assert!(checks("--skip suspend").wants("a_body_returns"));
         assert!(!checks("a_body --skip suspend").wants("a_body_ends_at_a_suspend"));
+    }
+
+    #[test]
+    fn with_exact_a_word_is_a_whole_name() {
+        assert!(!checks("--exact suspend").wants("a_body_ends_at_a_suspend"));
+        assert!(checks("--exact a_body_returns").wants("a_body_returns"));
+        assert!(checks("--exact --skip a_body").wants("a_body_returns"));
+    }
+
+    #[test]
+    fn with_list_no_check_runs() {
+        let mut checks = checks("--list a_body");
+        assert!(checks.selects("a_body_returns"));
+        checks.run("a_body_returns", || panic!("the check ran"));
+        assert_eq!((checks.passed, checks.failed), (0, 0));
+        checks.finish();
     }
 
     #[test]

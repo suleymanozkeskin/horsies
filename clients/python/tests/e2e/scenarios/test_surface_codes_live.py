@@ -717,9 +717,10 @@ async def test_surface_codes_app_database_outbox_schema_and_value_refusals(scena
                     tx = app.transaction(conn, database=sc.APP_DATABASE_NAME)
                     held = await tx.after_commit.send(prog.echo, sc.Label(label='schema-outbox'))
                     assert isinstance(held, horsies.SendHeld), held
+            held_call = held.call
 
             async def relayed() -> horsies.AnyTaskRunRef | None:
-                answer = await app.held_answer(held.call)
+                answer = await app.held_answer(held_call)
                 return answer.run if isinstance(answer, horsies.Sent) else None
 
             run = await wait_until(relayed, bound=STEP_BOUND, what='the custom-schema outbox send relayed')

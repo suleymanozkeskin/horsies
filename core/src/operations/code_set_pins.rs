@@ -116,6 +116,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
             "app.repeat.start",
             "app.repeat.start_batch",
             "app.repeat.signal",
+            "app.repeat.signal_or_start",
             "app.repeat.rerun_task",
             "app.repeat.rerun_workflow",
             "no_wait_app.repeat.send",
@@ -123,6 +124,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
             "no_wait_app.repeat.start",
             "no_wait_app.repeat.start_batch",
             "no_wait_app.repeat.signal",
+            "no_wait_app.repeat.signal_or_start",
         ],
     ),
     (
@@ -754,6 +756,7 @@ fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
         ("app.repeat.start", "app.start"),
         ("app.repeat.start_batch", "app.start_batch"),
         ("app.repeat.signal", "app.signal"),
+        ("app.repeat.signal_or_start", "app.signal_or_start"),
         ("app.repeat.rerun_task", "app.rerun.task"),
         ("app.repeat.rerun_workflow", "app.rerun.workflow"),
         ("no_wait_app.repeat.send", "no_wait_app.send"),
@@ -761,6 +764,10 @@ fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
         ("no_wait_app.repeat.start", "no_wait_app.start"),
         ("no_wait_app.repeat.start_batch", "no_wait_app.start_batch"),
         ("no_wait_app.repeat.signal", "no_wait_app.signal"),
+        (
+            "no_wait_app.repeat.signal_or_start",
+            "no_wait_app.signal_or_start",
+        ),
     ];
     for (repeat, call) in repeated {
         let mut expected = texts(&MODEL.call[call], "reasons");

@@ -629,6 +629,21 @@ wire_union_rw!(SignalOrStartAnswer, "kind", {
         limit,
         sent,
     },
+    SignalOrStartAnswer::StartedByEarlierCopy {
+        workflow_run_id, signal_seq, delivery, buffered, sent,
+    } => "started_by_earlier_copy" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        signal_seq: Int8 = Decimal(*signal_seq),
+        delivery: SignalDelivery = *delivery,
+        buffered: Option<Int<0, U32_HIGHEST>> = buffered.map(|count| Int(i64::from(count))),
+        sent: SentSignalRef = *sent,
+    } => SignalOrStartAnswer::StartedByEarlierCopy {
+        workflow_run_id: run.uuid(),
+        signal_seq: signal_seq.0,
+        delivery,
+        buffered: buffered.map(u32_of),
+        sent,
+    },
     SignalOrStartAnswer::SignaledOpenRun { workflow_run_id, retention_class_id, signal } =>
         "signaled_open_run" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
