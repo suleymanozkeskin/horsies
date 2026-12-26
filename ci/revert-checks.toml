@@ -111,11 +111,11 @@ timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedempty_" }
 
 [[check]]
-id = "owed-notices-write-end-pokes-the-pump"
-file = "core/src/broker/pools.rs"
-find = '        NoticePump::poke(&self.open);'
-replace = '        let _open = &self.open;'
-command = 'cargo test -p horsies-core --lib -- broker::owed_notices::tests::the_end_of_a_write_sends_the_owed_notices --exact'
+id = "the-close-of-a-client-waits-for-a-send"
+file = "core/src/client/client_core/app_call.rs"
+find = '            let _until_the_answer = connected.register_call(&operation.lost_reply());'
+replace = '            let _until_the_answer = connected.register_call(&crate::operations::LostReplyRepair::ReadOnly);'
+command = 'cargo test -p horsies-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owedpoke_" }

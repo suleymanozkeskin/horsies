@@ -1784,8 +1784,9 @@ class AsyncHorsies(AsyncNoWaitApp):
         return app
 
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
-                connections of its own: the calls of its running attempts go on."""
+        """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
+                after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
+                has connections of its own: the calls of its running attempts go on."""
         await self._core.close_async()
 
     @property
