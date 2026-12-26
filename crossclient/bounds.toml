@@ -283,6 +283,32 @@ uses = [
 ]
 
 [[bound]]
+name = "NODE_PRIORITY_CARRIED_MINIMUM"
+value = -32768
+unit = "priority"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The smallest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a smaller value is a mistake of the graph builder."
+reason_source = "clients/python/horsies/core/graph.py and clients/typescript/horsies/src/engine/graph.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+]
+
+[[bound]]
+name = "NODE_PRIORITY_CARRIED_MAXIMUM"
+value = 32767
+unit = "priority"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a larger value is a mistake of the graph builder."
+reason_source = "clients/python/horsies/core/graph.py and clients/typescript/horsies/src/engine/graph.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
+]
+
+[[bound]]
 name = "NOTICE_HANDLERS_MAXIMUM"
 value = 32
 unit = "handlers"
@@ -1153,6 +1179,13 @@ reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the consta
 uses = [
   { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
 ]
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/option_keys.ts"
+scopes = ["WAIT_PUBLISHED_KEYS", "STEP_KEYS", "INLINE_STEP_KEYS", "CHILD_KEYS", "START_CHILD_KEYS", "NODE_TASK_KEYS", "NODE_CHILD_KEYS", "NODE_SIGNAL_KEYS", "NODE_SLEEP_KEYS"]
+values = [2, 3]
+reason = "The position of an option object in the parameters of a call, as an index of `Parameters<...>` in the type of its key list."
 
 [[structural]]
 language = "python"

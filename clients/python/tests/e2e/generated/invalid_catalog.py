@@ -143,6 +143,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'DURATION_NOT_WHOLE_DAYS',
         )
     },
+    'CONFIG_KEY_UNKNOWN': PYTHON_CANNOT + 'a code of the TypeScript client; an unknown argument of the Python configuration is a `TypeError`',
     'DEFINITION_LIST_ABOVE_MAXIMUM': NOT_BUILT + '; a workflow that lists more step definitions than the list maximum',
     'END_HOOK_CYCLE': PYTHON_CANNOT + 'a task takes no end hooks (`task()` has no `end_hooks` argument), and hook targets are tasks, so no hook chain can close',
     'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes of one definition with one code (the Python client gives the code since it sends each class)',
@@ -154,7 +155,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
-    'NODE_QUEUE_NOT_IN_DEFINITIONS': PYTHON_CANNOT + 'a graph node takes no queue (only the Rust client has the option)',
+    'NODE_QUEUE_NOT_IN_DEFINITIONS': GRAMMAR_HAS_NONE + 'a node call that names a queue',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
     'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
@@ -189,6 +190,7 @@ CODES_THE_CLIENT_DOES_NOT_LIST: Final[dict[str, str]] = {
     'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT': PYTHON_CANNOT + 'the Python client supports every execution mode',
     'EXECUTION_MODE_BODY_KIND_MISMATCH': PYTHON_CANNOT + 'the client derives the seat kind from the body form (a `def` body on shared seats is a thread seat), so the execution word and the body cannot disagree',
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
+    'CONFIG_KEY_UNKNOWN': 'a code of the TypeScript client only: a Python or Rust configuration refuses an unknown name by the language',
     'PANIC_STRATEGY_IS_ABORT': RUST_ONLY,
     'SCHEDULE_OPTION_NOT_FOR_TARGET': RUST_ONLY,
 }

@@ -75,6 +75,11 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 
 `TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 
+Two codes of `DeployError` say that a login failed before the server answered:
+
+- `DeployCode::DatabasePasswordMissing`: the server asks for a password, and the connection has none. Set the password in the URL, in `PGPASSWORD` or in `~/.pgpass`.
+- `DeployCode::DatabaseAuthenticationFailedInClient`: the client could not complete the login exchange that the server asked for. Check the login method of the server and the `channel_binding` of the URL. Check the identity of the server and the password.
+
 ## When a Repeat Is Refused
 
 `app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, and so does a start of one workflow run, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why()` says which case it is:

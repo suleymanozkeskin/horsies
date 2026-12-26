@@ -2,6 +2,27 @@
 // plus shared event/summary/lost-call wire conversion helpers.
 
 import { checkSubject } from "../api/invalid_config.ts";
+import {
+  COMMAND_KEYS,
+  ENDED_TASK_RUNS_KEYS,
+  ENDED_WORKFLOW_RUNS_KEYS,
+  OPEN_TASK_RUNS_KEYS,
+  OPEN_WORKFLOW_RUNS_KEYS,
+  QUARANTINED_RUNS_KEYS,
+  requireKnownOptions,
+  FEED_READ_KEYS,
+  FEED_REGISTER_KEYS,
+  LIMIT_RUNS_KEYS,
+  PAGE_KEYS,
+  REGISTERED_WORKFLOW_KEYS,
+  REPLAY_TEST_KEYS,
+  SCHEDULE_FIRE_KEYS,
+  SCHEDULE_FIRES_KEYS,
+  SET_MAX_OPEN_KEYS,
+  unknownOption,
+  WEB_UI_KEYS,
+} from "./option_keys.ts";
+import { SCHEDULE_WRITE_KEYS } from "./definition_keys.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type { EventWireValue } from "../_catalog/events.ts";
 import { QuarantineReason as QuarantineReasonCatalog, RunEndKind as RunEndKindCatalog } from "../_catalog/catalog.ts";
@@ -651,6 +672,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.openTaskRuns", options, OPEN_TASK_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "open_task_runs",
       target: toTaskTarget(options?.task),
@@ -664,6 +687,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.endedTaskRuns", options, ENDED_TASK_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "ended_task_runs",
       target: toTaskTarget(options?.task),
@@ -677,6 +702,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.openWorkflowRuns", options, OPEN_WORKFLOW_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "open_workflow_runs",
       target: toWorkflowTarget(options?.workflow),
@@ -691,6 +718,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.endedWorkflowRuns", options, ENDED_WORKFLOW_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "ended_workflow_runs",
       target: toWorkflowTarget(options.workflow),
@@ -705,6 +734,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.quarantinedWorkflowRuns", options, QUARANTINED_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "quarantined_workflow_runs",
       target: toWorkflowTarget(options?.workflow),
@@ -783,7 +814,7 @@ function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {
   return JSON.parse(internal._patternJson) as WireJson;
 }
 
-/** The texts and the counts of a schedule that a call checks before it is built. */
+/** The keys, the texts and the counts of a schedule that a call checks before it is built. */
 function scheduleArguments(declaration: {
   readonly name: string;
   readonly reason: string;
@@ -791,11 +822,12 @@ function scheduleArguments(declaration: {
   readonly catchUp: number;
   readonly priority?: number | undefined;
   readonly retention?: Retention | undefined;
-}): CheckedArguments {
+}, known: Readonly<Record<string, true>>): CheckedArguments {
   // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
   const retention = declaration.retention as RetentionInternal | undefined;
 
   return {
+    options: { given: declaration, known },
     texts: { name: declaration.name, reason: declaration.reason, timezone: declaration.timezone },
     counts: { catchUp: declaration.catchUp, priority: declaration.priority, retention: retention?._days },
   };
@@ -808,7 +840,7 @@ export function createSchedules(
 ): Schedules {
   return {
     async create(declaration) {
-      const refused = firstRefusedArgument(scheduleArguments(declaration));
+      const refused = firstRefusedArgument(scheduleArguments(declaration, SCHEDULE_WRITE_KEYS));
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -922,7 +954,7 @@ export function createSchedules(
     },
 
     async change(declaration) {
-      const refused = firstRefusedArgument(scheduleArguments(declaration));
+      const refused = firstRefusedArgument(scheduleArguments(declaration, SCHEDULE_WRITE_KEYS));
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -1016,6 +1048,18 @@ export function createSchedules(
     },
 
     async remove(name, options) {
+      const unknown = unknownOption(options, COMMAND_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "REMOVE_SCHEDULE", unknown.message, unknown.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.remove",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
 
       if (notUtf8 !== undefined) {
@@ -1043,6 +1087,18 @@ export function createSchedules(
     },
 
     async pause(name, options) {
+      const unknown = unknownOption(options, COMMAND_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "PAUSE_SCHEDULE", unknown.message, unknown.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.pause",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
 
       if (notUtf8 !== undefined) {
@@ -1070,6 +1126,18 @@ export function createSchedules(
     },
 
     async resume(name, options) {
+      const unknown = unknownOption(options, COMMAND_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "RESUME_SCHEDULE", unknown.message, unknown.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.resume",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
 
       if (notUtf8 !== undefined) {
@@ -1098,7 +1166,12 @@ export function createSchedules(
 
     async fire(name, options) {
       const askedTime = timeToMicros(options.fireTime);
-      const refused = firstRefusedArgument({ texts: { name, reason: options.reason }, times: { fireTime: askedTime } });
+
+      const refused = firstRefusedArgument({
+        options: { given: options, known: SCHEDULE_FIRE_KEYS },
+        texts: { name, reason: options.reason },
+        times: { fireTime: askedTime },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -1182,6 +1255,7 @@ export function createSchedules(
       const toAt = options.to !== undefined ? timeToMicros(options.to) : null;
 
       const refused = firstRefusedArgument({
+        options: { given: options, known: SCHEDULE_FIRES_KEYS },
         texts: { name },
         counts: { pageSize: options.pageSize },
         times: { from: fromAt, to: toAt },
@@ -1300,6 +1374,18 @@ export function createQueues(client: NativeCoreClient, ledger: LedgerSlot): Queu
     },
 
     async pause(name, options) {
+      const unknown = unknownOption(options, COMMAND_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "PAUSE_QUEUE", unknown.message, unknown.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "queues.pause",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
 
       if (notUtf8 !== undefined) {
@@ -1327,6 +1413,18 @@ export function createQueues(client: NativeCoreClient, ledger: LedgerSlot): Queu
     },
 
     async resume(name, options) {
+      const unknown = unknownOption(options, COMMAND_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "RESUME_QUEUE", unknown.message, unknown.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "queues.resume",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
 
       if (notUtf8 !== undefined) {
@@ -1386,6 +1484,7 @@ export function createLimits(client: NativeCoreClient, ledger: LedgerSlot): Limi
   return {
     async setMaxOpen(name, options) {
       const refused = firstRefusedArgument({
+        options: { given: options, known: SET_MAX_OPEN_KEYS },
         texts: { name, reason: options.reason },
         counts: { maxOpen: options.maxOpen },
       });
@@ -1462,6 +1561,7 @@ export function createLimits(client: NativeCoreClient, ledger: LedgerSlot): Limi
 
     async listRuns(name, options) {
       const refused = firstRefusedArgument({
+        options: { given: options, known: LIMIT_RUNS_KEYS },
         texts: { name, key: typeof options.key === "string" ? options.key : undefined },
         counts: { pageSize: options.pageSize },
       });
@@ -1526,6 +1626,18 @@ function encodeFeedStart(start: FeedStart | FeedPosition): RegisterFeedReaderReq
 export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
   return {
     async register(name, options) {
+      const unknown = unknownOption(options, FEED_REGISTER_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "REGISTER_FEED_READER", unknown.message, unknown.field),
+          "READER_NOT_REGISTERED",
+          "MAYBE_READER_REGISTERED",
+          ledger,
+          "feed.register",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name });
 
       if (notUtf8 !== undefined) {
@@ -1606,6 +1718,18 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
     },
 
     async read(name, options) {
+      const unknown = unknownOption(options, FEED_READ_KEYS);
+
+      if (unknown !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(unknown.code, "READ_FEED", unknown.message, unknown.field),
+          "NOT_READ",
+          "MAYBE_ACKNOWLEDGED",
+          ledger,
+          "feed.read",
+        );
+      }
+
       const notUtf8 = firstTextNotUtf8({ name });
 
       if (notUtf8 !== undefined) {
@@ -1847,6 +1971,7 @@ export function createOps(
       const wireFilter = extractWireFilter(filter);
 
       const refused = firstRefusedArgument({
+        options: { given: pageOptions, known: PAGE_KEYS },
         texts: { filter: targetNameOf(wireFilter) },
         counts: { pageSize: pageOptions.pageSize },
         times: { filter: "before" in wireFilter ? wireFilter.before : undefined },
@@ -1985,7 +2110,10 @@ export function createOps(
     },
 
     async drainWorker(worker, drainOptions) {
-      const refused = firstRefusedArgument({ texts: { reason: drainOptions.reason } });
+      const refused = firstRefusedArgument({
+        options: { given: drainOptions, known: COMMAND_KEYS },
+        texts: { reason: drainOptions.reason },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -2015,7 +2143,11 @@ export function createOps(
     },
 
     async registeredWorkflow(name, wfOptions) {
-      const refused = firstRefusedArgument({ texts: { name }, counts: { version: wfOptions?.version } });
+      const refused = firstRefusedArgument({
+        options: { given: wfOptions, known: REGISTERED_WORKFLOW_KEYS },
+        texts: { name },
+        counts: { version: wfOptions?.version },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -2158,7 +2290,10 @@ export function createOps(
     },
 
     async replayTest(replayOptions) {
-      const refused = firstRefusedArgument({ counts: { maxRuns: replayOptions.maxRuns } });
+      const refused = firstRefusedArgument({
+        options: { given: replayOptions, known: REPLAY_TEST_KEYS },
+        counts: { maxRuns: replayOptions.maxRuns },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -2241,6 +2376,13 @@ export function createOps(
     },
 
     webUi(webOptions) {
+      const unknown = unknownOption(webOptions, WEB_UI_KEYS);
+
+      if (unknown !== undefined) {
+        // `webUi` has no refusal outcome.
+        throw new HorsiesDefect("ops.webUi", unknown.message);
+      }
+
       return createWebUi(client, {
         allowCommands: webOptions.allowCommands,
         page: {

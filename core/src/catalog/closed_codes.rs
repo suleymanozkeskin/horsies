@@ -936,10 +936,16 @@ pub enum DeployCode {
     WakeUpRouteNotRegistered,
     TaskNotQueued,
     DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
 }
 
 impl DeployCode {
+<<<<<<< origin/program/durable-execution
     pub const ALL: [Self; 76] = [
+=======
+    pub const ALL: [Self; 77] = [
+>>>>>>> e28442ed33
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1016,6 +1022,8 @@ impl DeployCode {
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
         Self::DatabaseConnectionVariableRefused,
+        Self::DatabasePasswordMissing,
+        Self::DatabaseAuthenticationFailedInClient,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1104,6 +1112,10 @@ impl DeployCode {
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
             Self::DatabaseConnectionVariableRefused => "DATABASE_CONNECTION_VARIABLE_REFUSED",
+            Self::DatabasePasswordMissing => "DATABASE_PASSWORD_MISSING",
+            Self::DatabaseAuthenticationFailedInClient => {
+                "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+            }
         }
     }
 
@@ -1199,6 +1211,10 @@ impl DeployCode {
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
             "DATABASE_CONNECTION_VARIABLE_REFUSED" => Some(Self::DatabaseConnectionVariableRefused),
+            "DATABASE_PASSWORD_MISSING" => Some(Self::DatabasePasswordMissing),
+            "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" => {
+                Some(Self::DatabaseAuthenticationFailedInClient)
+            }
             _ => None,
         }
     }
@@ -3540,7 +3556,11 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
+<<<<<<< origin/program/durable-execution
         assert_eq!(DeployCode::ALL.len(), 76);
+=======
+        assert_eq!(DeployCode::ALL.len(), 77);
+>>>>>>> e28442ed33
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

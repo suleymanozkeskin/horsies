@@ -50,7 +50,11 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
+<<<<<<< origin/program/durable-execution
 pub(super) const DEPLOY_CODES: [RefusalCode; 76] = [
+=======
+pub(super) const DEPLOY_CODES: [RefusalCode; 77] = [
+>>>>>>> e28442ed33
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -127,6 +131,8 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 76] = [
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
     RefusalCode::DatabaseConnectionVariableRefused,
+    RefusalCode::DatabasePasswordMissing,
+    RefusalCode::DatabaseAuthenticationFailedInClient,
 ];
 
 /// The three answers of a run that is not there.
