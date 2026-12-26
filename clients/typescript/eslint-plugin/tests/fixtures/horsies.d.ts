@@ -1095,7 +1095,9 @@ export type QuarantineReason =
   | "JOURNAL_MISMATCH"
   /** Replay supplied a different input to a previously recorded step. */
   | "STEP_INPUT_CHANGED"
-  /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
+  /** The count of failed wake-ups of the run reached `WorkflowPolicy.wakeUpCrashLimit` at a crash of the child process
+   * alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker
+   * with a lower limit began a wake-up of the run, and the count was at that limit already. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow missing from `Definitions`. */
   | "STEP_NOT_IN_DEFINITIONS"
@@ -1121,8 +1123,8 @@ export type QuarantineReason =
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
   | "STEP_START_DEPLOYMENT_PROBLEM"
-  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
-   * The detail names the statement, the SQLSTATE and the text of the server. */
+  /** The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+   * `WorkflowPolicy.wakeUpCrashLimit`. The detail names the statement, the SQLSTATE and the text of the server. */
   | "DATABASE_STATEMENT_REFUSED"
   | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
   | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
@@ -1653,7 +1655,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (22 codes). */
+/** How a workflow wake-up ended. */
 export type WakeUpEndCode =
   /** The body waited; the run suspends until its next wake-up. */
   | "SUSPENDED"
@@ -1699,7 +1701,15 @@ export type WakeUpEndCode =
   | "SEAT_DEFECT"
   /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is
    * blamed. */
-  | "DATABASE_CALL_FAILED";
+  | "DATABASE_CALL_FAILED"
+  /** The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+   * The run is due again after a delay that grows with each failure in a row. This end counts toward
+   * `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "DATABASE_STATEMENT_REFUSED"
+  /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+   * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+   * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
+  | "RECORD_UNREADABLE";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -4687,7 +4697,11 @@ export interface Cluster {
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
- * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
+ * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
+ *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
+ *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
+ *   count. A wake-up that ran well starts the count again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up waits for fast-completing steps before suspending (0 to 60 s; default 2 s). */
