@@ -231,7 +231,7 @@ context_calls! {
     "new_id" NewId => EmptyCall, answer Uuid,
         |_, _| Ok(WireContextCall::Direct(ContextCall::NewId));
     "publish" Publish => PublishCall, answer NoMembers,
-        |call, _| Ok(WireContextCall::Direct(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.0 }));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.into_bytes() }));
     "send" Send => SendCall, answer RecordedSendWire,
         |call, _| Ok(WireContextCall::Send(call));
     "start" Start => StartCall, answer RecordedStartWire,
@@ -243,7 +243,7 @@ context_calls! {
     "reply" Reply => ReplyCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Reply {
             received: call.received.into(),
-            plain_value: call.plain_value.0,
+            plain_value: call.plain_value.into_bytes(),
         }));
     "request_end" RequestEnd => RequestEndCall, answer RecordedEndRequestWire,
         |call, _| Ok(WireContextCall::RequestEnd(call));

@@ -1,16 +1,17 @@
-//! The result envelope around the output blocks of a task body. The frame
-//! writer writes the blocks of an envelope in order with `write_to`; no byte
-//! of the output is copied after it was appended.
+//! The stored form of the output blocks of a task body. The frame writer
+//! writes its blocks in order with `write_to`; no byte of the output is
+//! copied after it was appended.
 
 use std::ops::Range;
 
-use crate::core::task::result_blocks::{ResultBlocks, OK_ENVELOPE_PREFIX, OK_ENVELOPE_SUFFIX};
-use crate::worker::executor::protocol::HeldEnvelope;
+use crate::core::task::result_blocks::ResultBlocks;
+use crate::core::value_codec::CODEC_HEADER_PLAIN;
+use crate::worker::executor::protocol::HeldValue;
 
-/// The blocks of an ok envelope: the prefix, the value of the task in the
-/// blocks where it lies, and the suffix.
+/// The blocks of the plain stored form of a value: the header byte, then the
+/// value of the task in the blocks where it lies.
 #[derive(Debug)]
-pub(super) struct OkEnvelopeBlocks {
+pub(super) struct StoredValueBlocks {
     output: ResultBlocks,
     /// The start of each block of `output`, in its bytes.
     block_starts: Vec<usize>,
@@ -18,8 +19,8 @@ pub(super) struct OkEnvelopeBlocks {
     value: Range<usize>,
 }
 
-impl OkEnvelopeBlocks {
-    /// The ok envelope that wraps `output`, in blocks.
+impl StoredValueBlocks {
+    /// The stored form of the value in `output`, in blocks.
     pub(super) fn of(output: ResultBlocks) -> Self {
         let value = output.value_range();
         let mut block_starts = Vec::with_capacity(output.block_count());
@@ -36,23 +37,19 @@ impl OkEnvelopeBlocks {
     }
 }
 
-impl HeldEnvelope for OkEnvelopeBlocks {
+impl HeldValue for StoredValueBlocks {
     fn block_count(&self) -> usize {
-        self.output.block_count() + 2
+        self.output.block_count() + 1
     }
 
     fn block(&self, index: usize) -> Option<&[u8]> {
-        let last = self.output.block_count() + 1;
-        match index {
-            0 => Some(OK_ENVELOPE_PREFIX),
-            at if at == last => Some(OK_ENVELOPE_SUFFIX),
-            at => {
-                let block = self.output.block(at - 1)?;
-                let start = *self.block_starts.get(at - 1)?;
-                let from = self.value.start.saturating_sub(start).min(block.len());
-                let to = self.value.end.saturating_sub(start).min(block.len());
-                Some(&block[from..to.max(from)])
-            }
-        }
+        let Some(at) = index.checked_sub(1) else {
+            return Some(&[CODEC_HEADER_PLAIN]);
+        };
+        let block = self.output.block(at)?;
+        let start = *self.block_starts.get(at)?;
+        let from = self.value.start.saturating_sub(start).min(block.len());
+        let to = self.value.end.saturating_sub(start).min(block.len());
+        Some(&block[from..to.max(from)])
     }
 }

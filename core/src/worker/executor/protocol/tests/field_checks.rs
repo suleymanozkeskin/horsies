@@ -89,7 +89,7 @@ fn bad_returned() -> Vec<Value> {
 }
 
 fn returned_result() -> BodyEnd {
-    BodyEnd::Result(envelope(r#"{"x":1}"#))
+    BodyEnd::Result(value(r#"{"x":1}"#))
 }
 
 /// Malformed forms of the `started_at` of a frame that ends a run: the
@@ -499,7 +499,7 @@ fn the_ready_frame_carries_each_rss_reading() {
 fn a_result_body_that_is_not_utf8_is_refused() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("x")),
+        end: RunEnd::Result(value("1")),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -509,7 +509,13 @@ fn a_result_body_that_is_not_utf8_is_refused() {
     }));
     let (meta, _) = meta_text_and_body(&frame);
     assert_eq!(
-        malformed_child(&framed(&meta, &[0xff])),
+        malformed_child(&framed(&meta, b"\0\xff")),
+        MalformedFrame::ValueRefused(StrictJsonError::NotUtf8 { offset: 0 }),
+    );
+    let of_an_error = meta.replace(r#""end":{"kind":"value"}"#, r#""end":{"kind":"error"}"#);
+    assert_ne!(of_an_error, meta, "the frame carries an error now");
+    assert_eq!(
+        malformed_child(&framed(&of_an_error, &[0xff])),
         MalformedFrame::BodyNotUtf8 { valid_up_to: 0 },
     );
 }
@@ -605,7 +611,7 @@ fn both_decoders_refuse_metadata_that_is_not_a_frame() {
 fn every_result_field_is_checked() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("x")),
+        end: RunEnd::Result(value("1")),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },

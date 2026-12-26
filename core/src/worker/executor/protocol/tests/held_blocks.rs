@@ -1,15 +1,17 @@
-//! A result envelope that a holder keeps in blocks: the frame carries the
+//! A value that a holder keeps in blocks: the frame carries the
 //! bytes of every block, in order, with no join.
 
 use std::io::{self, IoSlice, Write};
 use std::sync::Arc;
 
 use super::*;
+use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use crate::core::value_codec::PlainStoredValue;
 
 /// A holder of blocks, as the Python encoder keeps them.
 struct Blocks(Vec<Vec<u8>>);
 
-impl HeldEnvelope for Blocks {
+impl HeldValue for Blocks {
     fn block_count(&self) -> usize {
         self.0.len()
     }
@@ -19,12 +21,23 @@ impl HeldEnvelope for Blocks {
     }
 }
 
-/// The text of an envelope with a character of two bytes (`é`), cut so that
+/// The stored form of a value with a character of two bytes (`é`), cut so that
 /// a block ends inside it.
-const TEXT: &str = r#"{"__h_task_result__":true,"ok":"aé","err":null}"#;
+const TEXT: &str = "\0{\"name\":\"aé\",\"numbers\":[1,2,3,4,5,6,7,8,9]}";
 
-fn held(parts: Vec<Vec<u8>>) -> ResultEnvelopeText {
-    ResultEnvelopeText::held(Arc::new(Blocks(parts)))
+fn held_value(holder: Arc<dyn HeldValue>) -> ReportedResult {
+    ReportedResult::Value(ReportedValue::Held(holder))
+}
+
+/// The value whose stored form is `text`, as a frame reader gives it.
+fn stored(text: &str) -> ReportedResult {
+    ReportedResult::Value(ReportedValue::Owned(
+        PlainStoredValue::of_stored(text.as_bytes().to_vec()).expect("a plain header byte"),
+    ))
+}
+
+fn held(parts: Vec<Vec<u8>>) -> ReportedResult {
+    held_value(Arc::new(Blocks(parts)))
 }
 
 /// `TEXT` in blocks of `size` bytes: a block can end inside `é`.
@@ -32,7 +45,7 @@ fn blocks_of(size: usize) -> Vec<Vec<u8>> {
     TEXT.as_bytes().chunks(size).map(<[u8]>::to_vec).collect()
 }
 
-fn result_frame(envelope: ResultEnvelopeText) -> ChildFrame {
+fn result_frame(envelope: ReportedResult) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: task_id(T5),
         end: RunEnd::Result(envelope),
@@ -45,7 +58,7 @@ fn result_frame(envelope: ResultEnvelopeText) -> ChildFrame {
 
 #[test]
 fn a_frame_from_blocks_has_the_bytes_of_the_frame_from_one_text() {
-    let one_text = encode_child_frame(&result_frame(envelope(TEXT)))
+    let one_text = encode_child_frame(&result_frame(stored(TEXT)))
         .unwrap()
         .to_bytes();
 
@@ -81,7 +94,7 @@ fn a_frame_from_blocks_decodes_to_the_envelope_text() {
 
     let decoded = decode_child_bytes(&bytes).unwrap();
 
-    assert_eq!(decoded, result_frame(envelope(TEXT)));
+    assert_eq!(decoded, result_frame(stored(TEXT)));
 }
 
 #[test]
@@ -180,14 +193,32 @@ fn a_sink_that_takes_no_byte_ends_the_write_with_write_zero() {
 }
 
 #[test]
-fn a_held_envelope_has_no_str_form_and_a_copy_is_the_text() {
-    let envelope = held(blocks_of(4));
+fn a_held_value_equals_the_owned_one_and_joins_to_it() {
+    let ReportedResult::Value(value) = held(blocks_of(4)) else {
+        panic!("a holder keeps a value");
+    };
 
-    assert_eq!(envelope.block_count(), blocks_of(4).len());
-    assert_eq!(envelope.byte_len(), TEXT.len());
-    assert_eq!(envelope.to_text(), TEXT);
-    assert_eq!(envelope.clone().into_string(), TEXT);
-    assert_eq!(envelope, self::envelope(TEXT));
+    assert_eq!(value.block_count(), blocks_of(4).len());
+    assert_eq!(value.byte_len(), TEXT.len());
+    assert_eq!(ReportedResult::Value(value.clone()), stored(TEXT));
+    let joined = value.into_stored();
+    assert_eq!(joined.stored(), TEXT.as_bytes());
+}
+
+/// A value frame whose body has no plain header byte is malformed, and so is
+/// one with no body.
+#[test]
+fn a_value_frame_needs_the_header_byte_of_a_stored_form() {
+    let meta = split(
+        &encode_child_frame(&result_frame(stored(TEXT)))
+            .unwrap()
+            .to_bytes(),
+    )
+    .0;
+    let meta = String::from_utf8(meta).expect("metadata is JSON text");
+    for body in [b"".as_slice(), b"1", b"\x011"] {
+        let _refused = malformed_child(&framed(&meta, body));
+    }
 }
 
 /// A holder that gives the same block `times` times: a large body with no
@@ -197,7 +228,7 @@ struct Repeated {
     times: usize,
 }
 
-impl HeldEnvelope for Repeated {
+impl HeldValue for Repeated {
     fn block_count(&self) -> usize {
         self.times
     }
@@ -211,7 +242,7 @@ impl HeldEnvelope for Repeated {
 fn a_body_over_the_bound_is_refused_by_the_sum_of_its_blocks() {
     let block = vec![b'a'; 1 << 20];
     let times = usize::try_from(MAX_BODY_BYTES >> 20).unwrap() + 1;
-    let envelope = ResultEnvelopeText::held(Arc::new(Repeated { block, times }));
+    let envelope = held_value(Arc::new(Repeated { block, times }));
 
     let refused = encode_child_frame(&result_frame(envelope)).unwrap_err();
 
@@ -219,4 +250,64 @@ fn a_body_over_the_bound_is_refused_by_the_sum_of_its_blocks() {
         refused,
         FrameEncodeError::BodyOverBound { bytes: times << 20 }
     );
+}
+
+fn bytes_of(frame: &ChildFrame) -> Vec<u8> {
+    encode_child_frame(frame).unwrap().to_bytes()
+}
+
+/// The parent judges the text of a value itself, by the rule of a user value: a
+/// child that sends another text than its host judged sends a malformed frame.
+#[test]
+fn a_value_that_is_no_user_value_makes_its_frame_malformed() {
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let too_deep = nested(MAX_VALUE_JSON_DEPTH + 1);
+    let refused: [&[u8]; 6] = [
+        b"",
+        b"not json",
+        b"1 2",
+        b"\"\xff\"",
+        br#"{"__h_x":1}"#,
+        too_deep.as_bytes(),
+    ];
+    for plain in refused {
+        let frame = bytes_of(&result_frame(ReportedResult::value(plain)));
+        assert!(
+            matches!(malformed_child(&frame), MalformedFrame::ValueRefused(_)),
+            "{plain:?}"
+        );
+    }
+    let deepest = result_frame(ReportedResult::value(
+        nested(MAX_VALUE_JSON_DEPTH).as_bytes(),
+    ));
+    assert_eq!(decode_child_bytes(&bytes_of(&deepest)).unwrap(), deepest);
+}
+
+/// The body of an error end is the result envelope of an error: a text that is
+/// no envelope, and the envelope of a value, make the frame malformed.
+#[test]
+fn an_error_whose_envelope_does_not_read_makes_its_frame_malformed() {
+    const ERROR: &str = r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#;
+    let error = result_frame(ReportedResult::of_envelope_text(ERROR));
+    let bytes = bytes_of(&error);
+    assert_eq!(decode_child_bytes(&bytes).unwrap(), error);
+
+    let meta = String::from_utf8(split(&bytes).0).expect("metadata is JSON text");
+    let with_code = |code: &str| ERROR.replace("CUSTOM_ERR", code);
+    for body in [
+        "not json".to_owned(),
+        "[1]".to_owned(),
+        r#"{"ok":1}"#.to_owned(),
+        r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+        with_code(""),
+        with_code(&"C".repeat(65)),
+        with_code("rate_limited"),
+        with_code("RATE-LIMITED"),
+    ] {
+        let refused = malformed_child(&framed(&meta, body.as_bytes()));
+        assert!(
+            matches!(refused, MalformedFrame::ErrorNotReadable { .. }),
+            "{body}: {refused:?}"
+        );
+    }
 }
