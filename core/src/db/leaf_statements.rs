@@ -36,55 +36,93 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class, 27 in six groups.
+/// period of one retention class. An entry is one text, by the name that its
+/// call gives to `PooledConnection::query_leaf`. A statement whose text has
+/// two forms for one leaf stands twice.
 ///
-/// Of a claim and a begin, 4:
-/// - the read of the task inputs, in its two forms (with and without the
-///   join of the owning workflow runs);
-/// - the begin update of the claimed step attempts of workflow runs;
-/// - the read of the wake-ups that the claimed wake-ups replace.
-///
-/// Of a turn of a durable wake-up, 10:
-/// - the linger read;
-/// - the read of the run row, in its two forms (with and without the row
-///   lock);
-/// - the fence read of the control columns of the run row (`FOR UPDATE`);
-/// - the read of the open wait;
-/// - the read of the steps of the active segment;
-/// - the read of the outcomes of the active segment;
-/// - the write of the step limit of a segment;
-/// - the update of the step rows that end;
-/// - the update of the step counters of the run.
-///
-/// Of each call that starts work, 1:
-/// - the look for an accepted stop of the run, in a transaction and outside
-///   one.
-///
-/// Of the start of queued steps, 4:
-/// - of one step: the insert of the step, and the count of one more open step
-///   on the run;
-/// - of a batch start: the insert of the steps, and the count of them on the
-///   run.
+/// A statement that begins to use `PooledConnection::query_leaf` gets its
+/// entries here, and a statement that stops loses them. The scan
+/// `core/tests/held_leaf_statements.rs` compares the names of this list with
+/// the names that the production code gives. It does not see the forms of a
+/// text.
 ///
 /// The inserts of the task runs of queued steps and of a child run are not in
-/// the set: they name no leaf. They take the trace of the run from the wake-up
-/// of the call, and they read no row of the run.
-///
-/// Of an inline step, at the begin and at the end of an attempt, 6:
-/// - the lock of the run;
-/// - the begin of a new step;
-/// - the read of the attempts before the next attempt of an open step;
-/// - the update that sets the live facts of the next attempt;
-/// - the end after a success;
-/// - the end after a failure, with a retry and without one.
-///
-/// Of the end hooks, 2:
-/// - the read of the facts of the run;
-/// - the read of the hook lists of the steps.
-///
-/// A statement that begins to use `PooledConnection::query_leaf` adds its
-/// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 27;
+/// the list: they name no leaf. They take the trace of the run from the
+/// wake-up of the call, and they read no row of the run.
+const HELD_LEAF_STATEMENT_TEXTS: &[&str] = &[
+    // A claim and a begin.
+    //
+    // The read of the task inputs, without the join of the owning workflow
+    // runs and with it: two texts.
+    "claims_read_task_run_inputs_leaf",
+    "claims_read_task_run_inputs_leaf",
+    // The begin update of the claimed step attempts of workflow runs.
+    "claims_begin_update_batch_steps",
+    // The read of the wake-ups that the claimed wake-ups replace.
+    "claims_read_replaced_wake_ups_leaf",
+    // A turn of a durable wake-up.
+    //
+    // The linger read.
+    "durable_read_linger",
+    // The read of the run row, without the row lock and with it: two texts.
+    "durable_load_run_row",
+    "durable_load_run_row",
+    // The fence read of the control columns of the run row (FOR UPDATE).
+    "durable_load_run_fence",
+    // The read of the open wait.
+    "durable_waits_load_open_wait",
+    // The read of the steps of the active segment.
+    "durable_load_active_segment_steps",
+    // The read of the outcomes of the active segment.
+    "durable_load_active_segment_outcomes",
+    // The write of the step limit of a segment.
+    "durable_phase1_store_segment_step_limit",
+    // The update of the step rows that end.
+    "durable_end_step_rows",
+    // The update of the step counters of the run.
+    "durable_phase1_update_run_counters",
+    // A call of a durable function.
+    //
+    // The look for an accepted stop of the run as a statement of its own, in
+    // a transaction and outside one.
+    "durable_frontier_read_stop_accepted",
+    // The read of the clock for a recorded value, with that look.
+    "durable_record_read_clock_and_stop",
+    // The start of queued steps.
+    //
+    // Of one step: the insert of the step.
+    "durable_insert_queued_task_step",
+    // Of one step: the count of one more open step on the run.
+    "durable_task_bump_open_steps",
+    // Of a batch start: the insert of the steps.
+    "durable_batch_insert_steps",
+    // Of a batch start: the count of the steps on the run.
+    "durable_batch_count_steps",
+    // An inline step, at the begin and at the end of an attempt.
+    //
+    // The lock of the run.
+    "durable_inline_lock_run",
+    // The begin of a new step.
+    "durable_inline_begin_new_step",
+    // The read of the attempts before the next attempt of an open step.
+    "durable_inline_attempts_before",
+    // The update that sets the live facts of the next attempt.
+    "durable_inline_set_retry_live_facts",
+    // The end after a success.
+    "durable_inline_end_success",
+    // The end after a failure, with a retry and without one: one text.
+    "durable_inline_end_failure",
+    // The end hooks.
+    //
+    // The read of the facts of the run.
+    "end_hooks_read_run_facts",
+    // The read of the hook lists of the steps.
+    "durable_read_step_hook_lists",
+];
+
+/// The number of the statement texts of one leaf: one for each entry of
+/// [`HELD_LEAF_STATEMENT_TEXTS`].
+const TEXTS_OF_ONE_LEAF: usize = HELD_LEAF_STATEMENT_TEXTS.len();
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
@@ -326,7 +364,9 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 27 texts, 2 leaves of a class, 4 classes.
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 216);
+        // 28 texts, 2 leaves of a class, 4 classes. The docs page
+        // `internals/performance.md` states the three numbers and the bound.
+        assert_eq!(TEXTS_OF_ONE_LEAF, 28);
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 224);
     }
 }

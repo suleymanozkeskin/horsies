@@ -138,12 +138,12 @@ A connection that keeps its session holds the statements of the hot paths prepar
 
 | Bound | Value |
 |-------|-------|
-| Statement texts for the leaves of one period of one retention class | 26 |
+| Statement texts for the leaves of one period of one retention class | 28 |
 | Leaves of one class that take work at one time | 2 |
 | Retention classes whose statements one connection holds | 4 |
-| Leaf statements that one connection holds | 208 |
+| Leaf statements that one connection holds | 224 |
 
-When a connection holds 208 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+When a connection holds 224 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
 Memory of one prepared statement in its server process, measured with PostgreSQL 18.2:
 
@@ -154,7 +154,7 @@ Memory of one prepared statement in its server process, measured with PostgreSQL
 | The linger read of a wake-up | 173 kB |
 | The look for an accepted stop of a run | 41 kB |
 
-The 26 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
+The 28 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
