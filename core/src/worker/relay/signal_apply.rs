@@ -504,6 +504,9 @@ fn absence_refusal(target_id: Uuid, reason: WorkflowAbsenceReason) -> CallRefuse
         WorkflowAbsenceReason::RunDroppedByRetention => {
             CallRefusedAtApply::RunDroppedByRetention { target_id }
         }
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            CallRefusedAtApply::RunDroppedOutsideRetention { target_id }
+        }
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
             CallRefusedAtApply::RunNotFoundMayStillCommit { target_id }
         }
@@ -697,6 +700,10 @@ mod pure_tests {
         assert_eq!(
             absence_refusal(run, WorkflowAbsenceReason::RunDroppedByRetention),
             CallRefusedAtApply::RunDroppedByRetention { target_id: run }
+        );
+        assert_eq!(
+            absence_refusal(run, WorkflowAbsenceReason::RunDroppedOutsideRetention),
+            CallRefusedAtApply::RunDroppedOutsideRetention { target_id: run }
         );
         assert_eq!(
             absence_refusal(run, WorkflowAbsenceReason::RunNotFoundMayStillCommit),

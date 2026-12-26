@@ -34,9 +34,9 @@ use crate::broker::schedules::{
     ScheduleListPageRequest, ScheduleOwner,
 };
 use crate::broker::workflow_reads::{
-    list_workflow_runs, read_graph_shape, read_workflow_run, GraphShapeReadOutcome,
-    WorkflowAbsenceReason, WorkflowListCursor, WorkflowListPageRequest, WorkflowReadError,
-    WorkflowReadOutcome, WorkflowRunLocation,
+    absence_without_leaf, list_workflow_runs, read_graph_shape, read_workflow_run,
+    GraphShapeReadOutcome, WorkflowAbsenceReason, WorkflowListCursor, WorkflowListPageRequest,
+    WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::{
@@ -119,6 +119,10 @@ fn task_absence(task_run_id: Uuid, reason: TaskAbsenceReason) -> ApiError {
             ApiCode::RunDroppedByRetention,
             format!("task run {task_run_id} was dropped by its retention class"),
         ),
+        TaskAbsenceReason::RunDroppedOutsideRetention => ApiError::not_found(
+            ApiCode::RunDroppedOutsideRetention,
+            format!("the partition of task run {task_run_id} was dropped outside retention"),
+        ),
         TaskAbsenceReason::RunNotFoundMayStillCommit => ApiError::not_found(
             ApiCode::RunNotFoundMayStillCommit,
             format!("task run {task_run_id} is not visible yet and may still commit"),
@@ -133,6 +137,9 @@ pub(crate) fn workflow_absence(run_id: Uuid, reason: WorkflowAbsenceReason) -> A
             WorkflowAbsenceReason::RunNotFound => TaskAbsenceReason::RunNotFound,
             WorkflowAbsenceReason::RunDroppedByRetention => {
                 TaskAbsenceReason::RunDroppedByRetention
+            }
+            WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                TaskAbsenceReason::RunDroppedOutsideRetention
             }
             WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
                 TaskAbsenceReason::RunNotFoundMayStillCommit
@@ -271,12 +278,12 @@ async fn task_detail(
         TaskPublishedValueList::Listed(values) => {
             published_value_views(&values, connected.codec().as_ref())
         }
-        // The run had its leaf in the reads above, so retention dropped it.
+        // The run had its leaf in the reads above.
         TaskPublishedValueList::MissingLeaf { .. } => {
-            return Err(task_absence(
-                task_run_id,
-                TaskAbsenceReason::RunDroppedByRetention,
-            ))
+            let reason = absence_without_leaf(pool, LOG, (task_run_id, class))
+                .await
+                .map_err(|error| ApiError::from_broker("absent task run", &error))?;
+            return Err(task_absence(task_run_id, reason));
         }
     };
     Ok(Json(TaskDetailView {

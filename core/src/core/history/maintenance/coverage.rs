@@ -16,8 +16,10 @@ use crate::db::CorePool;
 /// [`LEAF_CREATE_LOCK_STEPS`] to bound a leaf-creation work unit.
 pub(crate) const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// Number of lock steps accounted for in one leaf-creation unit bound.
-pub(crate) const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {
+/// Number of lock steps accounted for in one leaf-creation unit bound: the DDL lock of
+/// the leaf, the four DDL statements, and the row of the id range, which records the loss
+/// of a leaf.
+pub(crate) const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(6) {
     Some(steps) => steps,
     None => panic!("leaf creation lock steps must be positive"),
 };

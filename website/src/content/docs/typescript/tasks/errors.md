@@ -28,6 +28,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `RETURN_TEXT_NOT_JSON` | The body ran, but the text that the client writer gave for the returned value is not valid JSON. The retry policy can name this code: each new attempt runs the body again. |
 | `STORED_INPUT_UNREADABLE` | The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read or used. When the record fails at claim or begin, no attempt begins; when stored options are unusable in the child, the attempt fails before task code runs. The message names the broken part. |
+| `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
 | `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value, or over the limit of a frame between the child process and the worker (1 GiB). The message names the error. No retry policy can name this code, because the same body returns the same size again. The limit of a stored value is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body on a shared seat did not stop after its `timeout`, and its child process was killed. The task is blamed. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
@@ -148,6 +149,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `RunLimitFull` | `RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | The limit key of the run has no free place, and the limit uses whenFull REFUSE. Nothing was written. |
 | `RunNotFound` | `RUN_NOT_FOUND` | `NEVER` | No run has this id, and its id window is closed: the run never committed and never will. |
 | `RunDroppedByRetention` | `RUN_DROPPED_BY_RETENTION` | `NEVER` | Retention dropped the id window; if the run existed, its record is gone. |
+| `RunDroppedOutsideRetention` | `RUN_DROPPED_OUTSIDE_RETENTION` | `NEVER` | Something other than retention dropped the partition of the run; if the run existed, its record is gone. |
 | `RunNotFoundMayStillCommit` | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | `AFTER_TARGET_STATE_CHANGE` | No run has this id yet, and its id window is still open. |
 | `RunOfAnotherDefinition` | `RUN_OF_ANOTHER_DEFINITION` | `AFTER_CALL_CHANGE` | The ref names a run of another definition, or of the other workflow form. |
 | `RunAlreadyEnded` | `RUN_ALREADY_ENDED` | `NEVER` | The run has ended. The one name for an ended run, for commands and signals alike. |

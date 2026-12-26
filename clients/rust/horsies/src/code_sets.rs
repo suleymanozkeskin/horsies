@@ -30,6 +30,7 @@ pub enum ReasonCode {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -243,6 +244,7 @@ pub enum ReasonCode {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -304,6 +306,7 @@ impl ReasonCode {
         ReasonCode::RunLimitFull,
         ReasonCode::RunNotFound,
         ReasonCode::RunDroppedByRetention,
+        ReasonCode::RunDroppedOutsideRetention,
         ReasonCode::RunNotFoundMayStillCommit,
         ReasonCode::RunOfAnotherDefinition,
         ReasonCode::RunAlreadyEnded,
@@ -517,6 +520,7 @@ impl ReasonCode {
         ReasonCode::ReturnTextNotJson,
         ReasonCode::StoredInputUnreadable,
         ReasonCode::TaskRunRecordUnreadable,
+        ReasonCode::TaskRunBeginRefused,
         ReasonCode::ResultTooLarge,
         ReasonCode::TaskTimeout,
         ReasonCode::TaskStuck,
@@ -578,6 +582,7 @@ impl ReasonCode {
             ReasonCode::RunLimitFull => "RUN_LIMIT_FULL",
             ReasonCode::RunNotFound => "RUN_NOT_FOUND",
             ReasonCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ReasonCode::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             ReasonCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             ReasonCode::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
             ReasonCode::RunAlreadyEnded => "RUN_ALREADY_ENDED",
@@ -819,6 +824,7 @@ impl ReasonCode {
             ReasonCode::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             ReasonCode::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             ReasonCode::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            ReasonCode::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
             ReasonCode::ResultTooLarge => "RESULT_TOO_LARGE",
             ReasonCode::TaskTimeout => "TASK_TIMEOUT",
             ReasonCode::TaskStuck => "TASK_STUCK",
@@ -903,6 +909,7 @@ pub enum FailureCause {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -1239,6 +1246,7 @@ into_reason_code!(BuiltInCode {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -1282,6 +1290,7 @@ into_reason_code!(FailureCause {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -1506,7 +1515,7 @@ catalog_codes!(
 
 code_parts!(BuiltInCode => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout, TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
     AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
@@ -4358,6 +4367,7 @@ pub enum NodeEndFailure {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -4392,7 +4402,7 @@ pub enum NodeEndFailure {
 
 code_set!(NodeEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout, TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
     AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
@@ -7758,6 +7768,7 @@ pub enum StepEndFailure {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -7788,7 +7799,7 @@ pub enum StepEndFailure {
 
 code_set!(StepEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout, TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
     AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
@@ -7947,6 +7958,7 @@ pub enum TaskRunEndFailure {
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
@@ -7975,7 +7987,7 @@ pub enum TaskRunEndFailure {
 
 code_set!(TaskRunEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
+    StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout, TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
     AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
@@ -10443,6 +10455,7 @@ impl FromAnyRefusal for SendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10534,6 +10547,7 @@ impl FromAnyRefusal for NoWaitSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10623,6 +10637,7 @@ impl FromAnyRefusal for KeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10716,6 +10731,7 @@ impl FromAnyRefusal for NoWaitKeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10809,6 +10825,7 @@ impl FromAnyRefusal for BatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10908,6 +10925,7 @@ impl FromAnyRefusal for NoWaitBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11007,6 +11025,7 @@ impl FromAnyRefusal for KeyedBatchSendReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11110,6 +11129,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchSendReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11199,6 +11219,7 @@ impl FromAnyRefusal for StartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11290,6 +11311,7 @@ impl FromAnyRefusal for NoWaitStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11379,6 +11401,7 @@ impl FromAnyRefusal for KeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11472,6 +11495,7 @@ impl FromAnyRefusal for NoWaitKeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11565,6 +11589,7 @@ impl FromAnyRefusal for BatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11664,6 +11689,7 @@ impl FromAnyRefusal for NoWaitBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11763,6 +11789,7 @@ impl FromAnyRefusal for KeyedBatchStartReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11866,6 +11893,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11903,6 +11931,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
 pub enum SignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -11917,6 +11946,7 @@ pub enum SignalReason {
 reason_set!(SignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -11934,6 +11964,9 @@ impl FromAnyRefusal for SignalReason {
             AnyRefusal::RunNotFound(found) => Ok(SignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(SignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(SignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(SignalReason::RunNotFoundMayStillCommit(found))
@@ -12016,6 +12049,7 @@ impl FromAnyRefusal for SignalReason {
 pub enum NoWaitSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -12031,6 +12065,7 @@ pub enum NoWaitSignalReason {
 reason_set!(NoWaitSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -12049,6 +12084,9 @@ impl FromAnyRefusal for NoWaitSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitSignalReason::RunNotFoundMayStillCommit(found))
@@ -12203,6 +12241,7 @@ impl FromAnyRefusal for SignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12314,6 +12353,7 @@ impl FromAnyRefusal for NoWaitSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12350,6 +12390,7 @@ pub enum TaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<TaskRerunInvalid>),
@@ -12363,6 +12404,7 @@ reason_set!(TaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12383,6 +12425,9 @@ impl FromAnyRefusal for TaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -12462,6 +12507,7 @@ pub enum WorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<WorkflowRerunInvalid>),
@@ -12476,6 +12522,7 @@ reason_set!(WorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12499,6 +12546,9 @@ impl FromAnyRefusal for WorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -12576,6 +12626,7 @@ pub enum KeyedTaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<KeyedTaskRerunInvalid>),
@@ -12589,6 +12640,7 @@ reason_set!(KeyedTaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12609,6 +12661,9 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(KeyedTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(KeyedTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(KeyedTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(KeyedTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -12688,6 +12743,7 @@ pub enum KeyedWorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<KeyedWorkflowRerunInvalid>),
@@ -12702,6 +12758,7 @@ reason_set!(KeyedWorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12725,6 +12782,9 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(KeyedWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(KeyedWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(KeyedWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(KeyedWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -12851,6 +12911,7 @@ impl FromAnyRefusal for RepeatSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12926,6 +12987,7 @@ impl FromAnyRefusal for MaybeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13019,6 +13081,7 @@ impl FromAnyRefusal for NoWaitRepeatSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13113,6 +13176,7 @@ impl FromAnyRefusal for RepeatBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13211,6 +13275,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13299,6 +13364,7 @@ impl FromAnyRefusal for RepeatStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13391,6 +13457,7 @@ impl FromAnyRefusal for NoWaitRepeatStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13485,6 +13552,7 @@ impl FromAnyRefusal for RepeatBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13583,6 +13651,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13620,6 +13689,7 @@ pub enum RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -13634,6 +13704,7 @@ reason_set!(RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -13653,6 +13724,9 @@ impl FromAnyRefusal for RepeatSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatSignalReason::RunNotFoundMayStillCommit(found))
@@ -13805,6 +13879,7 @@ impl FromAnyRefusal for RepeatSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13838,6 +13913,7 @@ pub enum NoWaitRepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -13853,6 +13929,7 @@ reason_set!(NoWaitRepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -13873,6 +13950,9 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitRepeatSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitRepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitRepeatSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitRepeatSignalReason::RunNotFoundMayStillCommit(found))
@@ -14039,6 +14119,7 @@ impl FromAnyRefusal for NoWaitRepeatSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14075,6 +14156,7 @@ pub enum RepeatTaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     DeployError(DeployError<RepeatTaskRerunDeploy>),
@@ -14087,6 +14169,7 @@ reason_set!(RepeatTaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     DeployError
@@ -14108,6 +14191,9 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -14181,6 +14267,7 @@ pub enum RepeatWorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     DeployError(DeployError<RepeatWorkflowRerunDeploy>),
@@ -14194,6 +14281,7 @@ reason_set!(RepeatWorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     DeployError
@@ -14218,6 +14306,9 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -14334,6 +14425,7 @@ impl FromAnyRefusal for RunForKeyReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14422,6 +14514,7 @@ impl FromAnyRefusal for TxSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14509,6 +14602,7 @@ impl FromAnyRefusal for TxKeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14598,6 +14692,7 @@ impl FromAnyRefusal for TxBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14689,6 +14784,7 @@ impl FromAnyRefusal for TxKeyedBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14776,6 +14872,7 @@ impl FromAnyRefusal for TxStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14863,6 +14960,7 @@ impl FromAnyRefusal for TxKeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14952,6 +15050,7 @@ impl FromAnyRefusal for TxBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15039,6 +15138,7 @@ impl FromAnyRefusal for TxSignalReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15126,6 +15226,7 @@ impl FromAnyRefusal for TxSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15165,6 +15266,7 @@ pub enum TxTaskRerunReason {
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunCallerCause>),
@@ -15177,6 +15279,7 @@ reason_set!(TxTaskRerunReason {
     RerunRefusedSourceNotEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15196,6 +15299,9 @@ impl FromAnyRefusal for TxTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -15275,6 +15381,7 @@ pub enum TxWorkflowRerunReason {
     RerunSourceIsChild(RerunSourceIsChild),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunCallerCause>),
@@ -15288,6 +15395,7 @@ reason_set!(TxWorkflowRerunReason {
     RerunSourceIsChild,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15310,6 +15418,9 @@ impl FromAnyRefusal for TxWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -15388,6 +15499,7 @@ pub enum TxKeyedRerunReason {
     RerunSourceIsChild(RerunSourceIsChild),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxKeyedRerunCallerCause>),
@@ -15401,6 +15513,7 @@ reason_set!(TxKeyedRerunReason {
     RerunSourceIsChild,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15423,6 +15536,9 @@ impl FromAnyRefusal for TxKeyedRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxKeyedRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxKeyedRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxKeyedRerunReason::RunNotFoundMayStillCommit(found))
@@ -15548,6 +15664,7 @@ impl FromAnyRefusal for OutboxCallReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15637,6 +15754,7 @@ impl FromAnyRefusal for OutboxBatchReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15723,6 +15841,7 @@ impl FromAnyRefusal for HeldAnswerReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15761,6 +15880,7 @@ impl FromAnyRefusal for HeldAnswerReadReason {
 pub enum ReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<StateReadInvalid>),
@@ -15771,6 +15891,7 @@ pub enum ReadReason {
 reason_set!(ReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -15784,6 +15905,9 @@ impl FromAnyRefusal for ReadReason {
             AnyRefusal::RunNotFound(found) => Ok(ReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ReadReason::RunNotFoundMayStillCommit(found))
@@ -15862,6 +15986,7 @@ impl FromAnyRefusal for ReadReason {
 pub enum WorkflowRunReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     DeployError(DeployError<ReadByIdDeploy>),
     TransientError(TransientError<ReadByIdTransient>),
@@ -15870,6 +15995,7 @@ pub enum WorkflowRunReadReason {
 reason_set!(WorkflowRunReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     DeployError,
     TransientError
@@ -15881,6 +16007,9 @@ impl FromAnyRefusal for WorkflowRunReadReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRunReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowRunReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowRunReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowRunReadReason::RunNotFoundMayStillCommit(found))
@@ -15954,6 +16083,7 @@ impl FromAnyRefusal for WorkflowRunReadReason {
 pub enum InputReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -15965,6 +16095,7 @@ pub enum InputReadReason {
 reason_set!(InputReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -15979,6 +16110,9 @@ impl FromAnyRefusal for InputReadReason {
             AnyRefusal::RunNotFound(found) => Ok(InputReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(InputReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(InputReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(InputReadReason::RunNotFoundMayStillCommit(found))
@@ -16057,6 +16191,7 @@ impl FromAnyRefusal for InputReadReason {
 pub enum PublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16068,6 +16203,7 @@ pub enum PublishedReadReason {
 reason_set!(PublishedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16082,6 +16218,9 @@ impl FromAnyRefusal for PublishedReadReason {
             AnyRefusal::RunNotFound(found) => Ok(PublishedReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PublishedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PublishedReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PublishedReadReason::RunNotFoundMayStillCommit(found))
@@ -16160,6 +16299,7 @@ impl FromAnyRefusal for PublishedReadReason {
 pub enum PageReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ReadPagesInvalid>),
@@ -16170,6 +16310,7 @@ pub enum PageReadReason {
 reason_set!(PageReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16183,6 +16324,9 @@ impl FromAnyRefusal for PageReadReason {
             AnyRefusal::RunNotFound(found) => Ok(PageReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PageReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PageReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PageReadReason::RunNotFoundMayStillCommit(found))
@@ -16262,6 +16406,7 @@ pub enum GraphStepsReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ReadPagesInvalid>),
@@ -16273,6 +16418,7 @@ reason_set!(GraphStepsReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16289,6 +16435,9 @@ impl FromAnyRefusal for GraphStepsReadReason {
             AnyRefusal::RunNotFound(found) => Ok(GraphStepsReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepsReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(GraphStepsReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(GraphStepsReadReason::RunNotFoundMayStillCommit(found))
@@ -16367,6 +16516,7 @@ pub enum DurableStepReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16379,6 +16529,7 @@ reason_set!(DurableStepReadReason {
     StepNotRecordedYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16396,6 +16547,9 @@ impl FromAnyRefusal for DurableStepReadReason {
             AnyRefusal::RunNotFound(found) => Ok(DurableStepReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(DurableStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(DurableStepReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(DurableStepReadReason::RunNotFoundMayStillCommit(found))
@@ -16475,6 +16629,7 @@ pub enum GraphStepReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16488,6 +16643,7 @@ reason_set!(GraphStepReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16504,6 +16660,9 @@ impl FromAnyRefusal for GraphStepReadReason {
             AnyRefusal::RunNotFound(found) => Ok(GraphStepReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(GraphStepReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(GraphStepReadReason::RunNotFoundMayStillCommit(found))
@@ -16581,6 +16740,7 @@ pub enum DurableStepEndHooksReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<DurableStepEndHooksReadInvalid>),
@@ -16592,6 +16752,7 @@ reason_set!(DurableStepEndHooksReadReason {
     StepNotRecordedYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16609,6 +16770,9 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(DurableStepEndHooksReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                DurableStepEndHooksReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 DurableStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -16687,6 +16851,7 @@ pub enum GraphStepEndHooksReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<GraphStepEndHooksReadInvalid>),
@@ -16699,6 +16864,7 @@ reason_set!(GraphStepEndHooksReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16719,6 +16885,9 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepEndHooksReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                GraphStepEndHooksReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 GraphStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -16843,6 +17012,7 @@ impl FromAnyRefusal for ListRunsReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -16899,6 +17069,7 @@ end_reason_wire! { TaskRunEndReason { BuiltInFailure, FailedOutcomeReturned, Can
 pub enum WaitReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16910,6 +17081,7 @@ pub enum WaitReadReason {
 reason_set!(WaitReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16924,6 +17096,9 @@ impl FromAnyRefusal for WaitReadReason {
             AnyRefusal::RunNotFound(found) => Ok(WaitReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WaitReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WaitReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WaitReadReason::RunNotFoundMayStillCommit(found))
@@ -17040,6 +17215,7 @@ end_reason_wire! { GraphRunEndReason { BuiltInFailure, FailedOutcomeReturned, Ca
 pub enum ChangeWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ChangeWaitInvalid>),
@@ -17050,6 +17226,7 @@ pub enum ChangeWaitReason {
 reason_set!(ChangeWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17063,6 +17240,9 @@ impl FromAnyRefusal for ChangeWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeWaitReason::RunNotFoundMayStillCommit(found))
@@ -17142,6 +17322,7 @@ pub enum TokenChangeWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<TokenChangeWaitInvalid>),
@@ -17153,6 +17334,7 @@ reason_set!(TokenChangeWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17169,6 +17351,9 @@ impl FromAnyRefusal for TokenChangeWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(TokenChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TokenChangeWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TokenChangeWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TokenChangeWaitReason::RunNotFoundMayStillCommit(found))
@@ -17245,6 +17430,7 @@ impl FromAnyRefusal for TokenChangeWaitReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplyWaitReason {
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     ValueErased(ValueErased),
     InvalidCall(InvalidCall<ReplyWaitInvalid>),
     DeployError(DeployError<ReplyWaitDeploy>),
@@ -17253,6 +17439,7 @@ pub enum ReplyWaitReason {
 
 reason_set!(ReplyWaitReason {
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     ValueErased,
     InvalidCall,
     DeployError,
@@ -17264,6 +17451,9 @@ impl FromAnyRefusal for ReplyWaitReason {
         match any {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ReplyWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ReplyWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ReplyWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
@@ -17339,6 +17529,7 @@ impl FromAnyRefusal for ReplyWaitReason {
 pub enum PublishedWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17350,6 +17541,7 @@ pub enum PublishedWaitReason {
 reason_set!(PublishedWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17364,6 +17556,9 @@ impl FromAnyRefusal for PublishedWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(PublishedWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PublishedWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PublishedWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PublishedWaitReason::RunNotFoundMayStillCommit(found))
@@ -17443,6 +17638,7 @@ pub enum TokenPublishedWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17455,6 +17651,7 @@ reason_set!(TokenPublishedWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17472,6 +17669,9 @@ impl FromAnyRefusal for TokenPublishedWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(TokenPublishedWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TokenPublishedWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TokenPublishedWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TokenPublishedWaitReason::RunNotFoundMayStillCommit(found))
@@ -17549,6 +17749,7 @@ impl FromAnyRefusal for TokenPublishedWaitReason {
 pub enum OutputWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17560,6 +17761,7 @@ pub enum OutputWaitReason {
 reason_set!(OutputWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17574,6 +17776,9 @@ impl FromAnyRefusal for OutputWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(OutputWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(OutputWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(OutputWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(OutputWaitReason::RunNotFoundMayStillCommit(found))
@@ -17655,6 +17860,7 @@ pub enum TaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -17668,6 +17874,7 @@ reason_set!(TaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17688,6 +17895,9 @@ impl FromAnyRefusal for TaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(TaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17768,6 +17978,7 @@ pub enum NoWaitTaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -17783,6 +17994,7 @@ reason_set!(NoWaitTaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17811,6 +18023,9 @@ impl FromAnyRefusal for NoWaitTaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitTaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitTaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitTaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17888,6 +18103,7 @@ pub enum RecordedTaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -17900,6 +18116,7 @@ reason_set!(RecordedTaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -17923,6 +18140,9 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedTaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedTaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedTaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17993,6 +18213,7 @@ pub enum WorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18005,6 +18226,7 @@ reason_set!(WorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18022,6 +18244,9 @@ impl FromAnyRefusal for WorkflowCommandReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowCommandReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowCommandReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowCommandReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowCommandReason::RunNotFoundMayStillCommit(found))
@@ -18102,6 +18327,7 @@ pub enum NoWaitWorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18116,6 +18342,7 @@ reason_set!(NoWaitWorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18142,6 +18369,9 @@ impl FromAnyRefusal for NoWaitWorkflowCommandReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitWorkflowCommandReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                NoWaitWorkflowCommandReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 NoWaitWorkflowCommandReason::RunNotFoundMayStillCommit(found),
             ),
@@ -18218,6 +18448,7 @@ pub enum RecordedWorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -18229,6 +18460,7 @@ reason_set!(RecordedWorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18250,6 +18482,9 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedWorkflowCommandReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                RecordedWorkflowCommandReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 RecordedWorkflowCommandReason::RunNotFoundMayStillCommit(found),
             ),
@@ -18322,6 +18557,7 @@ pub enum UnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18336,6 +18572,7 @@ reason_set!(UnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18357,6 +18594,9 @@ impl FromAnyRefusal for UnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(UnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(UnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(UnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(UnblockReason::RunNotFoundMayStillCommit(found))
@@ -18437,6 +18677,7 @@ pub enum NoWaitUnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18453,6 +18694,7 @@ reason_set!(NoWaitUnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18476,6 +18718,9 @@ impl FromAnyRefusal for NoWaitUnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitUnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitUnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitUnblockReason::RunNotFoundMayStillCommit(found))
@@ -18553,6 +18798,7 @@ pub enum RecordedUnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -18566,6 +18812,7 @@ reason_set!(RecordedUnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18586,6 +18833,9 @@ impl FromAnyRefusal for RecordedUnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedUnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedUnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedUnblockReason::RunNotFoundMayStillCommit(found))
@@ -18655,6 +18905,7 @@ pub enum RequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandRequestEndInvalid>),
@@ -18667,6 +18918,7 @@ reason_set!(RequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18684,6 +18936,9 @@ impl FromAnyRefusal for RequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(RequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18764,6 +19019,7 @@ pub enum NoWaitRequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandRequestEndInvalid>),
@@ -18778,6 +19034,7 @@ reason_set!(NoWaitRequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18803,6 +19060,9 @@ impl FromAnyRefusal for NoWaitRequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitRequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitRequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitRequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18880,6 +19140,7 @@ pub enum RecordedRequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedRequestEndInvalid>),
@@ -18891,6 +19152,7 @@ reason_set!(RecordedRequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18911,6 +19173,9 @@ impl FromAnyRefusal for RecordedRequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedRequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedRequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedRequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18984,6 +19249,7 @@ pub enum VersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<VersionMoveInvalid>),
@@ -18998,6 +19264,7 @@ reason_set!(VersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -19021,6 +19288,9 @@ impl FromAnyRefusal for VersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(VersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(VersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(VersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(VersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -19101,6 +19371,7 @@ pub enum NoWaitVersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<VersionMoveInvalid>),
@@ -19117,6 +19388,7 @@ reason_set!(NoWaitVersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -19148,6 +19420,9 @@ impl FromAnyRefusal for NoWaitVersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitVersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitVersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitVersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -19225,6 +19500,7 @@ pub enum RecordedVersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedVersionMoveInvalid>),
@@ -19238,6 +19514,7 @@ reason_set!(RecordedVersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -19264,6 +19541,9 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedVersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedVersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedVersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -19380,6 +19660,7 @@ impl FromAnyRefusal for ScheduleCreateReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -19476,6 +19757,7 @@ impl FromAnyRefusal for ScheduleChangeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19571,6 +19853,7 @@ impl FromAnyRefusal for ScheduleRemoveReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19662,6 +19945,7 @@ impl FromAnyRefusal for SchedulePauseReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19763,6 +20047,7 @@ impl FromAnyRefusal for ScheduleFireReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19852,6 +20137,7 @@ impl FromAnyRefusal for ScheduleReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19943,6 +20229,7 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -20029,6 +20316,7 @@ impl FromAnyRefusal for QueueReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20116,6 +20404,7 @@ impl FromAnyRefusal for QueueCommandReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20203,6 +20492,7 @@ impl FromAnyRefusal for LimitSetMaxOpenReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20290,6 +20580,7 @@ impl FromAnyRefusal for LimitReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20377,6 +20668,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20464,6 +20756,7 @@ impl FromAnyRefusal for FeedRegisterReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20551,6 +20844,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20650,6 +20944,7 @@ impl FromAnyRefusal for FeedReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20730,6 +21025,7 @@ impl FromAnyRefusal for OpsReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20825,6 +21121,7 @@ impl FromAnyRefusal for WorkerDrainReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20910,6 +21207,7 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20997,6 +21295,7 @@ impl FromAnyRefusal for OutboxInstallReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21084,6 +21383,7 @@ impl FromAnyRefusal for ReplayTestReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21174,6 +21474,7 @@ impl FromAnyRefusal for AttemptReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21309,6 +21610,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21388,6 +21690,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21425,6 +21728,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
 pub enum RecordedSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -21437,6 +21741,7 @@ pub enum RecordedSignalReason {
 reason_set!(RecordedSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -21452,6 +21757,9 @@ impl FromAnyRefusal for RecordedSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedSignalReason::RunNotFoundMayStillCommit(found))
@@ -21594,6 +21902,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21627,6 +21936,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
 pub enum RecordedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21635,6 +21945,7 @@ pub enum RecordedReadReason {
 reason_set!(RecordedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21646,6 +21957,9 @@ impl FromAnyRefusal for RecordedReadReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedReadReason::RunNotFoundMayStillCommit(found))
@@ -21718,6 +22032,7 @@ impl FromAnyRefusal for RecordedReadReason {
 pub enum RecordedPublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -21727,6 +22042,7 @@ pub enum RecordedPublishedReadReason {
 reason_set!(RecordedPublishedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -21740,6 +22056,9 @@ impl FromAnyRefusal for RecordedPublishedReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedPublishedReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                RecordedPublishedReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 RecordedPublishedReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -21854,6 +22173,7 @@ impl FromAnyRefusal for NewSegmentReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21894,6 +22214,7 @@ pub enum ChangeOfTaskEndReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21904,6 +22225,7 @@ reason_set!(ChangeOfTaskEndReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21919,6 +22241,9 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfTaskEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfTaskEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfTaskEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfTaskEndReason::RunNotFoundMayStillCommit(found))
@@ -21990,6 +22315,7 @@ pub enum ChangeOfWorkflowEndReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21999,6 +22325,7 @@ reason_set!(ChangeOfWorkflowEndReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22011,6 +22338,9 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfWorkflowEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfWorkflowEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunNotFoundMayStillCommit(found))
@@ -22083,6 +22413,7 @@ pub enum ChangeOfStateAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -22092,6 +22423,7 @@ reason_set!(ChangeOfStateAfterReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22106,6 +22438,9 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfStateAfterReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfStateAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfStateAfterReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfStateAfterReason::RunNotFoundMayStillCommit(found))
@@ -22180,6 +22515,7 @@ pub enum ChangeOfPublishedAfterReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
@@ -22191,6 +22527,7 @@ reason_set!(ChangeOfPublishedAfterReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22210,6 +22547,9 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfPublishedAfterReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                ChangeOfPublishedAfterReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 ChangeOfPublishedAfterReason::RunNotFoundMayStillCommit(found),
             ),
@@ -22280,6 +22620,7 @@ pub enum ChangeOfPublishedReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
@@ -22290,6 +22631,7 @@ reason_set!(ChangeOfPublishedReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22305,6 +22647,9 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfPublishedReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfPublishedReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfPublishedReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfPublishedReason::RunNotFoundMayStillCommit(found))
@@ -22374,11 +22719,13 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfReplyReason {
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     ValueErased(ValueErased),
 }
 
 reason_set!(ChangeOfReplyReason {
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     ValueErased
 });
 
@@ -22387,6 +22734,9 @@ impl FromAnyRefusal for ChangeOfReplyReason {
         match any {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfReplyReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfReplyReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfReplyReason::ValueErased(found)),
             other @ (AnyRefusal::TransientError(_)
@@ -22544,6 +22894,7 @@ impl FromAnyRefusal for ServeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22633,6 +22984,7 @@ impl FromAnyRefusal for TestRuntimeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22720,6 +23072,7 @@ impl FromAnyRefusal for ClockAdvanceReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22802,6 +23155,7 @@ impl FromAnyRefusal for ClockNowReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22891,6 +23245,7 @@ impl FromAnyRefusal for RunUntilIdleReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22973,6 +23328,7 @@ impl FromAnyRefusal for TestServiceReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23057,6 +23413,7 @@ impl FromAnyRefusal for HeldNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23139,6 +23496,7 @@ impl FromAnyRefusal for HeldBatchReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23225,6 +23583,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
             | AnyRefusal::BatchItemRefused(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23259,6 +23618,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
 pub enum HeldSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -23272,6 +23632,7 @@ pub enum HeldSignalReason {
 reason_set!(HeldSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -23288,6 +23649,9 @@ impl FromAnyRefusal for HeldSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(HeldSignalReason::RunNotFoundMayStillCommit(found))
@@ -23429,6 +23793,7 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23463,6 +23828,7 @@ pub enum HeldRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     IdRangeClosed(IdRangeClosed),
     ApplyRefused(ApplyRefused),
@@ -23475,6 +23841,7 @@ reason_set!(HeldRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunOfAnotherDefinition,
     IdRangeClosed,
     ApplyRefused
@@ -23494,6 +23861,9 @@ impl FromAnyRefusal for HeldRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(HeldRerunReason::RunOfAnotherDefinition(found))
@@ -23561,6 +23931,7 @@ pub enum HeldKeyedRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     IdRangeClosed(IdRangeClosed),
     ValueErased(ValueErased),
@@ -23574,6 +23945,7 @@ reason_set!(HeldKeyedRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunOfAnotherDefinition,
     IdRangeClosed,
     ValueErased,
@@ -23596,6 +23968,9 @@ impl FromAnyRefusal for HeldKeyedRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldKeyedRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldKeyedRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(HeldKeyedRerunReason::RunOfAnotherDefinition(found))

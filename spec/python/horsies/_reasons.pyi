@@ -240,6 +240,7 @@ class ReasonCode(StrEnum):
     RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
     RUN_NOT_FOUND = "RUN_NOT_FOUND"
     RUN_DROPPED_BY_RETENTION = "RUN_DROPPED_BY_RETENTION"
+    RUN_DROPPED_OUTSIDE_RETENTION = "RUN_DROPPED_OUTSIDE_RETENTION"
     RUN_NOT_FOUND_MAY_STILL_COMMIT = "RUN_NOT_FOUND_MAY_STILL_COMMIT"
     RUN_OF_ANOTHER_DEFINITION = "RUN_OF_ANOTHER_DEFINITION"
     RUN_ALREADY_ENDED = "RUN_ALREADY_ENDED"
@@ -297,6 +298,7 @@ class BuiltInCode(StrEnum):
     """The body ran, but the text that the client writer gave for the returned value is not valid JSON. A retry policy can name it."""
     STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
     TASK_RUN_RECORD_UNREADABLE = "TASK_RUN_RECORD_UNREADABLE"
+    TASK_RUN_BEGIN_REFUSED = "TASK_RUN_BEGIN_REFUSED"
     RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
@@ -678,6 +680,12 @@ class RunDroppedByRetention(_RetryNever):
     """Retention dropped the id window; if the run existed, its record is gone."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]: ...
+
+@final
+class RunDroppedOutsideRetention(_RetryNever):
+    """Something other than retention dropped the partition of the run; if the run existed, its record is gone."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_DROPPED_OUTSIDE_RETENTION]: ...
 
 @final
 class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):

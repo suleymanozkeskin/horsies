@@ -25,9 +25,13 @@ pub enum TaskAbsenceReason {
     RunNotFound,
     /// At least one covering period partition range is detaching (`state = 3`),
     /// dropped (`state = 4`), pinned (`state = 5`), has `purged_at IS NOT NULL`
-    /// (including closed-after-purge `state = 2`), or had its leaf table absent
-    /// (`42P01`): retention may have removed the run. Monotonic once entered.
+    /// (including closed-after-purge `state = 2`): retention may have removed the
+    /// run.
     RunDroppedByRetention,
+    /// The leaf of the run rows of at least one covering range was dropped by
+    /// something other than retention: if the run existed, its record is gone. This
+    /// answer stands before every other one, and it never changes again.
+    RunDroppedOutsideRetention,
     /// No covering period range lost rows to retention, and at least one
     /// covering period range is still open (`state = 1`): a caller transaction
     /// using an ID in that range may still be open and commit later.
@@ -39,6 +43,7 @@ impl TaskAbsenceReason {
         match self {
             Self::RunNotFound => "RUN_NOT_FOUND",
             Self::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            Self::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             Self::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
         }
     }
@@ -47,6 +52,7 @@ impl TaskAbsenceReason {
         match raw {
             "RUN_NOT_FOUND" => Some(Self::RunNotFound),
             "RUN_DROPPED_BY_RETENTION" => Some(Self::RunDroppedByRetention),
+            "RUN_DROPPED_OUTSIDE_RETENTION" => Some(Self::RunDroppedOutsideRetention),
             "RUN_NOT_FOUND_MAY_STILL_COMMIT" => Some(Self::RunNotFoundMayStillCommit),
             _ => None,
         }
@@ -60,41 +66,67 @@ impl fmt::Display for TaskAbsenceReason {
 }
 
 /// One covering row observed in `horsies_partition_ranges` during absence
-/// classification, together with whether probing that class's leaf table hit
-/// PostgreSQL `42P01` (`undefined_table`).
+/// classification, together with the look at its leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RangeAbsenceObservation {
     pub retention_class_id: i16,
     pub state: i16,
     pub purged_at: Option<DateTime<Utc>>,
+    /// Whether a recorded loss outside retention can have taken the row of the run.
+    pub loss_reaches_the_run: bool,
+    /// Whether the look at the leaf got `42P01` (`undefined_table`).
     pub leaf_missing_42p01: bool,
 }
 
-/// Monotonically classifies an absent task run from the covering period
-/// partition ranges of its UUID family (read strictly after or in the same
-/// snapshot as the leaf probe):
+impl RangeAbsenceObservation {
+    /// Whether retention removes, or removed, rows of this range. Pure.
+    fn is_reached_by_retention(&self) -> bool {
+        matches!(self.state, 3..=5) || self.purged_at.is_some()
+    }
+
+    /// Whether the leaf of the run rows was dropped, and not by retention. Pure.
+    fn lost_its_run_rows(&self) -> bool {
+        self.loss_reaches_the_run || self.only_its_leaf_shows_a_loss()
+    }
+
+    /// Whether the leaf is missing and nothing on the range says why: no state of
+    /// retention, and no recorded loss. Pure.
+    pub(crate) fn only_its_leaf_shows_a_loss(&self) -> bool {
+        self.leaf_missing_42p01 && !self.loss_reaches_the_run && !self.is_reached_by_retention()
+    }
+}
+
+/// Classifies an absent run from the covering period partition ranges of its id, each
+/// read after the look at its leaf in a newer snapshot
+/// ([`crate::broker::range_absence`]). The first that holds is the answer:
 ///
-/// 1. Any covering range with `state IN (3, 4, 5)` or `purged_at IS NOT NULL`
-///    or whose leaf table was missing (`42P01`) ->
+/// 1. A range lost its run rows outside retention ->
+///    [`TaskAbsenceReason::RunDroppedOutsideRetention`].
+/// 2. Retention removes, or removed, rows of a range ->
 ///    [`TaskAbsenceReason::RunDroppedByRetention`].
-/// 2. Otherwise, any covering range with `state = 1` ->
-///    [`TaskAbsenceReason::RunNotFoundMayStillCommit`].
-/// 3. Otherwise -> [`TaskAbsenceReason::RunNotFound`].
+/// 3. A range is open (`state = 1`) -> [`TaskAbsenceReason::RunNotFoundMayStillCommit`].
+/// 4. Otherwise -> [`TaskAbsenceReason::RunNotFound`].
 pub fn classify_covering_ranges(ranges: &[RangeAbsenceObservation]) -> TaskAbsenceReason {
-    let mut saw_open = false;
+    absence_of_ranges(ranges.iter())
+}
+
+/// [`classify_covering_ranges`] for ranges that stand in no slice of their own, in one
+/// walk. Pure.
+pub(crate) fn absence_of_ranges<'a>(
+    ranges: impl Iterator<Item = &'a RangeAbsenceObservation>,
+) -> TaskAbsenceReason {
+    let mut reason = TaskAbsenceReason::RunNotFound;
     for range in ranges {
-        if matches!(range.state, 3..=5) || range.purged_at.is_some() || range.leaf_missing_42p01 {
-            return TaskAbsenceReason::RunDroppedByRetention;
+        if range.lost_its_run_rows() {
+            return TaskAbsenceReason::RunDroppedOutsideRetention;
         }
-        if range.state == 1 {
-            saw_open = true;
+        if range.is_reached_by_retention() {
+            reason = TaskAbsenceReason::RunDroppedByRetention;
+        } else if range.state == 1 && reason == TaskAbsenceReason::RunNotFound {
+            reason = TaskAbsenceReason::RunNotFoundMayStillCommit;
         }
     }
-    if saw_open {
-        TaskAbsenceReason::RunNotFoundMayStillCommit
-    } else {
-        TaskAbsenceReason::RunNotFound
-    }
+    reason
 }
 
 /// Decoded user value returned by a read path after passing through

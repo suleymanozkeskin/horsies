@@ -23,7 +23,8 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::DeferredRunEntry;
 use crate::broker::workflow_reads::{
-    locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
+    absence_without_leaf_on, locate_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
+    WorkflowRunLocation,
 };
 use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
@@ -58,7 +59,10 @@ pub enum RefusedRunReadError {
     Broker(#[from] BrokerError),
     /// The run row is gone: its leaf was dropped between the refusal and the read.
     #[error("workflow run {workflow_run_id} is gone since the refusal")]
-    RunGone { workflow_run_id: Uuid },
+    RunGone {
+        workflow_run_id: Uuid,
+        reason: WorkflowAbsenceReason,
+    },
     /// The state column holds a number that is no workflow run state.
     #[error("workflow run {workflow_run_id} stores the unknown state {state}")]
     StateUnknown { workflow_run_id: Uuid, state: i16 },
@@ -96,9 +100,10 @@ pub(crate) async fn location_of_refused_run(
                 .map_err(|error| RefusedRunReadError::Broker(error.into_broker()))?
             {
                 WorkflowReadOutcome::Found(location) => Ok(location),
-                WorkflowReadOutcome::Absent(_) => {
-                    Err(RefusedRunReadError::RunGone { workflow_run_id })
-                }
+                WorkflowReadOutcome::Absent(reason) => Err(RefusedRunReadError::RunGone {
+                    workflow_run_id,
+                    reason,
+                }),
             }
         }
     }
@@ -122,8 +127,11 @@ pub(crate) async fn read_refused_run_facts(
     let leaves = workflow_run_leaves_in(&mut tx, log, location, deadline).await?;
     let Some(leaves) = leaves else {
         roll_back(tx, deadline).await?;
+        let run = (location.workflow_run_id, location.retention_class_id);
+        let reason = absence_without_leaf_on(&mut conn, log, run, deadline).await?;
         return Err(RefusedRunReadError::RunGone {
             workflow_run_id: location.workflow_run_id,
+            reason: reason.into(),
         });
     };
     let sql = format!(
@@ -147,8 +155,10 @@ pub(crate) async fn read_refused_run_facts(
     .map_err(BrokerError::from)?;
     roll_back(tx, deadline).await?;
     let Some(row) = first_row(rows) else {
+        // Its leaf is there, and only a purge by retention deletes a row of it.
         return Err(RefusedRunReadError::RunGone {
             workflow_run_id: location.workflow_run_id,
+            reason: WorkflowAbsenceReason::RunDroppedByRetention,
         });
     };
     let column_error = |column: &'static str| {
