@@ -188,7 +188,7 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
+         task_name_id, run_limit_id, step_seq, priority, state, attempt, claims, \
          origin, suspect_count, stop_cause, retention_class_id, \
          queue_stripe, cluster_stripe \
      ) \
@@ -196,15 +196,16 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
          u.task_run_id, $1, u.limit_key_digest, u.due_at, NULL, \
          NULL, NULL, u.parked_at, NULL, u.limit_wait_seq, \
          NULL, NULL, u.deadline, u.route_id, NULL, \
-         u.task_name_id, u.run_limit_id, u.priority, u.state, 1::smallint, 0::smallint, \
+         u.task_name_id, u.run_limit_id, u.step_seq, u.priority, u.state, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $2, \
          NULL, NULL \
      FROM unnest( \
          $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[], $7::int8[], \
-         $8::int4[], $9::int4[], $10::int4[], $11::int2[], $12::int2[], $13::timestamptz[] \
+         $8::int4[], $9::int4[], $10::int4[], $11::int2[], $12::int2[], $13::timestamptz[], \
+         $14::int4[] \
      ) WITH ORDINALITY AS u( \
          task_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
-         route_id, task_name_id, run_limit_id, priority, state, deadline, ord \
+         route_id, task_name_id, run_limit_id, priority, state, deadline, step_seq, ord \
      ) \
      ORDER BY u.ord",
     &[
@@ -221,6 +222,7 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $11 priorities
         ParameterType::Int2Array,        // $12 states (1 or 6)
         ParameterType::TimestamptzArray, // $13 deadlines
+        ParameterType::Int4Array,        // $14 step_seqs
     ],
 );
 
@@ -1841,6 +1843,7 @@ async fn write_task_entries_in(
     let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let states: Vec<i16> = roots.iter().map(|r| r.placement.state.code()).collect();
     let deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.deadline).collect();
+    let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
     let entries = execute_in(
         tx,
         ctx.log,
@@ -1859,6 +1862,7 @@ async fn write_task_entries_in(
             .value(&priorities)
             .value(&states)
             .value(&deadlines)
+            .value(&step_seqs)
             .finish(),
         ctx.deadline,
     )
