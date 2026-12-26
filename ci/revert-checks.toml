@@ -1681,3 +1681,103 @@ replace = '''        true => Err(refusal.into()),
 command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-tries-the-call-lock"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             WHEN pg_try_advisory_xact_lock($25::integer, hashtext($1::uuid::text)) \'''
+replace = '''             WHEN true \'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_starts::the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_call_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-takes-the-root-start-lock"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''                 WHEN pg_advisory_xact_lock($21::integer, horsies.horsies_workflow_run_lock_key($1::uuid)) IS NOT NULL \'''
+replace = '''                 WHEN true \'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_starts::a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-writes-nothing-for-an-id-too-old"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \'''
+replace = '''             AND true \'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-of-a-version-with-a-run-limit-takes-the-transaction"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             ON wv.workflow_id = w.workflow_id AND wv.version = $18::smallint AND wv.run_limit_id IS NULL \'''
+replace = '''             ON wv.workflow_id = w.workflow_id AND wv.version = $18::smallint \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement::one_statement_tests::a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-with-a-key-that-exists-writes-no-run"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND CASE WHEN $3::uuid IS NULL THEN true ELSE (SELECT count(*) FROM new_key) = 1 END \'''
+replace = '''             AND true \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement::one_statement_tests::a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-wake-up-entry-of-a-start-has-the-priority-of-the-start"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             NULL, NULL, go.priority, 1::smallint, $11::smallint, \'''
+replace = '''             NULL, NULL, 50::smallint, 1::smallint, $11::smallint, \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::start_statement::one_statement_tests::each_start_leaves_the_same_rows_on_both_ways --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-start-asks-if-the-first-copy-can-commit"
+file = "core/src/broker/repeat.rs"
+find = '''        FirstCopy::Unsettled(first) => Err(RepeatStartError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
+'''
+replace = '''        FirstCopy::Unsettled(_first) => Err(ended.into()),
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refusal-of-a-start-that-took-the-transaction-is-final-at-once"
+file = "core/src/broker/repeat.rs"
+find = "        [item] if version_for_the_statement(item, lineage).is_ok() => {"
+replace = "        [item] => {"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_that_took_the_transaction_is_final_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-by-an-app-asks-the-statement-first"
+file = "core/src/operations/sends/workflow_start/start.rs"
+find = '''            &self.prepared,
+            start_lineage_of(origin),
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
+        match in_one_statement {
+'''
+replace = '''            &self.prepared,
+            StartLineage::StartedByTaskRun {
+                task_run_id: self.prepared.workflow_run_id,
+            },
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
+        match in_one_statement {
+'''
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_with_one_statement_and_at_most_one_drain --exact'
+expect = "fail"
+timeout_minutes = 45
