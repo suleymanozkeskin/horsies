@@ -247,6 +247,7 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
         finding,
         LiveFinding::SynchronousReplicationOff { .. }
             | LiveFinding::ServerDefaultIsolationNotReadCommitted { .. }
+            | LiveFinding::ValueCompressionWithoutLz4 { .. }
             | LiveFinding::IdleTransactionTimeoutOff
     )
 }
@@ -1296,6 +1297,43 @@ fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_find
         }]
     ));
     assert!(findings_of_settings(&standard_settings(), WakeUpTimeLimit::NoWorker).is_empty());
+}
+
+/// Value columns with pglz are an advice, not a problem: the check does not
+/// fail for them. The detail names the cause.
+#[test]
+fn value_columns_without_lz4_are_an_advice_that_names_the_cause() {
+    use crate::broker::ops::value_compression::{PglzCause, ValueCompression};
+    let shown = |cause: PglzCause| {
+        let finding = super::settings::compression_finding(ValueCompression::Pglz(cause))
+            .expect("a finding of pglz");
+        super::live_problems_of(&finding, &super::LiveSites::empty())
+    };
+    let server = shown(PglzCause::ServerHasNoLz4);
+    let columns = shown(PglzCause::ColumnsWithoutLz4 { columns: 2 });
+
+    for problem in [&server, &columns] {
+        assert_eq!(
+            problem.code,
+            crate::check::CheckProblemCode::ValueCompressionWithoutLz4
+        );
+        assert_eq!(problem.severity, crate::check::CheckSeverity::Finding);
+    }
+    assert!(
+        server
+            .detail
+            .as_str()
+            .starts_with("this server is built without lz4: "),
+        "{server:?}"
+    );
+    assert!(
+        columns
+            .detail
+            .as_str()
+            .starts_with("2 value columns of the horsies schema"),
+        "{columns:?}"
+    );
+    assert!(super::settings::compression_finding(ValueCompression::Lz4).is_none());
 }
 
 #[test]
