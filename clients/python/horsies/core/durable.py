@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import importlib
+import sys
+import types
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
@@ -1141,7 +1144,7 @@ def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
     for position, member in enumerate(members, start=1):
         if not isinstance(member, _ctx_mod.Named):
             kind = type(member).__name__
-            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in _ctx_mod.Named(name, member)')
+            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in Named(name, member)')
         # SAFETY: the check above holds; a `Named` of any caller has a name and a member of any type.
         named = cast('Named[Any, Any]', member)
         name: str = named._name
@@ -2975,7 +2978,7 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
     return {
         'kind': 'RETURN_REFUSED',
         'error_code': QuarantineReason.RETURN_NOT_A_TASK_RESULT.value,
-        'message': f'a durable body returns Ok, Err, _ctx_mod.EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}',
+        'message': f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}',
     }
 
 
@@ -3076,6 +3079,27 @@ def wrap_blocking_durable_body(
     return _runner
 
 
-import horsies._app as _app_mod  # noqa: E402
-import horsies._blocking as _blocking_mod  # noqa: E402
-import horsies._context as _ctx_mod  # noqa: E402
+if TYPE_CHECKING:
+    import horsies._app as _app_mod
+    import horsies._blocking as _blocking_mod
+    import horsies._context as _ctx_mod
+else:
+    class _LazyMod:
+        __slots__ = ('_name', '_mod')
+
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self._mod: types.ModuleType | None = None
+
+        def __getattr__(self, attr: str) -> Any:
+            mod = self._mod
+            if mod is None:
+                mod = sys.modules.get(self._name)
+                if mod is None:
+                    mod = importlib.import_module(self._name)
+                self._mod = mod
+            return getattr(mod, attr)
+
+    _app_mod = _LazyMod('horsies._app')
+    _blocking_mod = _LazyMod('horsies._blocking')
+    _ctx_mod = _LazyMod('horsies._context')

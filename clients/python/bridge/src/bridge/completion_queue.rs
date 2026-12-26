@@ -387,18 +387,19 @@ fn horsies_future_cls<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> 
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             let ns = pyo3::types::PyDict::new(py);
             py.run(
-                c"import asyncio\n\
-class _HorsiesFuture(asyncio.Future):\n\
-    __slots__ = ('_hq', '_hid')\n\
-    def __init__(self, loop, hq, hid):\n\
-        super().__init__(loop=loop)\n\
-        self._hq = hq\n\
-        self._hid = hid\n\
-    def cancel(self, msg=None):\n\
-        cancelled = super().cancel(msg)\n\
-        if cancelled:\n\
-            self._hq.cancel_call(self._hid)\n\
-        return cancelled\n",
+                cr#"import asyncio
+class _HorsiesFuture(asyncio.Future):
+    __slots__ = ('_hq', '_hid')
+    def __init__(self, loop, hq, hid):
+        super().__init__(loop=loop)
+        self._hq = hq
+        self._hid = hid
+    def cancel(self, msg=None):
+        cancelled = super().cancel(msg)
+        if cancelled:
+            self._hq.cancel_call(self._hid)
+        return cancelled
+"#,
                 None,
                 Some(&ns),
             )?;
@@ -509,6 +510,7 @@ where
 /// total bound.
 ///
 /// Failure exits: those of [`call_async`].
+#[cfg(test)]
 pub fn call_service_async<'py, T, F>(
     py: Python<'py>,
     core: &'static Core,

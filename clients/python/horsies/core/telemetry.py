@@ -326,8 +326,19 @@ _producer_metrics_slot: list[ProducerMetrics] = []
 
 
 def opentelemetry_available() -> bool:
-    """True when the optional `opentelemetry` package is importable (cached after the first check)."""
-    return not isinstance(_load_opentelemetry(), _OpenTelemetryNotInstalled)
+    """True when the optional `opentelemetry` package is importable and has a configured meter provider."""
+    loaded = _load_opentelemetry()
+    if isinstance(loaded, _OpenTelemetryNotInstalled):
+        return False
+    get_provider: Any = getattr(loaded.metrics, 'get_meter_provider', None)
+    if callable(get_provider):
+        provider: object = get_provider()
+        cls_name = type(provider).__name__
+        if cls_name == 'NoOpMeterProvider':
+            return False
+        if cls_name == '_ProxyMeterProvider' and getattr(provider, '_real_meter_provider', None) is None:
+            return False
+    return True
 
 
 def get_producer_metrics() -> ProducerMetrics:

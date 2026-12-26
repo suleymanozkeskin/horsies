@@ -8,6 +8,7 @@ import calendar
 import dataclasses
 import enum
 import functools
+import importlib
 import inspect
 import json
 import math
@@ -103,7 +104,32 @@ from horsies._runs import (
 )
 
 if TYPE_CHECKING:
+    import horsies._app as _app_mod
+    import horsies._context as _ctx_mod
+    import horsies._definitions as _defs_mod
+    import horsies.core.body_log as _body_log_mod
     from horsies._app import CodecContext, CodecRoot, ValueCodec
+else:
+    class _LazyMod:
+        __slots__ = ('_name', '_mod')
+
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self._mod: types.ModuleType | None = None
+
+        def __getattr__(self, attr: str) -> Any:
+            mod = self._mod
+            if mod is None:
+                mod = sys.modules.get(self._name)
+                if mod is None:
+                    mod = importlib.import_module(self._name)
+                self._mod = mod
+            return getattr(mod, attr)
+
+    _app_mod = _LazyMod('horsies._app')
+    _ctx_mod = _LazyMod('horsies._context')
+    _defs_mod = _LazyMod('horsies._definitions')
+    _body_log_mod = _LazyMod('horsies.core.body_log')
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 """The subject of a run end that a wait or a body reads. `app.step` gives its own."""
@@ -3678,10 +3704,3 @@ class ValueCodecBridgeAdapter:
             log_codec_failure('decode', ctx, error)
             raise
         return decoded
-
-
-
-import horsies._app as _app_mod  # noqa: E402
-import horsies._context as _ctx_mod  # noqa: E402
-import horsies._definitions as _defs_mod  # noqa: E402
-import horsies.core.body_log as _body_log_mod  # noqa: E402

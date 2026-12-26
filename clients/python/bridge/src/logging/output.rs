@@ -16,7 +16,7 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Timelike as _, Utc};
 use horsies_core::client::LogFormat;
 use horsies_core::telemetry::logs::{Correlated, Correlation, FieldForm};
 
@@ -138,10 +138,20 @@ pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
             .iter()
             .filter_map(|slot| slot.as_ref().map(|(name, form)| (*name, form))),
     );
-    let mut line = String::with_capacity(256);
+    let mut line = String::with_capacity(512);
     line.push_str("{\"ts\":\"");
     let at = DateTime::<Utc>::from(record.created);
-    let _ = write!(line, "{}", at.format("%Y-%m-%dT%H:%M:%S%.6f+00:00"));
+    let _ = write!(
+        line,
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}+00:00",
+        at.year(),
+        at.month(),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        at.timestamp_subsec_micros(),
+    );
     line.push_str("\",\"level\":");
     push_json_string(&mut line, record.level.line_level().text());
     line.push_str(",\"logger\":");

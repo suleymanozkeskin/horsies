@@ -137,6 +137,12 @@ async def test_f_s02_coro_start_avoids_contextvars_import_per_body(
     db_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with await _open(db_url) as rt:
+        # Warm up one-time PyOnceLock caches (COPY_CONTEXT and OCCUPANT_OF_CONTEXT).
+        warm = await rt.app.send(_noop_task, -1)
+        assert isinstance(warm, horsies.Sent)
+        warm_ran = await rt.run_until_idle(max_items=50)
+        assert isinstance(warm_ran, horsies.Ok)
+
         for i in range(3):
             sent = await rt.app.send(_noop_task, i)
             assert isinstance(sent, horsies.Sent)

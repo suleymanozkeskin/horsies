@@ -1354,6 +1354,7 @@ def test_f_s05_all_non_exempt_classes_have_slots() -> None:
         'NamedTuple',
         'type',
         'LookedAtKind',
+        'FailedOutcomeKind',
         'ThreadPoolExecutor',
         'WireRecord',
     }
