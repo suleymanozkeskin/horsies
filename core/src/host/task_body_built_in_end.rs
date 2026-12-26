@@ -1,8 +1,8 @@
 //! The end of a task body that names a built-in code.
 //!
-//! Four built-in codes describe a fault that the client judges: the value that
-//! the body returned does not fit the declared type (or cannot be encoded), the
-//! body returned no task result, the stored input does not read as the input
+//! Five built-in codes describe a fault that the client judges: the value that
+//! the body returned does not fit the declared type, or it fits and breaks a
+//! rule of a stored value, the body returned no task result, the stored input does not read as the input
 //! type, or the text of the returned value passed the limit of a stored value
 //! while the client encoded it. The core judges the size of every value too: the
 //! client only stops early. Every other built-in code is the core's to give. One
@@ -22,7 +22,8 @@ use crate::core::task::{OperationalCode, TaskError};
 
 /// The end of a task body whose answer names the built-in code `code`.
 ///
-/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RESULT_TOO_LARGE` and
+/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`,
+/// `RETURN_VALUE_NOT_STORABLE`, `RESULT_TOO_LARGE` and
 /// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
 /// `RESULT_TOO_LARGE` does too: a client gives it for a result or error data
 /// over the stored value bound, which it does not send.
@@ -33,6 +34,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
     match code {
         BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ReturnValueNotStorable
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::ResultTooLarge => {
             RawTaskResult::Err(TaskError::from_built_in_code(code, message))
@@ -62,7 +64,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::FailedOutcomeReturned
         | BuiltInCode::UnhandledMaybeOutcome
         | BuiltInCode::WorkerResolutionError
-        | BuiltInCode::WorkerSerializationError
+        | BuiltInCode::ResultRefusedByStorage
         | BuiltInCode::TaskCancelled
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => end_of_a_refused_code(code),
@@ -97,7 +99,7 @@ mod tests {
         for code in [
             BuiltInCode::ReturnTypeMismatch,
             BuiltInCode::ReturnNotATaskResult,
-            BuiltInCode::ResultTooLarge,
+            BuiltInCode::ReturnValueNotStorable,
             BuiltInCode::StoredInputUnreadable,
             BuiltInCode::ResultTooLarge,
         ] {

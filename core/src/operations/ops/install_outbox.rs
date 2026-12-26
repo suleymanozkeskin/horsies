@@ -211,6 +211,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
+    RefusalCode::SessionUrlKeepsNoSessionState,
     RefusalCode::AppDatabaseReadRefused,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,

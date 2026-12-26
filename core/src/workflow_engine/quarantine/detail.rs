@@ -293,6 +293,20 @@ impl DetailProblem {
     }
 }
 
+/// What is wrong with what a durable function returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnFault {
+    /// A value that is not of the declared type.
+    TypeMismatch,
+    /// No result of a workflow.
+    NotAResult,
+    /// A value, or the data of a declared error, of the declared type that has
+    /// no stored form.
+    ValueNotStorable,
+    /// A text that is no JSON, so no row can hold it.
+    RefusedByStorage,
+}
+
 /// The detail of a quarantine: one variant per reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -383,6 +397,14 @@ pub enum QuarantineDetail {
     /// 19: a new segment names a version with another run limit than the version
     /// of the run.
     NewSegmentChangesRunLimit { requested_version: i16 },
+    /// 20: the function returned a value of another type.
+    ReturnTypeMismatch { message: DetailText },
+    /// 21: the function returned no result of a workflow.
+    ReturnNotATaskResult { message: DetailText },
+    /// 22: the function returned a value that has no stored form.
+    ReturnValueNotStorable { message: DetailText },
+    /// 23: the text of the returned value is no JSON.
+    ResultRefusedByStorage { message: DetailText },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -424,6 +446,10 @@ impl QuarantineDetail {
                 QuarantineReason::NewSegmentDropsBufferedSignal
             }
             Self::NewSegmentChangesRunLimit { .. } => QuarantineReason::NewSegmentChangesRunLimit,
+            Self::ReturnTypeMismatch { .. } => QuarantineReason::ReturnTypeMismatch,
+            Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
+            Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
+            Self::ResultRefusedByStorage { .. } => QuarantineReason::ResultRefusedByStorage,
         }
     }
 
@@ -432,6 +458,18 @@ impl QuarantineDetail {
         Self::WorkflowCodeRaised {
             place,
             message: DetailText::cut(message),
+        }
+    }
+
+    /// The detail of a function whose return the run cannot end with (reasons
+    /// 20 to 23). Pure.
+    pub fn return_refused(fault: ReturnFault, message: &str) -> Self {
+        let message = DetailText::cut(message);
+        match fault {
+            ReturnFault::TypeMismatch => Self::ReturnTypeMismatch { message },
+            ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
+            ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
+            ReturnFault::RefusedByStorage => Self::ResultRefusedByStorage { message },
         }
     }
 
@@ -572,6 +610,11 @@ impl QuarantineDetail {
                 data.step(*step_seq).code(sent_call_code(*call))
             }
             Self::DatabaseStatementRefused { sqlstate, .. } => data.sql_state(*sqlstate),
+            // The reason says all that is no text.
+            Self::ReturnTypeMismatch { .. }
+            | Self::ReturnNotATaskResult { .. }
+            | Self::ReturnValueNotStorable { .. }
+            | Self::ResultRefusedByStorage { .. } => &mut data,
         };
         data.bytes
     }
@@ -700,17 +743,13 @@ pub const fn sent_call_code(call: SentCall) -> u8 {
 pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
     use QuarantineDetail as D;
     match detail {
-        D::WorkflowCodeRaised { place, message } => {
-            format!("{} raised: {}", place_words(*place), message.as_str())
-        }
+        D::WorkflowCodeRaised { place, message } => render_raised(*place, message),
         D::JournalMismatch {
             step_seq, cause, ..
         }
         | D::StepInputChanged {
             step_seq, cause, ..
-        } => {
-            format!("step {step_seq}: {}", cause.as_str())
-        }
+        } => render_step_cause(*step_seq, cause),
         D::WakeUpCrashLimitReached {
             crash_count,
             crash_limit,
@@ -725,9 +764,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             segment,
             step_limit,
         } => format!("step {step_seq}: segment {segment} reached its step limit of {step_limit}"),
-        D::RecordUnreadable { record, cause } => {
-            format!("{} did not read: {}", record_words(*record), cause.as_str())
-        }
+        D::RecordUnreadable { record, cause } => render_unreadable(*record, cause),
         D::WakeUpEndNotRecorded { wake_up_generation } => {
             format!("the wake-up of generation {wake_up_generation} ended with no recorded end")
         }
@@ -767,7 +804,26 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             *requested_version,
             "has another run limit than the version of the run",
         ),
+        D::ReturnTypeMismatch { message }
+        | D::ReturnNotATaskResult { message }
+        | D::ReturnValueNotStorable { message }
+        | D::ResultRefusedByStorage { message } => message.as_str().to_owned(),
     }
+}
+
+/// The text of workflow code that raised. Pure.
+fn render_raised(place: CodePlace, message: &DetailText) -> String {
+    format!("{} raised: {}", place_words(place), message.as_str())
+}
+
+/// The text of a step that the replay refused. Pure.
+fn render_step_cause(step_seq: i32, cause: &DetailText) -> String {
+    format!("step {step_seq}: {}", cause.as_str())
+}
+
+/// The text of a record that did not read. Pure.
+fn render_unreadable(record: UnreadableRecord, cause: &DetailText) -> String {
+    format!("{} did not read: {}", record_words(record), cause.as_str())
 }
 
 /// The text of a run whose crash count reached the limit. Pure.

@@ -119,9 +119,9 @@ fn refusal_of(vector: &ErrorVector) -> StoredOptionsRefusal {
 #[test]
 fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
     for name in [
-        "worker_serialization_error_stored_options_unreadable",
-        "worker_serialization_error_stored_timeout_invalid",
-        "worker_serialization_error_stored_cancel_grace_invalid",
+        "task_run_record_unreadable_stored_options_unreadable",
+        "task_run_record_unreadable_stored_timeout_invalid",
+        "task_run_record_unreadable_stored_cancel_grace_invalid",
     ] {
         let vector = vector(name);
         let end = refusal_end(input_text(&vector, "task_name"), &refusal_of(&vector));
@@ -142,7 +142,7 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
 /// `result_over_bound_error`.
 #[test]
 fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
-    let value_vector = vector("worker_serialization_error_result_over_bound");
+    let value_vector = vector("result_too_large_result_over_bound");
     let task_name = input_text(&value_vector, "task_name");
     assert_eq!(
         input_text(&value_vector, "refused_outcome"),
@@ -159,7 +159,7 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
         other => panic!("the child host ended with {other:?}"),
     }
 
-    let error_vector = vector("worker_serialization_error_error_over_bound");
+    let error_vector = vector("result_too_large_error_over_bound");
     let code = input_text(&error_vector, "refused_error_code");
     assert_eq!(
         input_text(&error_vector, "refused_outcome"),

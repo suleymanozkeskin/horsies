@@ -10,7 +10,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from datetime import timedelta
-from typing import cast, get_args, get_type_hints
+from typing import Literal, cast, get_args, get_origin, get_type_hints
 
 import pytest
 
@@ -134,17 +134,12 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
     if hasattr(horsies, enum_cls.__name__):
         # kein-slop: ignore[no-dynamic-getattr] -- the catalog enum name is looked up on the public module
         pub_cls = getattr(horsies, enum_cls.__name__)
-        if enum_cls.__name__ == 'StateChangeCause':
-            # Known core/v9 name mismatch tracked for core follow-up:
-            # core uses ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL while v9 uses REFUSED_BY_RUN_LIMIT.
-            assert 'REFUSED_BY_RUN_LIMIT' in pub_cls.__members__
-        else:
-            # The public enum of the v10 client is its own class; the catalog enum is the internal form of the wire.
-            public = {m.name: m.value for m in pub_cls}
-            wire = {m.name: m.value for m in enum_cls}
-            assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
-            assert set(public) - set(wire) == _IN_SPEC_NOT_IN_CORE.get(enum_cls.__name__, set())
-            assert set(wire) - set(public) == _IN_CORE_NOT_IN_SPEC.get(enum_cls.__name__, set())
+        # The public enum of the v10 client is its own class; the catalog enum is the internal form of the wire.
+        public = {m.name: m.value for m in pub_cls}
+        wire = {m.name: m.value for m in enum_cls}
+        assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
+        assert set(public) - set(wire) == _IN_SPEC_NOT_IN_CORE.get(enum_cls.__name__, set())
+        assert set(wire) - set(public) == _IN_CORE_NOT_IN_SPEC.get(enum_cls.__name__, set())
 
 
 def test_core_stub_names_match_built_extension() -> None:
@@ -288,6 +283,41 @@ def test_fire_refusal_code_has_the_codes_of_the_list_of_the_fires_and_of_the_fee
     codes = {code.value for code in horsies.FireRefusalCode}
     assert codes == set(get_args(get_type_hints(wo.ListScheduleFiresAnsEntriesItemKindRefused)['cause']))
     assert codes == set(get_args(cat_events.FireRefusalNotice.__value__))
+
+
+# SAFETY: a type hint has no type of its own; `get_origin` and `get_args` read any hint, and a hint with no `Literal` gives no text.
+def _texts_of(hint: object) -> set[str]:
+    """The texts of each `Literal` in the type `hint`, also inside a union or a sequence."""
+    if get_origin(hint) is Literal:
+        return {text for text in get_args(hint) if isinstance(text, str)}
+    return {text for part in get_args(hint) for text in _texts_of(part)}
+
+
+@pytest.mark.parametrize(
+    ('public', 'answer', 'member'),
+    [
+        (horsies.CancelScope, wo.CancelTaskRunReq, 'scope'),
+        (horsies.CodecRole, wo.ReadTaskStateAnsRunIdempotencyKeyErasedErased, 'role'),
+        (horsies.EndedBy, wo.ReadTaskStateAnsStateEndedEnd, 'ended_by'),
+        (horsies.HealthCheckName, wo.ReadHealthAnsChecksItem, 'name'),
+        (horsies.HealthCheckStatus, wo.ReadHealthAnsChecksItem, 'status'),
+        (horsies.NoSourceCause, wo.CheckLiveAnsProblemsProblemsItemLocationNoSource, 'cause'),
+        (horsies.PauseReason, wo.ReadWorkflowStateAnsRun, 'pause_reason'),
+        (horsies.QuarantineReason, wo.ReadWorkflowStateAnsRunQuarantine, 'reason'),
+        (horsies.ReplayCouldNotTestReason, wo.ReplayTestAnsCouldNotTestItem, 'reason'),
+        (horsies.ReplyNotComingCause, wo.WaitReplyAnsNotComing, 'cause'),
+        (horsies.RunForm, wo.ListLimitRunsAnsRunsItemSummary, 'form'),
+        (horsies.RunningSteps, wo.CancelWorkflowRunReq, 'running_steps'),
+        (horsies.ScheduleOwner, wo.ReadScheduleStateAns, 'owner'),
+        (horsies.ScheduleStateCode, wo.ReadScheduleStateAns, 'state'),
+        (horsies.StepKind, wo.ReadStepsAnsItemsItem, 'kind'),
+        (horsies.StepStateCode, wo.ReadStepsAnsItemsItem, 'state'),
+    ],
+    ids=lambda value: value.__name__ if isinstance(value, type) else str(value),
+)
+def test_a_public_enum_has_the_texts_of_the_core_and_no_other(public: type[enum.Enum], answer: type, member: str) -> None:
+    """The enum is written by hand, and the texts of the record are generated from the core."""
+    assert {one.value for one in public} == _texts_of(get_type_hints(answer)[member])
 
 
 def test_the_timeout_codes_are_the_two_ends_of_an_attempt_over_its_timeout() -> None:

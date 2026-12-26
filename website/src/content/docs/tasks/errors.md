@@ -23,9 +23,10 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
+| `RETURN_VALUE_NOT_STORABLE` | The body returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value: a float that is not finite, a lone surrogate, a repeated or a reserved key, or more than 200 levels. The message names the fault. |
 | `STORED_INPUT_UNREADABLE` | The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
-| `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. The limit is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops. |
+| `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value, or over the limit of a frame between the child process and the worker (1 GiB). The message names the error. No retry policy can name this code, because the same body returns the same size again. The limit of a stored value is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
@@ -49,7 +50,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `cause` holds the returned outcome. |
 | `UNHANDLED_MAYBE_OUTCOME` | The body returned while a `Maybe...` outcome of one of its calls was never looked at. |
 | `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
-| `WORKER_SERIALIZATION_ERROR` | The result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB). |
+| `RESULT_REFUSED_BY_STORAGE` | The body ran, but its result cannot be stored: it is not valid JSON, the value codec refused it, or the database refused it. The message names who refused it. The retry policy can name this code: each new attempt runs the body again. |
 | `TASK_CANCELLED` | The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`. |
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
 | `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish. |
@@ -119,6 +120,10 @@ The engine quarantines a workflow run when a wake-up of the run cannot go on. Th
 | `DATABASE_STATEMENT_REFUSED` | The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. Before that, the run tries again. A failure that can clear, such as a deadlock (40P01) or a serialization failure (40001), does not count. The detail names the statement, the SQLSTATE and the text of the server. |
 | `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL` | `ctx.new_segment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal. |
 | `NEW_SEGMENT_CHANGES_RUN_LIMIT` | `ctx.new_segment` names a version with another run limit than the version of the run. A run keeps its limit place. |
+| `RETURN_TYPE_MISMATCH` | The function returned a value that does not fit its declared output or error types. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RETURN_NOT_A_TASK_RESULT` | The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RETURN_VALUE_NOT_STORABLE` | The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run. |
+| `RESULT_REFUSED_BY_STORAGE` | The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run. |
 
 A cancel, a fail or a passed deadline of the run is no quarantine reason. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The function of `ctx.record` can run after such a stop, and its value is dropped.
 

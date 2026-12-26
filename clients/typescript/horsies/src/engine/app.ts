@@ -843,10 +843,19 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 // Task / DB step / Durable result encoding for native callbacks
 // =============================================================================
 
+/** The reason of a bad return that a client judges. */
+type ReturnFault = "RETURN_TYPE_MISMATCH" | "RETURN_VALUE_NOT_STORABLE";
+
+/** The reason of a returned value, or of the data of a declared error, that does not encode. Pure. */
+function returnFaultOf(failure: SchemaFailure): ReturnFault {
+  return failure.kind === "VALUE_NOT_STORABLE" ? "RETURN_VALUE_NOT_STORABLE" : "RETURN_TYPE_MISMATCH";
+}
+
 /** A body end that the client refuses to encode: the body gave a value that does not fit. No value is stored. */
 interface WireFailure {
   readonly ok: false;
   readonly kind: "NOT_ENCODED";
+  readonly fault: ReturnFault;
   readonly message: string;
 }
 
@@ -857,8 +866,8 @@ interface ErrorDataTooLarge {
   readonly code: string;
 }
 
-function wireFailure(message: string): WireFailure {
-  return { ok: false, kind: "NOT_ENCODED", message };
+function wireFailure(message: string, fault: ReturnFault = "RETURN_TYPE_MISMATCH"): WireFailure {
+  return { ok: false, kind: "NOT_ENCODED", fault, message };
 }
 
 /** The end of an attempt whose result or error data is over the stored value bound: nothing of it is sent. */
@@ -879,9 +888,15 @@ export function storedInputUnreadableAnswer(failure: SchemaFailure): NativeTaskA
   };
 }
 
-/** The end of a body whose return value does not fit its declared type or cannot be encoded. Nothing is stored. */
-function returnTypeMismatchAnswer(message: string): NativeTaskAnswer {
-  return { kind: "DECLARED_ERROR", errorCode: "RETURN_TYPE_MISMATCH", errorMessage: message };
+/** The end of a body whose return value does not fit its declared type or has no stored form. Nothing is stored. */
+function refusedReturnAnswer(fault: ReturnFault, message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: fault, errorMessage: message };
+}
+
+/** The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
+ * recorded steps stay: a corrected build completes it after an unblock. */
+function refusedDurableReturn(fault: ReturnFault | "RETURN_NOT_A_TASK_RESULT", message: string): NativeDurableAnswer {
+  return { kind: "RETURN_REFUSED", errorCode: fault, message };
 }
 
 /** The end of a body that returned no `ok(...)` or `err(...)`. */
@@ -967,7 +982,7 @@ function* declaredErrorInPieces(
     if (!encoded.ok) {
       return isTooLarge(encoded.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
+        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`, returnFaultOf(encoded.error));
     }
 
     errorData = encoded.value;
@@ -977,7 +992,7 @@ function* declaredErrorInPieces(
     if (!data.ok) {
       return isTooLarge(data.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`);
+        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`, returnFaultOf(data.error));
     }
 
     errorData = data.value;
@@ -1036,7 +1051,7 @@ export function* taskResultInPieces(
     if (!outBytes.ok) {
       return outBytes.error.kind === "VALUE_TOO_LARGE"
         ? resultTooLargeAnswer(`the return value is not stored: ${outBytes.error.message}`)
-        : returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
+        : refusedReturnAnswer(returnFaultOf(outBytes.error), `the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "OK", output: outBytes.value };
@@ -1048,13 +1063,13 @@ export function* taskResultInPieces(
     if (!declared.ok) {
       return declared.kind === "DATA_TOO_LARGE"
         ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is above the stored value limit`)
-        : returnTypeMismatchAnswer(declared.message);
+        : refusedReturnAnswer(declared.fault, declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;
 
     if (!declaredErrors.some((definition) => definition.code === errorCode)) {
-      return returnTypeMismatchAnswer(`the task does not declare the error code ${errorCode}`);
+      return refusedReturnAnswer("RETURN_TYPE_MISMATCH", `the task does not declare the error code ${errorCode}`);
     }
 
     return {
@@ -1113,11 +1128,10 @@ export function* durableResultInPieces(
   }
 
   if (result === null || typeof result !== "object") {
-    return {
-      kind: "RAISED",
-      errorType: "TypeError",
-      message: `durable body must return Ok, Err, NewSegment, or EndRunCancelled; got ${typeof result}`,
-    };
+    return refusedDurableReturn(
+      "RETURN_NOT_A_TASK_RESULT",
+      `durable body must return Ok, Err, NewSegment, or EndRunCancelled; got ${typeof result}`,
+    );
   }
 
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1164,7 +1178,10 @@ export function* durableResultInPieces(
     }
 
     if (!output.ok) {
-      throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
+      return refusedDurableReturn(
+        returnFaultOf(output.error),
+        `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`,
+      );
     }
 
     return { kind: "COMPLETED", output: output.value };
@@ -1178,7 +1195,7 @@ export function* durableResultInPieces(
     }
 
     if (!declared.ok) {
-      throw new HorsiesDefect("durable body", declared.message);
+      return refusedDurableReturn(declared.fault, declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;
@@ -1191,11 +1208,7 @@ export function* durableResultInPieces(
     };
   }
 
-  return {
-    kind: "RAISED",
-    errorType: "TypeError",
-    message: "durable body returned an invalid WorkflowResult",
-  };
+  return refusedDurableReturn("RETURN_NOT_A_TASK_RESULT", "durable body returned an invalid WorkflowResult");
 }
 
 /** The answer of a wake-up whose body met the record of `signal`. Pure. */

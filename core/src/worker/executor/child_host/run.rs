@@ -38,7 +38,7 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::host::returned_output::output_refused_message;
+use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
@@ -175,7 +175,7 @@ fn error_envelope(error: TaskError) -> RunEnd {
 
 /// The end of a run of task `task_name` whose stored options the worker
 /// cannot use: no task code runs, and the task fails with
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `TASK_RUN_RECORD_UNREADABLE`.
 pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
     let (reason, data) = match refusal {
         StoredOptionsRefusal::OptionsUnreadable(reason) => (
@@ -201,7 +201,8 @@ pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> Ru
             }),
         ),
     };
-    let mut error = TaskError::built_in(OperationalCode::WorkerSerializationError, reason.as_str());
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::TaskRunRecordUnreadable, reason.as_str());
     error.data = Some(JsonText::of_engine_value(&data));
     error_envelope(error)
 }
@@ -272,7 +273,7 @@ fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
 }
 
 /// The end of a run whose result is above the bound of a result:
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `RESULT_TOO_LARGE`.
 fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
     error_envelope(result_over_bound_error(task_name, refused))
 }
@@ -288,9 +289,9 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
         )))),
         Err(error) => error_end(
             task_name,
-            TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                output_refused_message(&error),
+            TaskError::from_built_in_code(
+                code_of_fault(error.fault()),
+                output_refused_message(error.fault(), &error),
             ),
         ),
     }

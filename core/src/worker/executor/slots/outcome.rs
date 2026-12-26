@@ -67,7 +67,8 @@ use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
 use crate::worker::end_write_span::{
-    write_held_end, write_held_statement, HeldEndWrite, HeldStatementWrite,
+    write_held_end, write_held_end_with, write_held_statement, HeldEndWrite, HeldStatementWrite,
+    RetryOfReplacedEnd,
 };
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
@@ -270,6 +271,20 @@ pub(crate) fn compute_retry_delay(
             None
         }
     }
+}
+
+/// The retry that the policy of `task` admits after its body ended and the value
+/// codec or the database refused what the body returned. The attempt has no
+/// suspect facts, so the next one keeps its declared route. Pure but for the
+/// jitter of the policy.
+pub(crate) fn retry_after_refused_result(task: &ClaimedTask) -> Option<EndTaskRunRetry> {
+    let code = BuiltInCode::ResultRefusedByStorage.as_str();
+    let probation = decide_solo_probation(0, SeatEndCode::BodyEnded);
+    compute_retry_delay(task, Some(code)).map(|delay| EndTaskRunRetry {
+        delay,
+        retry_route_id: None,
+        next_suspect_count: Some(i16::from(probation.next_suspect_count())),
+    })
 }
 
 /// Settles attempt ends through the unified 64-item [`FinalizeBatcher`]
@@ -675,7 +690,8 @@ impl OutcomeWriter {
         item: EndTaskRunItem,
         completed_requested: bool,
     ) -> Settlement {
-        let written = write_held_end(&self.batcher, &self.held_ends, item).await;
+        let retry = RetryOfReplacedEnd::ByPolicyOf(task);
+        let written = write_held_end_with(&self.batcher, &self.held_ends, item, retry).await;
         settlement_of(task, written, completed_requested)
     }
 }
