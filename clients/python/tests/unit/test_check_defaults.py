@@ -43,6 +43,7 @@ ALL_DEFAULTS: Final = (
     UsedDefault(DefaultedOption.RETRY, 'none (at most one attempt)'),
     UsedDefault(DefaultedOption.RETENTION, '7 days'),
     UsedDefault(DefaultedOption.CANCEL_GRACE, '5 s'),
+    UsedDefault(DefaultedOption.OUTPUT_LIMIT, '1 GiB'),
 )
 
 
@@ -60,6 +61,7 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
         retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,)),
         retention=Retention.days(30),
         cancel_grace=2 * SECOND,
+        output_limit=horsies.OutputLimit.at_most(1_000_000),
     )
     async def named_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -82,7 +84,7 @@ def _passed(definitions: Definitions) -> horsies.CheckPassed:
 
 
 def test_check_lists_the_defaults_that_each_definition_uses() -> None:
-    """A definition that names only the required parts uses all four defaults; a definition that names each option
+    """A definition that names only the required parts uses all five defaults; a definition that names each option
     uses none; a workflow version has the queue and the retention."""
     assert _passed(_definitions()).defaults == (
         DefinitionDefaults(subject=horsies.CheckSubject(text='task plain_task'), used=ALL_DEFAULTS),
@@ -107,6 +109,7 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
         retry=Retry.none(),
         retention=Retention.days(7),
         cancel_grace=5 * SECOND,
+        output_limit=horsies.OutputLimit.at_most(1_073_741_824),
     )
     async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -296,6 +299,7 @@ def test_the_check_command_prints_one_line_for_each_default_and_exits_0(
         '[DEFAULT] retry (task plain_task): none (at most one attempt)',
         '[DEFAULT] retention (task plain_task): 7 days',
         '[DEFAULT] cancel_grace (task plain_task): 5 s',
+        '[DEFAULT] output_limit (task plain_task): 1 GiB',
         '[DEFAULT] queue (workflow plain_flow version 1): default (priority 50)',
         '[DEFAULT] retention (workflow plain_flow version 1): 7 days',
     ]

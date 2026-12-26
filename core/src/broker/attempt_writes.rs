@@ -19,8 +19,7 @@ use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, Stat
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::output_chunks::{
-    append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
-    AppendOutputEndRequest, AppendOutputOutcome, OutputChunkError,
+    append_output_chunk, AppendOutputChunkRequest, AppendOutputOutcome, OutputChunkError,
 };
 use crate::broker::pools::OpenPools;
 use crate::broker::published_values::{
@@ -153,15 +152,6 @@ pub async fn write_attempt_output_chunk(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<AppendOutputOutcome, OutputChunkError> {
     append_output_chunk(pool, log, request, codec).await
-}
-
-/// Appends the end-of-output marker for a running attempt (`horsies_task_run_output`).
-pub async fn write_attempt_output_end(
-    pool: &CorePool,
-    log: StatementLog,
-    request: &AppendOutputEndRequest,
-) -> Result<AppendOutputOutcome, OutputChunkError> {
-    append_output_end_marker(pool, log, request).await
 }
 
 /// Publishes one named value for a running attempt (`horsies_task_run_published_values`).

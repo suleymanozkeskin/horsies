@@ -243,6 +243,7 @@ fn no_member_of_the_stored_options_is_unknown_to_the_comparison() {
         timeout_micros: Some(5),
         execution: ExecutionMode::Isolated,
         cancel_grace_micros: None,
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     };
     let stored: serde_json::Value =
         serde_json::from_str(&options.stored_options_text()).expect("the stored form is JSON");

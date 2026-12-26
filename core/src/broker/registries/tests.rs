@@ -3020,6 +3020,7 @@ fn shared_async_options(
         cancel_grace_micros: DeclaredMicroseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 

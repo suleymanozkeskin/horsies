@@ -37,6 +37,7 @@ use super::route::{
 use super::seat_runs::SharedChildKind;
 use super::shared::shared_run_frame_of;
 use super::{isolated, shared_slot};
+use crate::core::task::OutputLimit;
 use crate::host::AppCode;
 use crate::process_runtime::ProcessRuntimeRefusal;
 use crate::telemetry::logged_step::LoggedStep;
@@ -122,7 +123,11 @@ impl InProcessSlots {
         let child = self.start_child(kind, code, calls, &admissions)?;
         let mut slot = InProcessSlot {
             child,
-            stops: RunStops::hold(run.fence(task.log().step), &admissions, stops),
+            stops: RunStops::hold(
+                run.fence(task.log().step, task.options.output_limit()),
+                &admissions,
+                stops,
+            ),
         };
         let over = match run {
             RoutedRun::Isolated {
@@ -239,9 +244,9 @@ impl RoutedRun {
         }
     }
 
-    /// The facts of the run that fence its calls; `step` names its step in the log
+    /// The facts of the run that its calls run with; `step` names its step in the log
     /// lines. Pure.
-    fn fence(&self, step: LoggedStep) -> RunFenceFacts {
+    fn fence(&self, step: LoggedStep, output_limit: OutputLimit) -> RunFenceFacts {
         match self {
             Self::Isolated { frame, .. } => RunFenceFacts {
                 occupant: AttemptOccupant::Isolated {
@@ -252,6 +257,7 @@ impl RoutedRun {
                 worker_id: frame.worker_id,
                 attempt: frame.attempt,
                 tree_root: frame.codec_root(),
+                output_limit,
                 step,
             },
             Self::Shared { frame, .. } => RunFenceFacts {
@@ -263,6 +269,7 @@ impl RoutedRun {
                 worker_id: frame.worker_id,
                 attempt: frame.attempt,
                 tree_root: frame.codec_root(),
+                output_limit,
                 step,
             },
         }

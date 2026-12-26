@@ -31,13 +31,13 @@ use horsies_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet,
-    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation,
-    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
-    ScannedCall,
+    DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
+    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
+    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
+    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
@@ -757,6 +757,20 @@ fn parse_on_stop_request(text: Option<&str>) -> PyResult<DeclaredOnStopRequest> 
     }
 }
 
+/// The output limit that the client declares: `None` when the task names none.
+fn parse_output_limit(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredOutputLimit> {
+    let Some(dict) = dict else {
+        return Ok(DeclaredOutputLimit::NotSet);
+    };
+    match req_str(dict, "kind")?.as_str() {
+        "UNLIMITED" => Ok(DeclaredOutputLimit::Unlimited),
+        "AT_MOST" => Ok(DeclaredOutputLimit::AtMost(req_number(dict, "bytes")?)),
+        other => Err(PyValueError::new_err(format!(
+            "unknown output limit kind {other:?}"
+        ))),
+    }
+}
+
 /// One task as the client declares it: its options as given, its retry
 /// codes typed and its declared error codes.
 fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
@@ -770,6 +784,7 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
                 Some(micros) => DeclaredCancelGrace::Microseconds(micros),
             },
             on_stop_request: parse_on_stop_request(opt_str(dict, "on_stop_request")?.as_deref())?,
+            output_limit: parse_output_limit(opt_dict(dict, "output_limit")?.as_ref())?,
             retention: opt_dict(dict, "retention")?
                 .as_ref()
                 .map(parse_retention)

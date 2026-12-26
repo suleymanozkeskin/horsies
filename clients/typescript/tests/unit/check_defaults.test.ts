@@ -19,6 +19,7 @@ import {
   h,
   implement,
   ok,
+  OutputLimit,
   Queue,
   Retention,
   Retry,
@@ -35,6 +36,7 @@ const ALL_DEFAULTS = [
   { option: "RETRY", value: "none (at most one attempt)" },
   { option: "RETENTION", value: "7 days" },
   { option: "CANCEL_GRACE", value: "5 s" },
+  { option: "OUTPUT_LIMIT", value: "1 GiB" },
 ] as const;
 
 function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof Retention.days> } = {}): ReturnType<typeof Definitions> {
@@ -56,6 +58,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(2), on: ["TASK_TIMEOUT"] }),
     retention: Retention.days(30),
     cancelGrace: Duration.seconds(2),
+    outputLimit: OutputLimit.atMost(1_000_000),
   });
 
   const flow = defineDurableFunction({
@@ -75,7 +78,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
 }
 
 describe("check lists the defaults that each definition uses", () => {
-  it("a definition that names only the required parts uses all four defaults; one that names each option uses none", () => {
+  it("a definition that names only the required parts uses all five defaults; one that names each option uses none", () => {
     const outcome = check(definitionsOf());
 
     assert.equal(outcome.kind, "OK");
@@ -116,6 +119,7 @@ describe("check lists the defaults that each definition uses", () => {
       retry: Retry.none(),
       retention: Retention.days(7),
       cancelGrace: Duration.seconds(5),
+      outputLimit: OutputLimit.atMost(1_073_741_824),
     });
 
     const isoDefault = defineTask({
@@ -309,6 +313,7 @@ describe("`horsies check` prints the defaults", () => {
         "[DEFAULT] retry (task plain_task): none (at most one attempt)",
         "[DEFAULT] retention (task plain_task): 7 days",
         "[DEFAULT] cancel_grace (task plain_task): 5 s",
+        "[DEFAULT] output_limit (task plain_task): 1 GiB",
       ]);
       assert.equal(res.stderr, "");
     } finally {
@@ -355,7 +360,7 @@ describe("`horsies check` of an app says when a lost worker is declared dead and
         + "+ kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s "
         + "(+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)",
     );
-    assert.equal(lastLineOf(""), "[DEFAULT] cancel_grace (task plain_task): 5 s");
+    assert.equal(lastLineOf(""), "[DEFAULT] output_limit (task plain_task): 1 GiB");
   });
 });
 
