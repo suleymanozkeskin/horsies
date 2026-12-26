@@ -32,7 +32,8 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | End of one attempt, on a session that is not at `READ COMMITTED` (a pooler in transaction mode, with another default level) | 4 | The end function, which writes nothing; `BEGIN`; the end function; `COMMIT` |
 | First read of a wait for a live task run | 1 | The probe of the attempt queue, joined with the task name |
 | First read of a wait for an ended task run | 2 | The live probe, and the end row of its leaf |
-| Start of one workflow run | 11 | `BEGIN`; the clock and settings; the period ranges; the workflow versions; the root start id locks; the admission of the ranges; the route priorities; the inserts; the notices owed; `COMMIT` |
+| Start of one workflow run by an app: the start names its version, has no run limit, and has no key or a new key | 1 | One statement in autocommit: it takes the call lock and the root start lock, admits the id range, and writes the route priority, the key, the run row with its feed event, the wake-up entry and the route notice owed |
+| Every other start of one workflow run | 10 | `BEGIN`; the clock and settings; the period ranges; the workflow versions; the root start id locks; the admission of the ranges; the route priorities; the inserts; the notices owed; `COMMIT` |
 | Claim of a due wake-up with no permit pool | 1 | One statement in autocommit |
 | Begin of a claimed wake-up | 1 | One call of the begin function in autocommit |
 | First read of a wait for a live workflow run | 7 | `BEGIN`; the wake-up queue probe; the leaf read in a savepoint; the leaves of the run; `ROLLBACK` |

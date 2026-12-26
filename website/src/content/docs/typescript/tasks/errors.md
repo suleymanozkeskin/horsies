@@ -241,7 +241,7 @@ export function nextStepOf(reason: Reason): string {
 
 ### When a Repeat Is Refused
 
-`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why.kind` says which case it is:
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, and so does a start of one workflow run, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why.kind` says which case it is:
 
 | `reason.why.kind` | What it means | What to do |
 |---|---|---|
