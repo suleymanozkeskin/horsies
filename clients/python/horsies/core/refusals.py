@@ -71,6 +71,7 @@ from horsies._reasons import (
     RetryCondition,
     RunAlreadyEnded,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
@@ -183,6 +184,7 @@ type _NoPayloadBuilder = Callable[[ReasonSubject, str], Reason]
 _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'RunNotFound': lambda s, d: RunNotFound(subject=s, detail=d),
     'RunDroppedByRetention': lambda s, d: RunDroppedByRetention(subject=s, detail=d),
+    'RunDroppedOutsideRetention': lambda s, d: RunDroppedOutsideRetention(subject=s, detail=d),
     'SignalRefusedWorkflowRunEnding': lambda s, d: SignalRefusedWorkflowRunEnding(subject=s, detail=d),
     'ScheduleWasRemoved': lambda s, d: ScheduleWasRemoved(subject=s, detail=d),
     'RepeatRefusedFirstCallNotCommitted': lambda s, d: RepeatRefusedFirstCallNotCommitted(subject=s, detail=d),

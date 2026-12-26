@@ -20,7 +20,7 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 | `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
 | `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
 
-Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. `app.state` can also give `RunNotFound`, `RunDroppedByRetention`, `RunNotFoundMayStillCommit` and `RunOfAnotherDefinition`. A transient cause is safe to repeat, because a read changes nothing.
+Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. `app.state` can also give `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention`, `RunNotFoundMayStillCommit` and `RunOfAnotherDefinition`. A transient cause is safe to repeat, because a read changes nothing.
 
 ## The Program
 

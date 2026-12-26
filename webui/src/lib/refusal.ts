@@ -32,6 +32,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'ROUTE_NOT_FOUND':
     case 'RUN_NOT_FOUND':
     case 'RUN_DROPPED_BY_RETENTION':
+    case 'RUN_DROPPED_OUTSIDE_RETENTION':
     case 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
     case 'RUN_LIMIT_HAS_NO_KEY_FIELD':
     case 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN':

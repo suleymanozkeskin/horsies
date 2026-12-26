@@ -2601,6 +2601,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::RunDroppedByRetention => {
             Some(horsies_core::refusal::RefusalCode::RunDroppedByRetention)
         }
+        ReasonCode::RunDroppedOutsideRetention => {
+            Some(horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention)
+        }
         ReasonCode::RunNotFoundMayStillCommit => {
             Some(horsies_core::refusal::RefusalCode::RunNotFoundMayStillCommit)
         }
@@ -3660,6 +3663,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::RunNotFound => Some(ReasonCode::RunNotFound),
         horsies_core::refusal::RefusalCode::RunDroppedByRetention => {
             Some(ReasonCode::RunDroppedByRetention)
+        }
+        horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention => {
+            Some(ReasonCode::RunDroppedOutsideRetention)
         }
         horsies_core::refusal::RefusalCode::RunAlreadyEnded => Some(ReasonCode::RunAlreadyEnded),
         horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnding => {

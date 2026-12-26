@@ -221,6 +221,12 @@ fn refused_member<N: FromAnyRefusal>(
                 detail: "the target run was dropped by retention".to_owned(),
             })
         }
+        ChangeMemberRefusal::RunDroppedOutsideRetention => {
+            AnyRefusal::RunDroppedOutsideRetention(RunDroppedOutsideRetention {
+                subject,
+                detail: "the partition of the target run was dropped outside retention".to_owned(),
+            })
+        }
         ChangeMemberRefusal::WaitTargetRunsInsideWakeUp => {
             AnyRefusal::WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp {
                 subject,
@@ -474,6 +480,11 @@ pub(crate) fn decode_reply<R: Value>(
             CallName::WaitReply,
             receiver,
             ChangeMemberRefusal::RunDroppedByRetention,
+        )),
+        ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedOutsideRetention) => Err(refused_member(
+            CallName::WaitReply,
+            receiver,
+            ChangeMemberRefusal::RunDroppedOutsideRetention,
         )),
         other @ (ChangeAnswer::Observed(_)
         | ChangeAnswer::Refused(

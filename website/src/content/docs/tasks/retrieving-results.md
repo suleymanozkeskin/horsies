@@ -228,7 +228,7 @@ The answer of a task run is one of these:
 | `NotCompleted(Cancelled)` | The run was cancelled. |
 | `NotCompleted(DeadlinePassed)` | The start bound (`start_by`) passed before an attempt began. |
 | `StillOpen(state)` | `max_wait` passed and the run is open. `state` is a `TaskRunStateCode`. |
-| `NotRead(reason)` | The wait could not read: the run does not exist or retention dropped it (`RunDroppedByRetention`), its value was erased (`ValueErased`), the call is invalid, or the database failed. |
+| `NotRead(reason)` | The wait could not read: the run does not exist or retention dropped it (`RunDroppedByRetention`), something else dropped its partition (`RunDroppedOutsideRetention`), its value was erased (`ValueErased`), the call is invalid, or the database failed. |
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/horsies/tasks/error-handling/).
 

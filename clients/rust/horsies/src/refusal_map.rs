@@ -105,6 +105,7 @@ pub enum AnyRefusal {
     BatchItemKeyConflict(BatchItemKeyConflict),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunAlreadyEnded(RunAlreadyEnded),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
     ScheduleWasRemoved(ScheduleWasRemoved),
@@ -288,6 +289,7 @@ struct_from_any!(
     BatchItemKeyConflict,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunAlreadyEnded,
     SignalRefusedWorkflowRunEnding,
     ScheduleWasRemoved,
@@ -468,6 +470,9 @@ pub(crate) fn any_refusal_parts(
         RefusalKind::RunNotFound => AnyRefusal::RunNotFound(RunNotFound { subject, detail }),
         RefusalKind::RunDroppedByRetention => {
             AnyRefusal::RunDroppedByRetention(RunDroppedByRetention { subject, detail })
+        }
+        RefusalKind::RunDroppedOutsideRetention => {
+            AnyRefusal::RunDroppedOutsideRetention(RunDroppedOutsideRetention { subject, detail })
         }
         RefusalKind::RunAlreadyEnded { end, ended_at } => {
             AnyRefusal::RunAlreadyEnded(RunAlreadyEnded {

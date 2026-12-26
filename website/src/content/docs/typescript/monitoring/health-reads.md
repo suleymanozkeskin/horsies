@@ -35,7 +35,7 @@ A read answers `{ kind: "FOUND", value }` or `{ kind: "NOT_READ", reason }`. Swi
 | `DEPLOY_ERROR` | `AFTER_DEPLOYMENT_CHANGE` | An operator fixes the cause: a missing schema, a dropped database, a refused login. |
 | `TRANSIENT_ERROR` | `LATER` | The database did not answer in time. The same call later can work. |
 
-A named reason has a `kind` that equals its `code`. `app.state` gives `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT` and `RUN_OF_ANOTHER_DEFINITION`. A `switch` on `reason.kind` that has only the three classes does not compile with `satisfies never`.
+A named reason has a `kind` that equals its `code`. `app.state` gives `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_DROPPED_OUTSIDE_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT` and `RUN_OF_ANOTHER_DEFINITION`. A `switch` on `reason.kind` that has only the three classes does not compile with `satisfies never`.
 
 `checkLive` has its own outcome (`LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT`, `NOT_CHECKED`).
 

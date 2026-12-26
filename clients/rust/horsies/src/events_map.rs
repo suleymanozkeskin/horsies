@@ -185,6 +185,9 @@ fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
         HeldCallReasonNotice::RerunSourceIsChild => HeldCallReason::RerunSourceIsChild,
         HeldCallReasonNotice::RunNotFound => HeldCallReason::RunNotFound,
         HeldCallReasonNotice::RunDroppedByRetention => HeldCallReason::RunDroppedByRetention,
+        HeldCallReasonNotice::RunDroppedOutsideRetention => {
+            HeldCallReason::RunDroppedOutsideRetention
+        }
         HeldCallReasonNotice::RunNotFoundMayStillCommit => {
             HeldCallReason::RunNotFoundMayStillCommit
         }

@@ -752,6 +752,14 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         subject,
         detail,
       };
+    case "RUN_DROPPED_OUTSIDE_RETENTION":
+      return {
+        kind: "RUN_DROPPED_OUTSIDE_RETENTION",
+        code: "RUN_DROPPED_OUTSIDE_RETENTION",
+        retry: "NEVER",
+        subject,
+        detail,
+      };
     case "RUN_ALREADY_ENDED":
       return makeRunAlreadyEnded({
         subject,

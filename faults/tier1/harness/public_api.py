@@ -186,6 +186,7 @@ def _is_absent(reason: object) -> bool:
         (
             horsies.RunNotFound,
             horsies.RunDroppedByRetention,
+            horsies.RunDroppedOutsideRetention,
             horsies.RunNotFoundMayStillCommit,
         ),
     )

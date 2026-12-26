@@ -91,6 +91,7 @@ from horsies._reasons import (
     ReasonSubject,
     RunAlreadyEnded,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
@@ -746,6 +747,7 @@ def _refused_change(
 ) -> (
     NotRead[RunNotFound]
     | NotRead[RunDroppedByRetention]
+    | NotRead[RunDroppedOutsideRetention]
     | NotRead[RunNotFoundMayStillCommit]
     | NotRead[WaitTargetRunsInsideWakeUp]
     | NotRead[RunOfAnotherDefinition]
@@ -762,6 +764,10 @@ def _refused_change(
             )
         case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention():
             return NotRead(RunDroppedByRetention(subject=_subject(call), detail='retention dropped the run'))
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention():
+            return NotRead(
+                RunDroppedOutsideRetention(subject=_subject(call), detail='the partition of the run was dropped outside retention')
+            )
         case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp():
             return NotRead(
                 WaitTargetRunsInsideWakeUp(subject=_subject(call), detail='the task run runs inside a wake-up')
@@ -823,14 +829,17 @@ def _end_kind_from_wf_state(text: str, subject: str) -> RunEndKind:
 
 
 def _decode_absent_reason(
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT'], call: CallName
-) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT'],
+    call: CallName,
+) -> RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit:
     subj = _subject(call)
     match reason:
         case 'RUN_NOT_FOUND':
             return RunNotFound(subject=subj, detail=reason)
         case 'RUN_DROPPED_BY_RETENTION':
             return RunDroppedByRetention(subject=subj, detail=reason)
+        case 'RUN_DROPPED_OUTSIDE_RETENTION':
+            return RunDroppedOutsideRetention(subject=subj, detail=reason)
         case 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
             return RunNotFoundMayStillCommit(subject=subj, detail=reason)
         case _:
@@ -2639,7 +2648,7 @@ def _name_kind_of_run(run: TaskRunRef[object, object, object] | AnyWorkflowRunRe
     return NameKind.TASK if isinstance(run, TaskRunRef) else NameKind.WORKFLOW
 
 
-def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKind, call: CallName) -> RunOfAnotherDefinition | RunNotFound | RunNotFoundMayStillCommit | RunDroppedByRetention:
+def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKind, call: CallName) -> RunOfAnotherDefinition | RunNotFound | RunNotFoundMayStillCommit | RunDroppedByRetention | RunDroppedOutsideRetention:
     """The reason of a read of another run that the core refused in a durable body."""
     subj = _subject(call)
     match ref:
@@ -2651,11 +2660,13 @@ def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKin
             return RunNotFoundMayStillCommit(subject=subj, detail='RUN_NOT_FOUND_MAY_STILL_COMMIT')
         case wc.CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention():
             return RunDroppedByRetention(subject=subj, detail='RUN_DROPPED_BY_RETENTION')
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention():
+            return RunDroppedOutsideRetention(subject=subj, detail='RUN_DROPPED_OUTSIDE_RETENTION')
         case _:
             assert_never(ref)
 
 
-def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | SignalRefusedWorkflowRunEnding | RunAlreadyEnded | RunOfAnotherDefinition | InvalidCall | SignalBufferFull | SignalDedupKeyConflict:
+def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | SignalRefusedWorkflowRunEnding | RunAlreadyEnded | RunOfAnotherDefinition | InvalidCall | SignalBufferFull | SignalDedupKeyConflict:
     """The reason of a signal that the core refused in a durable body."""
     subj = _subject(call)
     if isinstance(ref, wc.CtxSignalAnsRefusedRefusalAbsent):

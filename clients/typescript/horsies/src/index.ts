@@ -661,6 +661,7 @@ export type {
   RolledBack,
   RunAlreadyEnded,
   RunDroppedByRetention,
+  RunDroppedOutsideRetention,
   RunEndHookInput,
   RunEndKind,
   RunEndReason,

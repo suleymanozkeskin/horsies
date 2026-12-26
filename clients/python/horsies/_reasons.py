@@ -239,6 +239,7 @@ class ReasonCode(StrEnum):
     RUN_LIMIT_FULL = 'RUN_LIMIT_FULL'
     RUN_NOT_FOUND = 'RUN_NOT_FOUND'
     RUN_DROPPED_BY_RETENTION = 'RUN_DROPPED_BY_RETENTION'
+    RUN_DROPPED_OUTSIDE_RETENTION = 'RUN_DROPPED_OUTSIDE_RETENTION'
     RUN_NOT_FOUND_MAY_STILL_COMMIT = 'RUN_NOT_FOUND_MAY_STILL_COMMIT'
     RUN_OF_ANOTHER_DEFINITION = 'RUN_OF_ANOTHER_DEFINITION'
     RUN_ALREADY_ENDED = 'RUN_ALREADY_ENDED'
@@ -831,6 +832,18 @@ class RunDroppedByRetention(_RetryNever):
     @property
     def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]:
         return ReasonCode.RUN_DROPPED_BY_RETENTION
+
+@final
+class RunDroppedOutsideRetention(_RetryNever):
+    """Something other than retention dropped the partition of the run; if the run existed, its record is gone."""
+
+    __slots__ = ()
+    def __init__(self, *, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.RUN_DROPPED_OUTSIDE_RETENTION, subject=subject, detail=detail)
+
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_DROPPED_OUTSIDE_RETENTION]:
+        return ReasonCode.RUN_DROPPED_OUTSIDE_RETENTION
 
 @final
 class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):

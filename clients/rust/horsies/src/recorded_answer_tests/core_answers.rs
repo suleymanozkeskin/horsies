@@ -555,6 +555,9 @@ impl CoreForm for RecordedReadWire {
                 ReadRefusalWire::RunDroppedByRetention {} => {
                     RecordedReadRefusal::RunDroppedByRetention
                 }
+                ReadRefusalWire::RunDroppedOutsideRetention {} => {
+                    RecordedReadRefusal::RunDroppedOutsideRetention
+                }
                 ReadRefusalWire::RunOfAnotherDefinition { found } => {
                     RecordedReadRefusal::RunOfAnotherDefinition {
                         found: name_of(found),
@@ -674,6 +677,9 @@ impl CoreForm for ChangeRefusalWire {
             Self::RunNotFound {} => ChangeMemberRefusal::RunNotFound,
             Self::RunNotFoundMayStillCommit {} => ChangeMemberRefusal::RunNotFoundMayStillCommit,
             Self::RunDroppedByRetention {} => ChangeMemberRefusal::RunDroppedByRetention,
+            Self::RunDroppedOutsideRetention {} => {
+                ChangeMemberRefusal::RunDroppedOutsideRetention
+            }
             Self::WaitTargetRunsInsideWakeUp {} => ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
             Self::RunOfAnotherDefinition { found } => ChangeMemberRefusal::RunOfAnotherDefinition {
                 found: name_of(found),

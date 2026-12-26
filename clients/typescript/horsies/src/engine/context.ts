@@ -258,6 +258,7 @@ import type {
   Retention,
   RunAlreadyEnded,
   RunDroppedByRetention,
+  RunDroppedOutsideRetention,
   RunLimitFull,
   RunNotFound,
   RunNotFoundMayStillCommit,
@@ -681,16 +682,24 @@ function makeSubject(call: CallName): ReasonSubject {
   return { call };
 }
 
-/** The reason of a target that a recorded call or wait cannot read: the run is absent, in one of three ways. */
+/** The reason of a target that a recorded call or wait cannot read: the run is absent, in one of four ways. */
 function makeAbsentRefusal(
-  reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+  reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_DROPPED_OUTSIDE_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT",
   call: CallName,
-): RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit {
+): RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit {
   const subject = makeSubject(call);
 
   switch (reason) {
     case "RUN_DROPPED_BY_RETENTION":
       return { kind: "RUN_DROPPED_BY_RETENTION", code: "RUN_DROPPED_BY_RETENTION", retry: "NEVER", subject, detail: reason };
+    case "RUN_DROPPED_OUTSIDE_RETENTION":
+      return {
+        kind: "RUN_DROPPED_OUTSIDE_RETENTION",
+        code: "RUN_DROPPED_OUTSIDE_RETENTION",
+        retry: "NEVER",
+        subject,
+        detail: reason,
+      };
     case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
       return {
         kind: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
@@ -1184,6 +1193,7 @@ function changeRefusalOf(
 ):
   | RunNotFound
   | RunDroppedByRetention
+  | RunDroppedOutsideRetention
   | RunNotFoundMayStillCommit
   | WaitTargetRunsInsideWakeUp
   | RunOfAnotherDefinition
@@ -1196,6 +1206,8 @@ function changeRefusalOf(
       return makeAbsentRefusal("RUN_NOT_FOUND_MAY_STILL_COMMIT", call);
     case "run_dropped_by_retention":
       return makeAbsentRefusal("RUN_DROPPED_BY_RETENTION", call);
+    case "run_dropped_outside_retention":
+      return makeAbsentRefusal("RUN_DROPPED_OUTSIDE_RETENTION", call);
     case "wait_target_runs_inside_wake_up":
       return {
         kind: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
@@ -1769,6 +1781,7 @@ function decodeCtxSignalRefusal(
 ):
   | RunNotFound
   | RunDroppedByRetention
+  | RunDroppedOutsideRetention
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
@@ -3149,7 +3162,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     refusal: CtxReadOtherRunAnsRefusedRefusal,
     call: CallName,
     isWorkflow: boolean,
-  ): RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition {
+  ): RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition {
     switch (refusal.kind) {
       case "run_of_another_definition":
         return makeRunOfAnotherDefinition(call, "RUN_OF_ANOTHER_DEFINITION", isWorkflow, refusal.found);
@@ -3157,6 +3170,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         return makeAbsentRefusal("RUN_NOT_FOUND", call);
       case "run_dropped_by_retention":
         return makeAbsentRefusal("RUN_DROPPED_BY_RETENTION", call);
+      case "run_dropped_outside_retention":
+        return makeAbsentRefusal("RUN_DROPPED_OUTSIDE_RETENTION", call);
       case "run_not_found_may_still_commit":
         return makeAbsentRefusal("RUN_NOT_FOUND_MAY_STILL_COMMIT", call);
     }
