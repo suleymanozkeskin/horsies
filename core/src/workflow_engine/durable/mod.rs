@@ -48,6 +48,8 @@ mod exactly_once_tests;
 pub mod expected_run;
 pub mod frontier;
 #[cfg(test)]
+mod frontier_row_read_tests;
+#[cfg(test)]
 mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
