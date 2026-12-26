@@ -18,11 +18,20 @@ _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict-values] -- the ASGI spec types the message values as Any
 
 
-def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str | None:
+def _extract_request_headers(headers: Sequence[tuple[bytes, bytes]]) -> tuple[str | None, str | None]:
+    intent_header: str | None = None
+    content_type: str | None = None
     for raw_k, raw_v in headers:
-        if raw_k.lower() == key:
-            return raw_v.decode('latin-1')
-    return None
+        lowered = raw_k.lower()
+        if intent_header is None and lowered == _INTENT_HEADER_LOWER:
+            intent_header = raw_v.decode('latin-1')
+            if content_type is not None:
+                break
+        elif content_type is None and lowered == _CONTENT_TYPE_LOWER:
+            content_type = raw_v.decode('latin-1')
+            if intent_header is not None:
+                break
+    return intent_header, content_type
 
 
 def _strip_root_path(path: str, root_path: str) -> str:
@@ -51,9 +60,10 @@ def _request_path_text(scope: _AsgiMessage) -> str:
 class AsgiWebUi:
     """ASGI 3.0 callable exposing the horsies monitoring web UI."""
 
-    __slots__ = ('_handler', '_allow_commands')
+    __slots__ = ('_handler', '_allow_commands', '_grants')
     _handler: _core.WebHandler
     _allow_commands: bool
+    _grants: dict[str, _core.AccessGrant]
 
     def __init__(
         self,
@@ -72,6 +82,7 @@ class AsgiWebUi:
             segment_limits=list(segment_limits),
         )
         self._allow_commands = allow_commands
+        self._grants = {}
 
     async def __call__(
         self,
@@ -116,8 +127,7 @@ class AsgiWebUi:
 
         # SAFETY: the ASGI spec makes `scope['headers']` an iterable of `(name, value)` byte pairs.
         raw_headers = cast('Sequence[tuple[bytes, bytes]]', scope.get('headers', ()))
-        intent_header = _extract_header(raw_headers, _INTENT_HEADER_LOWER)
-        content_type = _extract_header(raw_headers, _CONTENT_TYPE_LOWER)
+        intent_header, content_type = _extract_request_headers(raw_headers)
 
         max_body = self._handler.max_request_body_bytes
         chunks: list[bytes] = []
@@ -136,7 +146,12 @@ class AsgiWebUi:
                     chunks.append(bytes(part))
             if not msg.get('more_body', False):
                 break
-        body = b''.join(chunks)
+        if not chunks:
+            body = b''
+        elif len(chunks) == 1:
+            body = chunks[0]
+        else:
+            body = b''.join(chunks)
 
         access = self._handler.route_access(method, rel_path)
         grant = self._build_grant(access.need)
@@ -156,12 +171,20 @@ class AsgiWebUi:
         await send({'type': 'http.response.body', 'body': resp.body, 'more_body': False})
 
     def _build_grant(self, need: str) -> _core.AccessGrant:
+        if not hasattr(self, '_grants'):
+            self._grants = {}
+        cached = self._grants.get(need)
+        if cached is not None:
+            return cached
         if need == 'PUBLIC':
-            return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
-        if need == 'VIEW':
-            return _core.AccessGrant(view='ALLOWED', act='NOT_ASKED')
-        act = 'ALLOWED' if self._allow_commands else 'REFUSED'
-        return _core.AccessGrant(view='ALLOWED', act=act)
+            grant = _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
+        elif need == 'VIEW':
+            grant = _core.AccessGrant(view='ALLOWED', act='NOT_ASKED')
+        else:
+            act = 'ALLOWED' if self._allow_commands else 'REFUSED'
+            grant = _core.AccessGrant(view='ALLOWED', act=act)
+        self._grants[need] = grant
+        return grant
 
     async def _send_plain(
         self,

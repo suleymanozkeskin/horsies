@@ -24,7 +24,7 @@ use horsies_core::web::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyList};
 
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
@@ -111,7 +111,7 @@ impl AccessGrant {
 #[pyclass(module = "horsies._core", frozen)]
 #[derive(Clone, Debug)]
 pub struct WebRequest {
-    parts: RequestParts,
+    parts: Arc<RequestParts>,
     grant: CoreGrant,
 }
 
@@ -132,7 +132,7 @@ impl WebRequest {
         grant: &Bound<'_, AccessGrant>,
     ) -> PyResult<Self> {
         Ok(Self {
-            parts: RequestParts {
+            parts: Arc::new(RequestParts {
                 method: parse_method(method)?,
                 path,
                 raw_query,
@@ -140,7 +140,7 @@ impl WebRequest {
                 content_type,
                 body: Bytes::copy_from_slice(body.as_bytes()),
                 base_path,
-            },
+            }),
             grant: grant.get().grant,
         })
     }
@@ -182,8 +182,13 @@ impl WebResponse {
     }
 
     #[getter]
-    fn headers(&self) -> Vec<(String, String)> {
-        self.headers.clone()
+    fn headers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(
+            py,
+            self.headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
     }
 
     #[getter]
@@ -283,7 +288,8 @@ impl WebHandler {
         };
         let handler = Arc::clone(&self.inner);
         call_async(py, core, "WebHandler.handle_async", kind, async move {
-            WebResponse::of(handler.handle(req.parts, req.grant).await)
+            let parts = Arc::try_unwrap(req.parts).unwrap_or_else(|arc| (*arc).clone());
+            WebResponse::of(handler.handle(parts, req.grant).await)
         })
     }
 }
@@ -302,28 +308,33 @@ mod tests {
 
     #[test]
     fn f_c09_web_response_headers_avoids_vec_clone() {
-        let resp = WebResponse {
-            status: 200,
-            headers: vec![
-                ("content-type".to_owned(), "text/html".to_owned()),
-                ("cache-control".to_owned(), "no-store".to_owned()),
-                ("x-frame-options".to_owned(), "DENY".to_owned()),
-            ],
-            body: Bytes::from_static(b"ok"),
-        };
-        let (hdrs, stats) = crate::efficiency_counts::measure_allocs(|| resp.headers());
-        assert_eq!(hdrs.len(), 3);
-        assert_eq!(
-            stats.allocs, 0,
-            "F-C09: WebResponse::headers made {} Rust heap allocations cloning Vec<(String, String)>",
-            stats.allocs
-        );
+        Python::initialize();
+        Python::attach(|py| {
+            let resp = WebResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_owned(), "text/html".to_owned()),
+                    ("cache-control".to_owned(), "no-store".to_owned()),
+                    ("x-frame-options".to_owned(), "DENY".to_owned()),
+                ],
+                body: Bytes::from_static(b"ok"),
+            };
+            let (hdrs, stats) = crate::efficiency_counts::measure_allocs(|| {
+                resp.headers(py).expect("headers list")
+            });
+            assert_eq!(hdrs.len(), 3);
+            assert_eq!(
+                stats.allocs, 0,
+                "F-C09: WebResponse::headers made {} Rust heap allocations cloning Vec<(String, String)>",
+                stats.allocs
+            );
+        });
     }
 
     #[test]
     fn f_c09_web_request_clone_avoids_string_clones() {
         let req = WebRequest {
-            parts: RequestParts {
+            parts: Arc::new(RequestParts {
                 method: Method::GET,
                 path: "/runs/01900000-0000-7000-8000-000000000001".to_owned(),
                 raw_query: Some("page_size=50".to_owned()),
@@ -331,7 +342,7 @@ mod tests {
                 content_type: Some("application/json".to_owned()),
                 body: Bytes::from_static(b"{}"),
                 base_path: "/horsies".to_owned(),
-            },
+            }),
             grant: CoreGrant {
                 view: Verdict::Allowed,
                 act: Verdict::NotAsked,
