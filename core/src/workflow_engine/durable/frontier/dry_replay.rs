@@ -370,8 +370,8 @@ async fn load_version_meta_in(
 
 /// The run row, its version, and the steps and outcomes of its active
 /// segment, in one read transaction; none when the run or its version has
-/// no row, or when the leaf of the run row, of the steps or of the outcomes is
-/// gone. The caller rolls back in every case.
+/// no row, or when the leaf of the run row, of the steps, of the outcomes or of the
+/// causes of the cancelled steps is gone. The caller rolls back in every case.
 ///
 /// Errors: a statement failed, or a stored fact broke its contract.
 async fn read_journal(
@@ -425,8 +425,10 @@ async fn read_journal(
     let LeafAnswer::Answered(outcomes) = load.await? else {
         return Ok(None);
     };
-    let cancelled_causes =
-        super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline).await?;
+    let read = super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline);
+    let LeafAnswer::Answered(cancelled_causes) = read.await? else {
+        return Ok(None);
+    };
     Ok(Some((
         row,
         version_meta,

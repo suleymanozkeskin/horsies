@@ -23,6 +23,7 @@ use super::{
     error_code_id_in, try_consume_buffered_signal_in, StepOutcomeRow, DELETE_OPEN_WAITS,
     INSERT_OPEN_WAIT,
 };
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, execute_unnamed_in};
 use crate::broker::error::BrokerError;
@@ -45,7 +46,8 @@ enum WaitEnd {
 }
 
 /// Starts the sleep node `step_seq`: a sleep whose due time has passed ends at
-/// once.
+/// once. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and the node does
+/// not end.
 ///
 /// Errors: a statement failed.
 pub(super) async fn start_sleep_in(
@@ -54,24 +56,29 @@ pub(super) async fn start_sleep_in(
     state: &mut SliceState,
     step_seq: i32,
     spec: &GraphSleepNodeSpec,
-) -> Result<NodeStart, BrokerError> {
+) -> Result<LeafAnswer<NodeStart>, BrokerError> {
     let db_now = ctx.start.db_now;
     let due_at = spec.target.resolve_due_at(db_now);
     if due_at > db_now {
         open_wait_in(tx, ctx, state, (step_seq, SLEEP_STEP), due_at).await?;
-        return Ok(NodeStart::Waits);
+        return Ok(LeafAnswer::Answered(NodeStart::Waits));
     }
-    record_ended_waits_in(tx, ctx, state, &[step_seq], WaitEnd::SleepIsOver).await?;
+    let ended = [step_seq];
+    let record = record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::SleepIsOver);
+    let LeafAnswer::Answered(()) = record.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     state
         .steps
         .end_at_its_start(step_seq, StepEnd::Succeeded, (db_now, due_at));
-    Ok(NodeStart::EndedAtOnce)
+    Ok(LeafAnswer::Answered(NodeStart::EndedAtOnce))
 }
 
 /// Starts the signal wait node `step_seq`: it takes the oldest buffered signal of
 /// its name and key, and ends at once with it. With no such signal it ends at
-/// once when its due time has passed, and else it waits. [`LeafAnswer::LeafGone`]: the
-/// leaf of the signals is gone, and the node does not start.
+/// once when its due time has passed, and else it waits. [`LeafAnswer::LeafGone`]: a
+/// leaf that the start needs is gone (of the signals, of the outcomes or of the
+/// published values), and the node does not start.
 ///
 /// Errors: a statement failed.
 pub(super) async fn start_signal_wait_in(
@@ -107,7 +114,11 @@ pub(super) async fn start_signal_wait_in(
     let end = if took_a_signal {
         StepEnd::Succeeded
     } else if due_at <= db_now {
-        record_ended_waits_in(tx, ctx, state, &[step_seq], WaitEnd::NoSignalCame).await?;
+        let ended = [step_seq];
+        let record = record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::NoSignalCame);
+        let LeafAnswer::Answered(()) = record.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
         StepEnd::Failed
     } else {
         open_wait_in(tx, ctx, state, (step_seq, SIGNAL_WAIT_STEP), due_at).await?;
@@ -146,7 +157,8 @@ async fn open_wait_in(
 
 /// Ends the step of every open wait whose due time has passed: a sleep succeeds,
 /// and a signal wait fails with `SIGNAL_WAIT_TIMED_OUT`. The statements do not
-/// grow with the waits.
+/// grow with the waits. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and
+/// `state` is used no more.
 ///
 /// Errors: a statement failed, or an open wait names a step with no row or has a
 /// kind that no graph step has.
@@ -154,7 +166,7 @@ pub(super) async fn end_due_waits_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let db_now = ctx.start.db_now;
     let run_id = ctx.start.begun.workflow_run_id;
     let due: Vec<(i32, i16)> = state
@@ -200,7 +212,10 @@ pub(super) async fn end_due_waits_in(
         };
         state.steps.end(step_seq, end, db_now);
     }
-    record_ended_waits_in(tx, ctx, state, &sleeps, WaitEnd::SleepIsOver).await?;
+    let record = record_ended_waits_in(tx, ctx, state, &sleeps, WaitEnd::SleepIsOver);
+    let LeafAnswer::Answered(()) = record.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     record_ended_waits_in(tx, ctx, state, &signal_waits, WaitEnd::NoSignalCame).await
 }
 
@@ -229,7 +244,7 @@ pub(super) async fn delete_open_waits_in(
 }
 
 /// Records the outcome `end` of each step of `step_seqs`, in one statement; none
-/// when it is empty.
+/// when it is empty. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
 ///
 /// Errors: a statement failed.
 async fn record_ended_waits_in(
@@ -238,9 +253,9 @@ async fn record_ended_waits_in(
     state: &mut SliceState,
     step_seqs: &[i32],
     end: WaitEnd,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     if step_seqs.is_empty() {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(()));
     }
     let (outcome_kind, error_code_id, envelope): (i16, Option<i32>, Vec<u8>) = match end {
         WaitEnd::SleepIsOver => (1, None, encode_plain_null_bytes()),
@@ -253,8 +268,11 @@ async fn record_ended_waits_in(
             (2, Some(error_code_id), error)
         }
     };
-    insert_ended_wait_outcomes_in(tx, ctx, step_seqs, (outcome_kind, error_code_id, &envelope))
-        .await?;
+    let outcome = (outcome_kind, error_code_id, envelope.as_slice());
+    let insert = insert_ended_wait_outcomes_in(tx, ctx, step_seqs, outcome);
+    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     for step_seq in step_seqs {
         let outcome = StepOutcomeRow {
             signal_seq: None,
@@ -262,18 +280,21 @@ async fn record_ended_waits_in(
         };
         state.outcomes.insert(*step_seq, outcome);
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// Inserts the outcome (its kind, its error code and its envelope) for each step
 /// of `step_seqs`. No outcome of these steps can exist: each of them has not
 /// ended, and the slice holds the run row lock and the workflow run lock.
+/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
+///
+/// Errors: the statement failed.
 async fn insert_ended_wait_outcomes_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     step_seqs: &[i32],
     (outcome_kind, error_code_id, envelope): (i16, Option<i32>, &[u8]),
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let begun = ctx.start.begun;
     let sql = format!(
         "INSERT INTO horsies.{} ( \
@@ -285,7 +306,7 @@ async fn insert_ended_wait_outcomes_in(
          ORDER BY ended.step_seq",
         ctx.leaves.outcomes
     );
-    execute_unnamed_in(
+    let inserted = execute_unnamed_in(
         tx,
         ctx.start.log,
         INSERT_ENDED_WAIT_OUTCOMES,
@@ -310,6 +331,11 @@ async fn insert_ended_wait_outcomes_in(
         ],
         ctx.start.deadline,
     )
-    .await?;
-    Ok(())
+    .await;
+    match inserted {
+        Ok(()) => Ok(LeafAnswer::Answered(())),
+        // The leaf of the outcomes is gone: no end of a wait is written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
+        Err(err) => Err(BrokerError::Statement(err)),
+    }
 }

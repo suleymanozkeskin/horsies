@@ -32,6 +32,7 @@ use crate::workflow_engine::hooks::end_cause::{
     cancel_cause_of_stopper, read_run_ending_events_in, run_end_cause, ResolvedEndCause,
     RunEndingEvent,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 /// The statement that reads which path ended the task runs of cancelled steps.
 const READ_TASK_RUN_STOPPERS: &str = "cancel_causes_read_task_run_stoppers";
@@ -101,8 +102,12 @@ impl CancelledStep {
     }
 }
 
+/// The causes of the cancelled steps of a segment, by step, as the replay takes them.
+type CausesOfSteps = HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>;
+
 /// The causes of the cancelled steps of `steps`, as the replay takes them. It runs
-/// no statement when no step is cancelled.
+/// no statement when no step is cancelled. [`LeafAnswer::LeafGone`]: as
+/// [`cancel_causes_of_steps_in`].
 ///
 /// Errors: as [`cancel_causes_of_steps_in`].
 pub(super) async fn causes_of_cancelled_steps_in(
@@ -111,7 +116,7 @@ pub(super) async fn causes_of_cancelled_steps_in(
     run: WorkflowRunLocation,
     steps: &[RecordedStepRow],
     deadline: WorkDeadline,
-) -> Result<HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>, BrokerError> {
+) -> Result<LeafAnswer<CausesOfSteps>, BrokerError> {
     let cancelled: Vec<CancelledStep> = steps
         .iter()
         .filter(|step| step.state == DurableStepState::Cancelled)
@@ -122,27 +127,33 @@ pub(super) async fn causes_of_cancelled_steps_in(
             child_workflow_run_id: step.child_workflow_run_id,
         })
         .collect();
-    let causes = cancel_causes_of_steps_in(tx, log, run, &cancelled, deadline).await?;
-    Ok(causes
+    let read = cancel_causes_of_steps_in(tx, log, run, &cancelled, deadline);
+    let LeafAnswer::Answered(causes) = read.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    let of_steps = causes
         .into_iter()
         .map(|(step_seq, cause)| (step_seq, (Some(cause), None)))
-        .collect())
+        .collect();
+    Ok(LeafAnswer::Answered(of_steps))
 }
 
 /// Reads the cancel cause of each step of `steps`, by its number. A step of a kind
 /// that has no cancel cause is not in the answer. Each step is cancelled and
 /// belongs to `run`. Reads only; no statement when no step has work.
+/// [`LeafAnswer::LeafGone`]: the leaf of the task run ends or of the events, which holds
+/// the ending facts, is gone.
 ///
 /// Errors: a statement failed; [`BrokerError::ReadContract`] for a task step or a
-/// child step whose ending fact is missing or names no cancel cause: never a step
-/// with no cause.
+/// child step whose ending fact has no row in its leaf or names no cancel cause: never
+/// a step with no cause.
 pub(crate) async fn cancel_causes_of_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: WorkflowRunLocation,
     steps: &[CancelledStep],
     deadline: WorkDeadline,
-) -> Result<BTreeMap<i32, CancelCause>, BrokerError> {
+) -> Result<LeafAnswer<BTreeMap<i32, CancelCause>>, BrokerError> {
     let mut causes: BTreeMap<i32, CancelCause> = BTreeMap::new();
     let mut step_of_task_run: BTreeMap<Uuid, i32> = BTreeMap::new();
     let mut step_of_child: BTreeMap<Uuid, i32> = BTreeMap::new();
@@ -161,7 +172,7 @@ pub(crate) async fn cancel_causes_of_steps_in(
         }
     }
     if step_of_task_run.is_empty() && step_of_child.is_empty() {
-        return Ok(causes);
+        return Ok(LeafAnswer::Answered(causes));
     }
     let class_id = run.retention_class_id;
     let classes = load_retention_classes_in(tx, log, &[class_id], deadline).await?;
@@ -176,9 +187,15 @@ pub(crate) async fn cancel_causes_of_steps_in(
         classes: &classes,
         deadline,
     };
-    causes.extend(read.of_task_runs_in(tx, &step_of_task_run).await?);
-    causes.extend(read.of_children_in(tx, &step_of_child).await?);
-    Ok(causes)
+    let LeafAnswer::Answered(of_tasks) = read.of_task_runs_in(tx, &step_of_task_run).await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    let LeafAnswer::Answered(of_children) = read.of_children_in(tx, &step_of_child).await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    causes.extend(of_tasks);
+    causes.extend(of_children);
+    Ok(LeafAnswer::Answered(causes))
 }
 
 /// One read of the causes of the steps of `run`.
@@ -211,6 +228,7 @@ impl CauseRead<'_> {
     }
 
     /// The causes of the steps that `step_of` gives by their task run.
+    /// [`LeafAnswer::LeafGone`]: the leaf of the task run ends is gone.
     ///
     /// Errors: a statement failed; a task run has no end row, or its end row names
     /// no path that cancels.
@@ -218,7 +236,7 @@ impl CauseRead<'_> {
         &self,
         tx: &mut Transaction<'_>,
         step_of: &BTreeMap<Uuid, i32>,
-    ) -> Result<BTreeMap<i32, CancelCause>, BrokerError> {
+    ) -> Result<LeafAnswer<BTreeMap<i32, CancelCause>>, BrokerError> {
         let mut stoppers: BTreeMap<Uuid, i16> = BTreeMap::new();
         for group in self.leaves_of("horsies_task_run_ends", step_of)? {
             let sql = format!(
@@ -238,14 +256,8 @@ impl CauseRead<'_> {
             .await
             {
                 Ok(rows) => rows,
-                Err(err) if is_undefined_table(&err) => {
-                    let ends = format!(
-                        "the end of one of the cancelled steps {:?} of workflow run {}",
-                        step_of.values(),
-                        self.run.workflow_run_id
-                    );
-                    return Err(ContractBreach::partition_missing(ends, &group.leaf).into());
-                }
+                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
                 Err(err) => return Err(BrokerError::from(err)),
             };
             for row in &rows {
@@ -261,7 +273,7 @@ impl CauseRead<'_> {
             };
             let _one_cause_each = causes.insert(*step_seq, self.cause_of(*step_seq, *code)?);
         }
-        Ok(causes)
+        Ok(LeafAnswer::Answered(causes))
     }
 
     /// The cancel cause of the step `step_seq`, whose task run ended by the path
@@ -290,13 +302,14 @@ impl CauseRead<'_> {
     }
 
     /// The causes of the steps that `step_of` gives by their child run.
+    /// [`LeafAnswer::LeafGone`]: the leaf of the events is gone.
     ///
     /// Errors: a statement failed; the end of a child gives no cancel cause.
     async fn of_children_in(
         &self,
         tx: &mut Transaction<'_>,
         step_of: &BTreeMap<Uuid, i32>,
-    ) -> Result<BTreeMap<i32, CancelCause>, BrokerError> {
+    ) -> Result<LeafAnswer<BTreeMap<i32, CancelCause>>, BrokerError> {
         let mut events: BTreeMap<Uuid, RunEndingEvent> = BTreeMap::new();
         for group in self.leaves_of("horsies_workflow_run_events", step_of)? {
             let class_id = group.retention_class_id;
@@ -308,7 +321,14 @@ impl CauseRead<'_> {
                 &group.ids,
                 self.deadline,
             );
-            events.extend(read.await?);
+            match read.await {
+                Ok(of_group) => events.extend(of_group),
+                // The leaf of the events is gone.
+                Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+                    return Ok(LeafAnswer::LeafGone)
+                }
+                Err(error) => return Err(error),
+            }
         }
         let mut causes = BTreeMap::new();
         for (child, step_seq) in step_of {
@@ -326,7 +346,7 @@ impl CauseRead<'_> {
             };
             let _one_cause_each = causes.insert(*step_seq, cause);
         }
-        Ok(causes)
+        Ok(LeafAnswer::Answered(causes))
     }
 }
 

@@ -70,7 +70,7 @@ impl LockedLimitKeys {
 /// value for the nodes that it can start soonest, at most
 /// [`LIMIT_KEYS_OF_STEPS_MAXIMUM`] of them, and keeps the key in the step row in
 /// memory. A later node costs no read. [`LeafAnswer::LeafGone`]: such a value is in
-/// the leaf of the signals, which is gone.
+/// the leaf of the outcomes or of the signals, which is gone.
 ///
 /// Errors: the registry contract errors of a target's limit; a statement failed.
 pub(super) async fn lock_limit_keys_in(
