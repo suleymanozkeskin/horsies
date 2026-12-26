@@ -1,7 +1,7 @@
 //! The text form of a lost signal: subtag [`LostCallSubtag::Signal`].
 //!
 //! The payload holds the prepared signal as the caller made it: its target
-//! run, the workflow name of the caller's ref, the signal name, the plain
+//! run, the workflow name and form of the caller's ref, the signal name, the plain
 //! payload, the match key text, the dedup digest and the request id. A repeat
 //! finds the first copy by the request id and the dedup digest.
 
@@ -21,6 +21,7 @@ use crate::broker::repeat::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::text_forms::LostCallSubtag;
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     prepare_match_key, validate_signal_name, HeldSignalParts, PreparedMatchKey, PreparedSignal,
     SignalMatchKey, SignalNameKind, SignalSender, SignalTargetKnowledge,
@@ -56,13 +57,7 @@ pub(crate) fn write_prepared_signal(
     };
     buf.extend_from_slice(signal.target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&signal.target.retention_class_id.to_be_bytes());
-    match &signal.expected_workflow_name {
-        Some(expected_workflow_name) => {
-            buf.push(1);
-            write_len_prefixed(buf, expected_workflow_name.as_bytes())?;
-        }
-        None => buf.push(0),
-    }
+    signal.expected.write(buf, write_len_prefixed)?;
     write_len_prefixed(buf, name.as_bytes())?;
     write_len_prefixed(buf, &signal.payload_plain)?;
     match &signal.match_key {
@@ -85,11 +80,7 @@ pub(crate) fn read_prepared_signal(
 ) -> Result<PreparedSignal, TextFormError> {
     let workflow_run_id = reader.read_uuid()?;
     let retention_class_id = reader.read_i16()?;
-    let expected_workflow_name = match reader.read_u8()? {
-        0 => None,
-        1 => Some(reader.read_string()?),
-        _ => return Err(malformed("invalid expected workflow name flag")),
-    };
+    let expected = ExpectedWorkflowRun::read(reader)?;
     let signal_name = reader.read_string()?;
     validate_signal_name(&signal_name).map_err(|_| malformed("signal name out of bounds"))?;
     let payload_plain = reader.read_bytes()?;
@@ -111,7 +102,7 @@ pub(crate) fn read_prepared_signal(
                 retention_class_id,
             },
             target_knowledge: SignalTargetKnowledge::Located,
-            expected_workflow_name,
+            expected,
             signal_name,
             payload_plain,
             match_key,

@@ -28,8 +28,8 @@ from tests.e2e.scenarios.programs.claim_flow import (
     program as claim_program,
 )
 from tests.e2e.scenarios.programs.common import Mode
-from tests.integration.test_pt_web_shell import _asgi_get
-from tests.json_support import JsonObject, json_list, json_object
+from tests.integration.test_pt_web_shell import asgi_get
+from tests.json_support import JsonObject, json_int, json_list, json_object
 from tests.ss_support import uuid_of
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.web_ui:app_shared_async'
@@ -37,7 +37,7 @@ CLAIM_LOCATOR: Final = 'tests.e2e.scenarios.programs.claim_flow:app_shared_async
 
 
 async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> JsonObject:
-    status, headers, body = await _asgi_get(asgi, path, query=query)
+    status, headers, body = await asgi_get(asgi, path, query=query)
     assert status == 200, (path, status, body[:500])
     assert headers['content-type'].startswith('application/json'), (path, headers)
     return json_object(json.loads(body))
@@ -250,7 +250,7 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
         detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(run)}')
         run_view = json_object(detail['run'])
         steps = [json_object(item) for item in json_list(detail['steps'])]
-        seqs = [int(step['step_seq']) for step in steps]
+        seqs = [json_int(step['step_seq']) for step in steps]
         kinds = [step['kind'] for step in steps]
         # guarantee: E04p
         assert seqs == sorted(seqs) and kinds[:3] == ['QUEUED_TASK', 'QUEUED_TASK', 'QUEUED_TASK'], steps

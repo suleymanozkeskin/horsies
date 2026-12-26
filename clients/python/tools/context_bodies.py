@@ -642,12 +642,14 @@ return await self._eng._call_async(
 )
 '''
 BODIES[(_CTX, 'publish')] = '''\
-raw = encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
+raw = self._eng.refusing(
+    lambda: encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
+)
 meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
 await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
 '''
 BODIES[(_CTX, 'reply')] = '''\
-raw = encode_reply_value(received, value)
+raw = self._eng.refusing(lambda: encode_reply_value(received, value))
 meta, values = wc.encode_ctx_reply(
     wc.CtxReplyReq(
         received=wc.CtxReplyReqReceived(

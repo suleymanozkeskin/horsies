@@ -43,6 +43,12 @@ def app_locator_from_environment() -> str | None:
     return value if value != '' else None
 
 
+def python_path_of_the_environment() -> list[str]:
+    """The entries of `PYTHONPATH`, in their order; one empty entry when it is not set. Python reads an empty entry as the
+    current folder. Reads the environment once per call."""
+    return os.environ.get('PYTHONPATH', '').split(os.pathsep)
+
+
 def forget_app_locator() -> None:
     """Removes a locator that a user set by hand from the environment of this process. A child of a worker calls this
     after it read its own locator, for the programs that its task bodies start."""

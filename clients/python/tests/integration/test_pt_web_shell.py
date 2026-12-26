@@ -17,7 +17,7 @@ from horsies.core.web import AsgiWebUi
 from tests.integration.test_web_ui_routes import _open, _web
 
 
-async def _asgi_get(
+async def asgi_get(
     asgi: horsies.AsgiApp, path: str, *, root_path: str = '', raw_path: bytes | None = None, query: bytes = b''
 ) -> tuple[int, dict[str, str], bytes]:
     status = 0
@@ -53,7 +53,7 @@ async def _asgi_get(
 
 
 async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
-    status, headers, body = await _asgi_get(asgi, '/api/meta')
+    status, headers, body = await asgi_get(asgi, '/api/meta')
     assert status == 200 and headers['content-type'].startswith('application/json'), (status, headers, body)
     return json.loads(body)
 
@@ -72,7 +72,7 @@ async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of
         async with app:
             asgi = app.ops.web_ui(allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
             meta = await _meta(asgi)
-            status, _headers, page = await _asgi_get(asgi, '/ops/', root_path='/ops')
+            status, _headers, page = await asgi_get(asgi, '/ops/', root_path='/ops')
     assert meta['trace_link_template'] == template
     assert status == 200 and b'href="/brand.css"' in page and b'href="/ops/"' in page, page
 
@@ -171,8 +171,8 @@ async def test_a_client_route_gets_the_page_with_the_base_tag_and_the_config(db_
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            status, headers, body = await _asgi_get(web._asgi, path, query=query)
-            _, _, mounted = await _asgi_get(web._asgi, path, root_path='/ops', query=query)
+            status, headers, body = await asgi_get(web._asgi, path, query=query)
+            _, _, mounted = await asgi_get(web._asgi, path, root_path='/ops', query=query)
     assert status == 200 and headers['content-type'] == 'text/html; charset=utf-8'
     page = body.decode()
     assert '<base href="/">' in page
@@ -187,7 +187,7 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            _, _, body = await _asgi_get(web._asgi, '/')
+            _, _, body = await asgi_get(web._asgi, '/')
     page = body.decode()
     assert page.index('window.__HORSIES_UI__') < page.index('</head>')
     assert page.index('<base href=') < page.index('</head>')
@@ -199,7 +199,7 @@ async def test_the_base_tag_comes_before_every_reference_to_an_asset(db_url: str
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            _, _, body = await _asgi_get(web._asgi, '/workflows/some-run-id')
+            _, _, body = await asgi_get(web._asgi, '/workflows/some-run-id')
     page = body.decode()
     references = [match.start() for match in re.finditer(r'(?:src|href)="\./assets/', page)]
     assert references, 'the built page references assets'
@@ -215,7 +215,7 @@ async def test_a_percent_encoded_slash_stays_inside_one_path_segment(db_url: str
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            status, _, body = await _asgi_get(web._asgi, '/api/tasks/a/b', raw_path=b'/api/tasks/a%2Fb')
+            status, _, body = await asgi_get(web._asgi, '/api/tasks/a/b', raw_path=b'/api/tasks/a%2Fb')
     assert status == 400, (status, body)
     assert json.loads(body)['code'] == 'INVALID_INPUT'
 
@@ -226,8 +226,8 @@ async def test_a_path_with_a_space_is_routed_and_its_id_is_refused_as_no_run_id(
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            with_raw, _, raw_body = await _asgi_get(web._asgi, '/api/tasks/a b', raw_path=b'/api/tasks/a%20b')
-            without_raw, _, plain_body = await _asgi_get(web._asgi, '/api/tasks/a b')
+            with_raw, _, raw_body = await asgi_get(web._asgi, '/api/tasks/a b', raw_path=b'/api/tasks/a%20b')
+            without_raw, _, plain_body = await asgi_get(web._asgi, '/api/tasks/a b')
     for status, body in [(with_raw, raw_body), (without_raw, plain_body)]:
         assert status == 400, (status, body)
         assert 'is not a run id' in json.loads(body)['detail'], body
@@ -239,5 +239,5 @@ async def test_a_path_that_only_starts_like_the_mount_is_not_cut(db_url: str) ->
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)
         async with app:
-            status, headers, body = await _asgi_get(web._asgi, '/monapi/tasks', root_path='/mon')
+            status, headers, body = await asgi_get(web._asgi, '/monapi/tasks', root_path='/mon')
     assert status == 200 and headers['content-type'].startswith('text/html'), (status, body[:100])

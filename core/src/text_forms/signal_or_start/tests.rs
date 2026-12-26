@@ -37,7 +37,9 @@ fn signal_for(start: &PreparedWorkflowStart) -> PreparedSignal {
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             },
-            expected_workflow_name: Some(start.workflow_name.clone()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                start.workflow_name.clone(),
+            ),
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::Key("eu".to_owned()),
