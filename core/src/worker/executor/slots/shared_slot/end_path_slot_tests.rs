@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
+    lose_child, run_backstops, serve_step, Backstop, Beats, BodyClock, ChildLost, Flow, Generation,
     GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
     RunStopReport, RunWork, SeatRun, SeatRuns,
 };
@@ -190,7 +190,7 @@ impl Slot {
         self.generation.runs.add(SeatRun {
             run: run_ref(dispatch),
             work: async_work(),
-            sent_at,
+            clock: BodyClock::From(sent_at),
             report: RunStopReport::NotReported,
             attached: RunHold {
                 answer: Answer::new(sender),
@@ -224,7 +224,7 @@ impl Slot {
         self.generation.runs.add(SeatRun {
             run,
             work: async_work(),
-            sent_at,
+            clock: BodyClock::From(sent_at),
             report: RunStopReport::NotReported,
             attached: RunHold {
                 answer: Answer::new(sender),

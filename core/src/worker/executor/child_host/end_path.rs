@@ -28,11 +28,13 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
 use super::frame_writer::{FrameWriter, ProgressSet};
+use super::host_seat::tell_the_worker;
 use super::run::RunLog;
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
 use crate::worker::executor::protocol::{
-    EndProgressFrame, EndWork, IsolatedEndPathFrame, RunRef, END_PROGRESS_INTERVAL,
+    AttemptOccupant, EndProgressFrame, EndWork, HostSeatReport, IsolatedEndPathFrame, RunRef,
+    END_PROGRESS_INTERVAL,
 };
 
 /// The answer of the latch at the return of a body.
@@ -409,20 +411,39 @@ pub(super) enum IsolatedReports<'a> {
     Parent {
         progress: AsyncProgress,
         writer: &'a FrameWriter,
+        occupant: AttemptOccupant,
     },
 }
 
 impl<'a> IsolatedReports<'a> {
-    /// The reports of the run `log`, whose cancel signal is that of `scope`,
+    /// The reports of the run `log` of `occupant`, whose cancel signal is that of `scope`,
     /// to the parent through `writer`.
     pub(super) fn to(
         writer: &'a FrameWriter,
         log: RunLog,
         scope: &super::run_work::RunScope,
+        occupant: AttemptOccupant,
     ) -> Self {
         Self::Parent {
+            occupant,
             progress: AsyncProgress::isolated(log, scope.cancel_signal()),
             writer,
+        }
+    }
+
+    /// Tells the parent how the start of the seat of the run stands.
+    pub(super) fn of_the_host_seat(&self) -> impl Fn(HostSeatReport) + Send + 'static {
+        let parent = match self {
+            #[cfg(test)]
+            Self::NoParent => None,
+            Self::Parent {
+                writer, occupant, ..
+            } => Some(((*writer).clone(), *occupant)),
+        };
+        move |report| {
+            if let Some((writer, occupant)) = &parent {
+                tell_the_worker(writer, *occupant, report);
+            }
         }
     }
 
@@ -433,7 +454,9 @@ impl<'a> IsolatedReports<'a> {
         match self {
             #[cfg(test)]
             Self::NoParent => work.await,
-            Self::Parent { progress, writer } => {
+            Self::Parent {
+                progress, writer, ..
+            } => {
                 tokio::pin!(work);
                 loop {
                     tokio::select! {

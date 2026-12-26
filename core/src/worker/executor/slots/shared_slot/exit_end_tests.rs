@@ -31,7 +31,7 @@ use crate::worker::executor::slots::scripted::{
     ok_envelope, run_ref, seat_end_of, started_at, task,
 };
 use crate::worker::executor::slots::seat_runs::{
-    CloseCulprit, RunStopReport, RunWork, SeatRun, SharedChildKind,
+    BodyClock, CloseCulprit, RunStopReport, RunWork, SeatRun, SharedChildKind,
 };
 use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::{
@@ -148,7 +148,7 @@ fn seated(
             timeout: TaskTimeoutMicros::new(10_000_000).expect("timeout"),
             grace: CancelGraceMicros::new(1_000_000).expect("grace"),
         },
-        sent_at,
+        clock: BodyClock::From(sent_at),
         report,
         attached: super::RunHold {
             answer: super::Answer::new(tx),
