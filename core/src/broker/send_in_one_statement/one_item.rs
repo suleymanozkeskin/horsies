@@ -1,9 +1,20 @@
 //! The one statement for a send of exactly one item.
 //!
-//! It writes and refuses what the form for a list does ([`super`]). The form for a list
-//! reads its items from arrays and sums up over them, and for one item that costs more
-//! than the writes of the feed event and the queue entry together. The test
-//! `send_equivalence_tests` holds the two forms and the transaction to the same rows.
+//! It writes and refuses what the form for a list does ([`super`]), except the notice of
+//! the route. The form for a list reads its items from arrays and sums up over them, and
+//! for one item that costs more than the writes of the feed event and the queue entry
+//! together. The test `send_equivalence_tests` holds the two forms and the transaction to
+//! the same rows.
+//!
+//! On a connection that keeps its session, the form for one item owes no notice. A second
+//! statement goes to the connection with it and rings the doorbell of the route after the
+//! commit of the send ([`RING_DOORBELL_OF_ONE_RUN`]). So the commit of the send calls no
+//! `pg_notify` and writes no outbox row, and no drain follows it. A doorbell that is not
+//! rung costs time only: the claim poll of a worker finds the entry.
+//!
+//! Through a transaction pooler the form owes its notice in the outbox, as the form for a
+//! list does ([`super::Doorbells`]): two statements in one write need a pooler that answers
+//! both in order, and horsies asks no pooler for that.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,14 +26,18 @@
 )]
 
 use super::{
-    send_failure, CallFacts, ItemTimes, OneStatementRequest, StatementRows, CLOCK_SKEW_MICROS,
+    send_failure, CallFacts, Doorbells, ItemTimes, OneStatementRequest, StatementRows,
+    CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
-use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::core::defaults::LOCK_NS_CALL;
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::db::{runs_at_read_committed, CorePool, ParameterType, TypedStatement, WorkDeadline};
+use crate::db::{
+    runs_at_read_committed, BoundStatement, CorePool, Followed, FollowerEnd, ParameterType, Row,
+    TypedStatement, WorkDeadline,
+};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The call lock comes first, and the age of the id is read after it: a repeat that got the
@@ -43,7 +58,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_item",
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
-             WHEN pg_try_advisory_xact_lock($29::integer, hashtext($1::uuid::text)) \
+             WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \
              THEN horsies.horsies_clock_timestamp() END AS at \
      ), go AS MATERIALIZED ( \
          SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
@@ -62,7 +77,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          WHERE t.options_id = coalesce($21::integer, t.options_id) \
              AND q.priority = coalesce($22::smallint, q.priority) \
              AND t.retention_class_id = coalesce($23::smallint, t.retention_class_id) \
-             AND $28::bigint <= s.stored_value_limit \
+             AND $26::bigint <= s.stored_value_limit \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
              AND held.at IS NOT NULL \
              AND ($24::timestamptz IS NULL \
@@ -107,7 +122,8 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          FROM run \
      ) \
      SELECT run.id, run.due_at, run.deadline, run.route_id, \
-         horsies.horsies_owe_notice($26::text || run.route_id::text, $27::text) AS owed \
+         CASE WHEN $28::boolean \
+             THEN horsies.horsies_owe_notice($29::text || run.route_id::text, $30::text) END AS owed \
      FROM run"),
     &[
         ParameterType::Uuid, // $1 id
@@ -135,14 +151,44 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
         ParameterType::Int2, // $23 expected retention class of the task
         ParameterType::Timestamptz, // $24 the time of the id, NULL: not compared
         ParameterType::Int8, // $25 the clock skew in microseconds
-        ParameterType::Text, // $26 the prefix of a route doorbell
-        ParameterType::Text, // $27 the payload of the doorbell
-        ParameterType::Int8, // $28 stored bytes of the item
-        ParameterType::Int4, // $29 the class id of the call lock
+        ParameterType::Int8, // $26 stored bytes of the item
+        ParameterType::Int4, // $27 the class id of the call lock
+        ParameterType::Bool, // $28 whether the commit owes the notice of the route in the outbox
+        ParameterType::Text, // $29 the prefix of a route doorbell
+        ParameterType::Text, // $30 the payload of the doorbell
+    ],
+);
+
+/// The follower of [`SEND_ONE_ITEM`]: it rings the doorbell of the route of the task run
+/// `$3` when the entry of that run waits. It goes to the connection together with the
+/// send, and the server runs it after the commit of the send, in a transaction of its own
+/// that writes nothing.
+///
+/// A send that wrote nothing has no entry, and the follower finds no row. A repeat of a
+/// send whose first copy still waits rings once more, and a worker answers with one claim.
+/// An entry that a worker claimed before the follower ran needs no doorbell, and gets none.
+///
+/// It sets `synchronous_commit` off for its own transaction, as a claim does. A
+/// `pg_notify` gives its transaction an id at the commit, and the read of the entry can
+/// write WAL (it prunes a page). A commit with an id and WAL waits for the flush, and for
+/// a synchronous standby, while it holds the notify lock of the server. This transaction
+/// has nothing to keep: its commit waits for neither.
+static RING_DOORBELL_OF_ONE_RUN: TypedStatement = TypedStatement::new(
+    RING_DOORBELL_STATEMENT,
+    "SELECT set_config('synchronous_commit', 'off', true), \
+         pg_notify($1::text || q.route_id::text, $2::text) \
+     FROM horsies.horsies_attempt_queue q \
+     WHERE q.task_run_id = $3::uuid AND q.state = 1",
+    &[
+        ParameterType::Text, // $1 the prefix of a route doorbell
+        ParameterType::Text, // $2 the payload of the doorbell
+        ParameterType::Uuid, // $3 the task run
     ],
 );
 
 /// Sends `item`, the one item of `request`, or writes no task run: then no row comes back.
+/// `doorbells` says how the doorbell of its route reaches the workers: a second statement
+/// rings it with the send, or the commit of the send owes it in the outbox.
 ///
 /// Errors: as [`super::send_in_one_statement`].
 pub(super) async fn send_one_item(
@@ -150,7 +196,7 @@ pub(super) async fn send_one_item(
     log: StatementLog,
     (request, item): (&OneStatementRequest<'_>, &PreparedTaskSend),
     (facts, has_range, times): (&CallFacts, bool, ItemTimes),
-    deadline: WorkDeadline,
+    (doorbells, deadline): (Doorbells, WorkDeadline),
 ) -> Result<StatementRows, SendTaskError> {
     let queue = item.queue_override.as_deref();
     let (once, trace, made_with) = (item.once.as_ref(), item.trace.as_ref(), request.made_with);
@@ -165,6 +211,7 @@ pub(super) async fn send_one_item(
     let queue_priority = compared.map(|facts| facts.queue_priority);
     let class_id = compared.and_then(|facts| facts.retention_class_id);
     let id_time = facts.id_times.map(|(oldest, _newest)| oldest);
+    let owes = doorbells.are_owed();
     let bound = SEND_ONE_ITEM
         .bind()
         .value(&item.task_run_id)
@@ -192,14 +239,178 @@ pub(super) async fn send_one_item(
         .value(&class_id)
         .value(&id_time)
         .value(&CLOCK_SKEW_MICROS)
-        .value(&ROUTE_DOORBELL_PREFIX)
-        .value(&SEND_DOORBELL_PAYLOAD)
         .value(&facts.total_bytes)
         .value(&LOCK_NS_CALL)
+        .value(&owes)
+        .value(&ROUTE_DOORBELL_PREFIX)
+        .value(&SEND_DOORBELL_PAYLOAD)
+        .finish();
+    let rows = match doorbells {
+        Doorbells::RungWithTheSend => send_and_ring(pool, log, &bound, item, deadline).await,
+        Doorbells::OwedInTheOutbox => send_alone(pool, log, &bound, item, deadline).await,
+    };
+    rows.map(|rows| (&SEND_ONE_ITEM, rows))
+}
+
+/// Runs `send`, the bound [`SEND_ONE_ITEM`] of `item`, alone. Its commit owes the notice of
+/// the route in the outbox.
+///
+/// Errors: as [`super::send_in_one_statement`].
+async fn send_alone(
+    pool: &CorePool,
+    log: StatementLog,
+    send: &BoundStatement<'_>,
+    item: &PreparedTaskSend,
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, SendTaskError> {
+    let mut connection = checkout_batch(pool, &SEND_ONE_ITEM, deadline).await?;
+    query_on(&mut connection, log, send, deadline)
+        .await
+        .map_err(|failure| send_failure(failure, std::slice::from_ref(item)))
+}
+
+/// Runs `send`, the bound [`SEND_ONE_ITEM`] of `item`, with its follower
+/// [`RING_DOORBELL_OF_ONE_RUN`], and gives the rows of the send. The pair is one round
+/// trip on a connection that rang a doorbell before. On its first pair the two go one
+/// after the other, with the prepare of the follower between them.
+///
+/// A follower that failed does not change the answer: it is logged as a warning, and the
+/// claim poll of a worker finds the entry that the send wrote.
+///
+/// Errors: as [`super::send_in_one_statement`], for the send.
+async fn send_and_ring(
+    pool: &CorePool,
+    log: StatementLog,
+    send: &BoundStatement<'_>,
+    item: &PreparedTaskSend,
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, SendTaskError> {
+    let ring = RING_DOORBELL_OF_ONE_RUN
+        .bind()
+        .value(&ROUTE_DOORBELL_PREFIX)
+        .value(&SEND_DOORBELL_PAYLOAD)
+        .value(&item.task_run_id)
         .finish();
     let mut connection = checkout_batch(pool, &SEND_ONE_ITEM, deadline).await?;
-    query_on(&mut connection, log, &bound, deadline)
+    let Followed { rows, follower } =
+        query_with_follower_on(&mut connection, log, send, &ring, deadline)
+            .await
+            .map_err(|failure| send_failure(failure, std::slice::from_ref(item)))?;
+    match follower {
+        FollowerEnd::Ran => {}
+        FollowerEnd::Failed(failure) => tracing::warn!(
+            task_run_id = %item.task_run_id,
+            error = %failure,
+            "the statement that rings the doorbell of a send failed: {failure}; when the send \
+             wrote its task run, the claim poll of a worker finds the run",
+        ),
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        checkout_batch, StatementLog, WorkDeadline, RING_DOORBELL_OF_ONE_RUN,
+        ROUTE_DOORBELL_PREFIX, SEND_DOORBELL_PAYLOAD,
+    };
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::db::PooledConnection;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    /// The value of `synchronous_commit` in the session of `connection`, read by a
+    /// statement of its own.
+    async fn synchronous_commit_of(
+        connection: &mut PooledConnection,
+        deadline: WorkDeadline,
+    ) -> String {
+        let answer = connection
+            .query_unnamed(
+                "test_read_synchronous_commit",
+                "SELECT current_setting('synchronous_commit')",
+                &[],
+                &[],
+                deadline,
+            )
+            .await
+            .expect("read the setting of the session");
+        answer.rows[0].get(0)
+    }
+
+    /// The text of the statement that rings the doorbell sets `synchronous_commit` off for
+    /// its own transaction, with the call that a claim uses. So its commit waits for no
+    /// flush and for no standby while it holds the notify lock of the server, and a warning
+    /// of a cancelled wait can only come from the send.
+    #[test]
+    fn the_statement_that_rings_the_doorbell_commits_with_synchronous_commit_off() {
+        let sql = RING_DOORBELL_OF_ONE_RUN.sql();
+        assert!(
+            sql.contains("set_config('synchronous_commit', 'off', true)"),
+            "{sql}"
+        );
+    }
+
+    /// On a server, the statement that rings the doorbell has the value `off` of
+    /// `synchronous_commit` in its own transaction only: its own answer names the value,
+    /// and the session has its value `on` again after it.
+    #[tokio::test]
+    async fn the_statement_that_rings_the_doorbell_sets_the_value_for_its_transaction_only() {
+        let fx = TaskSendFixture::new().await;
+        let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        let waiting = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
+        let drain = NoticeDrain::LeaveInOutbox;
+        let _sent = send_task(
+            &fx.core,
+            StatementLog::Off,
+            drain,
+            &waiting,
+            SendMode::Fresh,
+        )
         .await
-        .map(|rows| (&SEND_ONE_ITEM, rows))
-        .map_err(|failure| send_failure(failure, request.items))
+        .expect("the send writes the entry of its run");
+        let deadline = fx.core.caller_work_deadline();
+        let mut connection = checkout_batch(&fx.core, &RING_DOORBELL_OF_ONE_RUN, deadline)
+            .await
+            .expect("a checkout");
+        let _set = connection
+            .execute_unnamed(
+                "test_set_synchronous_commit",
+                "SET synchronous_commit = on",
+                &[],
+                &[],
+                deadline,
+            )
+            .await
+            .expect("set the value of the session");
+        let ring = RING_DOORBELL_OF_ONE_RUN
+            .bind()
+            .value(&ROUTE_DOORBELL_PREFIX)
+            .value(&SEND_DOORBELL_PAYLOAD)
+            .value(&waiting.task_run_id)
+            .finish();
+
+        let rows = connection
+            .query(&ring, deadline)
+            .await
+            .expect("the statement runs");
+
+        let in_its_transaction: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+        assert_eq!(in_its_transaction, ["off"], "the entry of the run waits");
+        assert_eq!(synchronous_commit_of(&mut connection, deadline).await, "on");
+        // The session has a value of its own now, so it does not go back to its pool.
+        connection.discard();
+    }
+
+    /// The statement that rings the doorbell reads the entry of the run in the queue, which
+    /// has no partitions, and no table of the runs.
+    #[test]
+    fn the_statement_that_rings_the_doorbell_reads_the_queue_entry_only() {
+        let sql = RING_DOORBELL_OF_ONE_RUN.sql();
+        assert_eq!(sql.matches("horsies.").count(), 1, "{sql}");
+        assert!(
+            sql.contains("FROM horsies.horsies_attempt_queue q"),
+            "{sql}"
+        );
+    }
 }

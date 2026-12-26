@@ -669,6 +669,123 @@ pub(crate) async fn query_rows(
         .map_err(at(Stage::Run))
 }
 
+/// What became of the follower of a pair ([`query_rows_with_follower`]).
+#[derive(Debug)]
+pub(crate) enum FollowerAttempt {
+    /// The server ran the follower.
+    Ran,
+    /// The follower did not run to its end: the server refused it, or its
+    /// answer was lost.
+    Failed(AttemptError),
+}
+
+/// One statement of a pair with its two meters: the bytes of its parameter
+/// values, and its largest row.
+pub(crate) type MeteredStatement<'a, 'values> = (
+    &'a BoundStatement<'values>,
+    &'a ParameterBytes,
+    &'a LargestRow,
+);
+
+/// The answer of the first statement of a pair, from the moment that it came:
+/// its rows, or its failure ([`query_rows_with_follower`]). The caller of the
+/// pair takes it when the run of the pair ended, whatever became of the
+/// follower: also when the follower gave no answer within the bound of the
+/// pair.
+#[derive(Debug, Default)]
+pub(crate) struct FirstAnswer(OnceLock<Result<Vec<Row>, AttemptError>>);
+
+impl FirstAnswer {
+    /// Keeps the answer of the statement. A pair puts it once.
+    fn put(&self, answer: Result<Vec<Row>, AttemptError>) {
+        let put = self.0.set(answer);
+        assert!(put.is_ok(), "the first statement of a pair answered twice");
+    }
+
+    /// The answer of the statement, when it came.
+    pub(crate) fn take(self) -> Option<Result<Vec<Row>, AttemptError>> {
+        self.0.into_inner()
+    }
+}
+
+/// Runs `statement` and its prepared `follower` as one pipeline: both are
+/// written to the connection before an answer of either is read, `statement`
+/// first, each with a `Sync` of its own. So each has a transaction of its own,
+/// and the server runs `follower` after the commit of `statement`.
+///
+/// `statement` runs with its prepared form of the cache of the connection. That
+/// prepare is the only wait before the pair is written, and it is the prepare
+/// of `statement` itself. `follower` runs with `prepared_follower`, which its
+/// connection holds, so the pair waits for no prepare of the follower.
+///
+/// The answer of `statement` goes to `first_answer` when it came, its rows or
+/// its failure, before the answer of `follower`. The rows of `follower` are
+/// read and dropped.
+///
+/// Errors: the prepare of `statement` failed (`Stage::Prepare`). Nothing of the
+/// pair is written then, and `first_answer` is empty. Each other end is an
+/// answer: `first_answer` holds what became of `statement`, and the value says
+/// what became of `follower`.
+pub(crate) async fn query_rows_with_follower(
+    client: &ClientWrapper,
+    (statement, sent, read): MeteredStatement<'_, '_>,
+    (follower, follower_sent, follower_read): MeteredStatement<'_, '_>,
+    prepared_follower: &Statement,
+    first_answer: &FirstAnswer,
+) -> Result<FollowerAttempt, AttemptError> {
+    let prepared = client
+        .prepare_typed_cached(statement.statement().sql(), &statement.postgres_types())
+        .await
+        .map_err(at(Stage::Prepare))?;
+    let answer_of_the_statement = async {
+        first_answer.put(run_prepared(client, statement, &prepared, sent, read).await);
+    };
+    // `biased`: the first poll of each run writes its messages, and the
+    // statement must be written before its follower.
+    let ((), followed) = tokio::join!(
+        biased;
+        answer_of_the_statement,
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+    );
+    Ok(match followed {
+        Ok(_rows) => FollowerAttempt::Ran,
+        Err(failure) => FollowerAttempt::Failed(failure),
+    })
+}
+
+/// Runs `statement` with its prepared form `prepared` and reads every row. The
+/// first poll writes the whole request. Meters as [`query_rows`].
+async fn run_prepared(
+    client: &ClientWrapper,
+    statement: &BoundStatement<'_>,
+    prepared: &Statement,
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<Vec<Row>, AttemptError> {
+    let metered = statement.metered_values(sent);
+    let rows = client
+        .query_raw(prepared, metered.iter().map(as_parameter))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, statement.statement().sql(), read)
+        .await
+        .map(|answer| answer.rows)
+        .map_err(at(Stage::Run))
+}
+
+/// The prepared form of `statement` on the connection of `client`: of its
+/// cache, or prepared now. For the connection that holds the form of a
+/// follower ([`query_rows_with_follower`]).
+pub(crate) async fn prepared_form(
+    client: &ClientWrapper,
+    statement: &BoundStatement<'_>,
+) -> Result<Statement, AttemptError> {
+    client
+        .prepare_typed_cached(statement.statement().sql(), &statement.postgres_types())
+        .await
+        .map_err(at(Stage::Prepare))
+}
+
 /// Runs a dynamically constructed query (such as a leaf-targeted statement
 /// naming a validated [`crate::db::SqlIdentifier`]) using the unnamed
 /// statement protocol so one-off leaf names do not accumulate in the

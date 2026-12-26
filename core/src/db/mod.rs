@@ -115,6 +115,7 @@ pub use pool::{
     DEFAULT_IDLE_PING_AFTER, IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL,
     POSTGRES_MAX_BACKENDS, WORKER_RESERVED_CONNECTIONS,
 };
+pub(crate) use pool::{Followed, FollowerEnd};
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
