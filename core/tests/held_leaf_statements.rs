@@ -33,10 +33,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
 
-#[path = "common/production_sources.rs"]
-mod production_sources;
-
-use production_sources::{production_sources, without_test_items, ProductionSource};
+use crate::production_sources::{production_sources, without_test_items, ProductionSource};
 
 /// The file of the list, below `src/`.
 const LIST_FILE: &str = "db/leaf_statements.rs";
