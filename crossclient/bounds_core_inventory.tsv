@@ -581,6 +581,9 @@ core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
 core/src/db/session_lock.rs	PROBE_SQL	&str	"SELECT 1"	no
+core/src/db/sized_value.rs	ARRAY_HEADER_BYTES	usize	20	no
+core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
+core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
