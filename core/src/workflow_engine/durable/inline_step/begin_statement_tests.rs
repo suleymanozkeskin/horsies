@@ -274,7 +274,11 @@ async fn begin_statement_alone(client: &Client, step: FirstStep, begun: &BegunWa
         .expect("the facts of the task");
     let began_at: DateTime<Utc> = facts.get(0);
     let (task_name_id, options_id): (i32, i32) = (facts.get(1), facts.get(2));
-    let sql = begin_new_step_sql("horsies_workflow_run_steps", "horsies_workflow_runs");
+    let sql = begin_new_step_sql(
+        "horsies_task_runs",
+        "horsies_workflow_run_steps",
+        "horsies_workflow_runs",
+    );
     let types = BEGIN_NEW_STEP_TYPES.map(ParameterType::postgres_type);
     let statement = client
         .prepare_typed(&sql, &types)
@@ -350,9 +354,37 @@ async fn the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop() {
 /// sends a statement of its own at each call.
 #[test]
 fn the_begin_statement_asks_no_function_for_the_wake_up_span() {
-    let sql = begin_new_step_sql("steps_leaf", "run_leaf");
+    let sql = begin_new_step_sql("task_runs_leaf", "steps_leaf", "run_leaf");
     assert!(
         !sql.contains("horsies_active_wake_up_span_id"),
         "the begin statement: {sql}"
     );
+    assert!(
+        !sql.contains("horsies_step_span_id"),
+        "the begin statement computes the step span inline: {sql}"
+    );
+}
+
+/// The step span id computed inline by [`begin_new_step_sql`] matches
+/// `horsies.horsies_step_span_id(workflow_run_id, step_seq)` bit for bit.
+#[tokio::test]
+async fn the_inline_step_span_id_matches_horsies_step_span_id() {
+    let fx = DurableFixture::new().await;
+    let step = first_step(&fx).await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert!(!begin_statement_alone(fx.db.client(), step, &begun).await);
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT s.span_id, horsies.horsies_step_span_id(s.workflow_run_id, s.step_seq) \
+             FROM horsies.horsies_workflow_run_steps s \
+             WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
+            &[&step.run],
+        )
+        .await
+        .expect("read step span id");
+    let stored: i64 = row.get(0);
+    let expected: i64 = row.get(1);
+    assert_eq!(stored, expected);
 }

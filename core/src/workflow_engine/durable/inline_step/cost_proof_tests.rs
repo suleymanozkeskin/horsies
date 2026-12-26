@@ -1,24 +1,28 @@
-//! Pre-build exact-count tests and three correctness proofs for the per-step
-//! cost cuts of one inline durable step.
+//! Exact-count tests, correctness proofs, and commit-bell / gating tests for
+//! the per-step cost cuts of one inline durable step.
 //!
 //! 1. `target_counts`: exact-count assertions for the target cost of one
 //!    succeeding inline step (5 round trips through a transaction pooler, 4 on
 //!    a direct connection, 2 write commits, no call to
-//!    `horsies_end_task_run_batch`, direct leaf inserts). These stay red until
-//!    the cuts land.
-//! 2. `proof_1_waiter_look`: proves that a change wait on an inline step task
-//!    run (open or ended, alone or in a wait on many runs) is always refused
-//!    with `WaitTargetRunsInsideWakeUp` and deletes any temporary waiter row.
-//! 3. `proof_2_lock_order`: proves on live PostgreSQL that the prototype folded
+//!    `horsies_end_task_run_batch`, direct leaf inserts, and zero
+//!    `horsies_end_task_run_batch` plan-cache contexts on a kept connection).
+//! 2. `proof_1_waiter_look`: proves that a change wait on an inline (`invocation
+//!    = 2`) or database (`invocation = 3`) step task run (open or ended, alone
+//!    or in a wait on many runs) is always refused with
+//!    `WaitTargetRunsInsideWakeUp` and deletes any temporary waiter row.
+//! 3. `proof_2_lock_order`: proves on live PostgreSQL that the folded
 //!    autocommit end statement takes the run row lock and then the exclusive
 //!    run advisory lock in order, preserves concurrent pause/cancel updates,
 //!    fences out lease-expiry/superseded-attempt races, refuses non-READ
 //!    COMMITTED sessions, and keeps a clean generic plan with leaf writes.
 //! 4. `proof_3_lost_answer`: proves with wire-level reply cuts (both before
 //!    arrival and after server commit, via `ReplyRelay` and `TaskFaultProxy`)
-//!    that resending the prototype folded autocommit end statement records the
-//!    end row, step outcome, feed event, outbox notice, rank, and `open_steps`
-//!    exactly once.
+//!    that resending the folded autocommit end statement records the end row,
+//!    step outcome, feed event, outbox notice, rank, and `open_steps` exactly
+//!    once.
+//! 5. `commit_bell_and_gating_tests`: proves `commit_bell` rings on both `Ok`
+//!    and `OutcomeUnknown` of the autocommit inline end, and `FeedTap` keeps
+//!    the end transaction and captures both begin and end feed groups.
 
 #![deny(
     clippy::too_many_lines,
@@ -201,8 +205,8 @@ const FOLDED_END_TEMPLATE: &str = "\
         FROM run \
     ), clocked AS MATERIALIZED ( \
         SELECT locked.next_ended_rank, \
-               greatest(horsies.horsies_clock_timestamp(), greatest($8, $7)) AS ended_at, \
-               greatest($8, $7) AS began_at, \
+               greatest(horsies.horsies_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
+               greatest($8::timestamptz, $7::timestamptz) AS began_at, \
                pg_current_xact_id()::text::bigint AS xact_id \
         FROM locked \
     ), ended AS MATERIALIZED ( \
@@ -214,10 +218,10 @@ const FOLDED_END_TEMPLATE: &str = "\
             error_message, result, error_data \
         ) \
         SELECT \
-            $6, clocked.xact_id, clocked.ended_at, $7, clocked.began_at, \
-            $4, $3, NULL, NULL, \
-            $9, $10, 1::smallint, 19::smallint, NULL, \
-            1::smallint, 1::smallint, $2, 4::smallint, \
+            $6::uuid, clocked.xact_id, clocked.ended_at, $7::timestamptz, clocked.began_at, \
+            $4::bigint, $3::integer, NULL, NULL, \
+            $9::integer, $10::smallint, 1::smallint, 19::smallint, NULL, \
+            1::smallint, 1::smallint, $2::smallint, 4::smallint, \
             NULL, NULL, NULL \
         FROM clocked \
         WHERE NOT EXISTS ( \
@@ -400,7 +404,7 @@ async fn begin_one_inline_step_in_db(
     let (task_name_id, options_id): (i32, i32) = (facts.get(1), facts.get(2));
     let claimed_at = begun.began_at;
     let began_at = db_now.max(claimed_at);
-    let sql = begin_new_step_sql(&leaves.steps, &leaves.run);
+    let sql = begin_new_step_sql(&leaves.task_runs, &leaves.steps, &leaves.run);
     let deadline = fx.pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(&fx.pool, &LOCK_RUN_CHECKOUT, deadline)
         .await
@@ -2117,5 +2121,209 @@ mod proof_3_lost_answer {
             );
             proxy_pool.close();
         }
+    }
+}
+
+/// Commit-bell and autocommit-gating proofs:
+/// - The autocommit inline end rings `commit_bell` on `Ok` and on
+///   `OutcomeUnknown`, and never on `NotSent`.
+/// - When a `FeedTap` is attached to the pool, the inline end keeps its
+///   transaction and the tap receives both begin and end feed groups.
+mod commit_bell_and_gating_tests {
+    use super::*;
+    use crate::broker::error::BrokerError;
+    use crate::core::task::RootOrigin;
+    use crate::db::{FeedTap, TapFeedOutcome};
+    use crate::workflow_engine::durable::frontier::StepAtCall;
+    use crate::workflow_engine::durable::inline_step::{
+        end_inline_success_autocommit, AutocommitSuccessEnd, BegunInlineAttempt, InlineResult,
+        InlineStepRequest,
+    };
+    use crate::workflow_engine::durable::step_definitions::ListedTask;
+    use crate::workflow_engine::durable::DurableBodyError;
+    use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+
+    fn begun_request_for(fx: &DurableFixture, call: &FoldedEndCall) -> InlineStepRequest {
+        InlineStepRequest {
+            workflow_run_id: call.workflow_run_id,
+            root_workflow_run_id: call.workflow_run_id,
+            retention_class_id: fx.wf_rc_id,
+            worker_id: call.worker_id,
+            claim_generation: call.claim_generation,
+            wake_up_claimed_at: call.claimed_at,
+            segment: 1,
+            step_seq: call.step_seq,
+            task_name: "work.inline".to_owned(),
+            task: ListedTask {
+                task_name_id: call.task_name_id,
+                options_id: 1,
+                stored_options: b"{}".to_vec(),
+            },
+            plain_input: b"{}".to_vec(),
+            encoded_input: b"{}".to_vec(),
+            input_digest: Uuid::nil(),
+            config: InlineStepConfig::default(),
+            stored_value_limit: 1024 * 1024,
+            trace_id: None,
+            trace_carrier: None,
+            root_origin: RootOrigin::NoLongerStored,
+            end_hooks: DeclaredEndHooks::NoHooks,
+        }
+    }
+
+    fn attempt_of<'a>(
+        req: &'a InlineStepRequest,
+        leaves: &'a InlineRunLeaves,
+        call: &FoldedEndCall,
+    ) -> BegunInlineAttempt<'a> {
+        BegunInlineAttempt {
+            req,
+            step: StepAtCall::New,
+            run_leaf: &leaves.run,
+            steps_leaf: &leaves.steps,
+            outcomes_leaf: &leaves.outcomes,
+            ends_leaf: &leaves.ends,
+            sup_leaf: &leaves.superseded,
+            task_run_id: call.task_run_id,
+            task_name_id: call.task_name_id,
+            attempt: call.attempt,
+            began_at: call.began_at,
+        }
+    }
+
+    async fn wait_for_bell(bell: &tokio::sync::Notify, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, bell.notified()).await.is_ok()
+    }
+
+    /// On `Ok` of the autocommit inline end, `commit_bell` rings.
+    #[tokio::test]
+    async fn autocommit_inline_end_rings_commit_bell_on_ok() {
+        let fx = DurableFixture::new().await;
+        let _run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+        let pool = Arc::new(session_core_pool_for_test_url(fx.db.url(), 1));
+        let bell = Arc::new(tokio::sync::Notify::new());
+        assert!(pool.ring_at_commits(Arc::clone(&bell)).is_ok());
+
+        let req = begun_request_for(&fx, &call);
+        let attempt = attempt_of(&req, &leaves, &call);
+        let result = InlineResult {
+            plain: b"\"ok\"".to_vec(),
+            stored: call.envelope.clone(),
+        };
+        let outcome = end_inline_success_autocommit(
+            &pool,
+            StatementLog::Off,
+            &attempt,
+            &result,
+            pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect("autocommit end succeeds");
+        assert!(matches!(outcome, AutocommitSuccessEnd::Applied { .. }));
+        assert!(
+            wait_for_bell(&bell, Duration::from_secs(1)).await,
+            "commit_bell must ring on Ok of autocommit inline end"
+        );
+        pool.close();
+    }
+
+    /// On `OutcomeUnknown` of the autocommit inline end (TCP cut after server
+    /// commit, with no retry committing after it), `commit_bell` still rings.
+    #[tokio::test]
+    async fn autocommit_inline_end_rings_commit_bell_on_outcome_unknown() {
+        let fx = DurableFixture::new().await;
+        let _run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
+        let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
+        let proxy_pool = warm_plaintext_proxy_pool(&proxy, fx.db.url()).await;
+        let bell = Arc::new(tokio::sync::Notify::new());
+        assert!(proxy_pool.ring_at_commits(Arc::clone(&bell)).is_ok());
+        proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"SELECT 1\0"));
+
+        let req = begun_request_for(&fx, &call);
+        let attempt = attempt_of(&req, &leaves, &call);
+        let result = InlineResult {
+            plain: b"\"ok\"".to_vec(),
+            stored: call.envelope.clone(),
+        };
+        let err = end_inline_success_autocommit(
+            &proxy_pool,
+            StatementLog::Off,
+            &attempt,
+            &result,
+            proxy_pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect_err("post-commit TCP cut must fail with OutcomeUnknown");
+        assert!(
+            matches!(
+                err,
+                DurableBodyError::Broker(BrokerError::Statement(
+                    StatementFailure::OutcomeUnknown { .. }
+                ))
+            ),
+            "expected OutcomeUnknown, got {err:?}"
+        );
+        assert!(
+            wait_for_bell(&bell, Duration::from_secs(1)).await,
+            "commit_bell must ring on OutcomeUnknown of autocommit inline end"
+        );
+        proxy_pool.close();
+    }
+
+    /// When a `FeedTap` is attached to the pool, the inline end keeps its
+    /// transaction and the tap captures both the begin feed group (kind 1) and
+    /// the end feed group (kind 2).
+    #[tokio::test]
+    async fn feed_tap_keeps_end_transaction_and_captures_begin_and_end_groups() {
+        let fx = DurableFixture::new().await;
+        let _run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let pool = Arc::new(session_core_pool_for_test_url(fx.db.url(), 1));
+        let tap = Arc::new(FeedTap::new());
+        assert_eq!(pool.tap_feed(Arc::clone(&tap)), TapFeedOutcome::Tapped);
+
+        let outcome = run_durable_wake_up(
+            Arc::clone(&pool),
+            StatementLog::Off,
+            &begun,
+            &long_wake_up(&fx),
+            |ctx| {
+                Box::pin(async move {
+                    let step = ctx
+                        .inline_step(
+                            "work.inline",
+                            b"{}".to_vec(),
+                            InlineStepConfig::default(),
+                            &[],
+                            |_input| async move { Ok(b"\"done\"".to_vec()) },
+                        )
+                        .await?;
+                    assert!(matches!(step, DurableStepOutcome::Succeeded(_)));
+                    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                })
+            },
+        )
+        .await
+        .expect("wake-up completes")
+        .outcome;
+        assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+
+        let groups = tap.take();
+        let kinds: Vec<i16> = groups
+            .iter()
+            .filter_map(|group| {
+                let bytes: [u8; 2] = group.packed.get(0..2)?.try_into().ok()?;
+                Some(i16::from_be_bytes(bytes))
+            })
+            .collect();
+        assert!(
+            kinds.contains(&1) && kinds.contains(&2),
+            "feed tap must capture both begin (kind 1) and end (kind 2) feed events: {kinds:?}"
+        );
+        pool.close();
     }
 }

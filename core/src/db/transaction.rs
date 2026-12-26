@@ -421,6 +421,58 @@ impl PooledConnection {
         })
     }
 
+    /// Opens a transaction at `isolation` and runs the leaf query
+    /// `(name, sql, parameter_types, values)` as its first statement, within
+    /// `deadline`.
+    ///
+    /// On a connection that prepares statements and already holds `sql`, both
+    /// `BEGIN` and the leaf query go in one round trip. On the first use of
+    /// `sql` on that connection, or through a transaction pooler, `BEGIN` and
+    /// the leaf query run in sequence.
+    ///
+    /// Errors: the failure of `BEGIN` when no transaction opened. A failure of
+    /// the leaf query returns `Ok((tx, Err(failure)))` with `tx` observing that
+    /// failure, as [`Transaction::query_leaf`] does.
+    pub(crate) async fn begin_and_query_leaf(
+        &mut self,
+        isolation: IsolationLevel,
+        (name, sql, parameter_types, values): (
+            &'static str,
+            &str,
+            &[ParameterType],
+            &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        ),
+        deadline: WorkDeadline,
+    ) -> Result<(Transaction<'_>, Result<CountedRows, StatementFailure>), StatementFailure> {
+        #[cfg(test)]
+        if let Some(function) = permit_returning_call(sql) {
+            panic!(
+                "the statement `{name}` calls {function}, which can return a permit: \
+                 begin its transaction with begin_owing_permit_returns"
+            );
+        }
+        let begin = TransactionCommand::Begin(isolation, PermitReturns::AtOnce);
+        if let Some(pipelined) = self
+            .pipeline_begin_and_leaf(begin, (name, sql, parameter_types, values), deadline)
+            .await
+        {
+            let result = pipelined?;
+            let mut tx = Transaction {
+                connection: self,
+                state: TransactionState::Open,
+                permit_returns: PermitReturns::AtOnce,
+                span_watch: None,
+            };
+            tx.observe(name, &result);
+            return Ok((tx, result));
+        }
+        let mut tx = self.begin(isolation, deadline).await?;
+        let result = tx
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await;
+        Ok((tx, result))
+    }
+
     /// As [`PooledConnection::begin`], for a transaction whose statements can
     /// return permits of claims. The returns are owed: the commit command makes
     /// them, summed by stripe, as the last locks of the transaction. So a later
