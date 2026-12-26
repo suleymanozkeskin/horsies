@@ -237,6 +237,8 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
+    DatabasePartitionMissing,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -1681,7 +1683,7 @@ impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_sets::{REASON_SET_USES, SendTransient, exact_code_sets};
+    use crate::code_sets::{exact_code_sets, SendTransient, REASON_SET_USES};
 
     fn subject() -> ReasonSubject {
         ReasonSubject {
@@ -1812,11 +1814,9 @@ mod tests {
             assert!(names.insert(*name), "{name} twice");
             assert!(!uses.is_empty());
         }
-        assert!(
-            REASON_SET_USES
-                .iter()
-                .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent"))
-        );
+        assert!(REASON_SET_USES
+            .iter()
+            .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
     }
 
     // --- the wire form of a subject and of a reason
