@@ -22,6 +22,7 @@
 // `TEXT_PART_BYTES` each.
 
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -122,6 +123,8 @@ const textInputSchema = h.object({ text: h.array(h.string()) });
 
 const OUTPUTS = {
   str: h.array(h.string()),
+  wide: h.array(h.string()),
+  incomp: h.array(h.string()),
   rows: rowsSchema,
   rows_at: h.array(rowAtSchema),
   wrapper: wrapperSchema,
@@ -147,6 +150,40 @@ function textParts(size: number): string[] {
   return parts;
 }
 
+function wideTextParts(size: number): string[] {
+  // One emoji (U+1F680, 4 UTF-8 bytes) per part makes V8 store every part as two-byte UTF-16 while keeping total
+  // UTF-8 JSON bytes equal to `size`.
+  const count = Math.max(1, Math.ceil(size / TEXT_PART_BYTES));
+  let left = size - 2 - 2 * count - (count - 1);
+  const parts: string[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const partBytes = Math.ceil(left / (count - index));
+    parts.push(`${"x".repeat(Math.max(0, partBytes - 4))}\u{1F680}`);
+    left -= partBytes;
+  }
+
+  return parts;
+}
+
+function incompTextParts(size: number): string[] {
+  // Deterministic incompressible ASCII (base64 of AES-128-CTR keystream, no JSON escapes), total JSON bytes `size`.
+  const count = Math.max(1, Math.ceil(size / TEXT_PART_BYTES));
+  let left = size - 2 - 2 * count - (count - 1);
+  const cipher = crypto.createCipheriv("aes-128-ctr", Buffer.alloc(16), Buffer.alloc(16));
+  const parts: string[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const partBytes = Math.ceil(left / (count - index));
+    const rawBytes = Math.ceil(partBytes / 4) * 3;
+    const encoded = cipher.update(Buffer.alloc(rawBytes)).toString("base64");
+    parts.push(encoded.slice(0, partBytes));
+    left -= partBytes;
+  }
+
+  return parts;
+}
+
 function rowsOf(size: number): RowValue[] {
   return Array.from({ length: size }, (_, i) => ({ id: i, name: `n${i}`, score: i * 0.5 }));
 }
@@ -155,6 +192,10 @@ function buildValue(kind: string, size: number): unknown {
   switch (kind) {
     case "str":
       return textParts(size);
+    case "wide":
+      return wideTextParts(size);
+    case "incomp":
+      return incompTextParts(size);
     case "rows":
       return rowsOf(size);
     case "rows_at":

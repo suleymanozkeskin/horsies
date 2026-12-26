@@ -35,10 +35,12 @@ it.
 """
 
 import asyncio
+import base64
 import gc
 import json
 import logging
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -137,12 +139,25 @@ class SeqInput(BaseModel):
 AT: Final = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
 
 
+def build_incomp(body_bytes: int) -> str:
+    """Deterministic incompressible ASCII text of ``body_bytes`` bytes (base64
+    alphabet, no JSON escapes)."""
+    raw_bytes = ((body_bytes + 3) // 4) * 3
+    encoded = base64.b64encode(random.Random(0x5EED_CAFE).randbytes(raw_bytes)).decode('ascii')
+    return encoded[:body_bytes]
+
+
 def build_value(kind: str, size: int) -> Any:
-    """The value of ``kind``: ``size`` bytes of JSON text (``str``) or
-    ``size`` items."""
+    """The value of ``kind``: ``size`` bytes of JSON text (``str``, ``wide``,
+    ``incomp``) or ``size`` items."""
     match kind:
         case 'str':
             return 'x' * (size - 2)
+        case 'wide':
+            # One character outside the BMP makes CPython store 4 bytes per code point.
+            return 'x' * max(0, size - 6) + '\U0001f680'
+        case 'incomp':
+            return build_incomp(max(0, size - 2))
         case 'rows':
             return [Row.model_construct(id=i, name=f'n{i}', score=i * 0.5) for i in range(size)]
         case 'rows_at':
@@ -164,6 +179,8 @@ def build_value(kind: str, size: int) -> Any:
 
 OK_TYPES: Final[dict[str, Any]] = {
     'str': str,
+    'wide': str,
+    'incomp': str,
     'rows': list[Row],
     'rows_at': list[RowAt],
     'wrapper': Wrapper,
