@@ -312,8 +312,9 @@ BEGIN
 END;
 $horsies$;
 
--- How many wake-ups of a run directly before the wake-up p_claim_generation ended with a failed database call
--- (ended_how 26), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it.
+-- How many wake-ups of a run directly before the wake-up p_claim_generation ended with an engine that stopped (ended_how
+-- 26, 28 or 29), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it. Only
+-- the delay of the next wake-up reads this row: the crash limit counts by wake_up_crash_count of the run.
 CREATE FUNCTION horsies_failed_wake_ups_in_a_row(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -338,7 +339,7 @@ BEGIN
     EXECUTE format(
         'SELECT count(*)::integer
          FROM (
-             SELECT bool_and(r.ended_how = 26) OVER (ORDER BY r.wake_up_generation DESC) AS is_in_the_row
+             SELECT bool_and(r.ended_how IN (26, 28, 29)) OVER (ORDER BY r.wake_up_generation DESC) AS is_in_the_row
              FROM (
                  SELECT wake_up_generation, ended_how
                  FROM %I
@@ -356,11 +357,12 @@ BEGIN
 END;
 $horsies$;
 
--- The delay before the next wake-up of a run whose wake-up p_claim_generation ended with a failed database call
--- (ended_how 26). The first such wake-up in a row gives none, the next one 1 s, and each further one twice as much, up to
--- 30 s. A wake-up that ended in another way starts the row again. For a cause that can clear the run is retried for as
--- long as the failure lasts: the largest delay only bounds the load on a database in trouble (engine tuning: a larger one
--- finds the healthy database later, a smaller one asks more often).
+-- The delay before the next wake-up of a run whose wake-up p_claim_generation ended with an engine that stopped: a failed
+-- database call (ended_how 26), a refused statement (28) or an unreadable record (29). The first such wake-up in a row
+-- gives none, the next one 1 s, and each further one twice as much, up to 30 s. A wake-up that ended in another way starts
+-- the row again. For a cause that can clear (26) the run is retried for as long as the failure lasts: the largest delay
+-- only bounds the load on a database in trouble (engine tuning: a larger one finds the healthy database later, a smaller
+-- one asks more often).
 CREATE FUNCTION horsies_database_failure_delay(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -1376,8 +1378,10 @@ $horsies$;
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
 -- and the record of a begun wake-up gets the count of horsies_steps_recorded_since.
--- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up that met a database failure (26) names none: this
+-- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up whose engine stopped (26, 28, 29) names none: this
 -- function gives its delay, for each writer of such an end.
+-- p_crash_limit: the count at which a blamed end (8, 9, 13, 14) quarantines the run. The ends 28 and 29 count too, but they
+-- quarantine nothing here: the engine writes that quarantine, with its cause, in place of the end that reaches the limit.
 CREATE FUNCTION horsies_release_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -1574,13 +1578,16 @@ BEGIN
             IF NOT p_keep_crash_count THEN
                 v_new_crash_count := 0;
             END IF;
-        ELSIF p_ended_how IN (8, 9, 13, 14) THEN
+        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN
             -- An ending runs none of the run's code. A wake-up that began before the ending of its run ran that code, so
-            -- its crash does not count against the wake-ups of the ending.
+            -- its end does not count against the wake-ups of the ending.
             IF v_run.ending_started_at IS NULL OR v_began_at >= v_run.ending_started_at THEN
                 v_new_crash_count := v_run.wake_up_crash_count + 1;
             END IF;
-            v_new_placement := 2::smallint;
+            -- The culprit of 28 and 29 is no child process, so the run keeps its route.
+            IF p_ended_how IN (8, 9, 13, 14) THEN
+                v_new_placement := 2::smallint;
+            END IF;
         ELSIF p_ended_how = 11 THEN
             v_new_suspect_count := least(v_run.wake_up_suspect_count + 1, 2)::smallint;
             IF v_new_suspect_count >= 2 THEN
@@ -1828,13 +1835,13 @@ BEGIN
             THEN least(v_now, coalesce(p_next_due_at, v_now))
         WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
-        WHEN p_ended_how = 26
+        WHEN p_ended_how IN (26, 28, 29)
             THEN v_now + horsies_database_failure_delay(p_workflow_run_id, p_retention_class_id, p_claim_generation)
         ELSE coalesce(p_next_due_at, v_now)
     END;
-    -- The delay after a database failure never hides the deadline or the end window of the run. One that passed is no
+    -- The delay after an engine that stopped never hides the deadline or the end window of the run. One that passed is no
     -- reason to ask a database in trouble at once: the next wake-up acts on it.
-    IF p_ended_how = 26 AND v_timer > v_now THEN
+    IF p_ended_how IN (26, 28, 29) AND v_timer > v_now THEN
         v_next_due := least(v_next_due, v_timer);
     END IF;
 
@@ -2933,6 +2940,8 @@ $horsies$;
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
 -- and the record of the begun wake-up gets the count of horsies_steps_recorded_since.
+-- p_crash_limit: quarantine the run only when this wake-up brings its crash count to this limit. Else nothing is written,
+-- and the answer is BELOW_THE_CRASH_LIMIT. NULL: the reason quarantines the run at any count.
 CREATE FUNCTION horsies_quarantine_workflow_run(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -2941,7 +2950,8 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     p_worker_id integer DEFAULT NULL,
     p_claim_generation bigint DEFAULT NULL,
     p_steps_recorded integer DEFAULT NULL,
-    p_event_data bytea DEFAULT NULL
+    p_event_data bytea DEFAULT NULL,
+    p_crash_limit smallint DEFAULT NULL
 ) RETURNS TABLE (
     write_status text,
     run_state smallint,
@@ -3032,6 +3042,18 @@ BEGIN
             RETURN QUERY SELECT 'LOST_CLAIM'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
             RETURN;
         END IF;
+    END IF;
+
+    -- The count that the caller read at the begin of its wake-up can be old: a resume, or the ending of the run, that came
+    -- while the wake-up ran set it to 0. A wake-up that began before the ending of its run does not count, by the rule of
+    -- horsies_release_wake_up, so the ending goes on.
+    IF p_crash_limit IS NOT NULL
+       AND (
+           v_run.wake_up_crash_count + 1 < p_crash_limit
+           OR NOT (v_run.ending_started_at IS NULL OR v_run.wake_up_began_at >= v_run.ending_started_at)
+       ) THEN
+        RETURN QUERY SELECT 'BELOW_THE_CRASH_LIMIT'::text, v_run.state, NULL::bigint, NULL::timestamptz;
+        RETURN;
     END IF;
 
     v_q_state := CASE v_run.state

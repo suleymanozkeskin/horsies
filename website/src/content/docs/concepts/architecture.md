@@ -69,7 +69,7 @@ A graph and a durable function are workflow runs. One engine runs both.
 
 - A workflow run advances in **wake-ups**. A wake-up runs in a child process, records what it did, and ends. A wake-up of a durable function replays its recorded calls, then goes on past the last one.
 - A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused.
-- A wake-up that crashes is retried up to `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Past it, the run goes to quarantine with `WAKE_UP_CRASH_LIMIT_REACHED`. A quarantined run waits for an operator command.
+- A run whose wake-up crashes, meets a refused statement or meets a stored row that breaks its contract tries again, until its count of such wake-ups reaches `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Then the run goes to quarantine. A crash gives the reason `WAKE_UP_CRASH_LIMIT_REACHED`; the other two give `DATABASE_STATEMENT_REFUSED` and `RECORD_UNREADABLE`. A quarantined run waits for an operator command. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit).
 - A wake-up that finds a recorded call that its code no longer makes quarantines the run with `JOURNAL_MISMATCH`. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Schedules

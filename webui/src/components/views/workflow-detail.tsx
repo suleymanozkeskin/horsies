@@ -279,7 +279,7 @@ function Facts({ run, onOpen }: { run: WorkflowRun; onOpen: (run: RunToOpen) => 
       </Fact>
       {run.wake_up_counters.crash_count > 0 && (
         <Fact name="crashes">
-          <Hint text="Turns that the code of this run stopped, since the last good one. At the crash limit the run is quarantined.">
+          <Hint text="Turns since the last good one that count against the crash limit: crashes, refused statements and unreadable records. At the limit the run is quarantined.">
             <span style={{ color: 'var(--warning-dark)' }}>{run.wake_up_counters.crash_count}</span>
           </Hint>
         </Fact>
