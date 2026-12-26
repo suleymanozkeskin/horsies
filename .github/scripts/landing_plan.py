@@ -10,6 +10,8 @@ A name in `--tests` is one of these, with spaces or line ends between them:
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
 or the one word `none`, for a change that no test can show, such as a text.
 
+A file of core/tests/ has no form here: every one of them runs with each change of Rust code.
+
 It prints the plan, and writes it to $GITHUB_OUTPUT. A changed path that no check knows starts every check.
 Exit codes: 0 the plan is written, 2 a name is not one of these or names nothing, or git finds no merge base.
 """
@@ -112,6 +114,8 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 python.append(name)
             elif re.fullmatch(r'clients/rust/horsies/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
+            elif re.fullmatch(r'core/tests/\w+\.rs', file):
+                return NameRefused(name, 'every file of core/tests/ runs with each change of Rust code, so leave this name out')
             else:
                 return NameRefused(name, 'no landing job runs this file')
         elif re.fullmatch(r'horsies::[\w:]+', name):

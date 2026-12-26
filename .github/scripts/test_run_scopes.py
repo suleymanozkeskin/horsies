@@ -67,6 +67,14 @@ def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
         assert job['needs'] == 'scope', name
 
 
+def test_a_landing_run_of_rust_code_runs_every_file_of_the_core_tests() -> None:
+    # landing_plan.py refuses the name of such a file, because this step runs them all.
+    steps = LANDING_ONLY['landing-core-tests']['steps']
+    all_files = [step for step in steps if '-p horsies-core' in step.get('run', '') and "--test '*'" in step['run']]
+    assert len(all_files) == 1
+    assert all_files[0]['if'] == "needs.scope.outputs.run_rust == 'true'"
+
+
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
     assert document['jobs'][WRITERS]['if'] == "inputs.scope == 'writers'"
     assert not any('writers' in scopes_of(job) for job in JOBS)

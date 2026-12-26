@@ -1342,9 +1342,14 @@ jobs:
           TESTS: ${{ needs.scope.outputs.core_tests }}
         run: .github/scripts/cargo-test.sh --locked -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
 
-      - name: Compare the public surface of the core
+      # Every file of core/tests/, as in the job `rust`. Most of them scan the
+      # source, and a change of any Rust file can break one, so they run without
+      # a name. A test that needs a database makes its own on the server.
+      - name: Test the core from outside its library
         if: needs.scope.outputs.run_rust == 'true'
-        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test '*' -- --test-threads 4
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
